@@ -200,7 +200,7 @@ export const AdminOrderProtection: React.FC<AdminOrderProtectionProps> = ({
         }
         const data = await fetchAdminOrderProtectionState();
         setPayload(data);
-        setExpiryDaysInput(String(data.state.settings?.strikeExpiryDays ?? 90));
+        setExpiryDaysInput(String(data?.state?.settings?.strikeExpiryDays ?? 90));
       } catch (err: any) {
         setErrorMsg(err?.message || 'তথ্য লোড করা যায়নি');
       } finally {
@@ -215,7 +215,7 @@ export const AdminOrderProtection: React.FC<AdminOrderProtectionProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders.length]);
 
-  const rules = payload?.state.rules || [];
+  const rules = payload?.state?.rules || [];
   const flaggedCustomers = payload?.flaggedCustomers || [];
   const whitelistedCustomers = payload?.whitelistedCustomers || [];
   const stats = payload?.stats || {
