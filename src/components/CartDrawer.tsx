@@ -1,34 +1,43 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   X,
   Trash2,
-  ShoppingBag,
   ArrowRight,
   Tag,
   ShieldCheck,
-  ShoppingCart,
-  CheckCircle2,
-  Sparkles,
+  Truck,
+  ShoppingBag,
+  Minus,
+  Plus,
 } from 'lucide-react';
-import { OrderItem, Product } from '../types';
+import { OrderItem, Product, SiteSettings } from '../types';
 import { CartItemImage } from './CartItemImage';
 import { useLanguage } from '../context/LanguageContext';
+import { getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { formatOrderItemVariantLabel } from '../utils/variantSystem';
+import { getConfiguredDeliveryZones } from '../utils/deliveryZoneHelper';
+import { toBanglaDigits } from '../lib/landingPageHelpers';
+import emptyCartFlatlayImg from '../assets/images/empty_cart_flatlay_1795335560566.jpg';
 
 interface CartDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   cartItems: OrderItem[];
-  onUpdateQuantity: (productId: string, quantity: number) => void;
-  onRemoveItem: (productId: string) => void;
+  onUpdateQuantity: (productId: string, quantity: number, targetVariant?: string) => void;
+  onRemoveItem: (productId: string, targetVariant?: string) => void;
   onCheckout: () => void;
   appliedCoupon: string | null;
   discountAmount: number;
   onApplyCoupon: (code: string) => boolean;
   onRemoveCoupon: () => void;
   deliveryCharge: number;
+  outsideDeliveryCharge?: number;
+  siteSettings?: SiteSettings;
   products?: Product[];
   onSelectProduct?: (product: Product) => void;
 }
+
+const FREE_DELIVERY_THRESHOLD = 2000;
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
   isOpen,
@@ -42,19 +51,106 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onApplyCoupon,
   onRemoveCoupon,
   deliveryCharge,
+  outsideDeliveryCharge,
+  siteSettings,
   products = [],
   onSelectProduct,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const [couponInput, setCouponInput] = useState('');
   const [couponError, setCouponError] = useState('');
   const [showCouponForm, setShowCouponForm] = useState(false);
 
-  if (!isOpen) return null;
+  // Mobile bottom sheet delivery area & swipe-down state
+  const [mobileDeliveryArea, setMobileDeliveryArea] = useState<'inside' | 'outside'>(() => {
+    try {
+      const saved = localStorage.getItem('kenax_cart_delivery_area');
+      if (saved === 'outside' || saved === 'inside') return saved;
+    } catch {}
+    return 'inside';
+  });
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+  const touchStartYRef = useRef<number | null>(null);
+
+  const handleSelectMobileArea = (area: 'inside' | 'outside') => {
+    setMobileDeliveryArea(area);
+    try {
+      localStorage.setItem('kenax_cart_delivery_area', area);
+    } catch {}
+  };
 
   const subtotal = cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const finalTotal = Math.max(0, subtotal - discountAmount + deliveryCharge);
+  const allItemsFreeDelivery =
+    cartItems.length > 0 &&
+    cartItems.every((item) => {
+      const prod = products.find((p) => p.id === item.productId);
+      return Boolean(prod?.freeDelivery);
+    });
+
+  // Resolve real store inside/outside delivery charges
+  const configuredZones = useMemo(() => getConfiguredDeliveryZones(siteSettings), [siteSettings]);
+  const insideFee = useMemo(() => {
+    const z = configuredZones.find(
+      (zone) => zone.id === 'inside_dhaka' || zone.name.toLowerCase().includes('inside dhaka')
+    );
+    return Number(
+      z?.charge ??
+        siteSettings?.deliveryInsideDhaka ??
+        siteSettings?.insideDhakaDeliveryFee ??
+        deliveryCharge ??
+        60
+    );
+  }, [configuredZones, siteSettings, deliveryCharge]);
+
+  const outsideFee = useMemo(() => {
+    const z = configuredZones.find(
+      (zone) => zone.id === 'outside_dhaka' || zone.name.toLowerCase().includes('outside dhaka')
+    );
+    return Number(
+      z?.charge ??
+        siteSettings?.deliveryOutsideDhaka ??
+        siteSettings?.outsideDhakaDeliveryFee ??
+        outsideDeliveryCharge ??
+        120
+    );
+  }, [configuredZones, siteSettings, outsideDeliveryCharge]);
+
+  const effectiveDeliveryCharge = allItemsFreeDelivery ? 0 : deliveryCharge;
+  const finalTotal = Math.max(0, subtotal - discountAmount + effectiveDeliveryCharge);
   const totalItemsCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
+  const freeDeliveryRemaining = allItemsFreeDelivery
+    ? 0
+    : Math.max(0, FREE_DELIVERY_THRESHOLD - subtotal);
+  const freeDeliveryProgress = allItemsFreeDelivery
+    ? 100
+    : Math.min(100, Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100));
+
+  // Mobile sheet totals based on selected delivery area
+  const mobileEffectiveDeliveryCharge = allItemsFreeDelivery
+    ? 0
+    : mobileDeliveryArea === 'inside'
+      ? insideFee
+      : outsideFee;
+  const mobileFinalTotal = Math.max(0, subtotal - discountAmount + mobileEffectiveDeliveryCharge);
+
+  // Complete the look: 2 related products not already in cart (for desktop drawer)
+  const relatedProducts = useMemo(() => {
+    const inCartIds = new Set(cartItems.map((i) => i.productId));
+    return products
+      .filter(
+        (p) =>
+          p &&
+          !inCartIds.has(p.id) &&
+          p.status !== 'draft' &&
+          p.status !== 'archived' &&
+          p.publishStatus !== 'draft' &&
+          p.stock > 0
+      )
+      .slice(0, 2);
+  }, [products, cartItems]);
+
+  if (!isOpen) return null;
 
   const handleApplyCoupon = (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,300 +161,672 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       setCouponInput('');
       setShowCouponForm(false);
     } else {
-      setCouponError(t('ভুল কুপন কোড! ট্রাই করুন KENAX10 অথবা EID500', 'Invalid coupon code. Try KENAX10 or EID500'));
+      setCouponError(t('কুপন কোডটি সঠিক নয়।', 'Invalid coupon code.'));
     }
   };
 
-  return (
-    <div
-      onClick={onClose}
-      className="fixed top-0 left-0 right-0 bottom-15 sm:bottom-0 z-40 overflow-hidden bg-slate-900/60 backdrop-blur-xs flex flex-col justify-start sm:flex-row sm:justify-end transition-all"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md bg-white dark:bg-slate-900 shadow-2xl flex flex-col justify-between rounded-b-3xl sm:rounded-b-none sm:rounded-l-3xl max-h-[85vh] sm:max-h-full sm:h-full border-b sm:border-b-0 sm:border-l border-slate-200/80 dark:border-slate-800 animate-in slide-in-from-top sm:slide-in-from-right duration-300 overflow-hidden"
-      >
-        {/* Header */}
-        <div className="px-4 py-3 sm:px-5 sm:py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0 bg-white dark:bg-slate-900">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 flex items-center justify-center">
-              <ShoppingBag className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">{t('আপনার শপিং কার্ট', 'Your Shopping Cart')}</h2>
-            </div>
-            <span className="bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 text-[11px] font-bold px-2 py-0.5 rounded-full border border-sky-200 dark:border-sky-800">
-              {totalItemsCount} {t('টি পণ্য', totalItemsCount === 1 ? 'item' : 'items')}
-            </span>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
-            aria-label="Close cart"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+  // Swipe-down gesture handlers for the mobile bottom sheet
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    touchStartYRef.current = e.touches[0].clientY;
+    setIsDraggingSheet(true);
+  };
 
-        {/* Cart Items List */}
-        <div className="flex-1 overflow-y-auto px-4 py-2 sm:px-5 sm:py-3 divide-y divide-slate-100 dark:divide-slate-800 scrollbar-thin">
-          {cartItems.length === 0 ? (
-            <div className="py-8 sm:py-12 flex flex-col items-center justify-center text-center">
-              <div className="w-14 h-14 rounded-2xl bg-sky-50 dark:bg-sky-950/80 flex items-center justify-center text-sky-500 mb-2.5">
-                <ShoppingCart className="w-7 h-7" />
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (touchStartYRef.current === null) return;
+    const deltaY = e.touches[0].clientY - touchStartYRef.current;
+    if (deltaY > 0) {
+      setDragOffsetY(deltaY);
+    } else {
+      setDragOffsetY(0);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (dragOffsetY > 90) {
+      setDragOffsetY(0);
+      setIsDraggingSheet(false);
+      touchStartYRef.current = null;
+      onClose();
+      return;
+    }
+    setDragOffsetY(0);
+    setIsDraggingSheet(false);
+    touchStartYRef.current = null;
+  };
+
+  return (
+    <>
+      {/* =====================================================================
+          1. MOBILE SLIDE-UP BOTTOM SHEET (Visible only on mobile < 640px)
+          ===================================================================== */}
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-50 sm:hidden bg-[#1B1B1B]/50 backdrop-blur-[2px] flex flex-col justify-end animate-in fade-in duration-200 font-bangla"
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
+            transition: isDraggingSheet ? 'none' : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+          }}
+          className="w-full max-h-[88vh] bg-white rounded-t-3xl shadow-[0_-10px_35px_-5px_rgba(0,0,0,0.2)] flex flex-col overflow-hidden border-t border-[#EDE7DD] animate-in slide-in-from-bottom duration-250 pb-[env(safe-area-inset-bottom,0px)]"
+        >
+          {/* Swipe Handle + Sheet Header (Touch-draggable to swipe down & close) */}
+          <div
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            className="pt-2.5 pb-3.5 px-4 bg-white border-b border-[#EDE7DD] shrink-0 select-none touch-none"
+          >
+            <div className="w-11 h-1.5 bg-[#D8D2C7] rounded-full mx-auto mb-3" />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-lg font-extrabold text-[#1B1B1B] tracking-tight">
+                  আপনার কার্ট
+                </h2>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#ECF5F3] text-[#0E6B5C] border border-[#0E6B5C]/20 text-xs font-bold shrink-0">
+                  {toBanglaDigits(totalItemsCount)}টা পণ্য
+                </span>
               </div>
-              <h3 className="text-sm font-bold text-slate-800 dark:text-white">{t('আপনার কার্ট খালি আছে', 'Your cart is empty')}</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 max-w-xs">
-                {t('পছন্দের পণ্য কার্টে যোগ করতে শপ ঘুরে দেখুন!', 'Explore our catalog to add items to your cart!')}
-              </p>
               <button
+                type="button"
                 onClick={onClose}
-                className="mt-3.5 px-4 py-2 rounded-xl bg-sky-600 text-white font-bold text-xs hover:bg-sky-700 transition-colors cursor-pointer shadow-xs"
+                className="w-8 h-8 rounded-full bg-[#FAF6F0] border border-[#EDE7DD] text-[#5C5A57] active:bg-[#EDE7DD] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                aria-label="বন্ধ করুন"
               >
-                {t('কেনাকাটা শুরু করুন', 'Start Shopping Now')}
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {cartItems.length === 0 ? (
+            /* Empty Cart State inside Bottom Sheet */
+            <div className="px-5 py-10 flex flex-col items-center text-center space-y-4">
+              <div className="w-16 h-16 rounded-2xl bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center">
+                <ShoppingBag className="w-8 h-8" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-bold text-[#1B1B1B]">আপনার কার্ট খালি</h3>
+                <p className="text-xs text-[#5C5A57] max-w-[240px]">
+                  পছন্দের পণ্য কার্টে যোগ করে সহজেই অর্ডার সম্পন্ন করুন।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full max-w-[220px] py-3 rounded-xl bg-[#0E6B5C] active:bg-[#0B564A] text-white font-bold text-sm transition-colors cursor-pointer"
+              >
+                কেনাকাটা করুন
               </button>
             </div>
           ) : (
-            cartItems.map((item, index) => {
-              const matchedProduct = products.find((p) => p.id === item.productId);
+            <>
+              {/* Scrollable Cart Items List */}
+              <div className="flex-1 overflow-y-auto px-4 py-3 divide-y divide-[#F1ECE3] overscroll-contain">
+                {cartItems.map((item, index) => {
+                  const matchedProduct = products.find((p) => p.id === item.productId);
+                  const variantDisplayLabel = formatOrderItemVariantLabel(item);
+                  const lineTotal = item.price * item.quantity;
 
-              return (
-                <div
-                  key={`${item.productId}_${item.variant || ''}_${item.selectedSize || ''}_${item.selectedColor || ''}_${index}`}
-                  className="py-3 flex items-start gap-3 group"
-                >
-                  {/* High Quality Original Product Image */}
-                  <div
-                    onClick={() => {
-                      if (matchedProduct && onSelectProduct) {
-                        onSelectProduct(matchedProduct);
-                        onClose();
-                      }
-                    }}
-                    className="cursor-pointer shrink-0"
-                    title="View Product"
-                  >
-                    <CartItemImage
-                      item={item}
-                      product={matchedProduct}
-                      sizeClassName="w-16 h-16 sm:w-18 sm:h-18"
-                    />
-                  </div>
-
-                  {/* Product Details, Quality & Variants */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-1">
-                      <h4
+                  return (
+                    <div
+                      key={`${item.productId}_${item.variantId || item.variant || ''}_${item.selectedSize || ''}_${item.selectedColor || ''}_${index}`}
+                      className="py-3 first:pt-0.5 last:pb-0.5 flex items-start gap-3"
+                    >
+                      {/* Thumbnail */}
+                      <div
                         onClick={() => {
                           if (matchedProduct && onSelectProduct) {
                             onSelectProduct(matchedProduct);
                             onClose();
                           }
                         }}
-                        className="text-xs font-bold text-slate-800 dark:text-white truncate hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors"
-                        title={item.productName}
+                        className="w-15 h-15 rounded-xl overflow-hidden border border-[#EDE7DD] bg-[#FAF6F0] shrink-0 cursor-pointer"
                       >
-                        {item.productName}
-                      </h4>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveItem(item.productId)}
-                        className="text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 p-1 rounded-lg transition-colors cursor-pointer shrink-0"
-                        title="Remove item"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                        <CartItemImage
+                          item={item}
+                          product={matchedProduct}
+                          sizeClassName="w-15 h-15"
+                        />
+                      </div>
 
-                    {/* Brand / Quality / Stock Badge */}
-                    <div className="flex items-center gap-1.5 mt-0.5 flex-wrap text-[10px]">
-                      {matchedProduct?.brand && (
-                        <span className="font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-                          {matchedProduct.brand}
+                      {/* Item Info + Controls */}
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <h4
+                            onClick={() => {
+                              if (matchedProduct && onSelectProduct) {
+                                onSelectProduct(matchedProduct);
+                                onClose();
+                              }
+                            }}
+                            className="text-xs font-bold text-[#1B1B1B] leading-snug line-clamp-2 cursor-pointer"
+                          >
+                            {language === 'bn' && matchedProduct?.banglaName
+                              ? matchedProduct.banglaName
+                              : item.productName}
+                          </h4>
+
+                          {/* "সরান" Remove Action */}
+                          <button
+                            type="button"
+                            onClick={() => onRemoveItem(item.productId, item.variant)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold text-[#DC2626] bg-[#FEF2F2] active:bg-[#FEE2E2] transition-colors cursor-pointer shrink-0"
+                            aria-label="সরান"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>সরান</span>
+                          </button>
+                        </div>
+
+                        {variantDisplayLabel && (
+                          <p className="text-[11px] font-medium text-[#5C5A57] truncate">
+                            {variantDisplayLabel}
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <div className="min-w-0">
+                            <span className="text-sm font-extrabold text-[#0E6B5C]">
+                              ৳{toBanglaDigits(lineTotal.toLocaleString('en-BD'))}
+                            </span>
+                            {item.quantity > 1 && (
+                              <span className="block text-[10px] text-[#6B7280]">
+                                ৳{toBanglaDigits(item.price.toLocaleString('en-BD'))} ×{' '}
+                                {toBanglaDigits(item.quantity)}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Quantity Stepper (− / +) */}
+                          <div className="inline-flex items-center rounded-xl border border-[#D8D2C7] bg-[#FAF6F0] h-8 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateQuantity(item.productId, item.quantity - 1, item.variant)
+                              }
+                              className="w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-l-xl cursor-pointer"
+                              aria-label="পরিমাণ কমান"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="px-2.5 text-xs font-extrabold text-[#1B1B1B] min-w-[26px] text-center">
+                              {toBanglaDigits(item.quantity)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateQuantity(item.productId, item.quantity + 1, item.variant)
+                              }
+                              className="w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-r-xl cursor-pointer"
+                              aria-label="পরিমাণ বাড়ান"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Pinned Bottom Area: Delivery Area Selector + Summary + Order Button */}
+              <div className="p-4 bg-[#FAF6F0] border-t border-[#EDE7DD] shrink-0 space-y-3">
+                {/* ডেলিভারি এলাকা Selector */}
+                <div className="space-y-1.5">
+                  <p className="text-xs font-bold text-[#1B1B1B]">ডেলিভারি এলাকা</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMobileArea('inside')}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                        mobileDeliveryArea === 'inside'
+                          ? 'bg-[#ECF5F3] border-[#0E6B5C] ring-1 ring-[#0E6B5C]'
+                          : 'bg-white border-[#DDD6CA]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-xs font-extrabold text-[#1B1B1B] truncate">
+                          ঢাকার ভিতরে
                         </span>
-                      )}
-                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200/60 dark:border-emerald-800 px-1.5 py-0.5 rounded font-bold">
-                        <CheckCircle2 className="w-2.5 h-2.5" />
-                        <span>{t('১০০% আসল', '100% Original')}</span>
+                        <span className="block text-[11px] font-bold text-[#0E6B5C]">
+                          {allItemsFreeDelivery
+                            ? 'ফ্রি'
+                            : `৳${toBanglaDigits(insideFee.toLocaleString('en-BD'))}`}
+                        </span>
+                      </div>
+                      <span
+                        className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                          mobileDeliveryArea === 'inside'
+                            ? 'border-[#0E6B5C] bg-[#0E6B5C]'
+                            : 'border-[#B8B2A8] bg-white'
+                        }`}
+                      >
+                        {mobileDeliveryArea === 'inside' && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        )}
                       </span>
-                      {matchedProduct?.stock !== undefined && matchedProduct.stock > 0 && (
-                        <span className="text-slate-500 dark:text-slate-400">{t('স্টকে আছে', 'In Stock')}</span>
-                      )}
-                    </div>
+                    </button>
 
-                    {/* Selected Variant / Color / Size Badges */}
-                    {(item.variant || item.selectedColor || item.selectedSize || item.selectedVariation) && (
-                      <div className="flex items-center gap-1.5 text-[10px] mt-1 flex-wrap">
-                        {item.selectedColor && (
-                          <span className="font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/80 px-1.5 py-0.5 rounded border border-sky-200/80 dark:border-sky-800 flex items-center gap-1">
-                            <span className="w-2 h-2 rounded-full bg-sky-500" />
-                            {t('রং:', 'Color:')} {item.selectedColor}
-                          </span>
-                        )}
-                        {item.selectedSize && (
-                          <span className="font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/80 px-1.5 py-0.5 rounded border border-indigo-200/80 dark:border-indigo-800">
-                            {t('সাইজ:', 'Size:')} {item.selectedSize}
-                          </span>
-                        )}
-                        {item.variant && !item.selectedColor && !item.selectedSize && (
-                          <span className="font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700">
-                            {item.variant}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Price & Quantity Controls */}
-                    <div className="flex items-center justify-between gap-2 mt-2">
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-xs font-black text-slate-900 dark:text-white">
-                          ৳ {(item.price * item.quantity).toLocaleString('en-BD')}
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMobileArea('outside')}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                        mobileDeliveryArea === 'outside'
+                          ? 'bg-[#ECF5F3] border-[#0E6B5C] ring-1 ring-[#0E6B5C]'
+                          : 'bg-white border-[#DDD6CA]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-xs font-extrabold text-[#1B1B1B] truncate">
+                          ঢাকার বাইরে
                         </span>
-                        {item.quantity > 1 && (
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                            (৳ {item.price.toLocaleString('en-BD')} {t('প্রতিটি', 'each')})
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Quantity Stepper */}
-                      <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden bg-slate-50 dark:bg-slate-800 shadow-2xs">
-                        <button
-                          type="button"
-                          onClick={() => onUpdateQuantity(item.productId, item.quantity - 1)}
-                          className="px-2.5 py-0.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer active:bg-slate-300"
-                          aria-label="Decrease quantity"
-                        >
-                          -
-                        </button>
-                        <span className="px-2 text-xs font-black text-slate-800 dark:text-white min-w-[20px] text-center">
-                          {item.quantity}
+                        <span className="block text-[11px] font-bold text-[#0E6B5C]">
+                          {allItemsFreeDelivery
+                            ? 'ফ্রি'
+                            : `৳${toBanglaDigits(outsideFee.toLocaleString('en-BD'))}`}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => onUpdateQuantity(item.productId, item.quantity + 1)}
-                          className="px-2.5 py-0.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer active:bg-slate-300"
-                          aria-label="Increase quantity"
-                        >
-                          +
-                        </button>
                       </div>
-                    </div>
+                      <span
+                        className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                          mobileDeliveryArea === 'outside'
+                            ? 'border-[#0E6B5C] bg-[#0E6B5C]'
+                            : 'border-[#B8B2A8] bg-white'
+                        }`}
+                      >
+                        {mobileDeliveryArea === 'outside' && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        )}
+                      </span>
+                    </button>
                   </div>
                 </div>
-              );
-            })
+
+                {/* Live Cost Summary */}
+                <div className="bg-white rounded-xl border border-[#EDE7DD] px-3.5 py-2.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between text-[#5C5A57]">
+                    <span>পণ্যের দাম</span>
+                    <span className="font-bold text-[#1B1B1B]">
+                      ৳{toBanglaDigits(subtotal.toLocaleString('en-BD'))}
+                    </span>
+                  </div>
+                  {discountAmount > 0 && (
+                    <div className="flex items-center justify-between text-[#1E7A46] font-bold">
+                      <span>ডিসকাউন্ট</span>
+                      <span>-৳{toBanglaDigits(discountAmount.toLocaleString('en-BD'))}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between text-[#5C5A57]">
+                    <span>
+                      ডেলিভারি চার্জ ({mobileDeliveryArea === 'inside' ? 'ঢাকার ভিতরে' : 'ঢাকার বাইরে'})
+                    </span>
+                    <span className="font-bold text-[#1B1B1B]">
+                      {mobileEffectiveDeliveryCharge === 0
+                        ? 'ফ্রি'
+                        : `৳${toBanglaDigits(mobileEffectiveDeliveryCharge.toLocaleString('en-BD'))}`}
+                    </span>
+                  </div>
+                  <div className="pt-1.5 border-t border-[#EDE7DD] flex items-center justify-between">
+                    <span className="text-sm font-extrabold text-[#1B1B1B]">মোট</span>
+                    <span className="text-base font-extrabold text-[#0E6B5C]">
+                      ৳{toBanglaDigits(mobileFinalTotal.toLocaleString('en-BD'))}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Big Full-Width Action Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onCheckout();
+                  }}
+                  className="w-full py-3.5 px-5 rounded-xl bg-[#0E6B5C] active:bg-[#0B564A] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+                >
+                  <span>অর্ডার করতে এগিয়ে যান</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </>
           )}
         </div>
+      </div>
 
-        {/* Compact Footer / Summary */}
-        {cartItems.length > 0 && (
-          <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-850 border-t border-slate-200 dark:border-slate-800 shrink-0 space-y-2.5">
-            {/* Coupon Section (Compact) */}
-            <div>
-              {appliedCoupon ? (
-                <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 text-xs">
-                  <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-bold">
-                    <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span className="truncate">{t('কুপন', 'Coupon')} &apos;{appliedCoupon}&apos; (-৳{discountAmount})</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onRemoveCoupon}
-                    className="text-rose-600 dark:text-rose-400 font-bold text-[11px] hover:underline cursor-pointer shrink-0 ml-2"
-                  >
-                    {t('মুছুন', 'Remove')}
-                  </button>
-                </div>
-              ) : showCouponForm ? (
-                <form onSubmit={handleApplyCoupon} className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={couponInput}
-                    onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                    placeholder={t('কুপন কোড দিন (যেমন KENAX10)', 'Enter code (e.g. KENAX10)')}
-                    className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-white placeholder-slate-400 bg-white dark:bg-slate-800 uppercase font-semibold"
+      {/* =====================================================================
+          2. DESKTOP SIDE DRAWER (Unchanged, visible on >= 640px)
+          ===================================================================== */}
+      <div
+        onClick={onClose}
+        className="hidden sm:flex fixed inset-0 z-50 overflow-hidden bg-[#1B1B1B]/45 backdrop-blur-[2px] justify-end transition-all"
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="w-full sm:max-w-md bg-white h-full shadow-2xl flex flex-col justify-between border-l border-[#EDE7DD]"
+        >
+          {/* Warm Ivory Header */}
+          <div className="px-5 py-4 bg-[#FAF6F0] border-b border-[#EDE7DD] flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2.5">
+              <h2 className="sf-serif text-lg font-bold text-[#1B1B1B]">
+                {t('আপনার কার্ট', 'Your Cart')}
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-lg bg-[#FDF5E4] text-[#9A6708] border border-[#E9A426]/40 text-xs font-bold">
+                {totalItemsCount} {t('টি', totalItemsCount === 1 ? 'item' : 'items')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-xl text-[#5C5A57] hover:text-[#1B1B1B] hover:bg-white transition-colors cursor-pointer"
+              aria-label={t('বন্ধ করুন', 'Close cart')}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Thin Deep Teal Free Delivery Progress Bar */}
+          {cartItems.length > 0 && (
+            <div className="px-5 py-3 bg-white border-b border-[#EDE7DD] space-y-1.5 shrink-0">
+              <div className="flex items-center gap-2 text-xs text-[#5C5A57]">
+                <Truck className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                {freeDeliveryRemaining === 0 || effectiveDeliveryCharge === 0 ? (
+                  <span className="font-semibold text-[#1E7A46]">
+                    {t('আপনার অর্ডারে ফ্রি ডেলিভারি আনলক হয়েছে!', 'You have unlocked FREE delivery!')}
+                  </span>
+                ) : (
+                  <span>
+                    {t(
+                      `আরও ৳${freeDeliveryRemaining.toLocaleString('en-BD')} যোগ করলে ফ্রি ডেলিভারি`,
+                      `Add ৳${freeDeliveryRemaining.toLocaleString('en-BD')} more for free delivery`
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#EDE7DD] overflow-hidden">
+                <div
+                  className="h-full bg-[#0E6B5C] rounded-full transition-all duration-300"
+                  style={{ width: `${effectiveDeliveryCharge === 0 ? 100 : freeDeliveryProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Cart Items & Complete the Look */}
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+            {cartItems.length === 0 ? (
+              <div className="py-6 flex flex-col items-center text-center space-y-5">
+                <div className="w-full max-w-[260px] aspect-[4/3] rounded-xl overflow-hidden border border-[#EDE7DD] bg-[#FAF6F0]">
+                  <img
+                    src={emptyCartFlatlayImg}
+                    alt={t('খালি কার্ট', 'Empty Cart')}
+                    className="w-full h-full object-cover"
                   />
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-                  >
-                    {t('প্রয়োগ', 'Apply')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCouponForm(false);
-                      setCouponError('');
-                    }}
-                    className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                </form>
-              ) : (
-                <div className="flex items-center justify-between">
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="sf-serif text-xl font-bold text-[#1B1B1B]">
+                    {t('আপনার কার্ট এখনও খালি', 'Your cart is empty')}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-[#5C5A57] max-w-xs">
+                    {t(
+                      'নতুন কালেকশন থেকে পছন্দের পণ্য বেছে নিন।',
+                      'Explore our latest arrivals and pick something you love.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-7 py-3 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm transition-colors cursor-pointer"
+                >
+                  {t('নতুন কালেকশন দেখুন', 'Shop New Arrivals')}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="divide-y divide-[#EDE7DD]">
+                  {cartItems.map((item, index) => {
+                    const matchedProduct = products.find((p) => p.id === item.productId);
+                    const variantDisplayLabel = formatOrderItemVariantLabel(item);
+                    return (
+                      <div
+                        key={`${item.productId}_${item.variantId || item.variant || ''}_${item.selectedSize || ''}_${item.selectedColor || ''}_${index}`}
+                        className="py-3.5 first:pt-0 flex items-start gap-3.5"
+                      >
+                        <div
+                          onClick={() => {
+                            if (matchedProduct && onSelectProduct) {
+                              onSelectProduct(matchedProduct);
+                              onClose();
+                            }
+                          }}
+                          className="cursor-pointer shrink-0 rounded-xl overflow-hidden border border-[#EDE7DD]"
+                        >
+                          <CartItemImage
+                            item={item}
+                            product={matchedProduct}
+                            sizeClassName="w-16 h-16 sm:w-20 sm:h-20"
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <h4
+                              onClick={() => {
+                                if (matchedProduct && onSelectProduct) {
+                                  onSelectProduct(matchedProduct);
+                                  onClose();
+                                }
+                              }}
+                              className="text-xs sm:text-sm font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] line-clamp-2 cursor-pointer"
+                            >
+                              {item.productName}
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveItem(item.productId, item.variant)}
+                              className="p-1 rounded-lg text-[#9A968F] hover:text-[#1B1B1B] hover:bg-[#FAF6F0] transition-colors cursor-pointer shrink-0"
+                              aria-label={t('সরান', 'Remove item')}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          {variantDisplayLabel && (
+                            <p className="text-[11px] font-medium text-[#5C5A57] truncate">
+                              {variantDisplayLabel}
+                            </p>
+                          )}
+
+                          <div className="flex items-center justify-between pt-1">
+                            <span className="text-sm font-bold text-[#1B1B1B]">
+                              ৳{(item.price * item.quantity).toLocaleString('en-BD')}
+                            </span>
+
+                            <div className="inline-flex items-center rounded-xl border border-[#EDE7DD] bg-[#FAF6F0]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateQuantity(item.productId, item.quantity - 1, item.variant)
+                                }
+                                className="px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer"
+                                aria-label="Decrease quantity"
+                              >
+                                -
+                              </button>
+                              <span className="px-2.5 text-xs font-bold text-[#1B1B1B] min-w-[24px] text-center">
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateQuantity(item.productId, item.quantity + 1, item.variant)
+                                }
+                                className="px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer"
+                                aria-label="Increase quantity"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Complete the Look: 2 Small Related Product Cards */}
+                {relatedProducts.length > 0 && (
+                  <div className="pt-4 border-t border-[#EDE7DD] space-y-3">
+                    <h3 className="sf-serif text-sm font-bold text-[#1B1B1B]">
+                      {t('সাথে মানানসই', 'Complete the look')}
+                    </h3>
+                    <div className="grid grid-cols-2 gap-3">
+                      {relatedProducts.map((rel) => {
+                        const img = rel.images?.[0]
+                          ? getOptimizedImageUrl(rel.images[0], 300)
+                          : emptyCartFlatlayImg;
+                        return (
+                          <button
+                            key={rel.id}
+                            type="button"
+                            onClick={() => {
+                              if (onSelectProduct) {
+                                onSelectProduct(rel);
+                                onClose();
+                              }
+                            }}
+                            className="text-left bg-[#FAF6F0] rounded-xl border border-[#EDE7DD] hover:border-[#0E6B5C] p-2 transition-colors cursor-pointer space-y-1.5"
+                          >
+                            <div className="aspect-square rounded-lg overflow-hidden bg-white">
+                              <img
+                                src={img}
+                                alt={rel.name}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <p className="text-[11px] font-semibold text-[#1B1B1B] line-clamp-1">
+                              {language === 'bn' && rel.banglaName ? rel.banglaName : rel.name}
+                            </p>
+                            <p className="text-xs font-bold text-[#0E6B5C]">
+                              ৳{(rel.price || 0).toLocaleString('en-BD')}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Warm Ivory Summary Card Footer */}
+          {cartItems.length > 0 && (
+            <div className="p-5 bg-[#FAF6F0] border-t border-[#EDE7DD] shrink-0 space-y-3.5">
+              {/* Coupon */}
+              <div>
+                {appliedCoupon ? (
+                  <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-white border border-[#EDE7DD] text-xs">
+                    <span className="font-semibold text-[#1E7A46] inline-flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5" />
+                      {appliedCoupon} (-৳{discountAmount})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onRemoveCoupon}
+                      className="text-[#5C5A57] hover:text-[#1B1B1B] font-semibold underline cursor-pointer"
+                    >
+                      {t('মুছুন', 'Remove')}
+                    </button>
+                  </div>
+                ) : showCouponForm ? (
+                  <form onSubmit={handleApplyCoupon} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                      placeholder={t('কুপন কোড লিখুন', 'Enter promo code')}
+                      className="flex-1 px-3 py-2 rounded-xl border border-[#EDE7DD] bg-white text-xs text-[#1B1B1B] placeholder-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {t('প্রয়োগ', 'Apply')}
+                    </button>
+                  </form>
+                ) : (
                   <button
                     type="button"
                     onClick={() => setShowCouponForm(true)}
-                    className="text-[11px] text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 font-bold flex items-center gap-1 cursor-pointer hover:underline"
+                    className="text-xs font-semibold text-[#0E6B5C] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Tag className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-                    <span>{t('প্রোমো কোড বা ভাউচার আছে?', 'Have a promo code?')}</span>
+                    <Tag className="w-3.5 h-3.5" />
+                    <span>{t('কুপন কোড আছে?', 'Have a promo code?')}</span>
                   </button>
-                </div>
-              )}
-              {couponError && <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{couponError}</p>}
-            </div>
-
-            {/* Calculations in ৳ BDT */}
-            <div className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
-              <div className="flex justify-between items-center">
-                <span>{t('মোট মূল্য', 'Subtotal')}</span>
-                <span className="font-bold text-slate-800 dark:text-white">৳ {subtotal.toLocaleString('en-BD')}</span>
+                )}
+                {couponError && <p className="text-[11px] text-[#9A6708] mt-1">{couponError}</p>}
               </div>
-              {discountAmount > 0 && (
-                <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400 font-bold">
-                  <span>{t('ছাড় / ডিসকাউন্ট', 'Discount')}</span>
-                  <span>- ৳ {discountAmount.toLocaleString('en-BD')}</span>
-                </div>
-              )}
-              <div className="flex justify-between items-center text-[11px] text-slate-500 dark:text-slate-400">
-                <span>{t('ডেলিভারি চার্জ', 'Estimated Delivery')}</span>
-                <span className="font-semibold text-slate-700 dark:text-slate-300">
-                  {deliveryCharge === 0 ? t('ফ্রি', 'FREE') : `৳ ${deliveryCharge}`}
-                </span>
-              </div>
-            </div>
 
-            {/* Compact Checkout Button */}
-            <button
-              onClick={() => {
-                onClose();
-                onCheckout();
-              }}
-              className="w-full py-2.5 sm:py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs sm:text-sm flex items-center justify-between px-4 transition-all cursor-pointer shadow-md shadow-sky-600/25 active:scale-98"
-            >
-              <span>{t('অর্ডার কনফার্ম করুন', 'Proceed to Checkout')}</span>
-              <div className="flex items-center gap-1.5">
-                <span>৳ {finalTotal.toLocaleString('en-BD')}</span>
+              {/* Totals */}
+              <div className="space-y-1.5 text-xs text-[#5C5A57]">
+                <div className="flex justify-between">
+                  <span>{t('সাবটোটাল', 'Subtotal')}</span>
+                  <span className="font-semibold text-[#1B1B1B]">
+                    ৳{subtotal.toLocaleString('en-BD')}
+                  </span>
+                </div>
+                {discountAmount > 0 && (
+                  <div className="flex justify-between text-[#1E7A46] font-semibold">
+                    <span>{t('ডিসকাউন্ট', 'Discount')}</span>
+                    <span>-৳{discountAmount.toLocaleString('en-BD')}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span>{t('ডেলিভারি চার্জ', 'Delivery')}</span>
+                  <span className="font-semibold text-[#1B1B1B]">
+                    {effectiveDeliveryCharge === 0
+                      ? t('ফ্রি', 'Free')
+                      : `৳${effectiveDeliveryCharge}`}
+                  </span>
+                </div>
+                <div className="flex justify-between items-baseline pt-2 border-t border-[#EDE7DD]">
+                  <span className="text-sm font-bold text-[#1B1B1B]">
+                    {t('সর্বমোট', 'Total')}
+                  </span>
+                  <span className="sf-serif text-xl font-bold text-[#0E6B5C]">
+                    ৳{finalTotal.toLocaleString('en-BD')}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onCheckout();
+                }}
+                className="w-full py-3.5 px-5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <span>{t('অর্ডার কনফার্ম করুন', 'Proceed to Checkout')}</span>
                 <ArrowRight className="w-4 h-4" />
-              </div>
-            </button>
+              </button>
 
-            <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
-              <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>{t('ক্যাশ অন ডেলিভারি ও নিরাপদ মোবাইল পেমেন্ট', 'Cash on Delivery & Secure Mobile Payments')}</span>
+              <p className="flex items-center justify-center gap-1.5 text-[11px] text-[#9A968F]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                <span>
+                  {t(
+                    'পণ্য হাতে পেয়ে টাকা পরিশোধ করুন',
+                    'Cash on Delivery available nationwide'
+                  )}
+                </span>
+              </p>
             </div>
-          </div>
-        )}
-
-        {/* Mobile Handle Indicator at bottom */}
-        <div className="sm:hidden py-1.5 flex justify-center shrink-0 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900">
-          <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full" />
+          )}
         </div>
       </div>
-    </div>
+    </>
   );
 };
-

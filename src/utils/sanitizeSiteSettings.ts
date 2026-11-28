@@ -1,4 +1,4 @@
-import type { SiteSettings, WebsiteSettings, HeroBannerItem, HeroFeatureTag, HeroSideBannerSettings, FlashSaleBannerSettings, PromoGridSettings, TagCollectionSlide } from '../types/index.ts';
+import type { SiteSettings, HeroBannerItem, HeroFeatureTag, HeroSideBannerSettings, FlashSaleBannerSettings, PromoGridSettings, StorePolicy } from '../types/index.ts';
 import { INITIAL_WEBSITE_SETTINGS, DEFAULT_HERO_FEATURES } from '../data/initialSettings.ts';
 import { DEFAULT_HERO_BANNERS, DEFAULT_HERO_SIDE_BANNER } from '../types/index.ts';
 import {
@@ -6,10 +6,28 @@ import {
   DEFAULT_PRIVACY_POLICY,
   DEFAULT_TERMS_OF_SERVICE,
   DEFAULT_REFUND_POLICY,
+  DEFAULT_RETURN_POLICY,
+  DEFAULT_EXCHANGE_POLICY,
+  DEFAULT_STORE_POLICIES,
   DEFAULT_FAQS,
 } from '../data/defaultPolicies.ts';
 import { getCleanPromoGridSettings } from '../data/defaultPromoBanners.ts';
 import { DEFAULT_NAV_ITEMS } from '../data/defaultNavItems.ts';
+import {
+  applyAuthorisedPolicyContactFix,
+  normalizeStorePolicyRecord,
+} from './policyRichTextEngine.ts';
+import { normalizeHeaderStyle } from './heroAndNavHelpers.ts';
+import { migrateMaintenanceSettings } from './maintenanceEngine.ts';
+import {
+  sanitizeAuthorizedStoreIdentity,
+  DEFAULT_WEEKLY_HOURS,
+} from './storeProfileEngine.ts';
+import { normalizeMidPromoBanner } from './midPromoBannerEngine.ts';
+import {
+  RETIRED_LP_PAYMENT_SETTINGS_KEYS,
+  resolveMasterPaymentOptions,
+} from './paymentOptionsMaster.ts';
 
 /**
  * Ensures any raw or saved SiteSettings object is completely safe and sound,
@@ -18,13 +36,14 @@ import { DEFAULT_NAV_ITEMS } from '../data/defaultNavItems.ts';
  */
 export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): SiteSettings {
   if (!raw || typeof raw !== 'object') {
-    return {
+    return sanitizeAuthorizedStoreIdentity({
       ...INITIAL_WEBSITE_SETTINGS,
       insideDhakaDeliveryFee: INITIAL_WEBSITE_SETTINGS.insideDhakaDeliveryFee ?? 60,
       outsideDhakaDeliveryFee: INITIAL_WEBSITE_SETTINGS.outsideDhakaDeliveryFee ?? 120,
       announcementBarText: INITIAL_WEBSITE_SETTINGS.announcementBarText ?? '',
       customLogo: customLogoFallback || INITIAL_WEBSITE_SETTINGS.customLogo,
-    };
+      weeklyHours: DEFAULT_WEEKLY_HOURS,
+    }) as SiteSettings;
   }
 
   // 1. Hero Banners: must be an array of valid banner objects
@@ -67,14 +86,11 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
       }
     : DEFAULT_HERO_SIDE_BANNER;
 
-  // 4. Flash Sale Banner
-  const cleanFlashSaleBanner: FlashSaleBannerSettings = (raw.flashSaleBanner && typeof raw.flashSaleBanner === 'object')
-    ? {
-        ...DEFAULT_FLASH_SALE_BANNER,
-        ...raw.flashSaleBanner,
-        enabled: raw.flashSaleBanner.enabled !== false,
-      }
-    : DEFAULT_FLASH_SALE_BANNER;
+  // 4. Flash Sale Banner (Mid Promo Banner — single shared stored object, owner content preserved verbatim)
+  const cleanFlashSaleBanner: FlashSaleBannerSettings =
+    raw.flashSaleBanner && typeof raw.flashSaleBanner === 'object'
+      ? normalizeMidPromoBanner(raw.flashSaleBanner)
+      : normalizeMidPromoBanner(DEFAULT_FLASH_SALE_BANNER);
 
   // 5. Promo Grid
   const cleanPromoGrid: PromoGridSettings = getCleanPromoGridSettings(raw.promoGrid || raw.promoBanners);
@@ -84,23 +100,80 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     ? raw.navigationItems.filter((n: any) => n && typeof n === 'object')
     : (INITIAL_WEBSITE_SETTINGS.navigationItems || DEFAULT_NAV_ITEMS);
 
-  // 7. Tag Collection Banners
-  let cleanTagBanners: Record<string, TagCollectionSlide[]> = {};
-  if (raw.tagCollectionBanners && typeof raw.tagCollectionBanners === 'object') {
-    Object.keys(raw.tagCollectionBanners).forEach((k) => {
-      const val = raw.tagCollectionBanners[k];
-      if (Array.isArray(val)) {
-        cleanTagBanners[k] = val.filter((s: any) => s && typeof s === 'object');
-      }
-    });
-  }
+  // 7. Authoritative Delivery & Couriers tab zones (Inside ৳60 / Sub-Dhaka ৳100 / Outside ৳120)
+  const rawZones = Array.isArray(raw.deliveryZones) ? raw.deliveryZones : [];
+  const insideZoneFromTab = rawZones.find(
+    (z: any) => z && (String(z.id).toLowerCase() === 'inside_dhaka' || String(z.name || '').toLowerCase().includes('inside dhaka'))
+  );
+  const outsideZoneFromTab = rawZones.find(
+    (z: any) => z && (String(z.id).toLowerCase() === 'outside_dhaka' || String(z.name || '').toLowerCase().includes('outside dhaka'))
+  );
 
-  return {
+  const authoritativeInsideFee =
+    typeof insideZoneFromTab?.charge === 'number' && Number.isFinite(insideZoneFromTab.charge)
+      ? insideZoneFromTab.charge
+      : typeof raw.deliveryInsideDhaka === 'number'
+      ? raw.deliveryInsideDhaka
+      : typeof raw.insideDhakaDeliveryFee === 'number'
+      ? raw.insideDhakaDeliveryFee
+      : (raw.insideDhakaDeliveryCharge ?? INITIAL_WEBSITE_SETTINGS.insideDhakaDeliveryFee ?? 60);
+
+  const authoritativeOutsideFee =
+    typeof outsideZoneFromTab?.charge === 'number' && Number.isFinite(outsideZoneFromTab.charge)
+      ? outsideZoneFromTab.charge
+      : typeof raw.deliveryOutsideDhaka === 'number'
+      ? raw.deliveryOutsideDhaka
+      : typeof raw.outsideDhakaDeliveryFee === 'number'
+      ? raw.outsideDhakaDeliveryFee
+      : (raw.outsideDhakaDeliveryCharge ?? INITIAL_WEBSITE_SETTINGS.outsideDhakaDeliveryFee ?? 120);
+
+  // 8. Store Policies & §5 Authorised Contact-String Fix
+  const rawStorePolicies: StorePolicy[] =
+    Array.isArray(raw.storePolicies) && raw.storePolicies.length > 0
+      ? raw.storePolicies
+      : DEFAULT_STORE_POLICIES;
+
+  const cleanStorePolicies: StorePolicy[] = rawStorePolicies
+    .filter((p: any) => p && typeof p === 'object')
+    .map((p: any, idx: number) => normalizeStorePolicyRecord(p, idx));
+
+  const cleanPrivacyPolicy = applyAuthorisedPolicyContactFix(
+    (typeof raw.privacyPolicy === 'string' && raw.privacyPolicy.trim())
+      ? raw.privacyPolicy
+      : DEFAULT_PRIVACY_POLICY
+  ).text;
+  const cleanTermsOfService = applyAuthorisedPolicyContactFix(
+    (typeof raw.termsOfService === 'string' && raw.termsOfService.trim())
+      ? raw.termsOfService
+      : DEFAULT_TERMS_OF_SERVICE
+  ).text;
+  const cleanRefundPolicy = applyAuthorisedPolicyContactFix(
+    (typeof raw.refundPolicy === 'string' && raw.refundPolicy.trim())
+      ? raw.refundPolicy
+      : DEFAULT_REFUND_POLICY
+  ).text;
+  const cleanReturnPolicy = applyAuthorisedPolicyContactFix(
+    (typeof raw.returnPolicy === 'string' && raw.returnPolicy.trim())
+      ? raw.returnPolicy
+      : DEFAULT_RETURN_POLICY
+  ).text;
+  const cleanExchangePolicy = applyAuthorisedPolicyContactFix(
+    (typeof raw.exchangePolicy === 'string' && raw.exchangePolicy.trim())
+      ? raw.exchangePolicy
+      : DEFAULT_EXCHANGE_POLICY
+  ).text;
+
+  const sanitized: SiteSettings = {
     ...INITIAL_WEBSITE_SETTINGS,
     ...raw,
-    insideDhakaDeliveryFee: typeof raw.insideDhakaDeliveryFee === 'number' ? raw.insideDhakaDeliveryFee : (raw.insideDhakaDeliveryCharge ?? INITIAL_WEBSITE_SETTINGS.insideDhakaDeliveryFee ?? 60),
-    outsideDhakaDeliveryFee: typeof raw.outsideDhakaDeliveryFee === 'number' ? raw.outsideDhakaDeliveryFee : (raw.outsideDhakaDeliveryCharge ?? INITIAL_WEBSITE_SETTINGS.outsideDhakaDeliveryFee ?? 120),
+    insideDhakaDeliveryFee: authoritativeInsideFee,
+    outsideDhakaDeliveryFee: authoritativeOutsideFee,
+    deliveryInsideDhaka: authoritativeInsideFee,
+    deliveryOutsideDhaka: authoritativeOutsideFee,
     announcementBarText: typeof raw.announcementBarText === 'string' ? raw.announcementBarText : (INITIAL_WEBSITE_SETTINGS.announcementBarText ?? ''),
+    announcementBarEnabled: raw.announcementBarEnabled !== false,
+    showHeaderTrustStrip: raw.showHeaderTrustStrip !== false,
+    showHeaderOpenStatusPill: raw.showHeaderOpenStatusPill !== false,
     customLogo: raw.customLogo || customLogoFallback || undefined,
     heroBanners: cleanHeroBanners,
     heroFeatures: cleanHeroFeatures,
@@ -108,10 +181,88 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     flashSaleBanner: cleanFlashSaleBanner,
     promoGrid: cleanPromoGrid,
     navigationItems: cleanNavigationItems,
-    tagCollectionBanners: cleanTagBanners,
-    privacyPolicy: (typeof raw.privacyPolicy === 'string' && raw.privacyPolicy.trim()) ? raw.privacyPolicy : DEFAULT_PRIVACY_POLICY,
-    termsOfService: (typeof raw.termsOfService === 'string' && raw.termsOfService.trim()) ? raw.termsOfService : DEFAULT_TERMS_OF_SERVICE,
-    refundPolicy: (typeof raw.refundPolicy === 'string' && raw.refundPolicy.trim()) ? raw.refundPolicy : DEFAULT_REFUND_POLICY,
+    headerStyle: normalizeHeaderStyle(raw.headerStyle),
+    storePolicies: cleanStorePolicies,
+    privacyPolicy: cleanPrivacyPolicy,
+    termsOfService: cleanTermsOfService,
+    refundPolicy: cleanRefundPolicy,
+    returnPolicy: cleanReturnPolicy,
+    exchangePolicy: cleanExchangePolicy,
+    maintenanceMode: migrateMaintenanceSettings(raw.maintenanceMode).after,
+    seoSettings: {
+      ...INITIAL_WEBSITE_SETTINGS.seoSettings,
+      ...(raw.seoSettings && typeof raw.seoSettings === 'object' ? raw.seoSettings : {}),
+      googleSiteVerification:
+        (raw.seoSettings && typeof raw.seoSettings.googleSiteVerification === 'string' && raw.seoSettings.googleSiteVerification.trim())
+          ? raw.seoSettings.googleSiteVerification
+          : INITIAL_WEBSITE_SETTINGS.seoSettings?.googleSiteVerification,
+      robotsIndex:
+        typeof raw.seoSettings?.robotsIndex === 'boolean'
+          ? raw.seoSettings.robotsIndex
+          : (INITIAL_WEBSITE_SETTINGS.seoSettings?.robotsIndex ?? true),
+      robotsFollow:
+        typeof raw.seoSettings?.robotsFollow === 'boolean'
+          ? raw.seoSettings.robotsFollow
+          : (INITIAL_WEBSITE_SETTINGS.seoSettings?.robotsFollow ?? true),
+    },
     faqs: (Array.isArray(raw.faqs) && raw.faqs.length > 0) ? raw.faqs : DEFAULT_FAQS,
+    categoryDisplayStyle:
+      raw.categoryDisplayStyle === 'circle' ||
+      raw.categoryDisplayStyle === 'box' ||
+      raw.categoryDisplayStyle === 'icon'
+        ? raw.categoryDisplayStyle
+        : 'box',
   };
+
+  const masterPayment = resolveMasterPaymentOptions(raw);
+  sanitized.enableCod = masterPayment.enableCod;
+  sanitized.enableDeliveryOnlyPayment = masterPayment.enableDeliveryOnlyPayment;
+  sanitized.enableFullPayment = masterPayment.enableFullPayment;
+
+  const retiredKeys = [
+    'tagCollectionBanners',
+    ...RETIRED_LP_PAYMENT_SETTINGS_KEYS,
+    ['custom', 'Order', 'StepNames'].join(''),
+    ['sheets', 'Sync', 'Enabled'].join(''),
+    ['google', 'Spreadsheet', 'Id'].join(''),
+    ['google', 'Spreadsheet', 'Url'].join(''),
+    ['autoSync', 'Google', 'Sheets'].join(''),
+    ['google', 'Sheets', 'LastSyncedAt'].join(''),
+  ];
+  for (const rk of retiredKeys) {
+    if (rk in sanitized) {
+      delete (sanitized as Record<string, unknown>)[rk];
+    }
+  }
+
+  const withAuthorizedIdentity = sanitizeAuthorizedStoreIdentity({
+    ...sanitized,
+    weeklyHours:
+      Array.isArray(sanitized.weeklyHours) && sanitized.weeklyHours.length === 7
+        ? sanitized.weeklyHours
+        : DEFAULT_WEEKLY_HOURS,
+    footerShowBkash:
+      typeof sanitized.footerShowBkash === 'boolean' ? sanitized.footerShowBkash : true,
+    footerShowNagad:
+      typeof sanitized.footerShowNagad === 'boolean' ? sanitized.footerShowNagad : true,
+    footerShowCod:
+      typeof sanitized.footerShowCod === 'boolean' ? sanitized.footerShowCod : true,
+  });
+
+  // Addendum Y1: Share Image ("শেয়ার ছবি") or customLogo fallback when seoSettings.ogImage is blank or still the default template URL
+  const effectiveShareImg =
+    (withAuthorizedIdentity.shareImageUrl || '').trim() ||
+    (withAuthorizedIdentity.customLogo || '').trim();
+  const rawExplicitOgImage = typeof raw?.seoSettings?.ogImage === 'string' ? raw.seoSettings.ogImage.trim() : '';
+  const isDefaultTemplateOg =
+    !rawExplicitOgImage ||
+    rawExplicitOgImage === 'https://gen-lang-client-0077501500.web.app/logo.png';
+  if (effectiveShareImg && withAuthorizedIdentity.seoSettings && isDefaultTemplateOg) {
+    withAuthorizedIdentity.seoSettings = {
+      ...withAuthorizedIdentity.seoSettings,
+      ogImage: effectiveShareImg,
+    };
+  }
+
+  return withAuthorizedIdentity as SiteSettings;
 }

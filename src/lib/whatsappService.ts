@@ -1,7 +1,8 @@
-import type { Order, WhatsAppSettings, WhatsAppTemplate, WhatsAppEventType, WhatsAppMessageRecord, WhatsAppConversation, Product } from '../types/index.ts';
+import type { Order, WhatsAppSettings, WhatsAppTemplate, WhatsAppEventType, WhatsAppMessageRecord, WhatsAppConversation, Product, WebhookRetentionConfig } from '../types/index.ts';
 import { INITIAL_PRODUCTS } from '../data/initialProducts.ts';
-import { db, isQuotaExceededError, markQuotaExceeded, isQuotaExceededFlag } from './firebase.ts';
-import { doc, getDoc, setDoc, onSnapshot, collection, query, orderBy, limit, getDocs } from 'firebase/firestore';
+import { db, auth, isQuotaExceededError, markQuotaExceeded, isQuotaExceededFlag } from './firebase.ts';
+import { getStaffAuthBearerToken } from './passwordHash.ts';
+import { doc, getDoc, setDoc, onSnapshot, collection, query, orderBy, limit } from 'firebase/firestore';
 
 export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppEventType, WhatsAppTemplate> = {
   user_registered: {
@@ -470,6 +471,8 @@ export async function getWhatsAppSettingsFromDB(): Promise<WhatsAppSettings> {
         const merged: WhatsAppSettings = {
           ...DEFAULT_WHATSAPP_SETTINGS,
           ...data,
+          apiKey: '',
+          webhookUrl: '',
           pinnedAdminNumber: (data.pinnedAdminNumber || '').trim() || '01887713212',
           templates: {
             ...DEFAULT_WHATSAPP_TEMPLATES,
@@ -477,7 +480,7 @@ export async function getWhatsAppSettingsFromDB(): Promise<WhatsAppSettings> {
           },
         };
         try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ ...merged, apiKey: '', webhookUrl: '' }));
         } catch {}
         return merged;
       }
@@ -518,6 +521,8 @@ export async function getWhatsAppSettingsFromDB(): Promise<WhatsAppSettings> {
       return {
         ...DEFAULT_WHATSAPP_SETTINGS,
         ...parsed,
+        apiKey: '',
+        webhookUrl: '',
         pinnedAdminNumber: (parsed.pinnedAdminNumber || '').trim() || '01887713212',
         templates: {
           ...DEFAULT_WHATSAPP_TEMPLATES,
@@ -531,8 +536,13 @@ export async function getWhatsAppSettingsFromDB(): Promise<WhatsAppSettings> {
 }
 
 export async function saveWhatsAppSettingsToDB(settings: WhatsAppSettings): Promise<void> {
+  const safeSettings: WhatsAppSettings = {
+    ...settings,
+    apiKey: '',
+    webhookUrl: '',
+  };
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(settings));
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(safeSettings));
   } catch {}
 
   if (isQuotaExceededFlag) return;
@@ -540,7 +550,7 @@ export async function saveWhatsAppSettingsToDB(settings: WhatsAppSettings): Prom
   try {
     if (db) {
       await setDoc(doc(db, 'system_settings', SETTINGS_DOC_ID), {
-        ...settings,
+        ...safeSettings,
         updatedAt: new Date().toISOString(),
       }, { merge: true });
     }
@@ -564,6 +574,8 @@ export function subscribeToWhatsAppSettings(callback: (settings: WhatsAppSetting
             callback({
               ...DEFAULT_WHATSAPP_SETTINGS,
               ...data,
+              apiKey: '',
+              webhookUrl: '',
               templates: {
                 ...DEFAULT_WHATSAPP_TEMPLATES,
                 ...(data.templates || {}),
@@ -959,24 +971,6 @@ export async function triggerWhatsAppDispatch(
         }
       } catch (cloudErr) {
         console.warn('Meta Cloud API dispatch fallback to direct link:', cloudErr);
-      }
-    }
-
-    // If commercial API configured (UltraMsg / GreenAPI / Wasender)
-    if (activeSettings.provider === 'ultramsg' && activeSettings.instanceId && activeSettings.apiKey) {
-      try {
-        await fetch(`https://api.ultramsg.com/${activeSettings.instanceId}/messages/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            token: activeSettings.apiKey,
-            to: recipientPhone.replace(/[^0-9]/g, ''),
-            body: message,
-          }),
-        });
-        return { success: true, method: 'ultramsg_api' };
-      } catch (err) {
-        console.warn('UltraMsg dispatch failed, falling back to direct link:', err);
       }
     }
 
@@ -1639,13 +1633,31 @@ export function groupMessagesIntoConversations(
   });
 }
 
+async function buildWhatsAppStaffHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  try {
+    const token = await getStaffAuthBearerToken(auth);
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+  } catch {}
+  return headers;
+}
+
 /**
- * Send a reply message to customer via backend Meta Cloud API endpoint
+ * Send a reply message to customer via backend Meta Cloud API endpoint,
+ * or log a direct_link (wa.me) dispatch into the single unified message log.
  */
 export async function sendWhatsAppReply(params: {
   to: string;
   text?: string;
   type?: 'text' | 'image' | 'video' | 'audio' | 'voice' | 'document' | 'template';
+  template?: { name: string; language: { code: string }; components?: any[] };
+  templateId?: string;
+  deliveryMode?: 'cloud_api' | 'direct_link';
   mediaUrl?: string;
   mediaType?: 'image' | 'video' | 'audio' | 'voice' | 'document';
   mediaCaption?: string;
@@ -1658,6 +1670,7 @@ export async function sendWhatsAppReply(params: {
   success: boolean;
   messageId?: string;
   message?: WhatsAppMessageRecord;
+  deliveryMode?: 'cloud_api' | 'direct_link' | 'internal';
   error?: string;
   isWindowExpired?: boolean;
 }> {
@@ -1671,6 +1684,9 @@ export async function sendWhatsAppReply(params: {
         to: params.to,
         type: params.type || (params.mediaUrl ? (params.mediaType || 'image') : 'text'),
         text: params.text || '',
+        template: params.template,
+        templateId: params.templateId,
+        deliveryMode: params.deliveryMode,
         mediaUrl: params.mediaUrl,
         mediaType: params.mediaType,
         mediaCaption: params.mediaCaption,
@@ -1692,16 +1708,99 @@ export async function sendWhatsAppReply(params: {
       };
     }
 
+    if (data.message && data.message.id) {
+      mergeIntoInMemoryMessages([data.message]);
+      broadcastWhatsAppMessages();
+    }
+
     return {
       success: true,
       messageId: data.messageId,
       message: data.message,
+      deliveryMode: data.deliveryMode,
     };
   } catch (err: any) {
     return {
       success: false,
       error: err.message || 'Network communication error',
     };
+  }
+}
+
+export async function updateWhatsAppWebhookRetention(params: {
+  autoDeleteEnabled: boolean;
+  retentionDays: number;
+}): Promise<{
+  success: boolean;
+  webhookRetention?: WebhookRetentionConfig;
+  deletedCount?: number;
+  webhooks?: any[];
+  error?: string;
+}> {
+  try {
+    const headers = await buildWhatsAppStaffHeaders();
+    const res = await fetch('/api/whatsapp/webhooks/retention', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'সংরক্ষণ ব্যর্থ হয়েছে' };
+    }
+    return data;
+  } catch (err: any) {
+    return { success: false, error: err.message || 'নেটওয়ার্ক ত্রুটি' };
+  }
+}
+
+export async function triggerWhatsAppWebhookCleanup(): Promise<{
+  success: boolean;
+  deletedCount?: number;
+  remainingCount?: number;
+  webhookRetention?: WebhookRetentionConfig;
+  webhooks?: any[];
+  error?: string;
+}> {
+  try {
+    const headers = await buildWhatsAppStaffHeaders();
+    const res = await fetch('/api/whatsapp/webhooks/cleanup', {
+      method: 'POST',
+      headers,
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'ক্লিনআপ ব্যর্থ হয়েছে' };
+    }
+    return data;
+  } catch (err: any) {
+    return { success: false, error: err.message || 'নেটওয়ার্ক ত্রুটি' };
+  }
+}
+
+export async function deleteWhatsAppWebhookLogsApi(params: {
+  ids?: string[];
+  clearAll?: boolean;
+}): Promise<{
+  success: boolean;
+  deletedCount?: number;
+  webhooks?: any[];
+  error?: string;
+}> {
+  try {
+    const headers = await buildWhatsAppStaffHeaders();
+    const res = await fetch('/api/whatsapp/webhooks', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'মুছে ফেলা ব্যর্থ হয়েছে' };
+    }
+    return data;
+  } catch (err: any) {
+    return { success: false, error: err.message || 'নেটওয়ার্ক ত্রুটি' };
   }
 }
 
@@ -1976,11 +2075,24 @@ export async function triggerWhatsAppEvent(params: {
       vars['{{trackingNumber}}'] = o.trackingId || o.trackingNumber || 'N/A';
       vars['{{trackingUrl}}'] = o.trackingUrl || `https://steadfast.com.bd/t/${o.trackingId || ''}`;
       vars['{{cancelReason}}'] = o.cancelReason || 'Customer or Stock constraint';
-      vars['{{telegramBotUrl}}'] = orderIdVal
-        ? `https://t.me/KenaX_Official_Bot?start=order_${orderIdVal}`
-        : 'https://t.me/KenaX_Official_Bot';
+      const resolvedBotUsername = String(
+        (typeof window !== 'undefined' ? window.localStorage?.getItem('kenax_telegram_bot_username') : '') ||
+        ''
+      )
+        .replace(/^@/, '')
+        .trim();
+      const baseBotUrl = resolvedBotUsername ? `https://t.me/${resolvedBotUsername}` : '';
+      vars['{{telegramBotUrl}}'] = baseBotUrl
+        ? (orderIdVal ? `${baseBotUrl}?start=order_${orderIdVal}` : baseBotUrl)
+        : '';
     } else {
-      vars['{{telegramBotUrl}}'] = 'https://t.me/KenaX_Official_Bot';
+      const resolvedBotUsername = String(
+        (typeof window !== 'undefined' ? window.localStorage?.getItem('kenax_telegram_bot_username') : '') ||
+        ''
+      )
+        .replace(/^@/, '')
+        .trim();
+      vars['{{telegramBotUrl}}'] = resolvedBotUsername ? `https://t.me/${resolvedBotUsername}` : '';
     }
 
     // Helper to send to a specific recipient phone
@@ -2030,9 +2142,14 @@ export async function triggerWhatsAppEvent(params: {
         await sendToPhone(pinnedAdminNumber, 'admin_pinned_registration_alert');
       }
     } else if (params.event === 'order_placed') {
-      // 1) Send confirmation to Customer
-      if (customerPhone && settings.autoSendOnNewOrder) {
-        await sendToPhone(customerPhone, 'order_placed');
+      // 1) Send confirmation to Customer (respect statusTemplateMap when set)
+      const mappedNewOrder = settings.statusTemplateMap?.new_order;
+      if (customerPhone) {
+        if (mappedNewOrder && mappedNewOrder !== 'none') {
+          await sendToPhone(customerPhone, mappedNewOrder);
+        } else if (!mappedNewOrder && settings.autoSendOnNewOrder) {
+          await sendToPhone(customerPhone, 'order_placed');
+        }
       }
       // 2) Send alert to Pinned Admin
       if (pinnedAdminNumber && settings.autoSendToPinnedAdmin !== false) {
@@ -2047,8 +2164,28 @@ export async function triggerWhatsAppEvent(params: {
           await sendToPhone(pinnedAdminNumber, 'admin_pinned_fake_order_alert');
         }
       } else {
-        // Map status change to specific customer template
-        const targetCustomerEvent: WhatsAppEventType =
+        const statusKey =
+          newStatusLower === 'confirmed'
+            ? 'confirmed'
+            : newStatusLower === 'packed' || newStatusLower === 'packaging'
+            ? 'packed'
+            : newStatusLower === 'shipped'
+            ? 'shipped'
+            : newStatusLower === 'delivered'
+            ? 'delivered'
+            : newStatusLower === 'delivery_failed' || newStatusLower === 'delivery failed' || newStatusLower === 'failed'
+            ? 'delivery_failed'
+            : newStatusLower === 'cancelled' || newStatusLower === 'canceled'
+            ? 'cancelled'
+            : newStatusLower === 'returned' || newStatusLower === 'return'
+            ? 'returned'
+            : newStatusLower === 'payment_due'
+            ? 'payment_due'
+            : null;
+
+        const mappedFromTable = statusKey ? settings.statusTemplateMap?.[statusKey] : undefined;
+
+        const fallbackCustomerEvent: WhatsAppEventType =
           newStatusLower === 'confirmed'
             ? 'order_confirmed'
             : newStatusLower === 'shipped'
@@ -2061,8 +2198,14 @@ export async function triggerWhatsAppEvent(params: {
             ? 'order_cancelled'
             : 'order_confirmed';
 
-        if (customerPhone && settings.autoSendOnStatusChange !== false) {
-          await sendToPhone(customerPhone, targetCustomerEvent);
+        if (customerPhone) {
+          if (mappedFromTable === 'none') {
+            // Owner explicitly selected "পাঠাবে না" in the Status -> Template Mapping Table
+          } else if (mappedFromTable) {
+            await sendToPhone(customerPhone, mappedFromTable);
+          } else if (settings.autoSendOnStatusChange !== false) {
+            await sendToPhone(customerPhone, fallbackCustomerEvent);
+          }
         }
 
         // Always send status update alert to Pinned Admin with staff details!

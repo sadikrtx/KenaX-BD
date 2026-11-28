@@ -1,0 +1,312 @@
+import type {
+  Order,
+  PaymentAssignedCategory,
+  PaymentGatewayConfig,
+} from '../types/index.ts';
+
+export interface GatewayCompletenessResult {
+  isComplete: boolean;
+  missingFields: Array<'accountNumber' | 'txType' | 'instructions'>;
+}
+
+export interface GatewayCollectionRow {
+  gatewayId: string;
+  name: string;
+  isEnabled: boolean;
+  ordersCount: number;
+  amountCollected: number;
+}
+
+export interface GatewayCollectionsSummary {
+  rows: GatewayCollectionRow[];
+  codRow: {
+    isEnabled: boolean;
+    ordersCount: number;
+    amountCollected: number;
+  };
+}
+
+const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+export function formatPgDigits(value: string | number, isBn: boolean): string {
+  const str = String(value);
+  if (!isBn) return str;
+  return str.replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
+}
+
+export function formatPgCurrency(amount: number, isBn: boolean): string {
+  const safe = Math.round(Number.isFinite(amount) ? Math.max(0, amount) : 0);
+  const formatted = safe.toLocaleString('en-BD');
+  return `৳${formatPgDigits(formatted, isBn)}`;
+}
+
+/**
+ * Masks an account number by default for admin cards, keeping ONLY the last 3 characters/digits
+ * visible while leaving the underlying stored value untouched.
+ */
+export function maskGatewayAccountNumber(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '—';
+
+  const compactDigits = trimmed.replace(/[\s-]/g, '');
+  const hasDigits = /\d/.test(compactDigits);
+
+  // Descriptive non-account strings like "POS Machine with Delivery Rider" (no digits)
+  if (!hasDigits) {
+    if (trimmed.length <= 6) return '••••';
+    return `${trimmed.slice(0, 3)}••••${trimmed.slice(-3)}`;
+  }
+
+  // Standard or quasi-mobile numbers starting with 01 (e.g. 01719143897 -> 01••• •••897)
+  if (compactDigits.startsWith('01') && /^\d+$/.test(compactDigits) && compactDigits.length >= 6) {
+    return `01••• •••${compactDigits.slice(-3)}`;
+  }
+
+  // Cards / IBAN / general alphanumeric account numbers
+  if (compactDigits.length <= 3) return compactDigits;
+  return `•••• •••${compactDigits.slice(-3)}`;
+}
+
+/**
+ * Non-blocking BD 11-digit mobile check for mobile-money gateways.
+ * Returns true if the gateway uses a mobile-money account type and its stored number
+ * (after stripping spaces/hyphens) does NOT match /^01[3-9]\d{8}$/.
+ */
+export function isMobileMoneyGateway(gw: Pick<PaymentGatewayConfig, 'id' | 'name' | 'accountType'>): boolean {
+  const typeLower = String(gw.accountType || '').trim().toLowerCase();
+  if (typeLower === 'card' || typeLower === 'bank') return false;
+  if (typeLower === 'personal' || typeLower === 'merchant' || typeLower === 'agent') return true;
+  const ident = `${gw.id || ''} ${gw.name || ''}`.toLowerCase();
+  return /bkash|nagad|rocket|upay|surecash|mcash|tap|ok\s*wallet/.test(ident);
+}
+
+export function hasNonStandardBDMobileWarning(
+  gw: Pick<PaymentGatewayConfig, 'id' | 'name' | 'accountType' | 'accountNumber'>
+): boolean {
+  if (!isMobileMoneyGateway(gw)) return false;
+  const raw = String(gw.accountNumber || '').trim();
+  if (!raw) return false;
+  const normalized = raw.replace(/[\s-]/g, '');
+  return !/^01[3-9]\d{8}$/.test(normalized);
+}
+
+/**
+ * Evaluates per-gateway configuration completeness strictly from existing fields:
+ * accountNumber + txType + instructions.
+ */
+export function evaluateGatewayCompleteness(
+  gw: Pick<PaymentGatewayConfig, 'accountNumber' | 'txType' | 'instructions'>
+): GatewayCompletenessResult {
+  const missingFields: Array<'accountNumber' | 'txType' | 'instructions'> = [];
+  if (!String(gw.accountNumber || '').trim()) missingFields.push('accountNumber');
+  if (!String(gw.txType || '').trim()) missingFields.push('txType');
+  if (!String(gw.instructions || '').trim()) missingFields.push('instructions');
+  return {
+    isComplete: missingFields.length === 0,
+    missingFields,
+  };
+}
+
+/**
+ * Computes account-type distribution slices using ONLY palette colors (Deep Teal + neutral slates).
+ */
+export function buildAccountTypeSplitSlices(gateways: PaymentGatewayConfig[]): Array<{
+  id: string;
+  label: string;
+  value: number;
+  pct: number;
+  color: string;
+}> {
+  const palette = ['#0F766E', '#64748B', '#0D9488', '#334155', '#94A3B8'];
+  const counts = new Map<string, number>();
+  for (const gw of gateways) {
+    const key = String(gw.accountType || 'Other').trim() || 'Other';
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const total = gateways.length;
+  return Array.from(counts.entries()).map(([label, value], idx) => ({
+    id: label,
+    label,
+    value,
+    pct: total > 0 ? Math.round((value / total) * 1000) / 10 : 0,
+    color: palette[idx % palette.length],
+  }));
+}
+
+/**
+ * Summarizes checkout visibility scope across configured gateways.
+ */
+export function summarizeGatewayScopes(gateways: PaymentGatewayConfig[]): {
+  allVisibleEverywhere: boolean;
+  counts: Record<PaymentAssignedCategory, number>;
+} {
+  const counts: Record<PaymentAssignedCategory, number> = {
+    all: 0,
+    full: 0,
+    delivery_only: 0,
+    cod: 0,
+  };
+  for (const gw of gateways) {
+    const scope: PaymentAssignedCategory = gw.assignedTo || 'all';
+    counts[scope] = (counts[scope] || 0) + 1;
+  }
+  const allVisibleEverywhere =
+    gateways.length > 0 &&
+    counts.full === 0 &&
+    counts.delivery_only === 0 &&
+    counts.cod === 0;
+  return { allVisibleEverywhere, counts };
+}
+
+function isCancelledOrRejectedOrder(order: Order): boolean {
+  const st = String(order.orderStatus || '').trim().toLowerCase();
+  const pst = String(order.paymentStatus || '').trim().toLowerCase();
+  return (
+    st === 'cancelled' ||
+    st === 'canceled' ||
+    st === 'rejected' ||
+    st === 'returned' ||
+    st === 'failed delivery' ||
+    st === 'fake order' ||
+    pst === 'rejected'
+  );
+}
+
+function isOrderDeliveredOrSettled(order: Order): boolean {
+  const st = String(order.orderStatus || '').trim().toLowerCase();
+  const pst = String(order.paymentStatus || '').trim().toLowerCase();
+  return (
+    st === 'delivered' ||
+    st === 'completed' ||
+    pst === 'paid' ||
+    pst === 'paid on delivery' ||
+    pst === 'verified'
+  );
+}
+
+function matchesGatewayMethod(rawMethod: string | undefined, gw: PaymentGatewayConfig): boolean {
+  const m = String(rawMethod || '').trim().toLowerCase();
+  if (!m) return false;
+  if (m.includes('cash on delivery') || m === 'cod' || m === 'cash') return false;
+
+  const gwId = String(gw.id || '').trim().toLowerCase();
+  const gwName = String(gw.name || '').trim().toLowerCase();
+
+  if (gwId && (m === gwId || m.includes(gwId))) return true;
+  if (gwName && (m === gwName || m.includes(gwName))) return true;
+
+  if ((gwId.includes('bkash') || gwName.includes('bkash')) && (m.includes('bkash') || m.includes('বিকাশ'))) {
+    return true;
+  }
+  if ((gwId.includes('nagad') || gwName.includes('nagad')) && (m.includes('nagad') || m.includes('নগদ'))) {
+    return true;
+  }
+  if ((gwId.includes('rocket') || gwName.includes('rocket')) && (m.includes('rocket') || m.includes('রকেট'))) {
+    return true;
+  }
+  if ((gwId.includes('upay') || gwName.includes('upay')) && (m.includes('upay') || m.includes('উপায়'))) {
+    return true;
+  }
+  return false;
+}
+
+function isCodOrderRecord(order: Order): boolean {
+  if (order.paymentOptionType === 'cod') return true;
+  const m = String(order.paymentMethod || '').trim().toLowerCase();
+  if (!m) return true;
+  return m === 'cod' || m.includes('cash on delivery') || m === 'cash';
+}
+
+function getOrderCollectedForGateway(order: Order, gw: PaymentGatewayConfig): number {
+  const records = Array.isArray(order.paymentRecords) ? order.paymentRecords : [];
+  if (records.length > 0) {
+    const netFromRecords = records.reduce((sum, rec) => {
+      if (!matchesGatewayMethod(rec.method, gw)) return sum;
+      const amt = Math.max(0, Number(rec.amount || 0));
+      return rec.type === 'refund' ? sum - amt : sum + amt;
+    }, 0);
+    if (netFromRecords > 0) return Math.round(netFromRecords);
+  }
+
+  const paid = Math.max(0, Number(order.paidAmount || 0));
+  if (paid > 0) return Math.round(paid);
+
+  const pst = String(order.paymentStatus || '').trim().toLowerCase();
+  const st = String(order.orderStatus || '').trim().toLowerCase();
+  const isCollected =
+    pst === 'verified' ||
+    pst === 'paid' ||
+    Boolean(order.advancePaidVerified) ||
+    st === 'delivered' ||
+    st === 'completed';
+  if (!isCollected) return 0;
+
+  if (order.paymentOptionType === 'delivery_only') {
+    return Math.round(Math.max(0, Number(order.deliveryCharge || 0)));
+  }
+  return Math.round(Math.max(0, Number(order.totalAmount || 0)));
+}
+
+/**
+ * Computes real collections by configured gateway and separately for Cash on Delivery (COD)
+ * strictly from non-cancelled/non-rejected order records. Never fabricates figures.
+ */
+export function computeCollectionsByGateway(
+  gateways: PaymentGatewayConfig[],
+  orders: Order[] = [],
+  enableCod = true
+): GatewayCollectionsSummary {
+  const validOrders = (Array.isArray(orders) ? orders : []).filter(
+    (o) => o && !o.isTest && !o.isTestOrder && !isCancelledOrRejectedOrder(o)
+  );
+
+  const rows: GatewayCollectionRow[] = gateways.map((gw) => {
+    let ordersCount = 0;
+    let amountCollected = 0;
+
+    for (const order of validOrders) {
+      if (isCodOrderRecord(order) && !(Array.isArray(order.paymentRecords) && order.paymentRecords.some((r) => matchesGatewayMethod(r.method, gw)))) {
+        continue;
+      }
+      const matchedPrimary = matchesGatewayMethod(order.paymentMethod, gw);
+      const matchedRecord =
+        Array.isArray(order.paymentRecords) &&
+        order.paymentRecords.some((r) => matchesGatewayMethod(r.method, gw));
+
+      if (matchedPrimary || matchedRecord) {
+        ordersCount += 1;
+        amountCollected += getOrderCollectedForGateway(order, gw);
+      }
+    }
+
+    return {
+      gatewayId: gw.id,
+      name: gw.name,
+      isEnabled: gw.isEnabled !== false,
+      ordersCount,
+      amountCollected: Math.max(0, Math.round(amountCollected)),
+    };
+  });
+
+  let codOrdersCount = 0;
+  let codCollected = 0;
+  for (const order of validOrders) {
+    if (!isCodOrderRecord(order)) continue;
+    codOrdersCount += 1;
+    const paid = Math.max(0, Number(order.paidAmount || 0));
+    if (paid > 0) {
+      codCollected += paid;
+    } else if (isOrderDeliveredOrSettled(order)) {
+      codCollected += Math.max(0, Number(order.totalAmount || 0));
+    }
+  }
+
+  return {
+    rows,
+    codRow: {
+      isEnabled: enableCod,
+      ordersCount: codOrdersCount,
+      amountCollected: Math.max(0, Math.round(codCollected)),
+    },
+  };
+}

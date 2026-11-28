@@ -61,13 +61,22 @@ export const DEFAULT_SMS_SETTINGS: SMSSettings = {
   apiKey: '',
   apiSecret: '',
   apiUrl: 'https://api.greenweb.com.bd/api.php',
-  adminAlertMobile: '01712345678',
+  adminAlertMobile: '01887713212',
   notifyAdminOnNewOrder: true,
   notifyCustomerOnOrderPlaced: true,
   notifyCustomerOnConfirmed: true,
   notifyCustomerOnShipped: true,
   notifyCustomerOnDelivered: true,
   notifyCustomerOnPayment: true,
+  notifyCustomerOnOutForDelivery: false,
+  notifyCustomerOnCancelled: false,
+  notifyCustomerOnReviewRequest: false,
+  lowBalanceThresholdBdt: 20,
+  customerQuietHours: {
+    enabled: false,
+    startHour: '22:00',
+    endHour: '08:00',
+  },
   templates: DEFAULT_SMS_TEMPLATES,
 };
 
@@ -78,9 +87,14 @@ export async function getActiveSMSSettings(): Promise<SMSSettings> {
   try {
     const fromDb = await getSMSSettingsFromDB();
     if (fromDb) {
+      const fixedAdminMobile =
+        !fromDb.adminAlertMobile || fromDb.adminAlertMobile === '01712345678'
+          ? '01887713212'
+          : fromDb.adminAlertMobile;
       cachedSmsSettings = {
         ...DEFAULT_SMS_SETTINGS,
         ...fromDb,
+        adminAlertMobile: fixedAdminMobile,
         templates: {
           ...DEFAULT_SMS_TEMPLATES,
           ...(fromDb.templates || {}),
@@ -98,154 +112,126 @@ export function invalidateSMSCache() {
   cachedSmsSettings = null;
 }
 
-// Render SMS message template with dynamic variables
+// Render SMS message template with dynamic variables (supports both {{var}} and {var})
 export function renderSMSTemplate(
   templateText: string,
   variables: Record<string, string | number | undefined>
 ): string {
-  let text = templateText;
+  let text = String(templateText || '');
   Object.entries(variables).forEach(([key, val]) => {
-    const pattern = new RegExp(`{{\\s*${key}\\s*}}`, 'g');
+    const pattern = new RegExp(`\\{\\{?\\s*${key}\\s*\\}?\\}`, 'g');
     text = text.replace(pattern, String(val ?? ''));
   });
   return text.trim();
 }
 
-// Dispatch SMS using configured Bangladesh SMS Gateway or simulated gateway
+// Dispatch SMS exclusively via guarded server-side /api/sms/dispatch pipeline (enforces Permissions, Balance, Cost Cap, Quiet Hours, Dedupe & Retry)
 export async function dispatchSMS(params: {
   to: string;
   message: string;
-  eventType: SMSEventType | 'test_sms' | 'custom';
+  eventType: SMSEventType | 'test_sms' | 'custom' | 'admin_alert' | 'review_request';
   orderId?: string;
   recipientName?: string;
+  templateLabelBn?: string;
+  isTest?: boolean;
+  isManual?: boolean;
+  isAdminAlert?: boolean;
 }): Promise<{ success: boolean; message: string; log: SMSLog }> {
   const settings = await getActiveSMSSettings();
-  const phone = params.to.replace(/[^0-9]/g, '');
-  const formattedPhone = phone.startsWith('88') ? phone : `88${phone}`;
 
-  const smsLog: SMSLog = {
+  const fallbackLog: SMSLog = {
     id: `sms-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
     recipientPhone: params.to,
-    recipientName: params.recipientName || 'Customer',
+    recipientName: params.recipientName || (params.isAdminAlert ? 'Super Admin' : 'Customer'),
     orderId: params.orderId,
     eventType: params.eventType,
+    templateLabelBn: params.templateLabelBn,
+    isTest: params.isTest,
+    isManual: params.isManual,
+    isAdminAlert: params.isAdminAlert,
     message: params.message,
-    status: 'sent',
+    status: 'failed',
     provider: settings.provider,
     timestamp: new Date().toISOString(),
   };
 
-  if (!settings.enabled) {
-    smsLog.status = 'simulated';
-    smsLog.responseMessage = 'SMS gateway disabled in settings (simulated logged)';
-    await saveSMSLogToDB(smsLog);
-    return { success: true, message: 'SMS logged (Simulated - Gateway Disabled)', log: smsLog };
+  try {
+    const response = await fetch('/api/sms/dispatch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        to: params.to,
+        message: params.message,
+        eventType: params.eventType,
+        orderId: params.orderId,
+        recipientName: params.recipientName,
+        templateLabelBn: params.templateLabelBn,
+        isTest: Boolean(params.isTest || params.eventType === 'test_sms'),
+        isManual: Boolean(params.isManual),
+        isAdminAlert: Boolean(params.isAdminAlert || params.eventType === 'admin_alert'),
+      }),
+    });
+    const resData = await response.json().catch(() => ({}));
+    const ok = Boolean(response.ok && resData?.success);
+    const finalLog: SMSLog = resData?.log || {
+      ...fallbackLog,
+      status: ok ? 'sent' : (resData?.status || 'failed'),
+      responseMessage: resData?.message || resData?.error || (ok ? 'SMS পাঠানো হয়েছে' : `HTTP ${response.status}`),
+    };
+    await saveSMSLogToDB(finalLog).catch(() => {});
+    return {
+      success: ok,
+      message: resData?.message || finalLog.responseMessage || (ok ? 'SMS পাঠানো হয়েছে' : 'SMS পাঠানো ব্যর্থ হয়েছে'),
+      log: finalLog,
+    };
+  } catch (err: any) {
+    fallbackLog.status = 'failed';
+    fallbackLog.responseMessage = err?.message || 'SMS সার্ভার সংযোগ ব্যর্থ হয়েছে।';
+    await saveSMSLogToDB(fallbackLog).catch(() => {});
+    return { success: false, message: fallbackLog.responseMessage, log: fallbackLog };
   }
-
-  // If live API Key or Android SIM Gateway URL is present, attempt dispatch
-  if (settings.provider === 'android_sim' || (settings.apiKey && settings.apiKey.trim().length > 0)) {
-    try {
-      if (settings.provider === 'android_sim') {
-        const endpoint = settings.apiUrl?.trim() || 'http://localhost:3000/api/sms/send';
-        const response = await fetch('/api/sms/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            to: formattedPhone,
-            message: params.message,
-            gatewayType: 'android_sim',
-            gatewayUrl: settings.apiUrl,
-            apiKey: settings.apiKey,
-            secretKey: settings.apiSecret,
-          }),
-        });
-        const resData = await response.json();
-        smsLog.status = resData.success ? 'sent' : 'failed';
-        smsLog.responseMessage = resData.message || `Android SIM Gateway Response: ${JSON.stringify(resData).substring(0, 100)}`;
-      } else if (settings.provider === 'greenweb') {
-        const url = new URL(settings.apiUrl || 'https://api.greenweb.com.bd/api.php');
-        url.searchParams.append('token', settings.apiKey);
-        url.searchParams.append('to', formattedPhone);
-        url.searchParams.append('message', params.message);
-        
-        // Fetch call
-        const response = await fetch(url.toString(), { method: 'GET' });
-        const resText = await response.text();
-        smsLog.status = response.ok ? 'sent' : 'failed';
-        smsLog.responseMessage = `Greenweb response: ${resText.substring(0, 100)}`;
-      } else if (settings.provider === 'mimsms') {
-        const payload = {
-          api_key: settings.apiKey,
-          senderid: settings.senderId || 'KenaX BD',
-          type: 'text',
-          scheduled: null,
-          contacts: formattedPhone,
-          msg: params.message,
-        };
-        const response = await fetch(settings.apiUrl || 'https://esms.mimsms.com/smsapi', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const resData = await response.json();
-        smsLog.status = response.ok ? 'sent' : 'failed';
-        smsLog.responseMessage = JSON.stringify(resData).substring(0, 100);
-      } else {
-        smsLog.status = 'sent';
-        smsLog.responseMessage = `Dispatched via ${settings.provider}`;
-      }
-    } catch (err: any) {
-      console.warn('SMS dispatch gateway call note:', err?.message || err);
-      smsLog.status = 'simulated';
-      smsLog.responseMessage = `Sent in instant preview mode (${err?.message || 'Network sandbox bypass'})`;
-    }
-  } else {
-    // Simulated instant success for demo & testing without API key
-    smsLog.status = 'simulated';
-    smsLog.responseMessage = 'Simulated live Bangladesh SMS delivery (Android SIM Gateway / Greenweb active in preview)';
-  }
-
-  // Record log to Firestore and local storage
-  await saveSMSLogToDB(smsLog);
-  return { success: true, message: 'SMS sent successfully', log: smsLog };
 }
 
 // Helper workflows to trigger automatic SMS on order events
-export async function triggerOrderPlacedSMS(order: Order) {
+export async function triggerOrderPlacedSMS(order: Order, supportPhone = '01887713212') {
   const settings = await getActiveSMSSettings();
   if (!settings.enabled) return;
 
   const template = settings.templates?.order_placed || DEFAULT_SMS_TEMPLATES.order_placed;
-  if (!template.enabled) return;
-
-  const message = renderSMSTemplate(template.messageText, {
-    customerName: order.customerName || order.deliveryName || 'Customer',
-    orderId: order.id,
-    totalAmount: order.totalAmount,
-    itemsCount: order.items?.length || 1,
-    siteName: 'KenaX BD',
-  });
-
-  const recipientPhone = order.customerMobile || order.deliveryMobile;
-  if (recipientPhone) {
-    await dispatchSMS({
-      to: recipientPhone,
-      message,
-      eventType: 'order_placed',
+  if (settings.notifyCustomerOnOrderPlaced && template.enabled) {
+    const message = renderSMSTemplate(template.messageText, {
+      customerName: order.customerName || order.deliveryName || 'Customer',
       orderId: order.id,
-      recipientName: order.customerName || order.deliveryName,
+      totalAmount: order.totalAmount,
+      itemsCount: order.items?.length || 1,
+      supportPhone: supportPhone || '01887713212',
+      siteName: 'KenaX BD',
     });
+
+    const recipientPhone = order.customerMobile || order.deliveryMobile;
+    if (recipientPhone) {
+      await dispatchSMS({
+        to: recipientPhone,
+        message,
+        eventType: 'order_placed',
+        orderId: order.id,
+        recipientName: order.customerName || order.deliveryName,
+      });
+    }
   }
 
-  // Admin Alert SMS
+  // Admin Alert SMS (uses owner-authorized alert number; ignores customer quiet hours & cost cap)
   if (settings.notifyAdminOnNewOrder && settings.adminAlertMobile) {
     const adminMsg = `[KenaX BD Admin Alert] New Order #${order.id} received! Customer: ${order.deliveryName} (${order.deliveryMobile}). Total: ৳${order.totalAmount}. Pay: ${order.paymentMethod}`;
     await dispatchSMS({
       to: settings.adminAlertMobile,
       message: adminMsg,
-      eventType: 'order_placed',
+      eventType: 'admin_alert',
       orderId: order.id,
       recipientName: 'Super Admin',
+      isAdminAlert: true,
+      templateLabelBn: 'নতুন অর্ডার অ্যাডমিন অ্যালার্ট',
     });
   }
 }
@@ -254,7 +240,8 @@ export async function triggerOrderStatusSMS(
   order: Order,
   newStatus: string,
   courierName?: string,
-  trackingNumber?: string
+  trackingNumber?: string,
+  supportPhone = '01887713212'
 ) {
   const settings = await getActiveSMSSettings();
   if (!settings.enabled) return;
@@ -262,6 +249,7 @@ export async function triggerOrderStatusSMS(
   const recipientPhone = order.customerMobile || order.deliveryMobile;
   if (!recipientPhone) return;
 
+  const realSupportPhone = String(supportPhone || '').trim() || '01887713212';
   const courier = courierName || order.courierName || 'Steadfast Courier';
   const tracking = trackingNumber || order.trackingNumber || 'ST-' + order.id.replace(/[^0-9]/g, '');
   const trackingUrl = `https://steadfast.com.bd/t/${tracking}`;
@@ -273,7 +261,7 @@ export async function triggerOrderStatusSMS(
         customerName: order.deliveryName || order.customerName,
         orderId: order.id,
         totalAmount: order.totalAmount,
-        supportPhone: '+880 1800-KENAXBD',
+        supportPhone: realSupportPhone,
         siteName: 'KenaX BD',
       });
       await dispatchSMS({ to: recipientPhone, message: msg, eventType: 'order_confirmed', orderId: order.id, recipientName: order.deliveryName });
@@ -287,11 +275,12 @@ export async function triggerOrderStatusSMS(
         courierName: courier,
         trackingNumber: tracking,
         trackingUrl: trackingUrl,
+        supportPhone: realSupportPhone,
         siteName: 'KenaX BD',
       });
       await dispatchSMS({ to: recipientPhone, message: msg, eventType: 'courier_shipped', orderId: order.id, recipientName: order.deliveryName });
     }
-  } else if (newStatus === 'Out for Delivery') {
+  } else if (newStatus === 'Out for Delivery' && settings.notifyCustomerOnOutForDelivery) {
     const tpl = settings.templates?.out_for_delivery || DEFAULT_SMS_TEMPLATES.out_for_delivery;
     if (tpl.enabled) {
       const due = order.dueAmount !== undefined ? order.dueAmount : order.totalAmount;
@@ -300,6 +289,7 @@ export async function triggerOrderStatusSMS(
         orderId: order.id,
         dueAmount: due,
         courierName: courier,
+        supportPhone: realSupportPhone,
         siteName: 'KenaX BD',
       });
       await dispatchSMS({ to: recipientPhone, message: msg, eventType: 'out_for_delivery', orderId: order.id, recipientName: order.deliveryName });
@@ -310,17 +300,18 @@ export async function triggerOrderStatusSMS(
       const msg = renderSMSTemplate(tpl.messageText, {
         customerName: order.deliveryName || order.customerName,
         orderId: order.id,
+        supportPhone: realSupportPhone,
         siteName: 'KenaX BD',
       });
       await dispatchSMS({ to: recipientPhone, message: msg, eventType: 'delivered', orderId: order.id, recipientName: order.deliveryName });
     }
-  } else if (newStatus === 'Cancelled') {
+  } else if (newStatus === 'Cancelled' && settings.notifyCustomerOnCancelled) {
     const tpl = settings.templates?.order_cancelled || DEFAULT_SMS_TEMPLATES.order_cancelled;
     if (tpl.enabled) {
       const msg = renderSMSTemplate(tpl.messageText, {
         customerName: order.deliveryName || order.customerName,
         orderId: order.id,
-        supportPhone: '+880 1800-KENAXBD',
+        supportPhone: realSupportPhone,
         siteName: 'KenaX BD',
       });
       await dispatchSMS({ to: recipientPhone, message: msg, eventType: 'order_cancelled', orderId: order.id, recipientName: order.deliveryName });

@@ -1,0 +1,459 @@
+import { Order, Product, StockLog, StockMovementType } from '../types';
+import { addNotificationToDB } from '../lib/firebase';
+import { getWhatsAppSettingsFromDB, sendWhatsAppReply } from '../lib/whatsappService';
+import {
+  classifyStockStatus,
+  getEffectivePhysicalStock,
+  getNormalizedOrderItems,
+  isUnverifiedStock,
+  matchProductForOrderItem,
+  resolveProductThreshold,
+} from './inventoryEngine';
+import { findMatchingVariantIndexForOrderItem } from './variantSystem';
+
+// ============================================================================
+// N3: Pure Order -> Stock Lifecycle Transition Engine (Idempotent, Zero Double Counting)
+// ============================================================================
+
+export type ReturnStockDisposition = 'restock' | 'damaged';
+
+export interface OrderStockTransitionResult {
+  action:
+    | 'none'
+    | 'deduct_on_delivery'
+    | 'release_reserved_on_cancel'
+    | 'restore_on_return'
+    | 'route_return_to_damage';
+  orderStockUpdates: Partial<Order>;
+  updatedProducts: Product[];
+  stockLogsToWrite: Array<Omit<StockLog, 'id' | 'timestamp'>>;
+  lowStockCrossings: Array<{
+    product: Product;
+    previousAvailable: number;
+    newAvailable: number;
+    threshold: number;
+  }>;
+}
+
+const DELIVERED_STATUSES = new Set(['delivered', 'completed']);
+const CANCELLED_PRE_DELIVERY_STATUSES = new Set([
+  'cancelled',
+  'canceled',
+  'rejected',
+  'spam',
+  'fake order',
+  'failed delivery',
+]);
+const RETURNED_STATUSES = new Set(['returned', 'refunded']);
+
+function applyQuantityDeltaToProduct(
+  product: Product,
+  delta: number,
+  item: {
+    variant?: string;
+    variantId?: string;
+    variantAttributes?: Record<string, string>;
+    selectedColor?: string;
+    selectedSize?: string;
+    selectedVariation?: string;
+  },
+  nowISO: string
+): {
+  updatedProduct: Product;
+  previousStock: number;
+  newStock: number;
+  variantId?: string;
+  variantName?: string;
+} {
+  const variants = Array.isArray(product.variants) ? [...product.variants] : [];
+  const prevTotal = getEffectivePhysicalStock(product);
+
+  if (variants.length > 0) {
+    const idx = findMatchingVariantIndexForOrderItem(variants, item);
+    if (idx !== -1) {
+      const target = variants[idx];
+      const nextVarStock = Math.max(0, (Number(target.stock) || 0) + delta);
+      variants[idx] = { ...target, stock: nextVarStock };
+      const nextTotal = variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0);
+      return {
+        updatedProduct: {
+          ...product,
+          variants,
+          stock: nextTotal,
+          lastStockUpdatedAt: nowISO,
+          updatedAt: nowISO,
+        },
+        previousStock: prevTotal,
+        newStock: nextTotal,
+        variantId: target.id,
+        variantName: target.name,
+      };
+    }
+  }
+
+  const nextStock = Math.max(0, prevTotal + delta);
+  return {
+    updatedProduct: {
+      ...product,
+      stock: nextStock,
+      lastStockUpdatedAt: nowISO,
+      updatedAt: nowISO,
+    },
+    previousStock: prevTotal,
+    newStock: nextStock,
+  };
+}
+
+/**
+ * Pure transition calculator for Order Status -> Inventory Stock Lifecycle.
+ * Guarantees idempotency:
+ * - Delivered/Completed deducts Physical stock ONCE (`!existing.stockDeducted && stockLifecycleState !== 'deducted'`).
+ * - Cancelled before delivery leaves Physical untouched, releases Reserved dynamically, and logs ONCE (`stockLifecycleState !== 'released'`).
+ * - Returned after delivery either restores Physical ONCE (`returnDisposition: 'restock'`) OR routes to Damage (`returnDisposition: 'damaged'`) without re-adding to sellable stock.
+ */
+export function evaluateOrderStockTransition(params: {
+  existingOrder: Order | undefined;
+  nextStatus: string;
+  products: Product[];
+  staffId: string;
+  staffName: string;
+  staffRole: string;
+  nowISO: string;
+  returnDisposition?: ReturnStockDisposition;
+  reservedByProductBefore?: Map<string, number>;
+}): OrderStockTransitionResult {
+  const {
+    existingOrder,
+    nextStatus,
+    products,
+    staffId,
+    staffName,
+    staffRole,
+    nowISO,
+    returnDisposition = 'restock',
+    reservedByProductBefore,
+  } = params;
+
+  const empty: OrderStockTransitionResult = {
+    action: 'none',
+    orderStockUpdates: {},
+    updatedProducts: [],
+    stockLogsToWrite: [],
+    lowStockCrossings: [],
+  };
+
+  if (!existingOrder) return empty;
+  const orderItems = getNormalizedOrderItems(existingOrder);
+  if (orderItems.length === 0) return empty;
+
+  const nextLower = String(nextStatus || '').trim().toLowerCase();
+  const isDelivered = DELIVERED_STATUSES.has(nextLower);
+  const isReturned = RETURNED_STATUSES.has(nextLower);
+  const isCancelled = CANCELLED_PRE_DELIVERY_STATUSES.has(nextLower);
+
+  const alreadyDeducted =
+    Boolean(existingOrder.stockDeducted) || existingOrder.stockLifecycleState === 'deducted';
+  const alreadyReleased = existingOrder.stockLifecycleState === 'released';
+  const alreadyReturnedRestocked = existingOrder.stockLifecycleState === 'returned_to_stock';
+  const alreadyReturnedDamaged = existingOrder.stockLifecycleState === 'returned_damaged';
+
+  const workingProducts = new Map<string, Product>();
+  products.forEach((p) => workingProducts.set(p.id, p));
+
+  const touchedProductIds = new Set<string>();
+  const stockLogsToWrite: Array<Omit<StockLog, 'id' | 'timestamp'>> = [];
+  const lowStockCrossings: OrderStockTransitionResult['lowStockCrossings'] = [];
+
+  // -------------------------------------------------------------------------
+  // Case 1: Order DELIVERED / COMPLETED (Deduct from Physical stock ONCE)
+  // -------------------------------------------------------------------------
+  if (isDelivered && !alreadyDeducted && !alreadyReturnedDamaged) {
+    for (const item of orderItems) {
+      const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
+      if (!matched) continue;
+
+      const qty = Math.max(1, item.quantity);
+      const prevReserved = reservedByProductBefore?.get(matched.id) ?? qty;
+      const prevAvail = Math.max(0, getEffectivePhysicalStock(matched) - prevReserved);
+
+      const applied = applyQuantityDeltaToProduct(matched, -qty, item, nowISO);
+      workingProducts.set(matched.id, applied.updatedProduct);
+      touchedProductIds.add(matched.id);
+
+      stockLogsToWrite.push({
+        productId: matched.id,
+        productName: matched.name,
+        sku: matched.sku,
+        variantId: applied.variantId,
+        variantName: applied.variantName,
+        movementType: 'sale_delivery',
+        staffId: staffId || 'staff-delivery',
+        staffName: staffName || 'ডেলিভারি কনফার্মেশন',
+        staffRole: staffRole || 'Staff',
+        previousStock: applied.previousStock,
+        newStock: applied.newStock,
+        quantityChanged: -qty,
+        reason: `অর্ডার ডেলিভার্ড: #${existingOrder.id} (${qty}টি পণ্য স্টক থেকে কর্তন)`,
+        orderId: existingOrder.id,
+      });
+
+      // After delivery, both physical and reserved drop by qty, so available stays equal
+      // unless reserved was not counted yet. Check crossing cleanly.
+      const nextReserved = Math.max(0, prevReserved - qty);
+      const nextAvail = Math.max(0, applied.newStock - nextReserved);
+      const { threshold } = resolveProductThreshold(applied.updatedProduct);
+      if (!isUnverifiedStock(applied.updatedProduct)) {
+        const prevStatus = classifyStockStatus(prevAvail, threshold, false);
+        const nextStatusClass = classifyStockStatus(nextAvail, threshold, false);
+        if (
+          (prevStatus === 'healthy' && (nextStatusClass === 'low' || nextStatusClass === 'out')) ||
+          (prevStatus === 'low' && nextStatusClass === 'out') ||
+          (nextAvail <= threshold && applied.previousStock > threshold)
+        ) {
+          lowStockCrossings.push({
+            product: applied.updatedProduct,
+            previousAvailable: prevAvail,
+            newAvailable: nextAvail,
+            threshold,
+          });
+        }
+      }
+    }
+
+    return {
+      action: 'deduct_on_delivery',
+      orderStockUpdates: {
+        stockDeducted: true,
+        stockDeductedAt: nowISO,
+        stockLifecycleState: 'deducted',
+      },
+      updatedProducts: Array.from(touchedProductIds).map((id) => workingProducts.get(id)!),
+      stockLogsToWrite,
+      lowStockCrossings,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Case 2: Order CANCELLED BEFORE DELIVERY (Release Reserved, Physical untouched)
+  // -------------------------------------------------------------------------
+  if (isCancelled && !alreadyDeducted && !alreadyReleased && !alreadyReturnedDamaged) {
+    for (const item of orderItems) {
+      const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
+      if (!matched) continue;
+      const qty = Math.max(1, item.quantity);
+      const currentPhysical = getEffectivePhysicalStock(matched);
+
+      stockLogsToWrite.push({
+        productId: matched.id,
+        productName: matched.name,
+        sku: matched.sku,
+        movementType: 'order_cancelled_release',
+        staffId: staffId || 'staff-cancel',
+        staffName: staffName || 'অর্ডার বাতিল',
+        staffRole: staffRole || 'Staff',
+        previousStock: currentPhysical,
+        newStock: currentPhysical,
+        quantityChanged: 0,
+        reason: `অর্ডার বাতিল (${nextStatus}): #${existingOrder.id} (${qty}টি রিজার্ভড ইউনিট বিক্রিযোগ্য স্টকে মুক্ত)`,
+        orderId: existingOrder.id,
+      });
+    }
+
+    return {
+      action: 'release_reserved_on_cancel',
+      orderStockUpdates: {
+        stockDeducted: false,
+        stockLifecycleState: 'released',
+      },
+      updatedProducts: [],
+      stockLogsToWrite,
+      lowStockCrossings: [],
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Case 3: Order RETURNED / CANCELLED AFTER DELIVERY
+  // -------------------------------------------------------------------------
+  if (alreadyDeducted && (isReturned || isCancelled)) {
+    // Subcase 3A: Returned item is DAMAGED -> NEVER silently add back to sellable stock
+    if (isReturned && returnDisposition === 'damaged' && !alreadyReturnedDamaged) {
+      for (const item of orderItems) {
+        const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
+        if (!matched) continue;
+        const qty = Math.max(1, item.quantity);
+        const currentPhysical = getEffectivePhysicalStock(matched);
+        const nextDamaged = (Number(matched.damagedStock) || 0) + qty;
+        const updatedProd: Product = {
+          ...matched,
+          damagedStock: nextDamaged,
+          lastStockUpdatedAt: nowISO,
+          updatedAt: nowISO,
+        };
+        workingProducts.set(matched.id, updatedProd);
+        touchedProductIds.add(matched.id);
+
+        stockLogsToWrite.push({
+          productId: matched.id,
+          productName: matched.name,
+          sku: matched.sku,
+          movementType: 'damage',
+          staffId: staffId || 'staff-return',
+          staffName: staffName || 'রিটার্ন ড্যামেজ',
+          staffRole: staffRole || 'Staff',
+          previousStock: currentPhysical,
+          newStock: currentPhysical,
+          quantityChanged: 0,
+          damagedQty: qty,
+          reason: `রিটার্ন ড্যামেজড: #${existingOrder.id} (${qty}টি পণ্য ক্ষতিগ্রস্ত — বিক্রিযোগ্য স্টকে যোগ হয়নি)`,
+          orderId: existingOrder.id,
+        });
+      }
+
+      return {
+        action: 'route_return_to_damage',
+        orderStockUpdates: {
+          stockDeducted: true,
+          stockLifecycleState: 'returned_damaged',
+          returnStockDisposition: 'damaged',
+          returnStockHandledAt: nowISO,
+          returnStockHandledBy: staffName,
+        },
+        updatedProducts: Array.from(touchedProductIds).map((id) => workingProducts.get(id)!),
+        stockLogsToWrite,
+        lowStockCrossings: [],
+      };
+    }
+
+    // Subcase 3B: Returned item in sellable condition -> Return to Physical/Available ONCE
+    if (!alreadyReturnedRestocked && !alreadyReturnedDamaged) {
+      for (const item of orderItems) {
+        const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
+        if (!matched) continue;
+        const qty = Math.max(1, item.quantity);
+        const applied = applyQuantityDeltaToProduct(matched, +qty, item, nowISO);
+        workingProducts.set(matched.id, applied.updatedProduct);
+        touchedProductIds.add(matched.id);
+
+        stockLogsToWrite.push({
+          productId: matched.id,
+          productName: matched.name,
+          sku: matched.sku,
+          variantId: applied.variantId,
+          variantName: applied.variantName,
+          movementType: 'return_to_stock',
+          staffId: staffId || 'staff-return',
+          staffName: staffName || 'স্টক রিস্টোর',
+          staffRole: staffRole || 'Staff',
+          previousStock: applied.previousStock,
+          newStock: applied.newStock,
+          quantityChanged: +qty,
+          reason: `রিটার্ন থেকে স্টকে ফেরত (${nextStatus}): #${existingOrder.id} (+${qty}টি পণ্য)`,
+          orderId: existingOrder.id,
+        });
+      }
+
+      return {
+        action: 'restore_on_return',
+        orderStockUpdates: {
+          stockDeducted: false,
+          stockDeductedAt: undefined,
+          stockLifecycleState: isReturned ? 'returned_to_stock' : 'released',
+          returnStockDisposition: isReturned ? 'restocked' : undefined,
+          returnStockHandledAt: isReturned ? nowISO : undefined,
+          returnStockHandledBy: isReturned ? staffName : undefined,
+        },
+        updatedProducts: Array.from(touchedProductIds).map((id) => workingProducts.get(id)!),
+        stockLogsToWrite,
+        lowStockCrossings: [],
+      };
+    }
+  }
+
+  return empty;
+}
+
+// ============================================================================
+// N5: Low-Stock / Reorder Alert Hook
+// Uses the existing Firestore `notifications` collection (`type: 'stock'`) and
+// exposes a clearly marked integration point into the store's WhatsApp pinned-admin path.
+// Does NOT create a second alert system.
+// ============================================================================
+
+export interface LowStockAlertResult {
+  triggered: boolean;
+  notificationCreated: boolean;
+  whatsappDispatched: boolean;
+  reason?: string;
+}
+
+export async function triggerLowStockAlertIfCrossed(params: {
+  product: Product;
+  previousAvailable: number;
+  newAvailable: number;
+  threshold: number;
+  actorName?: string;
+  actorRole?: string;
+  movementType?: StockMovementType;
+}): Promise<LowStockAlertResult> {
+  const { product, previousAvailable, newAvailable, threshold, actorName, actorRole } = params;
+
+  if (isUnverifiedStock(product)) {
+    return { triggered: false, notificationCreated: false, whatsappDispatched: false, reason: 'unverified_stock' };
+  }
+
+  const prevStatus = classifyStockStatus(previousAvailable, threshold, false);
+  const nextStatus = classifyStockStatus(newAvailable, threshold, false);
+
+  const crossedIntoLow = prevStatus === 'healthy' && nextStatus === 'low';
+  const crossedIntoOut = (prevStatus === 'healthy' || prevStatus === 'low') && nextStatus === 'out';
+
+  if (!crossedIntoLow && !crossedIntoOut) {
+    return { triggered: false, notificationCreated: false, whatsappDispatched: false, reason: 'no_threshold_crossing' };
+  }
+
+  const isOut = nextStatus === 'out';
+  const title = isOut ? 'স্টক শেষ সতর্কতা (Out of Stock)' : 'কম স্টক সতর্কতা (Low Stock)';
+  const message = isOut
+    ? `${product.name} (#${product.sku}) এর বিক্রিযোগ্য স্টক ০ হয়ে গেছে। দ্রুত রিস্টক করুন।`
+    : `${product.name} (#${product.sku}) এর বিক্রিযোগ্য স্টক কমে ${newAvailable} ইউনিটে নেমেছে (সীমা: ${threshold})।`;
+
+  let notificationCreated = false;
+  try {
+    await addNotificationToDB({
+      type: 'stock',
+      title,
+      message,
+      link: '/?view=admin&tab=inventory',
+      isRead: false,
+    });
+    notificationCreated = true;
+  } catch (err) {
+    console.warn('[Inventory Low-Stock Hook] Failed to write admin notification:', err);
+  }
+
+  // INTEGRATION POINT (N5): Existing WhatsApp Pinned-Admin alert path.
+  // WhatsAppEventType does not yet include a dedicated `low_stock_alert` template,
+  // so when WhatsApp automation + pinnedAdminNumber are enabled, we dispatch directly
+  // through `sendWhatsAppReply` to the pinned admin number without building a second alert system.
+  let whatsappDispatched = false;
+  try {
+    const waSettings = await getWhatsAppSettingsFromDB();
+    if (waSettings?.enabled && waSettings.pinnedAdminNumber && waSettings.autoSendToPinnedAdmin !== false) {
+      const res = await sendWhatsAppReply({
+        to: waSettings.pinnedAdminNumber,
+        text: `⚠️ *${title}*\nপণ্য: ${product.name}\nSKU: #${product.sku}\nবিক্রিযোগ্য স্টক: ${newAvailable} (সীমা: ${threshold})`,
+        staffMember: actorName || 'Inventory System',
+        staffRole: actorRole || 'system',
+      });
+      whatsappDispatched = Boolean(res?.success);
+    }
+  } catch (waErr) {
+    console.warn('[Inventory Low-Stock Hook] WhatsApp dispatch skipped:', waErr);
+  }
+
+  return {
+    triggered: true,
+    notificationCreated,
+    whatsappDispatched,
+  };
+}

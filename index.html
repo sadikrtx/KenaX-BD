@@ -4,17 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#0b0f19" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#0B1120" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <script>
       (function() {
         try {
           var saved = localStorage.getItem('kenax_theme');
-          var isDark = saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var isDark = saved === 'dark';
           if (isDark) {
             document.documentElement.classList.add('dark');
             document.documentElement.setAttribute('data-theme', 'dark');
-            document.documentElement.style.backgroundColor = '#0b0f19';
+            document.documentElement.style.backgroundColor = '#0B1120';
             document.documentElement.style.colorScheme = 'dark';
           }
         } catch (e) {}
@@ -74,9 +74,6 @@
         });
       })();
     </script>
-    <!-- Telegram WebApp JS SDK (Deferred to prevent render blocking) -->
-    <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-
     <!-- Google Tag Manager -->
     <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
     new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
@@ -96,23 +93,25 @@
     <meta name="google-site-verification" content="oDWELWT2DC5Y0wsoDioQaSks9CW8jsZ-GEZy-wZcwDA" />
     
     <!-- Primary Title & Site Identity -->
-    <title>KenaX BD</title>
-    <meta name="description" content="Smart Shopping, Better Living - Bangladesh E-commerce & Dropshipping Platform with real-time order tracking, delivery management, and secure payments." />
-    <meta name="keywords" content="kenaxbd, KenaX BD, কেনা এক্স বিডি, kena x bd, kenax, kenax bd online shop, online shopping bangladesh, kenax bd ecommerce" />
+    <title>KenaX BD - Fashion & Lifestyle Shopping in Bangladesh</title>
+    <meta name="description" content="Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD." />
+    <meta name="keywords" content="KenaX BD, kenaxbd, কেনা এক্স বিডি, fashion bangladesh, lifestyle shopping bd, online shopping bangladesh, cash on delivery bd" />
     <meta name="robots" content="index, follow" />
     <meta name="author" content="KenaX BD" />
+    <link rel="canonical" href="https://gen-lang-client-0077501500.web.app/" />
 
     <!-- Google Search Engine Site Name Verification Meta Tags -->
     <meta property="og:site_name" content="KenaX BD" />
+    <meta property="og:locale" content="bn_BD" />
     <meta name="application-name" content="KenaX BD" />
     <meta name="apple-mobile-web-app-title" content="KenaX BD" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 
-    <!-- Google Fonts: Hind Siliguri (Crisp, High-Legibility Bengali) & Plus Jakarta Sans -->
+    <!-- Google Fonts: Noto Serif Bengali (Editorial Headings) & Hind Siliguri (Body, UI, Prices, Forms) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@600;700&display=swap" rel="stylesheet" />
 
     <!-- Favicon & Touch Icons for Googlebot and all browsers -->
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -140,21 +139,19 @@
           }
         } else {
           window.addEventListener('load', function() {
-            navigator.serviceWorker.register('/sw.js')
-              .then(function(reg) { console.log('Service Worker registered', reg); })
-              .catch(function(err) { console.log('Service Worker registration failed', err); });
+            navigator.serviceWorker.register('/sw.js').catch(function() {});
           });
         }
       }
     </script>
 
     <!-- Open Graph (Facebook, Google Discover, LinkedIn, WhatsApp) -->
-    <meta property="og:title" content="KenaX BD" />
-    <meta property="og:description" content="Smart Shopping, Better Living - Bangladesh E-commerce & Dropshipping Platform with real-time order tracking, delivery management, and secure payments." />
+    <meta property="og:title" content="KenaX BD - Fashion & Lifestyle Shopping in Bangladesh" />
+    <meta property="og:description" content="Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD." />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://kenaxbd.ai.studio/" />
-    <meta property="og:image" content="https://kenaxbd.ai.studio/logo.png" />
-    <meta property="og:image:secure_url" content="https://kenaxbd.ai.studio/logo.png" />
+    <meta property="og:url" content="https://gen-lang-client-0077501500.web.app/" />
+    <meta property="og:image" content="https://gen-lang-client-0077501500.web.app/logo.png" />
+    <meta property="og:image:secure_url" content="https://gen-lang-client-0077501500.web.app/logo.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="512" />
     <meta property="og:image:height" content="512" />
@@ -162,16 +159,16 @@
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="KenaX BD | Smart Shopping, Better Living" />
-    <meta name="twitter:description" content="KenaX BD - Bangladesh's leading e-commerce & dropshipping platform." />
-    <meta name="twitter:image" content="https://kenaxbd.ai.studio/logo.png" />
+    <meta name="twitter:title" content="KenaX BD - Fashion & Lifestyle Shopping in Bangladesh" />
+    <meta name="twitter:description" content="Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD." />
+    <meta name="twitter:image" content="https://gen-lang-client-0077501500.web.app/logo.png" />
 
     <!-- Google Search Structured Data (WebSite & Organization for Google Site Name) -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "WebSite",
-      "@id": "https://kenaxbd.ai.studio/#website",
+      "@id": "https://gen-lang-client-0077501500.web.app/#website",
       "name": "KenaX BD",
       "alternateName": [
         "কেনা এক্স বিডি",
@@ -182,10 +179,10 @@
         "KenaXBD",
         "kenax bd online shop"
       ],
-      "url": "https://kenaxbd.ai.studio/",
+      "url": "https://gen-lang-client-0077501500.web.app/",
       "potentialAction": {
         "@type": "SearchAction",
-        "target": "https://kenaxbd.ai.studio/?search={search_term_string}",
+        "target": "https://gen-lang-client-0077501500.web.app/?search={search_term_string}",
         "query-input": "required name=search_term_string"
       }
     }
@@ -194,7 +191,7 @@
     {
       "@context": "https://schema.org",
       "@type": "Organization",
-      "@id": "https://kenaxbd.ai.studio/#organization",
+      "@id": "https://gen-lang-client-0077501500.web.app/#organization",
       "name": "KenaX BD",
       "alternateName": [
         "কেনা এক্স বিডি",
@@ -203,10 +200,10 @@
         "KenaX",
         "KenaXBD"
       ],
-      "url": "https://kenaxbd.ai.studio/",
-      "logo": "https://kenaxbd.ai.studio/logo.png",
-      "image": "https://kenaxbd.ai.studio/logo.png",
-      "description": "KenaX BD (কেনা এক্স বিডি) - Bangladesh's leading smart e-commerce and dropshipping shopping platform offering 100% authentic tech gadgets and lifestyle products."
+      "url": "https://gen-lang-client-0077501500.web.app/",
+      "logo": "https://gen-lang-client-0077501500.web.app/logo.png",
+      "image": "https://gen-lang-client-0077501500.web.app/logo.png",
+      "description": "Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD."
     }
     </script>
   </head>

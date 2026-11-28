@@ -1,39 +1,24 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
   Send,
   ExternalLink,
-  ShieldCheck,
   Check,
   Sparkles,
-  User,
-  Bot,
-  Phone,
   PhoneCall,
   ShoppingBag,
-  RotateCcw,
   Clock,
-  ArrowRight,
   ArrowLeft,
-  HelpCircle,
   Truck,
-  CreditCard,
   Search,
-  Plus,
-  Minus,
   Trash2,
   CheckCircle2,
-  Tag,
-  Layers,
   Info,
   Star,
   Copy,
-  MapPin,
-  Headphones,
-  ChevronDown,
 } from 'lucide-react';
-import { SiWhatsapp, SiTelegram, SiMessenger } from 'react-icons/si';
+import { WhatsAppIcon as SiWhatsapp, TelegramIcon as SiTelegram, MessengerIcon as SiMessenger } from './common/BrandSocialIcons';
 import { CustomerRecord, SiteSettings, Order, Product } from '../types';
 import {
   BANGLADESH_LOCATIONS,
@@ -43,8 +28,18 @@ import {
 import { ClickableOrderId } from './common/ClickableOrderId';
 import { KenaXLogo } from './KenaXLogo';
 import { evaluateChatBotRules, searchCatalogHierarchicalMatrix } from '../lib/chatBotRuleMatcher';
-import { getEnvApiHeaders } from '../utils/envHelper';
+import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
+import { recordBotOrderLink } from '../lib/chatBotApiClient';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
+import { useHistoryModal } from '../utils/navigationHistory';
+import { usePayVerifyPublicNumbers } from '../lib/integrationsApiClient';
+import {
+  getCheckoutEligibleGateways,
+  matchPayVerifyMethodKey,
+  resolveEffectivePaymentGateways,
+  type EffectivePaymentGatewayConfig,
+} from '../utils/payverifySyncHelper';
+import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
 
 interface CustomerFloatingChatProps {
   currentCustomer: CustomerRecord | null;
@@ -57,7 +52,7 @@ interface CustomerFloatingChatProps {
   cart?: any[];
 }
 
-export interface OrderCartItem {
+interface OrderCartItem {
   product: Product;
   quantity: number;
   selectedColor?: string;
@@ -160,8 +155,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   wishlist = [],
   cart = [],
 }) => {
+  const { payverifyState } = usePayVerifyPublicNumbers();
   // Active chat modal: 'none' | 'ai_bot' | 'whatsapp' | 'telegram'
-  const [activeChatModal, setActiveChatModal] = useState<'none' | 'ai_bot' | 'whatsapp' | 'telegram'>('none');
+  const [activeChatModal, setActiveChatModal] = useState<'none' | 'ai_bot'>('none');
+  useHistoryModal(activeChatModal !== 'none', () => setActiveChatModal('none'), 'floating-chat-modal');
   const [isSpeedDialOpen, setIsSpeedDialOpen] = useState(false);
   const [hasUnread, setHasUnread] = useState(false);
   const [showGreetingTooltip, setShowGreetingTooltip] = useState(true);
@@ -382,19 +379,46 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const supportMenuRef = useRef<HTMLDivElement>(null);
 
-  // Official Channel Numbers
-  const officialAgentNumber = siteSettings.officialWhatsAppAgentNumber || siteSettings.whatsappNumber || '01719143897';
-  const superAdminNumber = siteSettings.whatsappSuperAdminNumber || '01887713212';
+  // Official Channel Numbers — read from Store Profile first (single source of truth)
+  const officialAgentNumber =
+    siteSettings.whatsappNumber ||
+    siteSettings.phone ||
+    siteSettings.officialWhatsAppAgentNumber ||
+    '01719143897';
+  const superAdminNumber = siteSettings.whatsappSuperAdminNumber || officialAgentNumber;
   const telegramBotUsername = siteSettings.telegramBotUsername || 'kenaxbd_bot';
   const messengerUrl = siteSettings.messengerLink || 'https://m.me/kenaxbd';
   const botName = siteSettings.aiBotName || 'KenaX AI Bot';
 
-  // Delivery Charges
-  const insideDhakaFee = siteSettings.insideDhakaDeliveryCharge || siteSettings.insideDhakaDeliveryFee || 60;
-  const outsideDhakaFee = siteSettings.outsideDhakaDeliveryCharge || siteSettings.outsideDhakaDeliveryFee || 120;
+  const [serverConversationId, setServerConversationId] = useState<string | undefined>(undefined);
+  const [activeServerBot, setActiveServerBot] = useState<{ id: string; name: string }>({
+    id: siteSettings.aiBotActiveBrainId || 'brain-gemini-default',
+    name: botName,
+  });
+
+  // Delivery Charges (Fix 4: derived from configured deliveryZones)
+  const chatConfiguredZones = Array.isArray(siteSettings.deliveryZones) ? siteSettings.deliveryZones : [];
+  const chatInsideZone = chatConfiguredZones.find(
+    (z) => z.id === 'inside_dhaka' || String(z.name || '').toLowerCase().includes('inside dhaka')
+  );
+  const chatOutsideZone = chatConfiguredZones.find(
+    (z) => z.id === 'outside_dhaka' || String(z.name || '').toLowerCase().includes('outside dhaka')
+  );
+  const insideDhakaFee =
+    chatInsideZone?.charge ??
+    siteSettings.deliveryInsideDhaka ??
+    siteSettings.insideDhakaDeliveryCharge ??
+    siteSettings.insideDhakaDeliveryFee ??
+    60;
+  const outsideDhakaFee =
+    chatOutsideZone?.charge ??
+    siteSettings.deliveryOutsideDhaka ??
+    siteSettings.outsideDhakaDeliveryCharge ??
+    siteSettings.outsideDhakaDeliveryFee ??
+    120;
 
   // Active user details - persisted in sessionStorage (cleared on browser tab close, preserved on refresh)
-  const [guestName, setGuestName] = useState(() => {
+  const [guestName] = useState(() => {
     try {
       const saved = sessionStorage.getItem('kenax_customer_chat_profile');
       if (saved) return JSON.parse(saved).name || '';
@@ -402,7 +426,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     return '';
   });
 
-  const [guestPhone, setGuestPhone] = useState(() => {
+  const [guestPhone] = useState(() => {
     try {
       const saved = sessionStorage.getItem('kenax_customer_chat_profile');
       if (saved) return JSON.parse(saved).phone || '';
@@ -420,9 +444,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       localStorage.removeItem('kenax_customer_chat_profile');
     } catch {}
   }, []);
-
-  const activeCustomerName = currentCustomer?.name || guestName || 'সম্মানিত গ্রাহক';
-  const activeCustomerPhone = currentCustomer?.mobile || guestPhone || '';
 
   // Track product IDs shown in current session to prevent repeating same items
   const [shownProductIds, setShownProductIds] = useState<string[]>(() => {
@@ -480,9 +501,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     };
   }, [isSupportMenuOpen]);
 
-  // Quick initial product list for suggestions
-  const initialPopularProducts = (products.length > 0 ? products : []).slice(0, 4);
-
   // Language Selection State: 'bn' | 'en' (sessionStorage)
   const [selectedLanguage, setSelectedLanguage] = useState<'bn' | 'en'>('bn');
 
@@ -520,7 +538,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
   const [aiInput, setAiInput] = useState('');
   const [isAiThinking, setIsAiThinking] = useState(false);
-  const [showAiSuggestions, setShowAiSuggestions] = useState(true);
   const aiScrollRef = useRef<HTMLDivElement>(null);
   const latestBotMsgRef = useRef<HTMLDivElement>(null);
   const orderFormRef = useRef<HTMLDivElement>(null);
@@ -577,7 +594,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
   // Payment & Transaction States
   const [orderPaymentMethod, setOrderPaymentMethod] = useState<'cod' | 'advance_delivery' | 'full_advance'>('cod');
-  const [orderPaymentProvider, setOrderPaymentProvider] = useState<'bkash' | 'nagad' | ''>('');
+  const [orderPaymentProvider, setOrderPaymentProvider] = useState<string>('');
   const [orderSenderMobile, setOrderSenderMobile] = useState<string>('');
   const [orderTrxId, setOrderTrxId] = useState<string>('');
   const [orderCreateAccount, setOrderCreateAccount] = useState<boolean>(false);
@@ -598,6 +615,71 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const [orderSubmitting, setOrderSubmitting] = useState(false);
   const [orderFormError, setOrderFormError] = useState('');
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
+  useHistoryModal(isOrderModalOpen, () => setIsOrderModalOpen(false), 'floating-chat-order-modal');
+
+  const lockedChatGatewayNumbersRef = useRef<Record<string, string>>({});
+  const lockedChatSyncedAtRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!isOrderModalOpen) {
+      lockedChatGatewayNumbersRef.current = {};
+      lockedChatSyncedAtRef.current = undefined;
+    }
+  }, [isOrderModalOpen]);
+
+  const chatEffectiveGateways = useMemo<EffectivePaymentGatewayConfig[]>(() => {
+    const manualBase =
+      siteSettings?.paymentGateways && siteSettings.paymentGateways.length > 0
+        ? siteSettings.paymentGateways
+        : payverifyState?.connected
+        ? []
+        : [
+            {
+              id: 'bkash',
+              name: 'bKash',
+              accountNumber: siteSettings?.bkashNumber || '01719143897',
+              accountType: (siteSettings?.bkashType as any) || 'Personal',
+              txType: 'Send Money',
+              instructions: '',
+              isEnabled: true,
+              assignedTo: 'all' as const,
+            },
+            {
+              id: 'nagad',
+              name: 'Nagad',
+              accountNumber: siteSettings?.nagadNumber || '01887713212',
+              accountType: (siteSettings?.nagadType as any) || 'Merchant',
+              txType: 'Payment',
+              instructions: '',
+              isEnabled: true,
+              assignedTo: 'all' as const,
+            },
+          ];
+
+    const effective = resolveEffectivePaymentGateways(manualBase, payverifyState);
+    const snapshotted = effective.map((gw) => {
+      if (isOrderModalOpen) {
+        if (lockedChatGatewayNumbersRef.current[gw.id]) {
+          return {
+            ...gw,
+            accountNumber: lockedChatGatewayNumbersRef.current[gw.id],
+            isEnabled: true,
+            payverifyHasNumber: true,
+          };
+        }
+        if (gw.accountNumber && gw.isEnabled !== false) {
+          lockedChatGatewayNumbersRef.current[gw.id] = gw.accountNumber;
+        }
+      }
+      return gw;
+    });
+
+    if (isOrderModalOpen && !lockedChatSyncedAtRef.current && payverifyState?.lastSyncedAt) {
+      lockedChatSyncedAtRef.current = payverifyState.lastSyncedAt;
+    }
+
+    return getCheckoutEligibleGateways(snapshotted);
+  }, [siteSettings, payverifyState, isOrderModalOpen]);
 
   // Order Tracking Form State
   const [trackFormOrderId, setTrackFormOrderId] = useState('');
@@ -688,62 +770,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
   }, [products]);
 
-  // WhatsApp Messages State (sessionStorage)
-  const [waMessages, setWaMessages] = useState<ChatMessage[]>(() => {
-    try {
-      const saved = sessionStorage.getItem('kenax_wa_chat_messages');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return [];
-  });
-  const [waInput, setWaInput] = useState('');
-  const [isSendingWa, setIsSendingWa] = useState(false);
-  const waScrollRef = useRef<HTMLDivElement>(null);
-
-  // Telegram Messages State (sessionStorage)
-  const [tgMessages, setTgMessages] = useState<ChatMessage[]>(() => {
-    try {
-      const saved = sessionStorage.getItem('kenax_tg_chat_messages');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return [
-      {
-        id: 'tg-welcome',
-        sender: 'bot',
-        text: '🤖 স্বাগতম KenaX BD টেলিগ্রাম সাপোর্ট বটে! এখানে বার্তা পাঠালে তা সরাসরি আমাদের অফিশিয়াল টেলিগ্রাম বট ও অ্যাডমিন প্যানেলে পৌঁছে যাবে।',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        status: 'read',
-      },
-    ];
-  });
-  const [tgInput, setTgInput] = useState('');
-  const [isSendingTg, setIsSendingTg] = useState(false);
-  const tgScrollRef = useRef<HTMLDivElement>(null);
-
   // Save messages to session cache (preserved on refresh, cleared on tab close)
   useEffect(() => {
     try {
       sessionStorage.setItem('kenax_ai_chat_messages_v5', JSON.stringify(aiMessages));
     } catch {}
   }, [aiMessages]);
-
-  useEffect(() => {
-    try {
-      sessionStorage.setItem('kenax_wa_chat_messages', JSON.stringify(waMessages));
-    } catch {}
-  }, [waMessages]);
-
-  useEffect(() => {
-    try {
-      sessionStorage.setItem('kenax_tg_chat_messages', JSON.stringify(tgMessages));
-    } catch {}
-  }, [tgMessages]);
 
   // Auto-scroll chat bodies (Scrolls to top of bot response so user reads from top down through products)
   useEffect(() => {
@@ -771,13 +803,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         }
       }
     }
-    if (activeChatModal === 'whatsapp' && waScrollRef.current) {
-      waScrollRef.current.scrollTop = waScrollRef.current.scrollHeight;
-    }
-    if (activeChatModal === 'telegram' && tgScrollRef.current) {
-      tgScrollRef.current.scrollTop = tgScrollRef.current.scrollHeight;
-    }
-  }, [aiMessages, waMessages, tgMessages, activeChatModal, showAiSuggestions, isAiThinking, isOrderModalOpen, isOrderBoxMinimized, activeOrderProduct]);
+  }, [aiMessages, activeChatModal, isAiThinking, isOrderModalOpen, isOrderBoxMinimized, activeOrderProduct]);
 
   // Close chat modal when clicking outside the chat widget
   useEffect(() => {
@@ -797,33 +823,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       document.removeEventListener('mousedown', handleClickOutside);
     };
   }, [activeChatModal]);
-
-  // Reset / Clear Chat
-  const handleClearChat = () => {
-    const resetMsg: ChatMessage = {
-      id: `ai-reset-${Date.now()}`,
-      sender: 'bot',
-      text: `আসসালামু আলাইকুম! KenaX BD-তে স্বাগতম। আমি আপনাকে কীভাবে সহায়তা করতে পারি? বলুন।`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      quickReplies: [
-        { label: '🛍️ অর্ডার করতে চাই', text: 'আমি একটি পণ্য অর্ডার করতে চাই' },
-        { label: '👶 বেবি ও বাচ্চাদের প্রোডাক্ট', text: 'বাচ্চাদের জন্য কী কী প্রোডাক্ট আছে দেখান' },
-        { label: '🔥 জনপ্রিয় পণ্যসমূহ', text: 'আপনাদের সেরা ও জনপ্রিয় পণ্যগুলো দেখান' },
-        { label: '✨ আরও প্রোডাক্ট দেখান', text: 'আরও অন্যরকম প্রোডাক্ট দেখাও' },
-        { label: 'ℹ️ আমাদের সম্পর্কে', text: 'KenaX BD সম্পর্কে জানতে চাই' },
-        { label: '🚚 ডেলিভারি চার্জ কত?', text: 'ডেলিভারি চার্জ ও ডেলিভারির নিয়মগুলো বলুন' },
-        { label: '📞 কাস্টমার সাপোর্ট', text: 'কাস্টমার সাপোর্ট ও যোগাযোগের নম্বর দিন' },
-      ],
-    };
-    setAiMessages([resetMsg]);
-    setShownProductIds([]);
-    try {
-      sessionStorage.removeItem('kenax_shown_product_ids');
-    } catch {}
-    setActiveOrderProduct(null);
-    setOrderProductName('');
-    setSelectedProductId(undefined);
-  };
 
   // -------------------------------------------------------------
   // HIDE ORDER FORM HANDLER
@@ -986,41 +985,41 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     const s = String(status).toLowerCase();
     if (s.includes('confirm') || s.includes('approve')) {
       return {
-        badge: '✅ কনফার্মড (Confirmed)',
+        badge: '✅ কনফার্মড',
         description: 'আপনার অর্ডারটি কনফার্ম হয়েছে এবং ডেলিভারির জন্য প্যাকিং সম্পন্ন করা হচ্ছে।',
         color: 'bg-emerald-100 text-emerald-900 border-emerald-300'
       };
     }
     if (s.includes('process') || s.includes('pack')) {
       return {
-        badge: '📦 প্রসেসিং চলছে (Processing)',
+        badge: '📦 প্রসেসিং চলছে',
         description: 'আপনার পণ্যের কোয়ালিটি চেক ও প্যাকিং সম্পন্ন হচ্ছে।',
         color: 'bg-blue-100 text-blue-900 border-blue-300'
       };
     }
     if (s.includes('ship') || s.includes('transit')) {
       return {
-        badge: '🚚 শিপড (Shipped)',
+        badge: '🚚 শিপড',
         description: 'আপনার অর্ডারটি কুরিয়ারে হস্তান্তরিত হয়ে আপনার ঠিকানার উদ্দেশ্যে বের হয়েছে।',
         color: 'bg-purple-100 text-purple-900 border-purple-300'
       };
     }
     if (s.includes('deliver') || s.includes('complete')) {
       return {
-        badge: '🎉 ডেলিভারড (Delivered)',
+        badge: '🎉 ডেলিভারড',
         description: 'পার্সেলটি আপনার ঠিকানায় সফলভাবে ডেলিভারি করা হয়েছে। KenaX BD-তে কেনাকাটার জন্য ধন্যবাদ!',
         color: 'bg-teal-100 text-teal-900 border-teal-300'
       };
     }
     if (s.includes('cancel')) {
       return {
-        badge: '❌ বাতিলকৃত (Cancelled)',
+        badge: '❌ বাতিলকৃত',
         description: 'যেকোনো একটি কারণে এই অর্ডারটি বাতিল করা হয়েছে। বিস্তারিত জানতে আমাদের সাপোর্টে কল করুন।',
         color: 'bg-rose-100 text-rose-900 border-rose-300'
       };
     }
     return {
-      badge: '⏳ পেন্ডিং (Pending)',
+      badge: '⏳ অপেক্ষমাণ',
       description: 'আপনার অর্ডারটি সিস্টেমে গ্রহণ করা হয়েছে। দ্রুতই আমাদের প্রতিনিধি কল করে কনফার্ম করবেন।',
       color: 'bg-amber-100 text-amber-900 border-amber-300'
     };
@@ -1058,12 +1057,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         // EXACT MATCH FOUND!
         const ord = data.order;
         const stDetails = getStatusBanglaDetails(ord.status);
-
-        const ordItem = Array.isArray(ord.items) && ord.items.length > 0 ? ord.items[0] : null;
-        const prodTitle = ordItem?.name || ordItem?.productName || ord.productName || 'অর্ডারকৃত পণ্য';
-        const matchedProd = products?.find(
-          (p) => p.id === ordItem?.productId || p.id === ordItem?.id || p.name.toLowerCase().includes(prodTitle.toLowerCase())
-        );
 
         const botMsg: ChatMessage = {
           id: `ai-track-res-${Date.now()}`,
@@ -1313,6 +1306,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           body: JSON.stringify({
             message: textToSend,
             language: currentLang,
+            conversationId: serverConversationId,
+            isTest: isPreviewEnvironment(),
             history: historyPayload,
             excludeProductIds: shownProductIds,
             orderContext: {
@@ -1326,6 +1321,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             },
             botSettings: {
               aiBotName: botName,
+              aiBotActiveBrainId: siteSettings.aiBotActiveBrainId,
+              aiBotShowExactStock: siteSettings.aiBotShowExactStock,
+              whatsappNumber: officialAgentNumber,
               officialWhatsAppAgentNumber: officialAgentNumber,
               whatsappSuperAdminNumber: superAdminNumber,
               telegramBotUsername: telegramBotUsername,
@@ -1336,6 +1334,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         });
 
         data = await res.json();
+        if (data.conversationId) {
+          setServerConversationId(data.conversationId);
+        }
+        if (data.botId || data.botName) {
+          setActiveServerBot({
+            id: data.botId || activeServerBot.id,
+            name: data.botName || botName,
+          });
+        }
+        if (data.humanTakeover) {
+          setIsAiThinking(false);
+          return;
+        }
         botReply = data.reply || (hierarchicalMatch ? hierarchicalMatch.replyMessage : 'আমি আপনাকে সাহায্য করতে প্রস্তুত।');
         actionLinks = data.actionLinks || [];
         if (data.suggestedProducts && Array.isArray(data.suggestedProducts) && data.suggestedProducts.length > 0) {
@@ -1350,7 +1361,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
       // Check if user query is asking for other/more diverse products
       const qLower = textToSend.toLowerCase();
-      const rLower = (botReply || '').toLowerCase();
 
       const isShowMoreOrDifferentProductsQuery =
         qLower.includes('অন্যরকম') ||
@@ -1658,6 +1668,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             createdAt: new Date().toISOString(),
             isAiBotOrder: true,
             orderSource: 'chatbot',
+            botId: activeServerBot.id,
+            botName: activeServerBot.name,
+            botConversationId: serverConversationId,
+            isTest: isPreviewEnvironment() ? true : undefined,
             source: 'Ordered by KenaX Bot',
             sourceChannel: 'Ordered by KenaX Bot',
             createdByStaffName: 'Ordered by KenaX Bot',
@@ -1671,6 +1685,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               newOrder.id = savedBotOrder.id;
             }
           }
+          recordBotOrderLink({
+            orderId: newOrder.id,
+            conversationId: serverConversationId,
+            botId: activeServerBot.id,
+            botName: activeServerBot.name,
+            customerPhone: newOrder.customerMobile,
+            customerName: newOrder.customerName,
+            customerAddress: newOrder.deliveryAddress,
+            isTest: isPreviewEnvironment(),
+          });
           try {
             await fetch('/api/orders', {
               method: 'POST',
@@ -1800,8 +1824,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       return;
     }
 
+    const selectedChatGateway =
+      chatEffectiveGateways.find((g) => g.id === orderPaymentProvider) ||
+      chatEffectiveGateways[0];
+
     if (orderPaymentMethod === 'advance_delivery' || orderPaymentMethod === 'full_advance') {
-      const providerLabel = orderPaymentProvider === 'bkash' ? 'বিকাশ' : 'নগদ';
+      if (!selectedChatGateway) {
+        setOrderFormError('বর্তমানে কোনো অনলাইন পেমেন্ট নম্বর সক্রিয় নেই — ক্যাশ অন ডেলিভারি বেছে নিন।');
+        return;
+      }
+      const providerLabel = selectedChatGateway.name;
       if (!orderSenderMobile.trim() || orderSenderMobile.trim().length < 11) {
         setOrderFormError(`অনুগ্রহ করে স্যার, আপনার ${providerLabel} সেন্ডার মোবাইল নম্বরটি ফিলআপ করুন!`);
         setFieldErrors({ senderMobile: true });
@@ -1896,12 +1928,23 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         paymentStatus: orderPaymentMethod === 'cod' ? 'unpaid' : 'Pending Verification',
         transactionId: orderTrxId.trim() || undefined,
         senderNumber: orderSenderMobile.trim() || undefined,
+        ...(orderPaymentMethod !== 'cod' && selectedChatGateway?.accountNumber
+          ? { receivingNumber: selectedChatGateway.accountNumber }
+          : {}),
+        ...(orderPaymentMethod !== 'cod' &&
+        (lockedChatSyncedAtRef.current || payverifyState?.lastSyncedAt)
+          ? { payverifySyncedAt: lockedChatSyncedAtRef.current || payverifyState?.lastSyncedAt || undefined }
+          : {}),
         orderStatus: 'Pending',
         status: 'Pending',
         isV2Order: true,
         createdAt: new Date().toISOString(),
         isAiBotOrder: true,
         orderSource: 'chatbot',
+        botId: activeServerBot.id,
+        botName: activeServerBot.name,
+        botConversationId: serverConversationId,
+        isTest: isPreviewEnvironment() ? true : undefined,
         source: 'Ordered by KenaX Bot',
         sourceChannel: 'Ordered by KenaX Bot',
         createdByStaffName: 'Ordered by KenaX Bot',
@@ -1915,6 +1958,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           newOrder.id = savedChatOrder.id;
         }
       }
+
+      recordBotOrderLink({
+        orderId: newOrder.id,
+        conversationId: serverConversationId,
+        botId: activeServerBot.id,
+        botName: activeServerBot.name,
+        customerPhone: cleanPhone,
+        customerName: orderCustomerName.trim(),
+        customerAddress: fullComputedAddress,
+        isTest: isPreviewEnvironment(),
+      });
 
       try {
         await fetch('/api/orders', {
@@ -2015,71 +2069,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     }
   };
 
-  // WhatsApp Send
-  const handleSendWhatsAppMessage = async (customText?: string) => {
-    const textToSend = (customText || waInput).trim();
-    if (!textToSend || isSendingWa) return;
-
-    const phoneToUse = activeCustomerPhone || '01700000000';
-    const msgId = `wa-web-${Date.now()}`;
-    const newMsg: ChatMessage = {
-      id: msgId,
-      sender: 'customer',
-      text: textToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      status: 'sent',
-    };
-
-    setWaMessages((prev) => [...prev, newMsg]);
-    setWaInput('');
-    setIsSendingWa(true);
-
-    try {
-      await fetch('/api/whatsapp/customer-message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          senderName: activeCustomerName,
-          senderPhone: phoneToUse,
-          text: textToSend,
-        }),
-      });
-    } catch {}
-    setIsSendingWa(false);
-  };
-
-  // Telegram Send
-  const handleSendTelegramMessage = async (customText?: string) => {
-    const textToSend = (customText || tgInput).trim();
-    if (!textToSend || isSendingTg) return;
-
-    const msgId = `tg-web-${Date.now()}`;
-    const newMsg: ChatMessage = {
-      id: msgId,
-      sender: 'customer',
-      text: textToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      status: 'sent',
-    };
-
-    setTgMessages((prev) => [...prev, newMsg]);
-    setTgInput('');
-    setIsSendingTg(true);
-
-    try {
-      await fetch('/api/telegram/customer-message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          senderName: activeCustomerName,
-          senderPhone: activeCustomerPhone || 'Not provided',
-          text: textToSend,
-        }),
-      });
-    } catch {}
-    setIsSendingTg(false);
-  };
-
   const isCustom = customPosition !== null;
   const isNearTop = isCustom && customPosition.y < 160;
   const isNearLeft = isCustom && customPosition.side === 'left';
@@ -2106,7 +2095,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             ? `fixed z-[99999] flex flex-col pointer-events-none select-none font-sans ${
                 isNearLeft ? 'items-start' : 'items-end'
               }`
-            : `fixed bottom-[84px] sm:bottom-24 md:bottom-6 right-3.5 sm:right-6 md:right-6 z-[99999] flex flex-col items-end pointer-events-none select-none font-sans`
+            : `fixed bottom-[calc(84px+var(--kenax-sticky-bar-offset,0px))] sm:bottom-[calc(96px+var(--kenax-sticky-bar-offset,0px))] md:bottom-[calc(24px+var(--kenax-sticky-bar-offset,0px))] right-3.5 sm:right-6 md:right-6 z-[99999] flex flex-col items-end pointer-events-none select-none font-sans transition-[bottom] duration-200`
         }
       >
         {/* 1. GREETING TOOLTIP (When closed - shows for 1 second on visit/reload) */}
@@ -2177,7 +2166,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
                   {/* Clean KenaX BD Logo */}
                   <div className="relative shrink-0 flex items-center">
-                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} siteName="KenaX BD" />
+                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName="KenaX BD" />
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 absolute -bottom-0.5 -right-0.5 animate-pulse" />
                   </div>
 
@@ -2299,7 +2288,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     className="relative p-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center justify-center group"
                   >
                     <div className="absolute -inset-1 rounded-2xl bg-gradient-to-r from-emerald-500/20 via-sky-500/20 to-teal-500/20 blur-xs -z-10 animate-pulse" />
-                    <KenaXLogo size="md" customLogoUrl={siteSettings?.customLogo} siteName="KenaX BD" />
+                    <KenaXLogo size="md" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName="KenaX BD" />
                   </motion.div>
                 </div>
 
@@ -2347,7 +2336,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                               const pPrice = Number(prod.price) || 0;
                               const pOldPrice = Number(prod.originalPrice) || pPrice;
                               const pName = prod.name || prod.title;
-                              const discountPercent = pOldPrice > pPrice ? Math.round(((pOldPrice - pPrice) / pOldPrice) * 100) : 0;
 
                               return (
                                 <div
@@ -2521,7 +2509,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                             </div>
                             <span className="bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 font-black text-[10px] px-2.5 py-0.5 rounded-full border border-amber-300 dark:border-amber-700/60 flex items-center gap-1">
                               <Clock className="w-3 h-3 text-amber-700 dark:text-amber-400" />
-                              <span>Pending (অপেক্ষমাণ)</span>
+                              <span>{selectedLanguage === 'en' ? 'Pending' : 'অপেক্ষমাণ'}</span>
                             </span>
                           </div>
 
@@ -2586,7 +2574,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                               📍 ঠিকানা: <span className="font-normal text-slate-700 dark:text-slate-300">{msg.orderData.deliveryAddress}</span>
                             </p>
                             <p className="font-semibold text-slate-900 dark:text-white">
-                              💳 পেমেন্ট: <span className="font-normal text-slate-700 dark:text-slate-300">{msg.orderData.paymentMethod === 'cod' ? 'Cash on Delivery (ক্যাশ অন ডেলিভারি)' : msg.orderData.paymentMethod === 'advance_delivery' ? 'ডেলিভারি চার্জ অগ্রিম' : 'সম্পূর্ণ মূল্য অগ্রিম (bKash/Nagad)'}</span>
+                              💳 পেমেন্ট: <span className="font-normal text-slate-700 dark:text-slate-300">{msg.orderData.paymentMethod === 'cod' ? (selectedLanguage === 'en' ? 'Cash on Delivery' : 'ক্যাশ অন ডেলিভারি') : msg.orderData.paymentMethod === 'advance_delivery' ? (selectedLanguage === 'en' ? 'Advance Delivery Charge' : 'ডেলিভারি চার্জ অগ্রিম') : (selectedLanguage === 'en' ? 'Full Advance Payment' : 'সম্পূর্ণ মূল্য অগ্রিম')}</span>
                             </p>
                           </div>
                         </div>
@@ -3425,128 +3413,90 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                                   </span>
                                 </div>
 
-                                {/* Bkash vs Nagad Selector Buttons */}
+                                {/* Payment Gateway Selector Buttons (synced with PayVerify) */}
                                 <div>
                                   <label className="text-[10px] font-bold text-slate-300 block mb-1">
-                                    পেমেন্ট মেথড বেছে নিন (বিকাশ নাকি নগদ):
+                                    পেমেন্ট মেথড বেছে নিন:
                                   </label>
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => setOrderPaymentProvider('bkash')}
-                                      className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                                        orderPaymentProvider === 'bkash'
-                                          ? 'bg-pink-600 border-pink-400 text-white shadow-md ring-2 ring-pink-400'
-                                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750'
-                                      }`}
-                                    >
-                                      <span>🌸 বিকাশ (bKash)</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setOrderPaymentProvider('nagad')}
-                                      className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                                        orderPaymentProvider === 'nagad'
-                                          ? 'bg-amber-600 border-amber-400 text-white shadow-md ring-2 ring-amber-400'
-                                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750'
-                                      }`}
-                                    >
-                                      <span>🍊 নগদ (Nagad)</span>
-                                    </button>
-                                  </div>
+                                  {chatEffectiveGateways.length === 0 ? (
+                                    <div className="p-2.5 rounded-xl bg-amber-950/60 border border-amber-700/50 text-[11px] text-amber-200">
+                                      PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি।
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-2 gap-2">
+                                      {chatEffectiveGateways.map((gw) => {
+                                        const pvKey = gw.payverifyMethodKey || matchPayVerifyMethodKey(gw);
+                                        const isSelected = orderPaymentProvider === gw.id;
+                                        return (
+                                          <button
+                                            key={gw.id}
+                                            type="button"
+                                            onClick={() => setOrderPaymentProvider(gw.id)}
+                                            className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                                              isSelected
+                                                ? 'bg-emerald-600 border-emerald-400 text-white shadow-md ring-2 ring-emerald-400'
+                                                : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750'
+                                            }`}
+                                          >
+                                            {pvKey && (
+                                              <IntegrationLogo
+                                                id={pvKey}
+                                                size="sm"
+                                                className="!w-5 !h-5 !rounded-md bg-white shrink-0"
+                                              />
+                                            )}
+                                            <span className="truncate">{gw.name}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
                                 </div>
 
                                 {/* Conditional Payment Info Box */}
                                 {(() => {
-                                  const bkashGateway = siteSettings?.paymentGateways?.find(
-                                    (g) => g.id === 'bkash' || g.name.toLowerCase().includes('bkash')
+                                  const selectedChatGw = chatEffectiveGateways.find(
+                                    (g) => g.id === orderPaymentProvider
                                   );
-                                  const nagadGateway = siteSettings?.paymentGateways?.find(
-                                    (g) => g.id === 'nagad' || g.name.toLowerCase().includes('nagad')
-                                  );
+                                  if (!selectedChatGw) return null;
 
-                                  const bkashNum = bkashGateway?.accountNumber || siteSettings?.bkashNumber || '01719143897';
-                                  const bkashType = bkashGateway?.accountType || siteSettings?.bkashType || 'Personal';
-
-                                  const nagadNum = nagadGateway?.accountNumber || siteSettings?.nagadNumber || '01887713212';
-                                  const nagadType = nagadGateway?.accountType || siteSettings?.nagadType || 'Merchant';
-
-                                  if (!orderPaymentProvider) {
-                                    return null;
-                                  }
-
-                                  if (orderPaymentProvider === 'bkash') {
-                                    return (
-                                      <div className="p-2.5 rounded-xl bg-pink-950/70 border border-pink-700/60 space-y-1.5">
-                                        <div className="flex items-center justify-between">
-                                          <div className="flex items-center gap-2 flex-wrap">
-                                            <p className="text-sm font-mono font-black text-white tracking-wider">
-                                              {bkashNum}
-                                            </p>
-                                            {bkashType && (
-                                              <span className="text-[10px] font-bold text-pink-200 bg-pink-900/80 px-2 py-0.5 rounded-md border border-pink-700/60">
-                                                ({bkashType})
-                                              </span>
-                                            )}
-                                          </div>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              const cleanNum = bkashNum.replace(/\s*\([^)]*\)/g, '').trim();
-                                              navigator.clipboard?.writeText(cleanNum || bkashNum);
-                                              setCopiedNumber('bkash');
-                                              setTimeout(() => setCopiedNumber(null), 2000);
-                                            }}
-                                            className="p-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 text-white flex items-center justify-center cursor-pointer transition-colors shadow-xs"
-                                            title="নম্বর কপি করুন"
-                                          >
-                                            {copiedNumber === 'bkash' ? (
-                                              <Check className="w-3.5 h-3.5 text-emerald-300" />
-                                            ) : (
-                                              <Copy className="w-3.5 h-3.5" />
-                                            )}
-                                          </button>
-                                        </div>
-                                        <p className="text-[11px] font-semibold text-pink-200">
-                                          {bkashType.toLowerCase().includes('merchant') ? 'এই নাম্বারে পেমেন্ট করুন।' : 'এই নাম্বারে সেন্ড মানি করুন।'}
-                                        </p>
-                                      </div>
-                                    );
-                                  }
+                                  const gwNum = selectedChatGw.accountNumber;
+                                  const gwType = selectedChatGw.accountType || 'Personal';
+                                  const isMerchant = gwType.toLowerCase().includes('merchant');
 
                                   return (
-                                    <div className="p-2.5 rounded-xl bg-amber-950/70 border border-amber-700/60 space-y-1.5">
-                                      <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                          <p className="text-sm font-mono font-black text-white tracking-wider">
-                                            {nagadNum}
+                                    <div className="p-2.5 rounded-xl bg-slate-800/90 border border-emerald-700/60 space-y-1.5">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                          <p className="text-sm font-mono font-black text-white tracking-wider select-all">
+                                            {gwNum}
                                           </p>
-                                          {nagadType && (
-                                            <span className="text-[10px] font-bold text-amber-200 bg-amber-900/80 px-2 py-0.5 rounded-md border border-amber-700/60">
-                                              ({nagadType})
+                                          {gwType && (
+                                            <span className="text-[10px] font-bold text-emerald-200 bg-emerald-900/70 px-2 py-0.5 rounded-md border border-emerald-700/60">
+                                              ({gwType})
                                             </span>
                                           )}
                                         </div>
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            const cleanNum = nagadNum.replace(/\s*\([^)]*\)/g, '').trim();
-                                            navigator.clipboard?.writeText(cleanNum || nagadNum);
-                                            setCopiedNumber('nagad');
+                                            const cleanNum = gwNum.replace(/\s*\([^)]*\)/g, '').trim();
+                                            navigator.clipboard?.writeText(cleanNum || gwNum);
+                                            setCopiedNumber(selectedChatGw.id);
                                             setTimeout(() => setCopiedNumber(null), 2000);
                                           }}
-                                          className="p-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white flex items-center justify-center cursor-pointer transition-colors shadow-xs"
+                                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center cursor-pointer transition-colors shadow-xs shrink-0"
                                           title="নম্বর কপি করুন"
                                         >
-                                          {copiedNumber === 'nagad' ? (
-                                            <Check className="w-3.5 h-3.5 text-emerald-300" />
+                                          {copiedNumber === selectedChatGw.id ? (
+                                            <Check className="w-3.5 h-3.5 text-emerald-200" />
                                           ) : (
                                             <Copy className="w-3.5 h-3.5" />
                                           )}
                                         </button>
                                       </div>
-                                      <p className="text-[11px] font-semibold text-amber-200">
-                                        {nagadType.toLowerCase().includes('merchant') ? 'এই নাম্বারে পেমেন্ট করুন।' : 'এই নাম্বারে সেন্ড মানি করুন।'}
+                                      <p className="text-[11px] font-semibold text-emerald-200">
+                                        {isMerchant ? 'এই নাম্বারে পেমেন্ট করুন।' : 'এই নাম্বারে সেন্ড মানি করুন।'}
                                       </p>
                                     </div>
                                   );
@@ -3556,7 +3506,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                                 <div className="space-y-2 pt-1">
                                   <div>
                                     <label className="text-[10px] font-bold text-slate-200 block mb-1">
-                                      আপনার {orderPaymentProvider === 'bkash' ? 'বিকাশ' : 'নগদ'} সেন্ডার নাম্বার *
+                                      আপনার {chatEffectiveGateways.find((g) => g.id === orderPaymentProvider)?.name || 'মোবাইল ব্যাংকিং'} সেন্ডার নাম্বার *
                                     </label>
                                     <input
                                       ref={inputSenderMobileRef}
@@ -3575,7 +3525,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
                                   <div>
                                     <label className="text-[10px] font-bold text-slate-200 block mb-1">
-                                      {orderPaymentProvider === 'bkash' ? 'বিকাশ' : 'নগদ'} ট্রানজেকশন আইডি *
+                                      {chatEffectiveGateways.find((g) => g.id === orderPaymentProvider)?.name || 'পেমেন্ট'} ট্রানজেকশন আইডি *
                                     </label>
                                     <input
                                       ref={inputTrxIdRef}
@@ -3690,8 +3640,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               </div>
 
               {/* QUICK SUGGESTIONS PILLS */}
-              {showAiSuggestions && (
-                <div className="bg-white dark:bg-slate-900 px-2.5 py-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0 scrollbar-none text-[10px]">
+              <div className="bg-white dark:bg-slate-900 px-2.5 py-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0 scrollbar-none text-[10px]">
                   {selectedLanguage === 'en' ? (
                     <>
                       <button
@@ -3793,8 +3742,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       </button>
                     </>
                   )}
-                </div>
-              )}
+              </div>
 
               {/* Chat Input Bar */}
               <div className="p-2.5 pb-[max(env(safe-area-inset-bottom,0px),0.75rem)] md:pb-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0">
@@ -3950,7 +3898,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             aria-label="KenaX AI Chatbot"
             title={
               isDragging
-                ? 'ছেড়ে দিন (Release to dock)'
+                ? selectedLanguage === 'en' ? 'Release to dock' : 'ছেড়ে দিন'
                 : 'KenaX AI Chatbot - কথা বলুন বা ড্র্যাগ করে স্ক্রিনের যেকোনো সাইডে রাখুন'
             }
           >
@@ -3999,7 +3947,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       }}
                     />
                   ) : (
-                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} siteName="KenaX BD" />
+                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName="KenaX BD" />
                   )}
                 </div>
               </>

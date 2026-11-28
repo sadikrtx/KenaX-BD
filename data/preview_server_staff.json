@@ -8,10 +8,10 @@
     "permissions": [
       "*"
     ],
+    "status": "active",
     "isActive": true,
     "createdAt": "2025-01-01T00:00:00Z",
     "createdBy": "System Root",
-    "status": "active",
     "avatar": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80",
     "lastLogin": "2026-09-08T03:00:00Z"
   },
@@ -61,7 +61,6 @@
       "performance.view",
       "logs.view"
     ],
-    "password": "123456",
     "lastLogin": "2026-09-17T07:21:05.296Z",
     "role": "manager",
     "phone": "+880 1719143897",

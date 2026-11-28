@@ -1,0 +1,30 @@
+[
+  {
+    "ip": "103.145.118.24",
+    "status": "Active",
+    "firstSeen": "2026-09-24T04:42:42.049Z",
+    "lastSeen": "2026-09-24T04:50:25.666Z",
+    "totalOrders": 2,
+    "orderIds": [
+      "KB-632462",
+      "KB-701364"
+    ],
+    "customerIds": [
+      "staff-cust-staff-super-2"
+    ],
+    "customerNames": [
+      "Super Admin"
+    ],
+    "customerPhones": [
+      "+880 1887713212"
+    ],
+    "customerEmails": [
+      "super@kenaxbd.com"
+    ],
+    "locations": [
+      "Dhaka"
+    ],
+    "riskScore": 15,
+    "history": []
+  }
+]

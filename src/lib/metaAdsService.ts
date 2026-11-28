@@ -4,6 +4,7 @@ import path from 'path';
 import type { Order } from '../types/index.ts';
 import { updateOrderInStore } from '../db/orders.ts';
 import { writeOrderToFirestore } from '../db/firestoreSync.ts';
+import { integrationsStore } from '../db/integrationsStore.ts';
 
 export interface MetaUserData {
   email?: string;
@@ -106,7 +107,7 @@ export function normalizeBdPhoneForMeta(phone?: string): string {
 }
 
 /**
- * Retrieve active Meta Configuration (Environment Variables prioritize over server settings)
+ * Retrieve active Meta Configuration (Server-only vault + Environment Variables + sanitized public config)
  */
 export function getMetaConfig(): {
   enabled: boolean;
@@ -117,7 +118,17 @@ export function getMetaConfig(): {
   apiVersion: string;
   domainVerification?: string;
 } {
-  // 1. Check Server Settings file
+  // Honor explicit disconnect state in Integration Hub
+  if (integrationsStore.isDisconnected('meta_ads')) {
+    return {
+      enabled: false,
+      pixelId: '',
+      accessToken: '',
+      apiVersion: 'v20.0',
+    };
+  }
+
+  // 1. Read from Server Settings file (public pixel ID only; capiToken lives in vault)
   let settingsMeta: any = {};
   try {
     const settingsPath = path.join(process.cwd(), 'data', 'server_settings.json');
@@ -128,7 +139,13 @@ export function getMetaConfig(): {
     }
   } catch {}
 
+  const storeRecord = integrationsStore.getRecord('meta_ads');
+  const storeToken = integrationsStore.getSecret('meta_ads', 'capiToken');
+  const storePixelId = String(storeRecord?.publicConfig?.pixelId || '').trim();
+  const storeTestCode = String(storeRecord?.publicConfig?.testEventCode || '').trim();
+
   const pixelId = (
+    storePixelId ||
     process.env.META_PIXEL_ID ||
     process.env.PUBLIC_META_PIXEL_ID ||
     settingsMeta.pixelId ||
@@ -137,6 +154,7 @@ export function getMetaConfig(): {
   ).trim();
 
   const accessToken = (
+    storeToken ||
     process.env.META_CAPI_ACCESS_TOKEN ||
     process.env.META_ACCESS_TOKEN ||
     settingsMeta.capiToken ||
@@ -144,6 +162,7 @@ export function getMetaConfig(): {
   ).trim();
 
   const testEventCode = (
+    storeTestCode ||
     process.env.META_TEST_EVENT_CODE ||
     settingsMeta.testEventCode ||
     ''

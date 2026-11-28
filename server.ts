@@ -7,6 +7,49 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import dotenv from "dotenv";
 import nodemailer from "nodemailer";
 import { searchCatalogHierarchicalMatrix } from "./src/lib/chatBotRuleMatcher.ts";
+import { mountChatBotAndAiBrainRoutes } from "./src/server/chatBotRoutes.ts";
+import { chatBotStore } from "./src/db/chatBotStore.ts";
+import { mountIntegrationRoutes } from "./src/server/integrationRoutes.ts";
+import { registerTelegramAutomationRoutes } from "./src/server/telegramRoutes.ts";
+import { registerSmsAutomationRoutes } from "./src/server/smsRoutes.ts";
+import { integrationsStore, sanitizeSiteSettingsPayload } from "./src/db/integrationsStore.ts";
+import {
+  buildGuardrailRefusalReply,
+  detectGuardrailProbe,
+  extractCustomerEntities,
+  IMMUTABLE_SYSTEM_GUARDRAIL_BLOCK,
+  matchSavedQA,
+  resolveStoreProfileChannels,
+} from "./src/lib/chatBotBrainEngine.ts";
+import {
+  ACTION_LABELS_BN,
+  computeFlaggedCustomersList,
+  evaluateOrderProtectionForCustomer,
+  isOrderProtectionTestOrder,
+  isValidBangladeshPhone,
+  normalizeProtectionPhone,
+} from "./src/utils/orderProtectionEngine.ts";
+import {
+  computeServerDeviceHash,
+  deleteOrderProtectionRule,
+  forgiveCustomerPhone,
+  linkPhoneAndDevice,
+  readOrderProtectionState,
+  recordInvalidAttemptSignal,
+  setCustomerWhitelist,
+  setManualCustomerRestriction,
+  updateOrderProtectionSettings,
+  upsertOrderProtectionRule,
+} from "./src/db/orderProtectionStore.ts";
+import {
+  buildPublicSalesPopFeed,
+  isEligibleRealSalesPopOrder,
+  toPublicSalesPopConfig,
+} from "./src/utils/salesPopEngine.ts";
+import {
+  readSalesPopConfig,
+  writeSalesPopConfig,
+} from "./src/db/salesPopStore.ts";
 
 // Suppress benign internal Firestore idle stream noise in Node server logs
 const originalServerErr = console.error;
@@ -69,21 +112,37 @@ import { getAllProductsFromSQL, saveProductToSQL, deleteProductFromSQL, getDelet
 import { isDemoProductId, DEMO_PRODUCT_IDS } from "./src/data/initialProducts.ts";
 import { getAllOrdersFromStore, saveOrderToStore, updateOrderInStore, getCustomerOrdersFromStore, deleteOrderFromStore } from "./src/db/orders.ts";
 import { getAllCustomersFromStore, saveCustomerToStore, findCustomerInStore, deleteCustomerFromStore } from "./src/db/customers.ts";
-import { getAllStaffFromStore, saveStaffToStore, deleteStaffFromStore } from "./src/db/staff.ts";
+import { getAllStaffFromStore, saveStaffToStore, deleteStaffFromStore, removeStaffByIdOnly } from "./src/db/staff.ts";
 import {
   ALLOWED_STAFF_ROLES,
+  CUSTOM_ROLE_ID_REGEX,
+  isAllowedStaffRole,
+  authenticateStaffBearerRequest,
   createRequireStaffMiddleware,
   getStaffCredential,
   setStaffCredential,
   deleteStaffCredential,
+  migrateStaffCredential,
   revokeStaffTokens,
   hashPasswordScrypt,
   verifyPasswordAgainstHash,
   signServerStaffToken,
+  createStaffFirebaseCustomTokenSafe,
   sanitizeStaffForResponse,
   isStaffAccountActive,
   isScryptHash,
 } from "./src/lib/serverStaffAuth.ts";
+import {
+  canViewProductSupplierInfo,
+  stripPrivateProductSupplierFieldsList,
+} from "./src/utils/supplierContactUtils.ts";
+import {
+  ALL_PERMISSIONS,
+  DEFAULT_ROLE_PERMISSIONS,
+  REMOVED_PERMISSION_KEYS,
+  buildDefaultRoleDefinitions,
+  sanitizeRolePermissionsConfig,
+} from "./src/lib/permissions.ts";
 import {
   syncFirestoreWithServerStore,
   writeCustomerToFirestore,
@@ -106,6 +165,11 @@ import {
   getPinnedWhatsAppChatsFromStore,
   togglePinnedWhatsAppChatInStore,
   getAllWhatsAppWebhookLogs,
+  getWhatsAppWebhookRetentionConfig,
+  saveWhatsAppWebhookRetentionConfig,
+  runWebhookLogRetentionCleanup,
+  deleteWhatsAppWebhookLogs,
+  clearAllWhatsAppWebhookLogs,
   syncWhatsAppMessageToFirestore,
   type WhatsAppMessageRecord,
   isPhoneMatch,
@@ -121,7 +185,9 @@ import {
 import {
   getAllActivityLogsFromStore,
   appendActivityLogToStore,
+  deleteActivityLogsFromStore,
   isLegacySampleActivityLog,
+  parseUserAgentSummary,
 } from "./src/db/activityLogs.ts";
 import {
   computeStoreSalesSummary,
@@ -209,23 +275,6 @@ import {
   findXigOrderMappingByIdempotency,
   verifyXigApiKey,
 } from "./src/db/xigIntegration.ts";
-import {
-  getSanitizedPluginSystemState,
-  installPluginInStore,
-  activatePluginInStore,
-  deactivatePluginInStore,
-  updatePluginInStore,
-  rollbackPluginInStore,
-  uninstallPluginInStore,
-  updatePluginSettingsInStore,
-  updatePluginPermissionsInStore,
-  validatePluginPackagePayload,
-  getSamplePluginManifestPackage,
-  verifyPluginBackendConnectionInStore,
-  verifyExternalPluginBridgeRequest,
-  generatePluginApiKeyInStore,
-  deletePluginApiKeyInStore,
-} from "./src/db/plugins.ts";
 
 dotenv.config();
 
@@ -279,8 +328,17 @@ async function startServer() {
   const requireAuthenticatedStaff = createRequireStaffMiddleware(staffLookupProvider);
   const requireSuperAdminStaff = createRequireStaffMiddleware(staffLookupProvider, ['super_admin']);
 
+  // Initialize Unified Integration Vault & Mount Connector Catalogue Routes
+  integrationsStore.autoMigrateLegacyIntegrationsOnce();
+  mountIntegrationRoutes(app, {
+    store: integrationsStore,
+    requireSuperAdminStaff,
+    requireAuthenticatedStaff,
+    checkIsEnvPreview,
+  });
+
   // Server-side Staff Authentication & RBAC Management API (/api/staff-auth/*)
-  app.post("/api/staff-auth/login", (req, res) => {
+  app.post("/api/staff-auth/login", async (req, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const rawInput = String(req.body?.identifier || '').trim().toLowerCase();
@@ -309,19 +367,62 @@ async function startServer() {
         );
       });
 
+      const loginClientIp =
+        (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+        req.socket.remoteAddress ||
+        undefined;
+      const loginDevice = parseUserAgentSummary(req.headers["user-agent"] as string | undefined);
+      const recordFailedLogin = (reason: string, matchedStaff?: any) => {
+        try {
+          appendActivityLogToStore(
+            {
+              staffId: matchedStaff?.id || undefined,
+              staffName: matchedStaff?.name || rawIdentifier.slice(0, 80) || 'Unknown User',
+              staffEmail:
+                matchedStaff?.email ||
+                (rawIdentifier.includes('@') ? rawIdentifier.slice(0, 120) : undefined),
+              staffRole: matchedStaff?.role || 'unknown',
+              action: 'Failed Login Attempt',
+              module: 'Auth',
+              targetId: rawIdentifier.slice(0, 120),
+              entityType: 'auth',
+              entityId: matchedStaff?.id || rawIdentifier.slice(0, 120),
+              entityLabel: matchedStaff?.name || rawIdentifier.slice(0, 80),
+              source: 'system',
+              details: `Failed login attempt for "${rawIdentifier.slice(0, 120)}": ${reason}`,
+              ipAddress: loginClientIp,
+              device: loginDevice,
+            },
+            isEnvPreview
+          );
+        } catch {}
+      };
+
       if (!matched) {
+        recordFailedLogin('Unknown email/mobile identifier');
         return res.status(401).json({ ok: false, error: 'invalid_credentials', message: 'Invalid staff credentials. Access denied.' });
       }
       if ((matched as any).isRemoved) {
-        return res.status(403).json({ ok: false, error: 'staff_removed', message: 'This staff account has been removed.' });
+        recordFailedLogin('Removed staff account blocked', matched);
+        return res.status(403).json({
+          ok: false,
+          error: 'staff_removed',
+          message: 'এই স্টাফ অ্যাকাউন্টটি অপসারণ করা হয়েছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।',
+        });
       }
       if (!isStaffAccountActive(matched)) {
-        return res.status(403).json({ ok: false, error: 'staff_suspended', message: 'Your staff account has been suspended by the Super Admin.' });
+        recordFailedLogin('Suspended staff account blocked', matched);
+        return res.status(403).json({
+          ok: false,
+          error: 'staff_suspended',
+          message: 'আপনার স্টাফ অ্যাকাউন্টটি স্থগিত করা হয়েছে। পুনরায় সক্রিয় করতে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।',
+        });
       }
 
       const cred = getStaffCredential(matched.id);
       const { valid, needsUpgrade } = verifyPasswordAgainstHash(plainPassword, cred?.passwordHash);
       if (!valid) {
+        recordFailedLogin('Incorrect password', matched);
         return res.status(401).json({ ok: false, error: 'invalid_credentials', message: 'Invalid staff credentials. Access denied.' });
       }
 
@@ -332,13 +433,15 @@ async function startServer() {
         tokenVersion = updatedCred.tokenVersion;
       }
 
-      const updatedStaff = saveStaffToStore({ ...sanitizeStaffForResponse(matched), lastLogin: nowIso, updatedAt: nowIso }, isEnvPreview);
+      const updatedStaff = saveStaffToStore({ ...sanitizeStaffForResponse(matched, true), lastLogin: nowIso, updatedAt: nowIso }, isEnvPreview);
       const token = signServerStaffToken(updatedStaff, tokenVersion);
+      const customToken = await createStaffFirebaseCustomTokenSafe(updatedStaff);
 
       return res.json({
         ok: true,
         token,
-        staff: sanitizeStaffForResponse(updatedStaff),
+        ...(customToken ? { customToken } : {}),
+        staff: sanitizeStaffForResponse(updatedStaff, updatedStaff.role === 'super_admin'),
         now: nowIso,
       });
     } catch (err: any) {
@@ -349,16 +452,33 @@ async function startServer() {
   app.get("/api/staff-auth/me", requireAuthenticatedStaff, (req: any, res) => {
     const isEnvPreview = checkIsEnvPreview(req);
     const staffList = getAllStaffFromStore(isEnvPreview) || [];
-    const current = staffList.find((s: any) => s.id === req.verifiedStaff?.staffId);
+    const verifiedId = String(req.verifiedStaff?.staffId || '').trim();
+    const verifiedEmail = String(req.verifiedStaff?.email || '').trim().toLowerCase();
+    const current =
+      staffList.find((s: any) => s.id === verifiedId) ||
+      (verifiedEmail
+        ? staffList.find(
+            (s: any) =>
+              String(s?.email || '').trim().toLowerCase() === verifiedEmail && isStaffAccountActive(s)
+          )
+        : undefined);
     if (!current || !isStaffAccountActive(current)) {
-      return res.status(403).json({ ok: false, error: 'staff_inactive_or_suspended', message: 'Staff account is no longer active.' });
+      return res.status(403).json({
+        ok: false,
+        error: 'staff_inactive_or_suspended',
+        message: 'আপনার স্টাফ অ্যাকাউন্টটি স্থগিত করা হয়েছে। পুনরায় সক্রিয় করতে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।',
+      });
     }
-    return res.json({ ok: true, staff: sanitizeStaffForResponse(current), now: new Date().toISOString() });
+    return res.json({
+      ok: true,
+      staff: sanitizeStaffForResponse(current, current.role === 'super_admin'),
+      now: new Date().toISOString(),
+    });
   });
 
   app.get("/api/staff-auth/staff", requireSuperAdminStaff, (req, res) => {
     const isEnvPreview = checkIsEnvPreview(req);
-    const staffList = (getAllStaffFromStore(isEnvPreview) || []).map((s: any) => sanitizeStaffForResponse(s));
+    const staffList = (getAllStaffFromStore(isEnvPreview) || []).map((s: any) => sanitizeStaffForResponse(s, true));
     return res.json({ ok: true, staff: staffList, now: new Date().toISOString() });
   });
 
@@ -373,7 +493,7 @@ async function startServer() {
       if (!email || !name) {
         return res.status(400).json({ ok: false, error: 'invalid_staff_payload', message: 'Staff name and email are required.' });
       }
-      if (!ALLOWED_STAFF_ROLES.has(role)) {
+      if (!isAllowedStaffRole(role)) {
         return res.status(400).json({ ok: false, error: 'invalid_role', message: 'Invalid staff role.' });
       }
       if (plainPassword.length < 6) {
@@ -387,6 +507,8 @@ async function startServer() {
       }
       const nowIso = new Date().toISOString();
       const staffId = String(body.id || `staff-${Date.now()}`).trim();
+      const cleanAvatar = typeof body.avatar === 'string' && body.avatar.length <= 200000 ? body.avatar : undefined;
+      const cleanOwnerNote = typeof body.ownerNote === 'string' ? body.ownerNote.slice(0, 2000) : undefined;
       const saved = saveStaffToStore(
         {
           id: staffId,
@@ -398,6 +520,8 @@ async function startServer() {
           status: 'active',
           isActive: true,
           isRemoved: false,
+          ...(cleanAvatar !== undefined ? { avatar: cleanAvatar } : {}),
+          ...(cleanOwnerNote !== undefined ? { ownerNote: cleanOwnerNote } : {}),
           password: plainPassword,
           createdAt: body.createdAt || nowIso,
           updatedAt: nowIso,
@@ -405,7 +529,7 @@ async function startServer() {
         isEnvPreview
       );
       writeStaffToFirestore(saved, isEnvPreview).catch(() => {});
-      return res.status(201).json({ ok: true, staff: sanitizeStaffForResponse(saved), now: nowIso });
+      return res.status(201).json({ ok: true, staff: sanitizeStaffForResponse(saved, true), now: nowIso });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: 'staff_create_failed', message: err?.message || 'Failed to create staff.' });
     }
@@ -422,7 +546,7 @@ async function startServer() {
         return res.status(404).json({ ok: false, error: 'staff_not_found', message: 'Staff account not found.' });
       }
       const nextRole = body.role !== undefined ? String(body.role).trim().toLowerCase() : existing.role;
-      if (!ALLOWED_STAFF_ROLES.has(nextRole)) {
+      if (!isAllowedStaffRole(nextRole)) {
         return res.status(400).json({ ok: false, error: 'invalid_role', message: 'Invalid staff role.' });
       }
       const nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : body.status !== undefined ? body.status !== 'suspended' : existing.isActive !== false;
@@ -434,6 +558,19 @@ async function startServer() {
       }
 
       const nowIso = new Date().toISOString();
+      const nextAvatar =
+        body.avatar !== undefined
+          ? typeof body.avatar === 'string' && body.avatar.length <= 200000
+            ? body.avatar
+            : ''
+          : (existing as any).avatar;
+      const nextOwnerNote =
+        body.ownerNote !== undefined
+          ? typeof body.ownerNote === 'string'
+            ? body.ownerNote.slice(0, 2000)
+            : ''
+          : (existing as any).ownerNote;
+
       const updated = saveStaffToStore(
         {
           ...existing,
@@ -445,6 +582,8 @@ async function startServer() {
           isActive: nextIsActive,
           status: nextIsActive ? 'active' : 'suspended',
           isRemoved: nextIsRemoved,
+          ...(nextAvatar !== undefined ? { avatar: nextAvatar } : {}),
+          ...(nextOwnerNote !== undefined ? { ownerNote: nextOwnerNote } : {}),
           password: body.password && String(body.password).trim().length >= 6 ? String(body.password).trim() : undefined,
           updatedAt: nowIso,
         },
@@ -454,7 +593,7 @@ async function startServer() {
         revokeStaffTokens(staffId);
       }
       writeStaffToFirestore(updated, isEnvPreview).catch(() => {});
-      return res.json({ ok: true, staff: sanitizeStaffForResponse(updated), now: nowIso });
+      return res.json({ ok: true, staff: sanitizeStaffForResponse(updated, true), now: nowIso });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: 'staff_update_failed', message: err?.message || 'Failed to update staff.' });
     }
@@ -471,6 +610,284 @@ async function startServer() {
     } catch (err: any) {
       const status = String(err?.message || '').includes('last active Super Admin') ? 400 : 500;
       return res.status(status).json({ ok: false, error: 'staff_delete_failed', message: err?.message || 'Failed to delete staff.' });
+    }
+  });
+
+  // Super Admin owner-operated duplicate merge (preserves/migrates scrypt credential before removing duplicate ID)
+  app.post("/api/staff-auth/merge", requireSuperAdminStaff, async (req: any, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const keepStaff = req.body?.keepStaff;
+      const removeStaffId = String(req.body?.removeStaffId || '').trim();
+      const keepStaffId = String(keepStaff?.id || '').trim();
+
+      if (!keepStaffId || !removeStaffId || keepStaffId === removeStaffId) {
+        return res.status(400).json({
+          ok: false,
+          error: 'invalid_merge_payload',
+          message: 'Valid distinct surviving and duplicate staff IDs are required.',
+        });
+      }
+
+      const keepEmail = String(keepStaff?.email || '').trim().toLowerCase();
+      if (!keepEmail) {
+        return res.status(400).json({ ok: false, error: 'invalid_email', message: 'Surviving staff email is required.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const credResult = migrateStaffCredential(removeStaffId, keepStaffId, keepEmail);
+
+      const saved = saveStaffToStore(
+        {
+          id: keepStaffId,
+          name: String(keepStaff.name || '').trim(),
+          email: keepEmail,
+          phone: String(keepStaff.phone || '').trim(),
+          role: (isAllowedStaffRole(String(keepStaff.role || '').toLowerCase()) ? String(keepStaff.role).toLowerCase() : 'moderator') as any,
+          permissions: Array.isArray(keepStaff.permissions) ? keepStaff.permissions : [],
+          status: keepStaff.isActive === false ? 'suspended' : 'active',
+          isActive: keepStaff.isActive !== false && keepStaff.status !== 'suspended',
+          isRemoved: false,
+          ...(typeof keepStaff.avatar === 'string' && keepStaff.avatar.length <= 200000 ? { avatar: keepStaff.avatar } : {}),
+          ...(typeof keepStaff.ownerNote === 'string' ? { ownerNote: keepStaff.ownerNote.slice(0, 2000) } : {}),
+          ...(keepStaff.lastLogin ? { lastLogin: keepStaff.lastLogin } : {}),
+          createdAt: keepStaff.createdAt || nowIso,
+          updatedAt: nowIso,
+        },
+        isEnvPreview
+      );
+
+      const removedOk = removeStaffByIdOnly(removeStaffId);
+      if (!removedOk) {
+        return res.status(400).json({
+          ok: false,
+          error: 'last_super_admin_protected',
+          message: 'সর্বশেষ সক্রিয় সুপার অ্যাডমিন অপসারণ করা যাবে না। মার্জ বাতিল করা হয়েছে।',
+        });
+      }
+
+      // Issue fresh session tokens for the surviving record when the acting admin merged their own pair
+      const callerId = String(req.verifiedStaff?.staffId || '').trim();
+      const callerEmail = String(req.verifiedStaff?.email || '').trim().toLowerCase();
+      let freshToken: string | undefined;
+      let freshCustomToken: string | null = null;
+      if (callerId === removeStaffId || callerId === keepStaffId || (callerEmail && callerEmail === keepEmail)) {
+        const survivorCred = getStaffCredential(keepStaffId);
+        const tv = survivorCred?.tokenVersion || 1;
+        freshToken = signServerStaffToken(saved, tv);
+        freshCustomToken = await createStaffFirebaseCustomTokenSafe(saved);
+      }
+
+      writeStaffToFirestore(saved, isEnvPreview).catch(() => {});
+      deleteStaffFromFirestore(removeStaffId, isEnvPreview).catch(() => {});
+
+      return res.json({
+        ok: true,
+        staff: sanitizeStaffForResponse(saved, true),
+        removedId: removeStaffId,
+        credentialMigrated: credResult.migrated,
+        survivorHasCredential: credResult.survivorHasCredential,
+        ...(freshToken ? { token: freshToken } : {}),
+        ...(freshCustomToken ? { customToken: freshCustomToken } : {}),
+        now: nowIso,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'staff_merge_failed', message: err?.message || 'Failed to merge duplicate staff records.' });
+    }
+  });
+
+  // Roles & Permissions Matrix persistent store (/api/staff-auth/role-permissions)
+  const ROLE_PERMISSIONS_FILE = path.join(process.cwd(), 'data', 'server_role_permissions.json');
+  const VALID_PERM_ID_SET = new Set(ALL_PERMISSIONS.map((p) => p.id));
+  const CUSTOM_PERMISSION_ID_REGEX = /^custom_perm_[a-z0-9_]{2,60}$/;
+  const VALID_PERMISSION_AREA_GROUP_IDS = new Set([
+    'orders',
+    'products',
+    'inventory',
+    'delivery',
+    'payments',
+    'financials',
+    'coupons',
+    'reports',
+    'customers',
+    'whatsapp',
+    'chatbot',
+    'email',
+    'marketing',
+    'sourcing',
+    'staff_roles',
+    'settings',
+  ]);
+
+  app.get("/api/staff-auth/role-permissions", requireAuthenticatedStaff, (_req, res) => {
+    try {
+      if (fs.existsSync(ROLE_PERMISSIONS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(ROLE_PERMISSIONS_FILE, 'utf-8'));
+        if (parsed && Array.isArray(parsed.roles) && parsed.roles.length > 0) {
+          const { config: cleaned, hadRemovedKeys } = sanitizeRolePermissionsConfig(parsed);
+          if (hadRemovedKeys) {
+            try {
+              fs.writeFileSync(ROLE_PERMISSIONS_FILE, JSON.stringify(cleaned, null, 2), 'utf-8');
+            } catch {}
+          }
+          return res.json({
+            ok: true,
+            stored: true,
+            config: cleaned,
+            now: new Date().toISOString(),
+          });
+        }
+      }
+      return res.json({
+        ok: true,
+        stored: false,
+        config: { version: 1, roles: buildDefaultRoleDefinitions(), customPermissions: [] },
+        now: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: 'role_permissions_read_failed',
+        message: err?.message || 'Failed to read role permissions.',
+      });
+    }
+  });
+
+  app.put("/api/staff-auth/role-permissions", requireSuperAdminStaff, (req: any, res) => {
+    try {
+      const body = req.body || {};
+      const incomingRoles = Array.isArray(body.roles) ? body.roles : [];
+      if (incomingRoles.length === 0) {
+        return res.status(400).json({ ok: false, error: 'invalid_roles_payload', message: 'Roles array is required.' });
+      }
+
+      const incomingCustomPerms = Array.isArray(body.customPermissions) ? body.customPermissions : [];
+      const sanitizedCustomPerms: Array<{
+        id: string;
+        name: string;
+        nameBn: string;
+        areaGroupId: string;
+        description?: string;
+        createdAt?: string;
+        createdBy?: string;
+      }> = [];
+      const seenCustomPermIds = new Set<string>();
+
+      for (const item of incomingCustomPerms) {
+        const cleanId = String(item?.id || '').trim().toLowerCase();
+        if (
+          !cleanId ||
+          !CUSTOM_PERMISSION_ID_REGEX.test(cleanId) ||
+          REMOVED_PERMISSION_KEYS.has(cleanId) ||
+          seenCustomPermIds.has(cleanId)
+        ) {
+          continue;
+        }
+        const nameBn = String(item?.nameBn || item?.name || '').trim().slice(0, 80);
+        const nameEn = String(item?.name || item?.nameBn || '').trim().slice(0, 80);
+        if (!nameBn) continue;
+        const rawArea = String(item?.areaGroupId || '').trim();
+        const areaGroupId = VALID_PERMISSION_AREA_GROUP_IDS.has(rawArea) ? rawArea : 'settings';
+        sanitizedCustomPerms.push({
+          id: cleanId,
+          name: nameEn || nameBn,
+          nameBn,
+          areaGroupId,
+          ...(typeof item?.description === 'string' && item.description.trim()
+            ? { description: item.description.trim().slice(0, 160) }
+            : {}),
+          ...(item?.createdAt ? { createdAt: String(item.createdAt) } : {}),
+          ...(item?.createdBy ? { createdBy: String(item.createdBy).slice(0, 80) } : {}),
+        });
+        seenCustomPermIds.add(cleanId);
+      }
+
+      const allowedPermIdSet = new Set([
+        ...Array.from(VALID_PERM_ID_SET),
+        ...sanitizedCustomPerms.map((p) => p.id),
+      ]);
+
+      const defaults = buildDefaultRoleDefinitions();
+      const sanitizedRoles: any[] = [];
+      const seenIds = new Set<string>();
+
+      for (const sysDefault of defaults) {
+        const incoming = incomingRoles.find((r: any) => String(r?.id || '').trim().toLowerCase() === sysDefault.id);
+        if (sysDefault.id === 'super_admin') {
+          sanitizedRoles.push({
+            ...sysDefault,
+            permissions: Array.from(
+              new Set([...DEFAULT_ROLE_PERMISSIONS.super_admin, ...sanitizedCustomPerms.map((p) => p.id)])
+            ),
+            isLocked: true,
+          });
+        } else {
+          const rawPerms = Array.isArray(incoming?.permissions) ? incoming.permissions : sysDefault.permissions;
+          const cleanPerms = Array.from(
+            new Set(rawPerms.filter((k: any) => typeof k === 'string' && allowedPermIdSet.has(k)))
+          );
+          sanitizedRoles.push({
+            ...sysDefault,
+            permissions: cleanPerms,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        seenIds.add(sysDefault.id);
+      }
+
+      for (const incoming of incomingRoles) {
+        const cleanId = String(incoming?.id || '').trim().toLowerCase();
+        if (!cleanId || seenIds.has(cleanId)) continue;
+        if (!CUSTOM_ROLE_ID_REGEX.test(cleanId)) {
+          return res.status(400).json({ ok: false, error: 'invalid_custom_role_id', message: `Invalid custom role ID: ${cleanId}` });
+        }
+        const nameBn = String(incoming.nameBn || incoming.name || '').trim().slice(0, 60);
+        const nameEn = String(incoming.name || incoming.nameBn || '').trim().slice(0, 60);
+        if (!nameBn) {
+          return res.status(400).json({ ok: false, error: 'missing_role_name', message: 'Custom role name is required.' });
+        }
+        const rawPerms = Array.isArray(incoming.permissions) ? incoming.permissions : [];
+        const cleanPerms = Array.from(
+          new Set(rawPerms.filter((k: any) => typeof k === 'string' && allowedPermIdSet.has(k)))
+        );
+        const colorKey = ['teal', 'cyan', 'slate', 'amber'].includes(incoming.colorKey) ? incoming.colorKey : 'teal';
+        sanitizedRoles.push({
+          id: cleanId,
+          name: nameEn || nameBn,
+          nameBn,
+          ...(typeof incoming.description === 'string' && incoming.description.trim()
+            ? { description: incoming.description.trim().slice(0, 140) }
+            : {}),
+          colorKey,
+          isSystem: false,
+          isLocked: false,
+          permissions: cleanPerms,
+          ...(incoming.createdAt ? { createdAt: String(incoming.createdAt) } : {}),
+          updatedAt: new Date().toISOString(),
+        });
+        seenIds.add(cleanId);
+      }
+
+      const nowIso = new Date().toISOString();
+      const payload = {
+        version: 1,
+        roles: sanitizedRoles,
+        customPermissions: sanitizedCustomPerms,
+        updatedAt: nowIso,
+        updatedBy: req.verifiedStaff?.name || req.verifiedStaff?.email || 'Super Admin',
+      };
+
+      const dataDir = path.dirname(ROLE_PERMISSIONS_FILE);
+      if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(ROLE_PERMISSIONS_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+
+      return res.json({ ok: true, config: payload, now: nowIso });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: 'role_permissions_write_failed',
+        message: err?.message || 'Failed to save role permissions.',
+      });
     }
   });
 
@@ -573,7 +990,7 @@ async function startServer() {
       let targetPath = fs.existsSync(filePath) ? filePath : (fs.existsSync(fallbackFilePath) ? fallbackFilePath : null);
       if (targetPath) {
         const raw = fs.readFileSync(targetPath, "utf-8");
-        const parsed = JSON.parse(raw);
+        const parsed = sanitizeSiteSettingsPayload(JSON.parse(raw));
         return res.json(parsed);
       }
       res.json(null);
@@ -608,7 +1025,7 @@ async function startServer() {
         } catch {}
       }
 
-      const merged = { ...existing, ...settings };
+      const merged = sanitizeSiteSettingsPayload({ ...existing, ...settings });
       const serialized = JSON.stringify(merged, null, 2);
 
       fs.writeFileSync(file1, serialized, "utf-8");
@@ -970,7 +1387,24 @@ async function startServer() {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const productsList = await getAllProductsFromSQL(isEnvPreview);
-      res.json(productsList);
+
+      let allowSupplierFields = false;
+      const authHeader = String(req.headers.authorization || '').trim();
+      if (authHeader.startsWith('Bearer ')) {
+        const authResult = await authenticateStaffBearerRequest(req, staffLookupProvider);
+        if (
+          authResult.ok &&
+          canViewProductSupplierInfo(authResult.staff.role, authResult.staff.permissions)
+        ) {
+          allowSupplierFields = true;
+        }
+      }
+
+      res.json(
+        allowSupplierFields
+          ? productsList
+          : stripPrivateProductSupplierFieldsList(productsList)
+      );
     } catch (err: any) {
       console.error("[Cloud SQL GET /api/products error]:", err);
       res.status(500).json({ error: "Failed to fetch products from Cloud SQL database", details: err.message });
@@ -2555,6 +2989,78 @@ async function sendOrderWhatsAppNotification(order: any) {
         order.deliveryMobile = phoneValidation.normalizedPhone;
       }
 
+      // Server-side Fake-Order Protection Enforcement (applies to non-admin, non-TEST storefront orders)
+      const protectionDeviceId = String(order.deviceId || order.protectionDeviceId || '').trim().slice(0, 80);
+      const protectionDeviceHash = computeServerDeviceHash(clientIp, String(req.headers['user-agent'] || ''));
+      const isProtectionTestOrder = isOrderProtectionTestOrder(order);
+      if (order.orderSource !== 'admin' && !isProtectionTestOrder) {
+        try {
+          const opState = readOrderProtectionState(isEnvPreview);
+          const serverOrdersSnapshot = getAllOrdersFromStore(isEnvPreview);
+          const fraudCacheSnapshot: Record<string, any> = {};
+          serverCourierFraudCache.forEach((val, key) => {
+            fraudCacheSnapshot[key] = val?.data || val;
+          });
+          const opEval = evaluateOrderProtectionForCustomer({
+            phone: order.customerMobile,
+            deviceId: protectionDeviceId,
+            deviceHash: protectionDeviceHash,
+            isTestOrder: false,
+            state: opState,
+            orders: serverOrdersSnapshot,
+            fraudCache: fraudCacheSnapshot,
+          });
+          if (opEval.restricted && opEval.action) {
+            if (opEval.action === 'block_order') {
+              appendActivityLogToStore(
+                {
+                  staffName: 'অর্ডার সুরক্ষা',
+                  staffRole: 'system',
+                  action: 'অর্ডার প্রতিরোধ করা হয়েছে',
+                  module: 'Order Protection',
+                  targetId: order.customerMobile,
+                  details: `${order.customerMobile} (${opEval.ruleName || 'সুরক্ষা নিয়ম'}) — অর্ডার বন্ধ`,
+                  source: 'system',
+                },
+                isEnvPreview
+              );
+              return res.status(403).json({
+                success: false,
+                orderProtectionBlocked: true,
+                evaluation: opEval,
+                error: opEval.popupMessage || opEval.popupTitle,
+              });
+            }
+            if (opEval.action === 'advance_delivery' || opEval.action === 'advance_full') {
+              const payOpt = String(order.paymentOptionType || 'cod').toLowerCase();
+              const hasTrx = Boolean(String(order.transactionId || '').trim());
+              const requiresFull = opEval.action === 'advance_full';
+              const invalidForRule =
+                payOpt === 'cod' ||
+                !hasTrx ||
+                (requiresFull && payOpt !== 'full');
+              if (invalidForRule) {
+                return res.status(403).json({
+                  success: false,
+                  orderProtectionBlocked: true,
+                  evaluation: opEval,
+                  error: opEval.popupMessage || opEval.popupTitle,
+                });
+              }
+              // Advance payment submitted under Order Protection: keep Pending Verification unless PayVerify auto-verified
+              if (order.advancePaidVerified !== true) {
+                order.paymentStatus = 'Pending Verification';
+                order.advancePaidVerified = false;
+              }
+              order.orderProtectionAction = opEval.action;
+              order.orderProtectionRuleName = opEval.ruleName;
+            }
+          }
+        } catch (opErr) {
+          console.warn('[Order Protection Server Check Warning]:', opErr);
+        }
+      }
+
       // Attach verified Server-Side Client IP, Version, Source & Proxy Status
       order.customerIp = clientIp;
       order.ipVersion = connInfo.ipVersion;
@@ -2625,6 +3131,17 @@ async function sendOrderWhatsAppNotification(order: any) {
         recordIpOrderActivity(clientIp, saved, isEnvPreview);
       } catch (ipErr) {
         console.warn(`[IP Activity Record Error for ${clientIp}]:`, ipErr);
+      }
+
+      // Link phone <-> device signals for non-TEST storefront orders
+      if (saved.orderSource !== 'admin' && !isProtectionTestOrder) {
+        try {
+          linkPhoneAndDevice(
+            saved.customerMobile,
+            [protectionDeviceId, protectionDeviceHash],
+            isEnvPreview
+          );
+        } catch {}
       }
 
       // Automatically record real Order Created event in server Activity Log
@@ -3365,6 +3882,105 @@ async function sendOrderWhatsAppNotification(order: any) {
       const userText = (message || "").trim();
       if (!userText) {
         return res.status(400).json({ error: "Message is required" });
+      }
+
+      // §5B IMMUTABLE BRAIN GUARDRAIL — enforced above every persona on live storefront too
+      const reqClientIp =
+        ((req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+          req.socket?.remoteAddress ||
+          "unknown").replace(/^::ffff:/, "");
+      const activeBrainForStorefront = chatBotStore.resolveActiveBrain(botSettings?.aiBotActiveBrainId);
+      const activeBotId = activeBrainForStorefront?.id || "brain-gemini-default";
+      const activeBotName = activeBrainForStorefront?.name || botSettings?.aiBotName || "KenaX AI Bot";
+      const reqConvId = typeof (req.body as any)?.conversationId === "string" && (req.body as any).conversationId.trim()
+        ? (req.body as any).conversationId.trim()
+        : undefined;
+      const isTestTurn = Boolean((req.body as any)?.isTest === true || isEnvPreview);
+      const storefrontChannels = resolveStoreProfileChannels(botSettings);
+
+      const guardrailCheck = detectGuardrailProbe(userText);
+      if (guardrailCheck.triggered) {
+        const refusal = buildGuardrailRefusalReply(storefrontChannels);
+        const savedConv = chatBotStore.appendConversationTurn({
+          conversationId: reqConvId,
+          visitorIp: reqClientIp,
+          botId: activeBotId,
+          botName: activeBotName,
+          customerMessage: { id: `u-${Date.now()}`, sender: 'customer', text: userText, timestamp: new Date().toISOString() },
+          botMessage: { id: `b-${Date.now()}`, sender: 'bot', text: refusal.reply, timestamp: new Date().toISOString(), guardrailTriggered: true },
+          outcome: 'agent_handoff',
+          isTest: isTestTurn,
+        });
+        return res.json({
+          reply: refusal.reply,
+          actionLinks: refusal.actionLinks,
+          suggestedProducts: [],
+          categoryChips: [],
+          detectedOrder: null,
+          conversationId: savedConv.id,
+          botId: activeBotId,
+          botName: activeBotName,
+          guardrailTriggered: true,
+          source: `guardrail:${guardrailCheck.reason}`,
+        });
+      }
+
+      // §7 SAVED Q&A DIRECT MATCH (answers owner-set replies & close rewordings live)
+      const savedQaHit = matchSavedQA(userText, chatBotStore.listSavedQAs());
+      if (savedQaHit) {
+        chatBotStore.recordSavedQAHit(savedQaHit.item.id);
+        const entities = extractCustomerEntities(userText);
+        const savedConv = chatBotStore.appendConversationTurn({
+          conversationId: reqConvId,
+          visitorIp: reqClientIp,
+          botId: activeBotId,
+          botName: activeBotName,
+          customerMessage: { id: `u-${Date.now()}`, sender: 'customer', text: userText, timestamp: new Date().toISOString() },
+          botMessage: { id: `b-${Date.now()}`, sender: 'bot', text: savedQaHit.item.reply, timestamp: new Date().toISOString(), savedQaId: savedQaHit.item.id },
+          customerName: entities.name,
+          customerPhone: entities.phone,
+          customerAddress: entities.address,
+          outcome: 'inquiry',
+          isTest: isTestTurn,
+        });
+        return res.json({
+          reply: savedQaHit.item.reply,
+          actionLinks: [],
+          suggestedProducts: [],
+          categoryChips: [],
+          detectedOrder: null,
+          conversationId: savedConv.id,
+          botId: activeBotId,
+          botName: activeBotName,
+          source: 'saved-qa',
+        });
+      }
+
+      // §6 HUMAN TAKEOVER CHECK — pause bot while staff member is replying
+      if (reqConvId) {
+        const { conversation: existingLiveConv } = chatBotStore.getConversation(reqConvId);
+        if (existingLiveConv?.humanTakeover) {
+          chatBotStore.appendConversationTurn({
+            conversationId: existingLiveConv.id,
+            visitorIp: reqClientIp,
+            botId: activeBotId,
+            botName: activeBotName,
+            customerMessage: { id: `u-${Date.now()}`, sender: 'customer', text: userText, timestamp: new Date().toISOString() },
+            isTest: isTestTurn,
+          });
+          return res.json({
+            reply: '',
+            humanTakeover: true,
+            actionLinks: [],
+            suggestedProducts: [],
+            categoryChips: [],
+            detectedOrder: null,
+            conversationId: existingLiveConv.id,
+            botId: activeBotId,
+            botName: activeBotName,
+            source: 'human-takeover-paused',
+          });
+        }
       }
 
       // Determine active language: 'bn' or 'en'
@@ -4349,7 +4965,9 @@ async function sendOrderWhatsAppNotification(order: any) {
         `- Order #${o.id} | Status: ${o.status || o.orderStatus || 'Pending'} | Customer: ${o.customerName} (${o.customerMobile}) | Total: ৳${o.totalAmount || o.total} | Area: ${o.division || 'Dhaka'}`
       ).join("\n");
 
-      const systemInstruction = `You are "${botName}", the intelligent, friendly, and ultra-helpful conversational AI sales assistant for "KenaX BD" (কেম্যাক্স বিডি), Bangladesh's favorite e-commerce brand.
+      const systemInstruction = `${IMMUTABLE_SYSTEM_GUARDRAIL_BLOCK}
+
+You are "${botName}", the intelligent, friendly, and ultra-helpful conversational AI sales assistant for "KenaX BD" (কেম্যাক্স বিডি), Bangladesh's favorite e-commerce brand.
 
 STRICT SINGLE-LANGUAGE PURITY & SELECTION RULE (একক ভাষা প্রয়োগের নিয়ম):
 - ACTIVE LANGUAGE preference: ${activeLang === 'en' ? 'ENGLISH MODE' : 'BENGALI MODE'}.
@@ -4698,13 +5316,39 @@ DELIVERY & PRICING:
         } catch {}
       }
 
+      const finalReplyText = rawReply.replace(/```order_json[\s\S]*?```/, "").trim();
+      const extractedTurnEntities = extractCustomerEntities(userText);
+      const persistedConv = chatBotStore.appendConversationTurn({
+        conversationId: reqConvId,
+        visitorIp: reqClientIp,
+        botId: activeBotId,
+        botName: activeBotName,
+        customerMessage: { id: `u-${Date.now()}`, sender: 'customer', text: userText, timestamp: new Date().toISOString() },
+        botMessage: { id: `b-${Date.now()}`, sender: 'bot', text: finalReplyText, timestamp: new Date().toISOString(), suggestedProductIds: suggestedProducts.map((p: any) => p?.id).filter(Boolean) },
+        customerName: extractedTurnEntities.name || orderContext?.customerName,
+        customerPhone: extractedTurnEntities.phone || orderContext?.customerMobile,
+        customerAddress: extractedTurnEntities.address || orderContext?.deliveryAddress,
+        sessionMemory: {
+          selectedProductId: suggestedProducts[0]?.id || orderContext?.productId,
+          selectedProductName: suggestedProducts[0]?.name || orderContext?.productName,
+          collectedName: extractedTurnEntities.name || orderContext?.customerName,
+          collectedPhone: extractedTurnEntities.phone || orderContext?.customerMobile,
+          collectedAddress: extractedTurnEntities.address || orderContext?.deliveryAddress,
+        },
+        outcome: detectedOrder ? 'ordered' : actionLinks.length > 0 ? 'agent_handoff' : 'inquiry',
+        isTest: isTestTurn,
+      });
+
       res.json({
-        reply: rawReply.replace(/```order_json[\s\S]*?```/, "").trim(),
+        reply: finalReplyText,
         actionLinks,
         suggestedProducts,
         productSectionTitle: productSectionTitle || (suggestedProducts.length > 0 ? (activeLang === 'en' ? 'Featured Products:' : 'পণ্যসমূহ:') : undefined),
         categoryChips: [],
         detectedOrder,
+        conversationId: persistedConv.id,
+        botId: activeBotId,
+        botName: activeBotName,
         source: successfulModel || "gemini",
       });
     } catch (err: any) {
@@ -4722,32 +5366,140 @@ DELIVERY & PRICING:
   app.post("/api/gemini/chat", handleGeminiChatRequest);
   app.post("/api/chat", handleGeminiChatRequest);
 
+  // Mount Chat Bot Rebuild & AI Brains Integration APIs (§0A, §1A, §2–§9)
+  mountChatBotAndAiBrainRoutes({
+    app,
+    requireAuthenticatedStaff,
+    requireSuperAdminStaff,
+    checkIsEnvPreview,
+    getLiveProducts: async (isPreview: boolean) => {
+      try {
+        const list = await getAllProductsFromSQL(isPreview);
+        const deletedIds = new Set(getDeletedProductIdsFromStore(isPreview));
+        return (list || []).filter((p: any) => p && p.id && !deletedIds.has(p.id));
+      } catch {
+        return [];
+      }
+    },
+    getBlockedIpsSet: () => {
+      try {
+        const liveBlocked = getAllIpRecords(false).filter((r) => String(r.status).toLowerCase() === 'blocked').map((r) => r.ip);
+        const previewBlocked = getAllIpRecords(true).filter((r) => String(r.status).toLowerCase() === 'blocked').map((r) => r.ip);
+        return new Set([...liveBlocked, ...previewBlocked]);
+      } catch {
+        return new Set<string>();
+      }
+    },
+    recordServerActivityLog: (entry, isPreview) => {
+      try {
+        appendActivityLogToStore(
+          {
+            staffId: entry.staffId,
+            staffName: entry.staffName,
+            staffEmail: entry.staffEmail,
+            staffRole: entry.staffRole,
+            action: entry.action,
+            module: entry.module,
+            targetId: entry.targetId || '',
+            details: entry.details,
+            timestamp: new Date().toISOString(),
+            ipAddress: entry.ipAddress,
+            source: 'admin',
+          },
+          isPreview
+        );
+      } catch {}
+    },
+    deleteTestOrdersOnServer: (orderIds, isPreview) => {
+      let deleted = 0;
+      const all = getAllOrdersFromStore(isPreview);
+      const idSet = new Set(orderIds);
+      for (const ord of all) {
+        if ((ord as any)?.isTest === true || (ord as any)?.isTestOrder === true || idSet.has(ord.id)) {
+          try {
+            deleteOrderFromStore(ord.id, isPreview);
+            deleted++;
+          } catch {}
+        }
+      }
+      return deleted;
+    },
+  });
+
   // AI Bot Analytics / Logs endpoint
   app.get("/api/ai-bot/logs", (req, res) => {
     res.json({ success: true, logs: aiBotLogs.slice(0, 100) });
   });
 
-  // Simulated / Real Google Sheets sync endpoint
-  app.post("/api/sheets/sync", (req, res) => {
+  // Verify Gmail SMTP credentials WITHOUT sending any email
+  app.post("/api/email/verify-smtp", async (req, res) => {
     try {
-      const { type, records = [] } = req.body;
-      const timestamp = new Date().toISOString();
-      res.json({
+      if (integrationsStore.isDisconnected("gmail")) {
+        return res.status(503).json({
+          success: false,
+          verified: false,
+          error: "Gmail ইন্টিগ্রেশন সংযোগ বিচ্ছিন্ন অবস্থায় আছে।",
+        });
+      }
+      const { smtpHost, smtpPort, smtpUser, smtpPass, senderEmail } = req.body || {};
+      const vaultGmail = integrationsStore.getSecretsMap("gmail");
+      const pubGmail = integrationsStore.getRecord("gmail")?.publicConfig || {};
+      const user = (smtpUser || senderEmail || pubGmail.senderEmail || process.env.GMAIL_USER || process.env.SMTP_USER || "").trim();
+      const pass = (smtpPass || vaultGmail.smtpPass || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || "").trim();
+      const host = (smtpHost || process.env.SMTP_HOST || "smtp.gmail.com").trim();
+      const port = Number(smtpPort || process.env.SMTP_PORT || 465);
+
+      if (!user || !pass) {
+        return res.status(400).json({
+          success: false,
+          verified: false,
+          error: "প্রেরকের Gmail ও Google App Password দুটোই দিতে হবে।",
+        });
+      }
+
+      const isGmail = host.toLowerCase().includes("gmail.com");
+      const transporter = isGmail
+        ? nodemailer.createTransport({
+            service: "gmail",
+            auth: { user, pass },
+            tls: { rejectUnauthorized: false },
+          })
+        : nodemailer.createTransport({
+            host,
+            port,
+            secure: port === 465,
+            auth: { user, pass },
+            tls: { rejectUnauthorized: false },
+          });
+
+      await transporter.verify();
+      return res.json({
         success: true,
-        sheetType: type || "Orders",
-        syncedCount: records.length,
-        timestamp,
-        syncId: "SYNC-" + Date.now(),
-        message: `Successfully synchronized ${records.length} records to Google Sheets.`,
+        verified: true,
+        message: "SMTP সংযোগ সফলভাবে যাচাই হয়েছে (কোনো ইমেইল পাঠানো হয়নি)।",
       });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+    } catch (verifyErr: any) {
+      const msg = verifyErr?.message || "SMTP যাচাই ব্যর্থ হয়েছে";
+      console.warn("[SMTP Verify Failed]:", msg);
+      return res.status(200).json({
+        success: false,
+        verified: false,
+        error: msg,
+      });
     }
   });
 
-  // Real Gmail SMTP & Transactional Email sending endpoint
+  // Real Gmail SMTP & Apps Script Server-Side Proxy Sending Endpoint
   app.post("/api/email/send", async (req, res) => {
     try {
+      if (integrationsStore.isDisconnected("gmail")) {
+        return res.status(503).json({
+          success: false,
+          status: "Failed",
+          error: "integration_disconnected",
+        });
+      }
+
       const {
         to,
         subject,
@@ -4760,25 +5512,28 @@ DELIVERY & PRICING:
         smtpPort,
         smtpUser,
         smtpPass,
+        webhookUrl,
       } = req.body;
 
       if (!to || !subject) {
-        return res.status(400).json({ error: "Missing required fields: to, subject" });
+        return res.status(400).json({ success: false, status: "Failed", error: "Missing required fields: to, subject" });
       }
 
       const timestamp = new Date().toISOString();
-      const user = smtpUser || process.env.GMAIL_USER || process.env.SMTP_USER;
-      const pass = smtpPass || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+      const vaultGmail = integrationsStore.getSecretsMap("gmail");
+      const pubGmail = integrationsStore.getRecord("gmail")?.publicConfig || {};
+
+      const user = smtpUser || senderEmail || pubGmail.senderEmail || process.env.GMAIL_USER || process.env.SMTP_USER;
+      const pass = smtpPass || vaultGmail.smtpPass || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
       const host = smtpHost || process.env.SMTP_HOST || "smtp.gmail.com";
       const port = Number(smtpPort || process.env.SMTP_PORT || 465);
+      const resolvedWebhook = (webhookUrl || vaultGmail.webhookUrl || process.env.GMAIL_WEBHOOK_URL || "").trim();
 
       const superAdminEmail = (req.body.superAdminEmail || process.env.SUPER_ADMIN_EMAIL || "sadikrtx3060@gmail.com").trim();
       const bccList: string[] = [];
       if (superAdminEmail && to.toLowerCase().trim() !== superAdminEmail.toLowerCase().trim()) {
         bccList.push(superAdminEmail);
       }
-
-      console.log(`[Email Dispatcher] To: ${to} | BCC Super Admin: ${bccList.join(', ') || 'N/A'} | Subject: ${subject} | Type: ${type}`);
 
       // If SMTP credentials configured, attempt real transmission via Google Gmail / SMTP
       if (user && pass) {
@@ -4802,18 +5557,19 @@ DELIVERY & PRICING:
                 },
               });
 
+          const unsubscribeTarget = user || superAdminEmail || "kenaxbd@gmail.com";
           const mailPayload: any = {
-            from: `"${senderName}" <${user}>`,
+            from: `"${senderName || pubGmail.senderName || 'KenaX BD Official'}" <${user}>`,
             to,
             replyTo: user,
             subject,
             text: text || "KenaX BD Notification",
             html: html || `<p>${subject}</p>`,
             headers: {
-              "X-Mailer": "KenaX-BD-Intelligence-Engine/2.4",
+              "X-Mailer": "KenaX-BD-Intelligence-Engine/3.0",
               "X-Priority": "1",
               "Importance": "High",
-              "List-Unsubscribe": "<mailto:support@kenaxbd.com?subject=unsubscribe>",
+              "List-Unsubscribe": `<mailto:${unsubscribeTarget}?subject=unsubscribe>`,
             },
           };
 
@@ -4822,8 +5578,8 @@ DELIVERY & PRICING:
           }
 
           const info = await transporter.sendMail(mailPayload);
+          integrationsStore.recordActivity("gmail", `ইমেইল পাঠানো হয়েছে (${to})`);
 
-          console.log(`[SMTP Direct Delivery SUCCESS] MessageId: ${info.messageId} to ${to} (BCC: ${bccList.join(', ') || 'none'})`);
           return res.json({
             success: true,
             status: "Delivered",
@@ -4835,34 +5591,75 @@ DELIVERY & PRICING:
             mode: "live_smtp",
           });
         } catch (smtpErr: any) {
-          console.error(`[SMTP Transmission Warning]:`, smtpErr.message);
-          return res.json({
-            success: true,
-            status: "Simulated",
+          console.error(`[SMTP Transmission Failed]:`, smtpErr.message);
+          return res.status(200).json({
+            success: false,
+            status: "Failed",
+            error: smtpErr.message,
             smtpError: smtpErr.message,
             to,
             superAdminBcc: bccList[0] || null,
             subject,
             timestamp,
-            mode: "fallback_simulated",
-            note: `SMTP login attempt failed: ${smtpErr.message}. Logged and saved in database.`,
+            mode: "smtp_failed",
           });
         }
       }
 
-      // If credentials are not yet set in environment, simulate cleanly
-      return res.json({
-        success: true,
-        status: "Simulated",
+      // Server-side Apps Script Web App fallback if stored in vault (never exposed to browser)
+      if (resolvedWebhook && resolvedWebhook.includes("script.google.com")) {
+        try {
+          const gasRes = await fetch(resolvedWebhook, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              action: "sendEmail",
+              to,
+              subject,
+              html: html || `<p>${subject}</p>`,
+              text: text || subject,
+              senderName: senderName || pubGmail.senderName || "KenaX BD Official",
+              bcc: bccList.join(","),
+            }),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (gasRes.ok) {
+            integrationsStore.recordActivity("gmail", `Apps Script ইমেইল পাঠানো হয়েছে (${to})`);
+            return res.json({
+              success: true,
+              status: "Delivered",
+              to,
+              subject,
+              timestamp,
+              mode: "apps_script",
+            });
+          }
+        } catch (gasErr: any) {
+          return res.status(200).json({
+            success: false,
+            status: "Failed",
+            error: gasErr?.message || "Apps Script ডেলিভারি ব্যর্থ হয়েছে।",
+            to,
+            subject,
+            timestamp,
+            mode: "apps_script_failed",
+          });
+        }
+      }
+
+      // No credentials configured: return honest Failed state (never fake Simulated success)
+      return res.status(200).json({
+        success: false,
+        status: "Failed",
+        error: "Google App Password বা Apps Script Web App কনফিগার করা হয়নি।",
         to,
         subject,
         timestamp,
-        mode: "simulated_ready",
-        note: "Email logged in system. Provide Gmail App Password in settings or .env to deliver real messages.",
+        mode: "not_configured",
       });
     } catch (err: any) {
       console.error("[Email API Error]:", err);
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, status: "Failed", error: err.message });
     }
   });
 
@@ -4971,82 +5768,158 @@ DELIVERY & PRICING:
     }
   });
 
-  // Android SIM SMS Gateway & Custom Gateway Endpoint
+  // Server-Side SMS Gateway Endpoint (All secrets live on server vault — zero browser keys)
   app.post("/api/sms/send", async (req, res) => {
     try {
-      const { to, message, gatewayType = "android_sim", gatewayUrl, apiKey, secretKey } = req.body;
-      if (!to || !message) {
-        return res.status(400).json({ error: "Missing required fields: to, message" });
+      if (integrationsStore.isDisconnected("sms_gateway")) {
+        return res.status(503).json({
+          success: false,
+          status: "Failed",
+          error: "integration_disconnected",
+          message: "SMS Gateway সংযোগ বিচ্ছিন্ন অবস্থায় আছে।",
+        });
       }
+
+      const { to, message, gatewayType, gatewayUrl, apiKey, secretKey, senderId } = req.body || {};
+      if (!to || !message) {
+        return res.status(400).json({ success: false, error: "Missing required fields: to, message" });
+      }
+
+      const vaultSms = integrationsStore.getSecretsMap("sms_gateway");
+      const pubSms = integrationsStore.getRecord("sms_gateway")?.publicConfig || {};
+      const provider = String(gatewayType || pubSms.provider || "greenweb").toLowerCase();
+      const resolvedKey = String(apiKey || vaultSms.apiKey || process.env.SMS_API_KEY || "").trim();
+      const resolvedSecret = String(secretKey || vaultSms.apiSecret || process.env.SMS_API_SECRET || "").trim();
+      const resolvedSender = String(senderId || pubSms.senderId || "KenaX BD").trim();
+      const resolvedUrl = String(gatewayUrl || pubSms.apiUrl || "").trim();
 
       const timestamp = new Date().toISOString();
       const phone = String(to).replace(/[^0-9]/g, "");
       const formattedPhone = phone.startsWith("88") ? phone : `88${phone}`;
 
-      console.log(`[SMS Gateway Dispatcher] Type: ${gatewayType} | To: ${formattedPhone} | Message: ${message.substring(0, 50)}...`);
-
-      // If user provided a custom Android Gateway Webhook URL or HTTP API
-      if (gatewayUrl && gatewayUrl.trim().length > 0) {
-        try {
-          const response = await fetch(gatewayUrl.trim(), {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-            },
-            body: JSON.stringify({
-              to: formattedPhone,
-              phone: formattedPhone,
-              message,
-              text: message,
-              apiKey,
-              secretKey,
-            }),
-          });
-
-          const resText = await response.text();
-          return res.json({
-            success: response.ok,
-            status: response.ok ? "Sent" : "Failed",
-            provider: gatewayType,
-            gatewayUrl,
-            to: formattedPhone,
-            message,
-            gatewayResponse: resText.substring(0, 150),
-            timestamp,
-          });
-        } catch (gatewayErr: any) {
-          console.warn("[Android Gateway Webhook call note]:", gatewayErr.message);
-          return res.json({
-            success: true,
-            status: "Simulated",
-            provider: gatewayType,
-            to: formattedPhone,
-            message,
-            note: `Android Gateway Webhook attempted (${gatewayUrl}). Preview simulation fallback active.`,
-            timestamp,
-          });
-        }
+      if (!resolvedKey && !resolvedUrl) {
+        return res.status(400).json({
+          success: false,
+          status: "Failed",
+          provider,
+          to: formattedPhone,
+          error: "SMS Gateway API Key বা এন্ডপয়েন্ট কনফিগার করা হয়নি।",
+          timestamp,
+        });
       }
 
-      // Default Android SIM Gateway / Simulation response
-      return res.json({
-        success: true,
-        status: "Simulated",
-        provider: "android_sim",
+      if (provider === "greenweb") {
+        const u = new URL(resolvedUrl || "https://api.greenweb.com.bd/api.php");
+        u.searchParams.set("token", resolvedKey);
+        u.searchParams.set("to", formattedPhone);
+        u.searchParams.set("message", String(message));
+        const r = await fetch(u.toString(), { method: "GET", signal: AbortSignal.timeout(8000) });
+        const txt = await r.text();
+        const ok = r.ok && !txt.toLowerCase().includes("error");
+        if (ok) integrationsStore.recordActivity("sms_gateway", `SMS পাঠানো হয়েছে (${formattedPhone.slice(-4)})`);
+        return res.json({
+          success: ok,
+          status: ok ? "Sent" : "Failed",
+          provider,
+          to: formattedPhone,
+          gatewayResponse: txt.slice(0, 150),
+          timestamp,
+        });
+      }
+
+      if (provider === "bulksmsbd") {
+        const u = new URL(resolvedUrl || "http://bulksmsbd.net/api/smsapi");
+        u.searchParams.set("api_key", resolvedKey);
+        u.searchParams.set("type", "text");
+        u.searchParams.set("number", formattedPhone);
+        u.searchParams.set("senderid", resolvedSender);
+        u.searchParams.set("message", String(message));
+        const r = await fetch(u.toString(), { method: "GET", signal: AbortSignal.timeout(8000) });
+        const txt = await r.text();
+        const ok = r.ok && !txt.includes("100") && !txt.toLowerCase().includes("error");
+        if (ok) integrationsStore.recordActivity("sms_gateway", `BulkSMS পাঠানো হয়েছে`);
+        return res.json({
+          success: ok,
+          status: ok ? "Sent" : "Failed",
+          provider,
+          to: formattedPhone,
+          gatewayResponse: txt.slice(0, 150),
+          timestamp,
+        });
+      }
+
+      if (provider === "mimsms") {
+        const r = await fetch(resolvedUrl || "https://esms.mimsms.com/smsapi", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            api_key: resolvedKey,
+            senderid: resolvedSender,
+            type: "text",
+            contacts: formattedPhone,
+            msg: String(message),
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const txt = await r.text();
+        if (r.ok) integrationsStore.recordActivity("sms_gateway", `MiMSMS পাঠানো হয়েছে`);
+        return res.json({
+          success: r.ok,
+          status: r.ok ? "Sent" : "Failed",
+          provider,
+          to: formattedPhone,
+          gatewayResponse: txt.slice(0, 150),
+          timestamp,
+        });
+      }
+
+      // Custom / Android SIM gateway URL
+      if (resolvedUrl) {
+        const response = await fetch(resolvedUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(resolvedKey ? { Authorization: `Bearer ${resolvedKey}` } : {}),
+          },
+          body: JSON.stringify({
+            to: formattedPhone,
+            phone: formattedPhone,
+            message,
+            text: message,
+            senderId: resolvedSender,
+            apiKey: resolvedKey,
+            secretKey: resolvedSecret,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const resText = await response.text();
+        if (response.ok) integrationsStore.recordActivity("sms_gateway", `কাস্টম গেটওয়ে SMS পাঠানো হয়েছে`);
+        return res.json({
+          success: response.ok,
+          status: response.ok ? "Sent" : "Failed",
+          provider,
+          to: formattedPhone,
+          gatewayResponse: resText.substring(0, 150),
+          timestamp,
+        });
+      }
+
+      return res.status(400).json({
+        success: false,
+        status: "Failed",
+        provider,
         to: formattedPhone,
-        message,
+        error: "সঠিক SMS গেটওয়ে URL বা প্রোভাইডার কনফিগার করা নেই।",
         timestamp,
-        note: "Free Android SIM Gateway active! Connect Android Gateway App URL in Admin SMS Settings for direct device broadcasting.",
       });
     } catch (err: any) {
       console.error("[SMS API Error]:", err);
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, status: "Failed", error: err.message });
     }
   });
 
   // ==========================================
-  // GOOGLE DRIVE CUSTOMER REVIEWS STORAGE & SYNC
+  // GOOGLE DRIVE CUSTOMER REVIEWS STORAGE & SYNC (No Raw Token Returned to Browser)
   // ==========================================
   const DRIVE_CONFIG_PATH = path.join(process.cwd(), "data", "google_drive_config.json");
   let activeGoogleDriveToken: string | null = null;
@@ -5059,9 +5932,18 @@ DELIVERY & PRICING:
       const driveSaved = JSON.parse(driveSavedRaw);
       if (driveSaved?.token) {
         activeGoogleDriveToken = driveSaved.token;
+        integrationsStore.setSecrets("google_drive", { token: driveSaved.token });
         activeGoogleDriveUser = driveSaved.user || null;
         cachedDriveReviewFolderId = driveSaved.folderId || null;
-        console.log(`[Google Drive Boot] Restored permanent Drive connection for: ${driveSaved.user?.email || "Admin"}`);
+        // Scrub raw token from legacy file
+        fs.writeFileSync(
+          DRIVE_CONFIG_PATH,
+          JSON.stringify({ user: activeGoogleDriveUser, folderId: cachedDriveReviewFolderId, hasToken: true, updatedAt: new Date().toISOString() }, null, 2),
+          "utf-8"
+        );
+      } else if (driveSaved?.user || driveSaved?.folderId) {
+        activeGoogleDriveUser = driveSaved.user || null;
+        cachedDriveReviewFolderId = driveSaved.folderId || null;
       }
     }
   } catch (err: any) {
@@ -5075,7 +5957,7 @@ DELIVERY & PRICING:
       fs.writeFileSync(
         DRIVE_CONFIG_PATH,
         JSON.stringify({
-          token: activeGoogleDriveToken,
+          hasToken: Boolean(integrationsStore.getSecret("google_drive", "token") || activeGoogleDriveToken),
           user: activeGoogleDriveUser,
           folderId: cachedDriveReviewFolderId,
           updatedAt: new Date().toISOString(),
@@ -5086,15 +5968,19 @@ DELIVERY & PRICING:
   };
 
   app.get("/api/drive/token", (_req, res) => {
+    const token = integrationsStore.getSecret("google_drive", "token") || activeGoogleDriveToken || "";
+    const rec = integrationsStore.getRecord("google_drive");
+    const hasToken = Boolean(token) && !integrationsStore.isDisconnected("google_drive");
+    const last4 = token.length >= 4 ? token.slice(-4) : "";
     res.json({
       success: true,
-      hasToken: Boolean(activeGoogleDriveToken),
-      token: activeGoogleDriveToken,
-      user: activeGoogleDriveUser,
+      hasToken,
+      tokenLast4: hasToken ? last4 : "",
+      user: activeGoogleDriveUser || (rec?.publicConfig?.userEmail ? { email: rec.publicConfig.userEmail, name: rec.publicConfig.userName } : null),
       folderName: "Customer Reviews",
-      folderId: cachedDriveReviewFolderId,
-      folderUrl: cachedDriveReviewFolderId
-        ? `https://drive.google.com/drive/folders/${cachedDriveReviewFolderId}`
+      folderId: cachedDriveReviewFolderId || rec?.publicConfig?.folderId || null,
+      folderUrl: (cachedDriveReviewFolderId || rec?.publicConfig?.folderId)
+        ? `https://drive.google.com/drive/folders/${cachedDriveReviewFolderId || rec?.publicConfig?.folderId}`
         : null,
     });
   });
@@ -5102,12 +5988,26 @@ DELIVERY & PRICING:
   app.post("/api/drive/token", (req, res) => {
     const { token, userEmail, userName, folderId } = req.body || {};
     if (token) {
-      activeGoogleDriveToken = token;
+      activeGoogleDriveToken = String(token).trim();
       activeGoogleDriveUser = { email: userEmail, name: userName };
       if (folderId) cachedDriveReviewFolderId = folderId;
+      const meta = integrationsStore.setSecrets("google_drive", { token: activeGoogleDriveToken });
+      const now = new Date().toISOString();
+      integrationsStore.upsertRecord({
+        id: "google_drive",
+        status: "connected",
+        disconnected: false,
+        lastTestedAt: now,
+        lastTestOk: true,
+        lastTestMessageBn: "Google Drive সংযুক্ত (অর্ডার রসিদ ও রিভিউ ব্যাকআপ)",
+        lastActivityAt: now,
+        lastActivitySummary: "Google Drive সংযোগ সম্পন্ন হয়েছে",
+        publicConfig: { userEmail: userEmail || "", userName: userName || "", folderId: cachedDriveReviewFolderId || "" },
+        secretMeta: meta,
+        updatedAt: now,
+      });
       saveDriveConfigToDisk();
-      console.log(`[Google Drive Server Sync] Active Token linked permanently for Admin: ${userEmail || "Admin"}`);
-      return res.json({ success: true, message: "Token registered permanently on server" });
+      return res.json({ success: true, message: "Token stored securely on server vault", hasToken: true, tokenLast4: meta.token?.last4 || "" });
     }
     return res.status(400).json({ success: false, error: "Missing token" });
   });
@@ -5116,6 +6016,7 @@ DELIVERY & PRICING:
     activeGoogleDriveToken = null;
     activeGoogleDriveUser = null;
     cachedDriveReviewFolderId = null;
+    integrationsStore.revokeSecrets("google_drive");
     saveDriveConfigToDisk();
     res.json({ success: true });
   });
@@ -5128,14 +6029,18 @@ DELIVERY & PRICING:
         return res.status(400).json({ success: false, error: "Missing base64Data" });
       }
 
+      const activeToken = !integrationsStore.isDisconnected("google_drive")
+        ? (integrationsStore.getSecret("google_drive", "token") || activeGoogleDriveToken)
+        : null;
+
       // If Google Drive token is present on server
-      if (activeGoogleDriveToken) {
+      if (activeToken) {
         try {
           // 1. Check or create "Customer Reviews" folder in Google Drive
           if (!cachedDriveReviewFolderId) {
             const query = encodeURIComponent("name = 'Customer Reviews' and mimeType = 'application/vnd.google-apps.folder' and trashed = false");
             const searchRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name)`, {
-              headers: { Authorization: `Bearer ${activeGoogleDriveToken}` },
+              headers: { Authorization: `Bearer ${activeToken}` },
             });
             if (searchRes.ok) {
               const data = await searchRes.json();
@@ -5164,7 +6069,7 @@ DELIVERY & PRICING:
                 await fetch(`https://www.googleapis.com/drive/v3/files/${created.id}/permissions`, {
                   method: "POST",
                   headers: {
-                    Authorization: `Bearer ${activeGoogleDriveToken}`,
+                    Authorization: `Bearer ${activeToken}`,
                     "Content-Type": "application/json",
                   },
                   body: JSON.stringify({ role: "reader", type: "anyone" }),
@@ -5199,7 +6104,7 @@ DELIVERY & PRICING:
             {
               method: "POST",
               headers: {
-                Authorization: `Bearer ${activeGoogleDriveToken}`,
+                Authorization: `Bearer ${activeToken}`,
                 "Content-Type": `multipart/related; boundary=${boundary}`,
               },
               body: multipartRequestBody,
@@ -5214,7 +6119,7 @@ DELIVERY & PRICING:
             await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
               method: "POST",
               headers: {
-                Authorization: `Bearer ${activeGoogleDriveToken}`,
+                Authorization: `Bearer ${activeToken}`,
                 "Content-Type": "application/json",
               },
               body: JSON.stringify({ role: "reader", type: "anyone" }),
@@ -5356,273 +6261,6 @@ DELIVERY & PRICING:
     }
   });
 
-  // ========================================================
-  // MARKETPLACE FILE & STORAGE MANAGEMENT API
-  // Gated Seller & Reseller isolated uploads, zero Firebase impact
-  // ========================================================
-
-  // 1. GET /api/storage/config - Returns safe public storage configuration
-  app.get("/api/storage/config", async (req, res) => {
-    try {
-      const isEnvPreview = checkIsEnvPreview(req);
-      const settingsFile = isEnvPreview ? "preview_server_settings.json" : "server_settings.json";
-      const filePath = path.join(process.cwd(), "data", settingsFile);
-      const fallbackFilePath = path.join(process.cwd(), "data", "server_settings.json");
-
-      let currentSettings: any = {};
-      const targetPath = fs.existsSync(filePath) ? filePath : (fs.existsSync(fallbackFilePath) ? fallbackFilePath : null);
-      if (targetPath) {
-        try {
-          currentSettings = JSON.parse(fs.readFileSync(targetPath, "utf-8"));
-        } catch {}
-      }
-
-      const storage = currentSettings?.storageSettings || {
-        googleDriveEnabled: true,
-        cloudSellerUploadEnabled: false,
-        cloudResellerUploadEnabled: false,
-        allowedSellerPlans: ["premium"],
-        allowedResellerPlans: ["premium"],
-        individualSellerOverrides: {},
-        individualResellerOverrides: {},
-        maxFileSizeMB: 5,
-        allowedFileTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
-      };
-
-      return res.json({
-        success: true,
-        googleDriveEnabled: storage.googleDriveEnabled !== false,
-        cloudSellerUploadEnabled: Boolean(storage.cloudSellerUploadEnabled),
-        cloudResellerUploadEnabled: Boolean(storage.cloudResellerUploadEnabled),
-        allowedSellerPlans: storage.allowedSellerPlans || ["premium"],
-        allowedResellerPlans: storage.allowedResellerPlans || ["premium"],
-        individualSellerOverrides: storage.individualSellerOverrides || {},
-        individualResellerOverrides: storage.individualResellerOverrides || {},
-        maxFileSizeMB: Number(storage.maxFileSizeMB) || 5,
-        allowedFileTypes: storage.allowedFileTypes || ["image/jpeg", "image/png", "image/webp", "image/gif"],
-      });
-    } catch (err: any) {
-      console.error("[GET /api/storage/config Error]:", err);
-      res.status(500).json({ success: false, error: "Failed to retrieve storage configuration" });
-    }
-  });
-
-  // 2. POST /api/storage/upload - Secure isolated upload for Sellers & Resellers
-  app.post("/api/storage/upload", async (req, res) => {
-    try {
-      const {
-        fileData,
-        filename = "product-image.webp",
-        mimeType = "image/webp",
-        userId,
-        role = "seller",
-        planId = "basic",
-        productId,
-        assetId,
-      } = req.body || {};
-
-      if (!userId || typeof userId !== "string") {
-        return res.status(400).json({ success: false, error: "User ID is required for storage isolation" });
-      }
-
-      if (!fileData || typeof fileData !== "string") {
-        return res.status(400).json({ success: false, error: "Missing file payload" });
-      }
-
-      // Load active storage settings
-      const isEnvPreview = checkIsEnvPreview(req);
-      const settingsFile = isEnvPreview ? "preview_server_settings.json" : "server_settings.json";
-      const filePath = path.join(process.cwd(), "data", settingsFile);
-      const fallbackFilePath = path.join(process.cwd(), "data", "server_settings.json");
-
-      let currentSettings: any = {};
-      const targetPath = fs.existsSync(filePath) ? filePath : (fs.existsSync(fallbackFilePath) ? fallbackFilePath : null);
-      if (targetPath) {
-        try {
-          currentSettings = JSON.parse(fs.readFileSync(targetPath, "utf-8"));
-        } catch {}
-      }
-
-      const storageSettings = currentSettings?.storageSettings || {
-        googleDriveEnabled: true,
-        cloudSellerUploadEnabled: false,
-        cloudResellerUploadEnabled: false,
-        allowedSellerPlans: ["premium"],
-        allowedResellerPlans: ["premium"],
-        individualSellerOverrides: {},
-        individualResellerOverrides: {},
-        maxFileSizeMB: 5,
-        allowedFileTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
-      };
-
-      const normalizedRole = String(role).toLowerCase();
-      const normalizedPlan = String(planId).toLowerCase();
-      const cleanUserId = userId.replace(/[^a-zA-Z0-9_-]/g, "");
-
-      // ----------------------------------------------------
-      // PERMISSION CHECK
-      // ----------------------------------------------------
-      let isAllowed = false;
-      const isSeller = normalizedRole === "seller";
-      const isReseller = normalizedRole === "reseller";
-      const isAdmin = normalizedRole === "admin" || normalizedRole === "super_admin";
-
-      if (isAdmin) {
-        isAllowed = true;
-      } else if (isSeller) {
-        const featureOn = Boolean(storageSettings.cloudSellerUploadEnabled);
-        const allowedPlans = (storageSettings.allowedSellerPlans || ["premium"]).map((p: string) => p.toLowerCase());
-        const planAllowed = allowedPlans.includes(normalizedPlan) || allowedPlans.includes("*");
-        isAllowed = featureOn && planAllowed;
-
-        const sellerOverrides = storageSettings.individualSellerOverrides || {};
-        if (typeof sellerOverrides[cleanUserId] === "boolean") {
-          isAllowed = sellerOverrides[cleanUserId];
-        }
-      } else if (isReseller) {
-        const featureOn = Boolean(storageSettings.cloudResellerUploadEnabled);
-        const allowedPlans = (storageSettings.allowedResellerPlans || ["premium"]).map((p: string) => p.toLowerCase());
-        const planAllowed = allowedPlans.includes(normalizedPlan) || allowedPlans.includes("*");
-        isAllowed = featureOn && planAllowed;
-
-        const resellerOverrides = storageSettings.individualResellerOverrides || {};
-        if (typeof resellerOverrides[cleanUserId] === "boolean") {
-          isAllowed = resellerOverrides[cleanUserId];
-        }
-      }
-
-      if (!isAllowed) {
-        return res.status(403).json({
-          success: false,
-          error: "Upload is not available for your current plan.",
-          code: "UPLOAD_RESTRICTED",
-        });
-      }
-
-      // Parse base64 buffer
-      let buffer: Buffer;
-      let effectiveMime = mimeType;
-      if (fileData.startsWith("data:")) {
-        const matches = fileData.match(/^data:([a-zA-Z0-9/+-]+);base64,(.+)$/);
-        if (matches && matches[2]) {
-          effectiveMime = matches[1];
-          buffer = Buffer.from(matches[2], "base64");
-        } else {
-          buffer = Buffer.from(fileData.replace(/^data:[^;]+;base64,/, ""), "base64");
-        }
-      } else {
-        buffer = Buffer.from(fileData, "base64");
-      }
-
-      // File type check
-      const allowedTypes = storageSettings.allowedFileTypes || ["image/jpeg", "image/png", "image/webp", "image/gif"];
-      if (!allowedTypes.some((t: string) => effectiveMime.toLowerCase().includes(t.toLowerCase().replace("image/", "")))) {
-        return res.status(400).json({
-          success: false,
-          error: "Invalid file type. Allowed formats: JPG, PNG, WEBP, GIF.",
-        });
-      }
-
-      // File size check
-      const maxBytes = (Number(storageSettings.maxFileSizeMB) || 5) * 1024 * 1024;
-      if (buffer.length > maxBytes) {
-        return res.status(400).json({
-          success: false,
-          error: `File size exceeds the maximum limit of ${storageSettings.maxFileSizeMB || 5} MB.`,
-        });
-      }
-
-      // Clean filename and generate isolated storage path
-      const cleanBaseName = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, "_").toLowerCase();
-      const uniqueName = `${Date.now()}_${cleanBaseName || "image.webp"}`;
-
-      let storagePath = "";
-      if (isSeller) {
-        const cleanProdId = (productId || "prod-new").replace(/[^a-zA-Z0-9_-]/g, "");
-        storagePath = `seller-products/${cleanUserId}/${cleanProdId}/${uniqueName}`;
-      } else if (isReseller) {
-        const cleanAssetId = (assetId || "general").replace(/[^a-zA-Z0-9_-]/g, "");
-        storagePath = `reseller-assets/${cleanUserId}/${cleanAssetId}/${uniqueName}`;
-      } else {
-        storagePath = `admin-uploads/${cleanUserId}/${uniqueName}`;
-      }
-
-      // Local storage
-      const localUploadDir = path.join(process.cwd(), "public", "uploads", path.dirname(storagePath));
-      if (!fs.existsSync(localUploadDir)) {
-        fs.mkdirSync(localUploadDir, { recursive: true });
-      }
-
-      const localFilePath = path.join(process.cwd(), "public", "uploads", storagePath);
-      fs.writeFileSync(localFilePath, buffer);
-
-      const proto = req.headers["x-forwarded-proto"] || "http";
-      const host = req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000";
-      const fallbackUrl = `${proto}://${host}/uploads/${storagePath}`;
-
-      return res.json({
-        success: true,
-        url: fallbackUrl,
-        storagePath,
-        storageProvider: "EXTERNAL",
-        sizeBytes: buffer.length,
-        mimeType: effectiveMime,
-      });
-    } catch (err: any) {
-      console.error("[POST /api/storage/upload Error]:", err);
-      res.status(500).json({
-        success: false,
-        error: "File upload is currently unavailable.",
-        details: err.message,
-      });
-    }
-  });
-
-  // 3. POST /api/storage/settings - Admin update for Storage & Upload permissions
-  app.post("/api/storage/settings", async (req, res) => {
-    try {
-      const isEnvPreview = checkIsEnvPreview(req);
-      const dataDir = path.join(process.cwd(), "data");
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
-      }
-
-      const storagePayload = req.body;
-      if (!storagePayload || typeof storagePayload !== "object") {
-        return res.status(400).json({ success: false, error: "Invalid storage settings payload" });
-      }
-
-      const file1 = path.join(dataDir, "server_settings.json");
-      const file2 = path.join(dataDir, "preview_server_settings.json");
-
-      let existing: any = {};
-      const checkPath = isEnvPreview && fs.existsSync(file2) ? file2 : (fs.existsSync(file1) ? file1 : null);
-      if (checkPath) {
-        try {
-          existing = JSON.parse(fs.readFileSync(checkPath, "utf-8"));
-        } catch {}
-      }
-
-      existing.storageSettings = {
-        ...(existing.storageSettings || {}),
-        ...storagePayload,
-      };
-
-      const serialized = JSON.stringify(existing, null, 2);
-      fs.writeFileSync(file1, serialized, "utf-8");
-      fs.writeFileSync(file2, serialized, "utf-8");
-
-      return res.json({
-        success: true,
-        message: "Storage & Upload settings updated successfully",
-        storageSettings: existing.storageSettings,
-      });
-    } catch (err: any) {
-      console.error("[POST /api/storage/settings Error]:", err);
-      res.status(500).json({ success: false, error: "Failed to update storage settings" });
-    }
-  });
-
   // ==========================================
   // OFFICIAL META WHATSAPP CLOUD API WEBHOOKS
   // ==========================================
@@ -5674,7 +6312,11 @@ DELIVERY & PRICING:
         ""
       ) as string;
 
-      const configuredToken = (process.env.WHATSAPP_VERIFY_TOKEN || "").replace(/^["']|["']$/g, "").trim();
+      const configuredToken = (
+        integrationsStore.getSecret("whatsapp", "verifyToken") ||
+        process.env.WHATSAPP_VERIFY_TOKEN ||
+        ""
+      ).replace(/^["']|["']$/g, "").trim();
 
       console.log(
         `[WhatsApp Webhook GET] mode="${mode}", tokenReceived=${Boolean(token)}, challengeReceived=${Boolean(challenge)}`
@@ -5730,12 +6372,18 @@ DELIVERY & PRICING:
   const handleWhatsAppWebhookPost = async (req: any, res: express.Response) => {
     try {
       const accessToken = (
+        integrationsStore.getSecret("whatsapp", "accessToken") ||
         process.env.WHATSAPP_ACCESS_TOKEN ||
         process.env.META_WHATSAPP_TOKEN ||
         ""
       ).trim();
       const signature = req.headers["x-hub-signature-256"] as string | undefined;
-      const appSecret = (process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET || "").trim();
+      const appSecret = (
+        integrationsStore.getSecret("whatsapp", "appSecret") ||
+        process.env.WHATSAPP_APP_SECRET ||
+        process.env.META_APP_SECRET ||
+        ""
+      ).trim();
 
       // Verify HMAC-SHA256 signature if app secret is provided in environment
       if (appSecret) {
@@ -5768,14 +6416,44 @@ DELIVERY & PRICING:
       const body = req.body;
       console.log(`[WhatsApp Webhook POST] Received payload. Object: ${body?.object || "unknown"}`);
 
-      // Log raw webhook event
+      // Extract structured event summary & result for Webhook Audit Log
+      let whEventType = body?.object || "whatsapp_business_account";
+      let whSummary = "Meta WhatsApp ওয়েব‌হুক ইভেন্ট";
+      let whResult: "success" | "failed" | "ignored" = "success";
+      let whSenderPhone: string | undefined = undefined;
+      try {
+        const firstVal = body?.entry?.[0]?.changes?.[0]?.value;
+        if (firstVal?.messages?.length) {
+          const firstMsg = firstVal.messages[0];
+          whEventType = `message_${firstMsg?.type || "text"}`;
+          whSenderPhone = firstMsg?.from;
+          whSummary = `ইনকামিং মেসেজ (${firstMsg?.type || "text"})`;
+        } else if (firstVal?.statuses?.length) {
+          const firstSt = firstVal.statuses[0];
+          whEventType = `status_${firstSt?.status || "update"}`;
+          whSenderPhone = firstSt?.recipient_id;
+          whResult = firstSt?.status === "failed" ? "failed" : "success";
+          whSummary = `ডেলিভারি স্ট্যাটাস: ${firstSt?.status || "update"}`;
+        } else if (body?.object !== "whatsapp_business_account") {
+          whResult = "ignored";
+          whSummary = `অন্যান্য ইভেন্ট (${body?.object || "unknown"})`;
+        }
+      } catch {}
+
+      // Log raw webhook event (also triggers lazy retention expiry if enabled)
       logWhatsAppWebhook({
         id: `WHK-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         receivedAt: new Date().toISOString(),
-        type: body?.object || "whatsapp_business_account",
-        summary: "Meta WhatsApp Cloud API Webhook Event",
+        type: whEventType,
+        senderPhone: whSenderPhone,
+        summary: whSummary,
+        result: whResult,
         rawPayload: body,
       });
+
+      if (whResult !== "ignored") {
+        integrationsStore.recordActivity("whatsapp", whSummary);
+      }
 
       // Meta strictly mandates responding with 200 OK immediately
       res.status(200).json({ status: "EVENT_RECEIVED" });
@@ -6462,6 +7140,14 @@ DELIVERY & PRICING:
   // 3. Official Meta WhatsApp Cloud API Message Dispatch (Server-Side Proxy)
   app.post("/api/whatsapp/send", async (req, res) => {
     try {
+      if (integrationsStore.isDisconnected("whatsapp")) {
+        return res.status(503).json({
+          success: false,
+          error: "integration_disconnected",
+          message: "WhatsApp সংযোগ বিচ্ছিন্ন করা আছে।",
+        });
+      }
+
       const {
         to,
         type = "text",
@@ -6472,6 +7158,8 @@ DELIVERY & PRICING:
         mediaCaption,
         filename,
         orderId,
+        templateId,
+        deliveryMode,
         staffMember,
         staffId,
         staffRole,
@@ -6480,22 +7168,38 @@ DELIVERY & PRICING:
         return res.status(400).json({ error: "Missing recipient phone number 'to'" });
       }
 
+      // Enforce per-integration WhatsApp permissions
+      const requiredWaPerm =
+        deliveryMode === "direct_link"
+          ? "send_direct_link"
+          : mediaUrl
+          ? "send_media_messages"
+          : String(templateId || "").toLowerCase().includes("admin")
+          ? "send_admin_alerts"
+          : "send_customer_messages";
+      if (!integrationsStore.isIntegrationPermissionAllowed("whatsapp", requiredWaPerm)) {
+        return res.status(403).json({
+          success: false,
+          error: "permission_disabled",
+          message: "Permissions ট্যাবে WhatsApp-এর এই বার্তা পাঠানোর অনুমতি বন্ধ করা আছে।",
+        });
+      }
+
+      const vaultWa = integrationsStore.getSecretsMap("whatsapp");
+      const pubWa = integrationsStore.getRecord("whatsapp")?.publicConfig || {};
       const accessToken = (
+        vaultWa.accessToken ||
         process.env.WHATSAPP_ACCESS_TOKEN ||
         process.env.META_WHATSAPP_TOKEN ||
         ""
       ).trim();
 
-      // Resolve Phone Number ID:
-      // Real registered 'x panel' WhatsApp number: 1282711991587859 (+8801719143897)
-      // Meta sandbox test number: 1210741798791176 (+15556539379)
       const REGISTERED_PANEL_PHONE_ID = "1282711991587859";
       const rawEnvPhoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
 
-      let phoneNumberId = (req.body.phoneNumberId || "").trim();
+      let phoneNumberId = (req.body.phoneNumberId || pubWa.phoneNumberId || "").trim();
       if (!phoneNumberId) {
         if (!rawEnvPhoneId || rawEnvPhoneId === "1210741798791176") {
-          // Default to live verified 'x panel' phone number ID
           phoneNumberId = REGISTERED_PANEL_PHONE_ID;
         } else {
           phoneNumberId = rawEnvPhoneId;
@@ -6516,20 +7220,70 @@ DELIVERY & PRICING:
 
       const maskedTo = formattedPhone.length > 4 ? `...${formattedPhone.slice(-4)}` : formattedPhone;
 
+      // Honest direct_link (wa.me) send logging into the single unified message log
+      if (deliveryMode === "direct_link") {
+        const directId = `direct_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const directRecord: WhatsAppMessageRecord = {
+          id: directId,
+          direction: "outgoing",
+          from: phoneNumberId,
+          to: formattedPhone,
+          text: String(text || "").trim() || "[Direct Link Message]",
+          messageType: templateId ? "template" : "text",
+          status: "sent",
+          timestamp: new Date().toISOString(),
+          orderId: orderId || undefined,
+          templateId: templateId || undefined,
+          deliveryMode: "direct_link",
+          staffMember: staffMember || undefined,
+          staffId: staffId || undefined,
+          staffRole: staffRole || undefined,
+        };
+        saveWhatsAppMessage(directRecord);
+        syncWhatsAppMessageToFirestore(directRecord).catch(() => {});
+        integrationsStore.recordActivity("whatsapp", "ডিরেক্ট লিংক (wa.me) মেসেজ লগ হয়েছে");
+        return res.json({
+          success: true,
+          messageId: directId,
+          message: directRecord,
+          deliveryMode: "direct_link",
+        });
+      }
+
       // Meta WhatsApp Cloud API strictly forbids sending messages to the sender's own number (+8801719143897),
       // which causes Error 131026. Handle gracefully as internal note without failing:
       if (formattedPhone === "8801719143897" || cleanTo === "01719143897") {
         console.log(`[Meta Cloud API] Targeted to KenaX BD sender phone (+8801719143897). Logged internally.`);
         const localId = `internal_store_${Date.now()}`;
+        const internalRecord: WhatsAppMessageRecord = {
+          id: localId,
+          direction: "outgoing",
+          from: phoneNumberId,
+          to: formattedPhone,
+          text: String(text || mediaCaption || `[${String(type).toUpperCase()}]`),
+          messageType: (type as any) || "text",
+          status: "delivered",
+          timestamp: new Date().toISOString(),
+          orderId: orderId || undefined,
+          templateId: templateId || undefined,
+          deliveryMode: "internal",
+          staffMember: staffMember || undefined,
+          staffId: staffId || undefined,
+          staffRole: staffRole || undefined,
+        };
+        saveWhatsAppMessage(internalRecord);
+        syncWhatsAppMessageToFirestore(internalRecord).catch(() => {});
         return res.json({
           success: true,
           messageId: localId,
+          message: internalRecord,
           data: {
             messaging_product: "whatsapp",
             contacts: [{ input: formattedPhone, wa_id: formattedPhone }],
             messages: [{ id: localId }],
           },
           status: "delivered",
+          deliveryMode: "internal",
           note: "Recorded as KenaX BD internal store message (bypassed Meta self-send 131026 limit)",
         });
       }
@@ -6658,6 +7412,8 @@ DELIVERY & PRICING:
         status: "sent",
         timestamp: new Date().toISOString(),
         orderId,
+        templateId: templateId || undefined,
+        deliveryMode: "cloud_api",
         staffMember: staffMember || undefined,
         staffId: staffId || undefined,
         staffRole: staffRole || undefined,
@@ -6665,11 +7421,13 @@ DELIVERY & PRICING:
 
       saveWhatsAppMessage(record);
       syncWhatsAppMessageToFirestore(record).catch(() => {});
+      integrationsStore.recordActivity("whatsapp", "Meta Cloud API মেসেজ পাঠানো হয়েছে");
 
       return res.json({
         success: true,
         messageId,
         message: record,
+        deliveryMode: "cloud_api",
         data: resData,
       });
     } catch (err: any) {
@@ -6678,30 +7436,117 @@ DELIVERY & PRICING:
     }
   });
 
-  // 4. Retrieve WhatsApp Live Messages & Status for Admin Dashboard (Async Firestore + Disk Sync)
-  app.get("/api/whatsapp/messages", async (req, res) => {
+  // 4. Retrieve WhatsApp Live Messages, Webhooks (with honest lazy retention cleanup) & Integration Status
+  app.get("/api/whatsapp/messages", async (_req, res) => {
     try {
+      const cleanup = runWebhookLogRetentionCleanup();
       const messages = await getAllWhatsAppMessagesAsync();
       const webhooks = getAllWhatsAppWebhookLogs();
+
+      const isDisconnected = integrationsStore.isDisconnected("whatsapp");
+      const waRecord = integrationsStore.getRecord("whatsapp");
+      const vaultWa = isDisconnected ? {} : integrationsStore.getSecretsMap("whatsapp");
+
+      const hasAccessToken =
+        !isDisconnected &&
+        Boolean(vaultWa.accessToken || process.env.WHATSAPP_ACCESS_TOKEN || process.env.META_WHATSAPP_TOKEN);
+      const hasAppSecret = !isDisconnected && Boolean(vaultWa.appSecret || process.env.WHATSAPP_APP_SECRET);
+      const hasVerifyToken = !isDisconnected && Boolean(vaultWa.verifyToken || process.env.WHATSAPP_VERIFY_TOKEN);
+
       const registeredPhoneId = "1282711991587859";
-      const currentPhoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim() || registeredPhoneId;
+      const currentPhoneId =
+        String(waRecord?.publicConfig?.phoneNumberId || "").trim() ||
+        (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim() ||
+        registeredPhoneId;
+      const hasPhoneNumberId = Boolean(currentPhoneId);
+      const isConfigured = !isDisconnected && hasAccessToken && hasPhoneNumberId;
 
       res.json({
         messages,
         webhooks,
+        webhookRetention: cleanup.config,
         configStatus: {
-          isConfigured: !!(process.env.WHATSAPP_ACCESS_TOKEN && (process.env.WHATSAPP_PHONE_NUMBER_ID || registeredPhoneId)),
-          hasAccessToken: !!process.env.WHATSAPP_ACCESS_TOKEN,
-          hasPhoneNumberId: true,
+          isConfigured,
+          isDisconnected,
+          connectionStatus: isDisconnected
+            ? "disconnected"
+            : isConfigured
+            ? "connected"
+            : waRecord?.status || "unconfigured",
+          deliveryMode: isConfigured ? "cloud_api" : "direct_link",
+          hasAccessToken,
+          hasPhoneNumberId,
           activePhoneNumberId: currentPhoneId,
-          registeredPhoneName: "x panel (+8801719143897)",
-          hasAppSecret: !!process.env.WHATSAPP_APP_SECRET,
-          hasVerifyToken: !!process.env.WHATSAPP_VERIFY_TOKEN,
+          registeredPhoneName:
+            String(waRecord?.publicConfig?.businessPhone || "").trim() || "+8801719143897",
+          hasAppSecret,
+          hasVerifyToken,
           endpointUrl: "/api/whatsapp/webhook",
+          lastTestedAt: waRecord?.lastTestedAt || null,
+          lastTestOk: waRecord?.lastTestOk ?? null,
+          lastTestMessageBn: waRecord?.lastTestMessageBn || null,
+          lastActivityAt: waRecord?.lastActivityAt || null,
+          lastActivitySummary: waRecord?.lastActivitySummary || null,
         },
       });
     } catch (err: any) {
       res.status(500).json({ error: "Failed to read messages", details: err.message });
+    }
+  });
+
+  // 4b. Webhook Audit Log Retention Settings (honest lazy expiry — no fake background cron)
+  app.put("/api/whatsapp/webhooks/retention", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const { autoDeleteEnabled, retentionDays } = req.body || {};
+      saveWhatsAppWebhookRetentionConfig({
+        autoDeleteEnabled: Boolean(autoDeleteEnabled),
+        retentionDays: Number(retentionDays || 7),
+      });
+      const cleanup = runWebhookLogRetentionCleanup();
+      const webhooks = getAllWhatsAppWebhookLogs();
+      return res.json({
+        success: true,
+        webhookRetention: cleanup.config,
+        deletedCount: cleanup.deletedCount,
+        webhooks,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // 4c. Explicit Tab-Open Cleanup Trigger (honest lazy expiry)
+  app.post("/api/whatsapp/webhooks/cleanup", requireAuthenticatedStaff, (_req, res) => {
+    try {
+      const cleanup = runWebhookLogRetentionCleanup();
+      const webhooks = getAllWhatsAppWebhookLogs();
+      return res.json({
+        success: true,
+        deletedCount: cleanup.deletedCount,
+        remainingCount: cleanup.remainingCount,
+        webhookRetention: cleanup.config,
+        webhooks,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // 4d. Manual Delete Selected or Clear All Webhook Audit Logs
+  app.delete("/api/whatsapp/webhooks", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const { ids, clearAll } = req.body || {};
+      if (clearAll === true) {
+        const out = clearAllWhatsAppWebhookLogs();
+        return res.json({ success: true, deletedCount: out.deletedCount, webhooks: out.remaining });
+      }
+      if (!Array.isArray(ids) || ids.length === 0) {
+        return res.status(400).json({ success: false, error: "মুছে ফেলার জন্য অন্তত একটি লগ নির্বাচন করুন" });
+      }
+      const out = deleteWhatsAppWebhookLogs(ids.map((x: any) => String(x)));
+      return res.json({ success: true, deletedCount: out.deletedCount, webhooks: out.remaining });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message });
     }
   });
 
@@ -6873,12 +7718,41 @@ DELIVERY & PRICING:
   });
 
   // ==========================================
-  // TELEGRAM BOT PERSISTENCE & CONTROL ROUTES
+  // TELEGRAM BOT PERSISTENCE & CONTROL ROUTES (Server-Side Token Vault)
   // ==========================================
+  registerTelegramAutomationRoutes(app, {
+    requireStaffMiddleware: requireAuthenticatedStaff,
+    getProducts: () => {
+      try {
+        const pFile = path.join(process.cwd(), "data", "server_products.json");
+        if (fs.existsSync(pFile)) {
+          const parsed = JSON.parse(fs.readFileSync(pFile, "utf-8"));
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {}
+      return [];
+    },
+  });
+
+  // ==========================================
+  // SMS GATEWAY & ALERTS PERSISTENCE, BALANCE & GUARDED DISPATCH ROUTES
+  // ==========================================
+  registerSmsAutomationRoutes(app, {
+    requireStaffMiddleware: requireAuthenticatedStaff,
+  });
+
   app.get("/api/telegram/settings", async (_req, res) => {
     try {
       const settings = await getServerTelegramSettings();
-      return res.json({ success: true, settings });
+      const vaultToken = integrationsStore.getSecret("telegram", "botToken") || String(settings.botToken || "").trim();
+      const isConnected = !integrationsStore.isDisconnected("telegram") && Boolean(vaultToken);
+      const masked = {
+        ...settings,
+        botToken: "",
+        hasBotToken: isConnected,
+        botTokenLast4: vaultToken && isConnected ? vaultToken.slice(-4) : "",
+      };
+      return res.json({ success: true, settings: masked });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message });
     }
@@ -6891,8 +7765,22 @@ DELIVERY & PRICING:
         return res.status(400).json({ success: false, error: "Invalid settings payload" });
       }
 
-      await saveServerTelegramSettings(settings);
-      return res.json({ success: true, settings, message: "Telegram settings successfully saved & synchronized" });
+      const incomingToken = String(settings.botToken || "").trim();
+      if (incomingToken) {
+        integrationsStore.setSecrets("telegram", { botToken: incomingToken });
+      }
+      const sanitized = { ...settings, botToken: "" };
+      await saveServerTelegramSettings(sanitized);
+      const vaultToken = integrationsStore.getSecret("telegram", "botToken");
+      return res.json({
+        success: true,
+        settings: {
+          ...sanitized,
+          hasBotToken: Boolean(vaultToken),
+          botTokenLast4: vaultToken ? vaultToken.slice(-4) : "",
+        },
+        message: "Telegram settings successfully saved & synchronized",
+      });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message });
     }
@@ -6900,7 +7788,10 @@ DELIVERY & PRICING:
 
   app.post("/api/telegram/test-bot", async (req, res) => {
     try {
-      const { token } = req.body || {};
+      if (integrationsStore.isDisconnected("telegram")) {
+        return res.status(503).json({ success: false, error: "Telegram ইন্টিগ্রেশন সংযোগ বিচ্ছিন্ন আছে।" });
+      }
+      const token = String(req.body?.token || integrationsStore.getSecret("telegram", "botToken") || "").trim();
       if (!token) {
         return res.status(400).json({ success: false, error: "Bot token is required" });
       }
@@ -6909,6 +7800,66 @@ DELIVERY & PRICING:
       return res.json(result);
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post("/api/telegram/send", async (req, res) => {
+    try {
+      if (integrationsStore.isDisconnected("telegram")) {
+        return res.status(503).json({ ok: false, error: "integration_disconnected" });
+      }
+      const { chatId, text, parseMode = "HTML", disableWebPagePreview = true } = req.body || {};
+      const token = String(req.body?.botToken || integrationsStore.getSecret("telegram", "botToken") || "").trim();
+      if (!token) {
+        return res.status(400).json({ ok: false, description: "Telegram Bot Token কনফিগার করা নেই।" });
+      }
+      if (!chatId || !text) {
+        return res.status(400).json({ ok: false, description: "chatId ও text প্রয়োজন।" });
+      }
+      const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: parseMode,
+          disable_web_page_preview: disableWebPagePreview,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data: any = await resp.json().catch(() => ({ ok: false }));
+      if (data.ok) {
+        integrationsStore.recordActivity("telegram", `মেসেজ পাঠানো হয়েছে (${String(chatId)})`);
+      }
+      return res.json(data);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, description: err?.message || "Telegram send error" });
+    }
+  });
+
+  app.post("/api/telegram/send-photo", async (req, res) => {
+    try {
+      if (integrationsStore.isDisconnected("telegram")) {
+        return res.status(503).json({ ok: false, error: "integration_disconnected" });
+      }
+      const { chatId, photoUrl, caption, parseMode = "HTML" } = req.body || {};
+      const token = String(req.body?.botToken || integrationsStore.getSecret("telegram", "botToken") || "").trim();
+      if (!token || !chatId || !photoUrl) {
+        return res.status(400).json({ ok: false, description: "Missing bot token, chatId or photoUrl" });
+      }
+      const resp = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, photo: photoUrl, caption, parse_mode: parseMode }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data: any = await resp.json().catch(() => ({ ok: false }));
+      if (data.ok) {
+        integrationsStore.recordActivity("telegram", `ফটো পোস্ট পাঠানো হয়েছে`);
+      }
+      return res.json(data);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, description: err?.message || "Telegram photo error" });
     }
   });
 
@@ -6936,18 +7887,20 @@ DELIVERY & PRICING:
   // Customer In-App Telegram Bot Chat Endpoint (Dispatches message to Telegram Bot)
   app.post("/api/telegram/customer-message", async (req, res) => {
     try {
+      if (integrationsStore.isDisconnected("telegram")) {
+        return res.status(503).json({ success: false, error: "integration_disconnected" });
+      }
       const { senderName, senderPhone, text } = req.body || {};
       if (!text || !String(text).trim()) {
         return res.status(400).json({ success: false, error: "Message text is required" });
       }
 
       const settings = await getServerTelegramSettings();
-      const botToken = (settings.botToken || "").trim();
+      const botToken = (integrationsStore.getSecret("telegram", "botToken") || settings.botToken || "").trim();
       const customerName = (senderName || "Website Visitor").trim();
       const customerPhone = (senderPhone || "Not provided").trim();
       const messageContent = String(text).trim();
 
-      // Format clean Telegram HTML message with emojis and clear information
       const formattedHtml = `💬 <b>[WEBSITE LIVE TELEGRAM CHAT]</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
         `👤 <b>Customer:</b> ${customerName}\n` +
@@ -6960,7 +7913,6 @@ DELIVERY & PRICING:
       let delivered = false;
       let deliveryError = "";
 
-      // Collect target chat IDs: superAdminChatId and adminChatIds
       const targets = [
         settings.superAdminChatId,
         ...(settings.adminChatIds || []),
@@ -6990,7 +7942,6 @@ DELIVERY & PRICING:
         }
       }
 
-      // Record to Telegram activity logs
       const logItem: any = {
         id: `TLG-CHAT-${Date.now()}`,
         timestamp: new Date().toISOString(),
@@ -7020,12 +7971,13 @@ DELIVERY & PRICING:
   app.get("/api/telegram/public-info", async (_req, res) => {
     try {
       const settings = await getServerTelegramSettings();
+      const token = integrationsStore.getSecret("telegram", "botToken") || settings.botToken;
       return res.json({
         success: true,
         botUsername: settings.botUsername || "kenaxbd_bot",
-        isConfigured: !!(settings.botToken && settings.superAdminChatId),
+        isConfigured: !integrationsStore.isDisconnected("telegram") && !!(token && settings.superAdminChatId),
       });
-    } catch (err: any) {
+    } catch {
       return res.json({ success: true, botUsername: "kenaxbd_bot", isConfigured: false });
     }
   });
@@ -7088,14 +8040,20 @@ DELIVERY & PRICING:
         );
       };
 
-      // Steadfast default merchant credentials
-      const defaultApiKey = "xfzizfogajtskvtyurjofrrlsdznmjff";
-      const defaultSecretKey = "wwegm30unwgnsqv6eiepby7r";
-
-      // Prioritize merchant-supplied Steadfast API keys, then env, then default merchant keys
-      const rawApiKey = (apiKey || process.env.STEADFAST_API_KEY || defaultApiKey).trim();
-      const rawSecretKey = (secretKey || process.env.STEADFAST_SECRET_KEY || defaultSecretKey).trim();
-      const hasLiveKeys = !isPlaceholderKey(rawApiKey) && !isPlaceholderKey(rawSecretKey);
+      // Read SteadFast keys ONLY from request override, server-only integration vault, or server env (NEVER hardcoded!)
+      const vaultSf = !integrationsStore.isDisconnected("steadfast") ? integrationsStore.getSecretsMap("steadfast") : {};
+      const rawApiKey = String(apiKey || vaultSf.apiKey || process.env.STEADFAST_API_KEY || "").trim();
+      const rawSecretKey = String(secretKey || vaultSf.secretKey || process.env.STEADFAST_SECRET_KEY || "").trim();
+      const sfFraudAllowed = integrationsStore.isIntegrationPermissionAllowed("steadfast", "fraud_check");
+      if (!sfFraudAllowed && String(courier || "").toLowerCase() === "steadfast") {
+        return res.status(403).json({
+          success: false,
+          permissionBlocked: true,
+          error: "permission_disabled",
+          message: "SteadFast ফ্রড চেক পারমিশন বন্ধ করা আছে। Permissions → SteadFast থেকে চালু করুন।",
+        });
+      }
+      const hasLiveKeys = sfFraudAllowed && !integrationsStore.isDisconnected("steadfast") && !isPlaceholderKey(rawApiKey) && !isPlaceholderKey(rawSecretKey);
 
       let fraudResult: any = null;
 
@@ -7179,6 +8137,61 @@ DELIVERY & PRICING:
                 riskReason = `উচ্চ ঝুঁকি (High Risk)! ডেলিভারি সাকসেস রেট মাত্র ${rate}% (মোট ${totalParcels}টির মধ্যে ${totalCancelled}টি পার্সেল রিটার্ন হয়েছে)। পার্সেল পাঠানোর পূর্বে অবশ্যই অগ্রিম ডেলিভারি ফি নিশ্চিত করুন।`;
               }
 
+              const cancelledRate =
+                totalParcels > 0
+                  ? Math.min(100, Math.max(0, Math.round((totalCancelled / totalParcels) * 100)))
+                  : totalDelivered + totalCancelled > 0
+                    ? Math.round((totalCancelled / (totalDelivered + totalCancelled)) * 100)
+                    : 0;
+
+              // Extract per-courier breakdown if present in Steadfast / multi-courier payload
+              const nestedCouriers = sfData.courierData || sfData.couriers || sfData.breakdown || sfData;
+              const courierBreakdown: Array<{
+                courier: string;
+                totalOrders: number;
+                deliveredOrders: number;
+                cancelledOrders: number;
+                successRate: number;
+                cancelledRate: number;
+              }> = [];
+              const knownCourierPairs: Array<[string, string]> = [
+                ['steadfast', 'Steadfast'],
+                ['pathao', 'Pathao'],
+                ['redx', 'RedX'],
+                ['paperfly', 'Paperfly'],
+                ['parceldex', 'Parceldex'],
+                ['ecourier', 'eCourier'],
+                ['carrybee', 'Carrybee'],
+              ];
+              if (nestedCouriers && typeof nestedCouriers === 'object') {
+                for (const [k, label] of knownCourierPairs) {
+                  const entry = nestedCouriers[k] || nestedCouriers[label];
+                  if (!entry || typeof entry !== 'object') continue;
+                  const del = Number(entry.success_parcel ?? entry.total_delivered ?? entry.delivered ?? 0);
+                  const can = Number(entry.cancelled_parcel ?? entry.total_cancelled ?? entry.cancelled ?? entry.returned ?? 0);
+                  const tot = Number(entry.total_parcel ?? entry.total_parcels ?? entry.total ?? del + can);
+                  if (tot <= 0) continue;
+                  courierBreakdown.push({
+                    courier: label,
+                    totalOrders: tot,
+                    deliveredOrders: del,
+                    cancelledOrders: can,
+                    successRate: Math.round((del / tot) * 100),
+                    cancelledRate: Math.round((can / tot) * 100),
+                  });
+                }
+              }
+              if (courierBreakdown.length === 0 && totalParcels > 0) {
+                courierBreakdown.push({
+                  courier: 'Steadfast',
+                  totalOrders: totalParcels,
+                  deliveredOrders: totalDelivered,
+                  cancelledOrders: totalCancelled,
+                  successRate: rate,
+                  cancelledRate,
+                });
+              }
+
               fraudResult = {
                 success: true,
                 phone: cleanPhone,
@@ -7188,9 +8201,11 @@ DELIVERY & PRICING:
                 returnedOrders: totalCancelled,
                 fraudReports: totalFraudReports,
                 successRate: rate,
+                cancelledRate,
                 riskLevel,
                 riskReason,
                 courierSource: 'Steadfast Live Courier API',
+                courierBreakdown,
                 rawDetails: sfData,
               };
 
@@ -7207,9 +8222,11 @@ DELIVERY & PRICING:
                 returnedOrders: 0,
                 fraudReports: 0,
                 successRate: 0,
+                cancelledRate: 0,
                 riskLevel: 'unknown',
                 riskReason: 'Steadfast কুরিয়ার ডাটাবেজে এই নম্বরের পূর্ববর্তী কোনো পার্সেল হিস্ট্রি নেই (নতুন ক্রেতা)।',
                 courierSource: 'Steadfast Live Courier API',
+                courierBreakdown: [],
               };
               break;
             }
@@ -7240,20 +8257,48 @@ DELIVERY & PRICING:
         }).length;
         const totalStoreOrders = customerOrders.length;
 
-        if (totalStoreOrders > 0) {
-          const rate = Math.round((storeDelivered / (storeDelivered + storeCancelled || 1)) * 100);
+        if (totalStoreOrders > 0 && (storeDelivered > 0 || storeCancelled > 0)) {
+          const denom = storeDelivered + storeCancelled;
+          const rate = Math.round((storeDelivered / denom) * 100);
+          const cRate = Math.round((storeCancelled / denom) * 100);
           const riskLevel = rate >= 80 ? 'safe' : rate >= 60 ? 'moderate' : 'high_risk';
+
+          // Build per-courier breakdown from store order history when courierName is present
+          const byCourier = new Map<string, { total: number; delivered: number; cancelled: number }>();
+          for (const ord of customerOrders) {
+            const cName = String(ord.courierName || 'Store Direct').trim() || 'Store Direct';
+            const st = String(ord.orderStatus || ord.status || '').toLowerCase();
+            const isDel = st === 'delivered' || st === 'completed';
+            const isCan = st === 'cancelled' || st === 'returned' || st === 'rejected';
+            if (!isDel && !isCan) continue;
+            const prev = byCourier.get(cName) || { total: 0, delivered: 0, cancelled: 0 };
+            prev.total += 1;
+            if (isDel) prev.delivered += 1;
+            if (isCan) prev.cancelled += 1;
+            byCourier.set(cName, prev);
+          }
+          const storeBreakdown = Array.from(byCourier.entries()).map(([courierName, stats]) => ({
+            courier: courierName,
+            totalOrders: stats.total,
+            deliveredOrders: stats.delivered,
+            cancelledOrders: stats.cancelled,
+            successRate: stats.total > 0 ? Math.round((stats.delivered / stats.total) * 100) : 0,
+            cancelledRate: stats.total > 0 ? Math.round((stats.cancelled / stats.total) * 100) : 0,
+          }));
+
           fraudResult = {
             success: true,
             phone: cleanPhone,
-            totalOrders: totalStoreOrders,
+            totalOrders: denom,
             deliveredOrders: storeDelivered,
             cancelledOrders: storeCancelled,
             returnedOrders: storeCancelled,
             successRate: rate,
+            cancelledRate: cRate,
             riskLevel,
-            riskReason: `KenaX স্টোর রেকর্ড: মোট ${totalStoreOrders}টি অর্ডারের মধ্যে ${storeDelivered}টি ডেলিভারি সফল (${rate}% সাকসেস)`,
+            riskReason: `KenaX স্টোর রেকর্ড: মোট ${denom}টি সম্পন্ন অর্ডারের মধ্যে ${storeDelivered}টি ডেলিভারি সফল (${rate}% সাকসেস)`,
             courierSource: 'KenaX BD Order History',
+            courierBreakdown: storeBreakdown,
           };
         } else {
           // Clean profile for new verified customer - 0 orders, unknown / new customer
@@ -7288,31 +8333,78 @@ DELIVERY & PRICING:
     }
   });
 
-  // Test Courier Connection Endpoint
+  const resolveServerCourierPayload = (body: any) => {
+    const rawCourier = String(body?.courier || 'steadfast').trim();
+    const courierKey =
+      rawCourier.startsWith('courier_') ||
+      rawCourier.startsWith('custom_') ||
+      ['steadfast', 'pathao', 'redx', 'carrybee'].includes(rawCourier)
+        ? rawCourier
+        : 'steadfast';
+    const disconnected = integrationsStore.isDisconnected(courierKey);
+    const pub = integrationsStore.getRecord(courierKey)?.publicConfig || {};
+    const customCourier = integrationsStore.readRegistry().customCouriers.find((c) => c.id === courierKey);
+    const vault = disconnected ? {} : integrationsStore.getSecretsMap(courierKey);
+    return {
+      courierKey,
+      disconnected,
+      merged: {
+        ...body,
+        apiKey: String(body?.apiKey || vault.apiKey || '').trim(),
+        secretKey: String(body?.secretKey || vault.secretKey || '').trim(),
+        accessToken: String(body?.accessToken || vault.accessToken || vault.apiKey || '').trim(),
+        clientId: String(body?.clientId || pub.clientId || vault.clientId || '').trim(),
+        clientSecret: String(body?.clientSecret || vault.clientSecret || '').trim(),
+        username: String(body?.username || pub.username || '').trim(),
+        password: String(body?.password || vault.password || '').trim(),
+        storeId: body?.storeId || pub.storeId || '',
+        baseUrl: String(body?.baseUrl || body?.url || pub.baseUrl || customCourier?.baseUrl || '').trim(),
+        url: String(body?.url || body?.baseUrl || pub.baseUrl || customCourier?.baseUrl || '').trim(),
+        customCourierName: body?.customCourierName || customCourier?.name || '',
+      },
+    };
+  };
+
+  // Test Courier Connection Endpoint (T3a)
   app.post("/api/courier/test-connection", async (req, res) => {
+    const checkedAt = new Date().toISOString();
     try {
-      const { courier, apiKey, secretKey } = req.body || {};
+      const resolved = resolveServerCourierPayload(req.body || {});
+      if (resolved.disconnected) {
+        return res.status(503).json({
+          success: false,
+          checkedAt,
+          httpStatus: 503,
+          error: "integration_disconnected",
+          message: "এই কুরিয়ার ইন্টিগ্রেশনটি বর্তমানে সংযোগ বিচ্ছিন্ন আছে।",
+        });
+      }
+      const { courier, apiKey, secretKey, baseUrl } = resolved.merged;
+      req.body = resolved.merged;
       if (courier === 'steadfast' || !courier) {
-        const key = (apiKey || process.env.STEADFAST_API_KEY || "").trim();
-        const secret = (secretKey || process.env.STEADFAST_SECRET_KEY || "").trim();
+        const key = String(apiKey || process.env.STEADFAST_API_KEY || "").trim();
+        const secret = String(secretKey || process.env.STEADFAST_SECRET_KEY || "").trim();
         if (!key || !secret) {
-          return res.status(400).json({
+          return res.status(200).json({
             success: false,
-            message: "Steadfast Api-Key and Secret-Key are required",
+            checkedAt,
+            httpStatus: 400,
+            message: "SteadFast API Key এবং Secret Key প্রদান করা আবশ্যক।",
           });
         }
 
-        // Test with Steadfast live gateway (portal.packzy.com)
-        let testRes: any = null;
-        let lastErr: string = "";
+        const cleanBase = String(baseUrl || "https://portal.packzy.com/api/v1").replace(/\/$/, "");
+        let testRes: Response | null = null;
+        let lastErr = "";
 
         const endpoints = [
-          "https://portal.packzy.com/api/v1/fraud_check/01700000000",
+          `${cleanBase}/get_balance`,
+          "https://portal.packzy.com/api/v1/get_balance",
         ];
 
         for (const ep of endpoints) {
           try {
-            const res = await fetch(ep, {
+            const response = await fetch(ep, {
               headers: {
                 "Api-Key": key,
                 "Secret-Key": secret,
@@ -7321,56 +8413,72 @@ DELIVERY & PRICING:
               },
               signal: AbortSignal.timeout(6000),
             });
-            testRes = res;
-            if (res.ok || res.status === 200 || res.status === 404 || res.status === 401 || res.status === 403) {
-              break;
-            }
+            testRes = response;
+            break;
           } catch (fetchErr: any) {
-            lastErr = fetchErr?.message || "নেটওয়ার্ক টাইমআউট";
+            lastErr = "নেটওয়ার্ক সংযোগ বা টাইমআউট ত্রুটি";
           }
         }
 
         if (!testRes) {
           return res.json({
             success: false,
-            message: `Steadfast সার্ভার সংযোগ পরীক্ষা করা যায়নি (${lastErr || "সার্ভার রেসপন্স দেয়নি"})। অনুগ্রহ করে কি-গুলো পরীক্ষা করুন।`,
+            checkedAt,
+            httpStatus: 503,
+            message: `SteadFast (Packzy) সার্ভারে সংযোগ করা যায়নি (${lastErr || "সার্ভার রেসপন্স দেয়নি"})।`,
           });
         }
 
-        if (testRes.ok || testRes.status === 200 || testRes.status === 404) {
+        const bodyData: any = await testRes.json().catch(() => ({}));
+        if (testRes.ok && (bodyData?.status === 200 || typeof bodyData?.current_balance !== 'undefined')) {
           return res.json({
             success: true,
-            message: "Steadfast API সংযোগ সফল হয়েছে!",
-            status: testRes.status,
+            checkedAt,
+            httpStatus: 200,
+            message: "SteadFast (Packzy) API সংযোগ যাচাই সফল হয়েছে!",
           });
-        } else if (testRes.status === 401) {
-          return res.status(200).json({
+        } else if (testRes.status === 401 || bodyData?.status === 401) {
+          return res.json({
             success: false,
-            message: "ভুল API Key অথবা Secret Key। অনুগ্রহ করে আপনার Steadfast প্যানেল থেকে সঠিক কী কপি করুন।",
+            checkedAt,
+            httpStatus: 401,
+            message: "যাচাই ব্যর্থ (401): ভুল API Key অথবা Secret Key।",
           });
         } else if (testRes.status === 403) {
-          return res.status(200).json({
+          return res.json({
             success: false,
-            message: "Steadfast অ্যাকাউন্ট অ্যাক্টিভ নয় অথবা অ্যাক্সেস পারমিশন প্রয়োজন।",
+            checkedAt,
+            httpStatus: 403,
+            message: "যাচাই ব্যর্থ (403): SteadFast মার্চেন্ট অ্যাকাউন্ট পারমিশন নেই।",
+          });
+        } else if (testRes.ok) {
+          return res.json({
+            success: true,
+            checkedAt,
+            httpStatus: testRes.status,
+            message: "SteadFast (Packzy) API সংযোগ যাচাই সফল হয়েছে।",
           });
         } else {
           return res.json({
-            success: true,
-            message: `Steadfast সার্ভার রেসপন্স কোড: ${testRes.status}`,
+            success: false,
+            checkedAt,
+            httpStatus: testRes.status,
+            message: `যাচাই ব্যর্থ (HTTP ${testRes.status}): ক্রেডেনশিয়াল পরীক্ষা করুন।`,
           });
         }
       }
 
       if (courier === 'pathao') {
         const { url, clientId, clientSecret, username, password } = req.body || {};
-        if (!clientId && !username) {
-          return res.status(400).json({
+        if (!clientId || !clientSecret) {
+          return res.status(200).json({
             success: false,
-            message: "Pathao Client ID or Username is required to test connection.",
+            checkedAt,
+            httpStatus: 400,
+            message: "Pathao Client ID এবং Client Secret প্রদান করা আবশ্যক।",
           });
         }
-        // Attempt Pathao auth endpoint test
-        const targetUrl = (url || "https://api-hermes.pathao.com").replace(/\/$/, "");
+        const targetUrl = String(url || "https://api-hermes.pathao.com").replace(/\/$/, "");
         try {
           const authRes = await fetch(`${targetUrl}/aladdin/api/v1/issue-token`, {
             method: 'POST',
@@ -7379,10 +8487,10 @@ DELIVERY & PRICING:
               'Accept': 'application/json',
             },
             body: JSON.stringify({
-              client_id: clientId || '',
-              client_secret: clientSecret || '',
-              username: username || '',
-              password: password || '',
+              client_id: String(clientId).trim(),
+              client_secret: String(clientSecret).trim(),
+              username: String(username || '').trim(),
+              password: String(password || '').trim(),
               grant_type: 'password',
             }),
             signal: AbortSignal.timeout(6000),
@@ -7391,36 +8499,44 @@ DELIVERY & PRICING:
           if (authRes.ok) {
             return res.json({
               success: true,
-              message: "Pathao Hermes API সংযোগ সফল হয়েছে ও টোকেন ইস্যু যাচাই করা হয়েছে!",
+              checkedAt,
+              httpStatus: 200,
+              message: "Pathao API সংযোগ সফল হয়েছে ও টোকেন যাচাই সম্পন্ন হয়েছে!",
             });
           } else {
-            const data = await authRes.json().catch(() => ({}));
             return res.json({
               success: false,
-              message: data?.message || `Pathao API রেসপন্স কোড: ${authRes.status}. অনুগ্রহ করে ক্রেডেনশিয়াল পরীক্ষা করুন।`,
+              checkedAt,
+              httpStatus: authRes.status,
+              message: `Pathao যাচাই ব্যর্থ (HTTP ${authRes.status}): ক্রেডেনশিয়াল পরীক্ষা করুন।`,
             });
           }
-        } catch (fetchErr: any) {
+        } catch {
           return res.json({
             success: false,
-            message: `Pathao সার্ভার সংযোগ ব্যর্থ হয়েছে (${fetchErr?.message || 'টাইমআউট'})।`,
+            checkedAt,
+            httpStatus: 503,
+            message: "Pathao সার্ভারে সংযোগ করা যায়নি (টাইমআউট)।",
           });
         }
       }
 
       if (courier === 'redx') {
         const { url, accessToken } = req.body || {};
-        const token = (accessToken || "").trim();
+        const token = String(accessToken || "").trim();
         if (!token) {
-          return res.status(400).json({
+          return res.status(200).json({
             success: false,
-            message: "Redx Access Token is required.",
+            checkedAt,
+            httpStatus: 400,
+            message: "RedX API Token প্রদান করা আবশ্যক।",
           });
         }
-        const targetUrl = (url || "https://openapi.redx.com.bd/v1.0.0-sandbox").replace(/\/$/, "");
+        const targetUrl = String(url || "https://openapi.redx.com.bd/v1.0.0-beta").replace(/\/$/, "");
         try {
           const redxRes = await fetch(`${targetUrl}/areas`, {
             headers: {
+              'API-ACCESS-TOKEN': `Bearer ${token}`,
               'Authorization': `Bearer ${token}`,
               'Accept': 'application/json',
             },
@@ -7430,72 +8546,797 @@ DELIVERY & PRICING:
           if (redxRes.ok || redxRes.status === 200) {
             return res.json({
               success: true,
-              message: "Redx OpenAPI সংযোগ সফল হয়েছে!",
+              checkedAt,
+              httpStatus: 200,
+              message: "RedX OpenAPI সংযোগ যাচাই সফল হয়েছে!",
             });
           } else {
             return res.json({
               success: false,
-              message: `Redx API রেসপন্স কোড: ${redxRes.status}. টোকেন যাচাই করুন।`,
+              checkedAt,
+              httpStatus: redxRes.status,
+              message: `RedX যাচাই ব্যর্থ (HTTP ${redxRes.status}): টোকেন পরীক্ষা করুন।`,
             });
           }
-        } catch (fetchErr: any) {
+        } catch {
           return res.json({
             success: false,
-            message: `Redx সার্ভারে সংযোগ করা যায়নি (${fetchErr?.message || 'টাইমআউট'})।`,
+            checkedAt,
+            httpStatus: 503,
+            message: "RedX সার্ভারে সংযোগ করা যায়নি (টাইমআউট)।",
           });
         }
       }
 
       if (courier === 'carrybee') {
-        const { clientId, clientSecret } = req.body || {};
-        if (!clientId) {
-          return res.status(400).json({
+        const { url, apiKey: cbApiKey, clientId, clientSecret } = req.body || {};
+        const key = String(cbApiKey || "").trim();
+        const cid = String(clientId || "").trim();
+        const csec = String(clientSecret || "").trim();
+        if (!key && (!cid || !csec)) {
+          return res.status(200).json({
             success: false,
-            message: "Carrybee Client ID is required.",
+            checkedAt,
+            httpStatus: 400,
+            message: "Carrybee API Key অথবা Client ID ও Secret প্রদান করা আবশ্যক।",
           });
         }
-        return res.json({
-          success: true,
-          message: "Carrybee লজিস্টিক ক্রেডেনশিয়াল সফলভাবে যাচাই ও প্রস্তুত করা হয়েছে!",
-        });
+        const targetUrl = String(url || "https://api.carrybee.com/v1").replace(/\/$/, "");
+        try {
+          const cbRes = await fetch(`${targetUrl}/ping`, {
+            headers: {
+              'Authorization': key ? `Bearer ${key}` : `Basic ${Buffer.from(`${cid}:${csec}`).toString('base64')}`,
+              'Accept': 'application/json',
+            },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (cbRes.ok) {
+            return res.json({
+              success: true,
+              checkedAt,
+              httpStatus: 200,
+              message: "Carrybee API সংযোগ যাচাই সফল হয়েছে!",
+            });
+          }
+          return res.json({
+            success: false,
+            checkedAt,
+            httpStatus: cbRes.status,
+            message: `Carrybee যাচাই ব্যর্থ (HTTP ${cbRes.status}): ক্রেডেনশিয়াল পরীক্ষা করুন।`,
+          });
+        } catch {
+          return res.json({
+            success: false,
+            checkedAt,
+            httpStatus: 503,
+            message: "Carrybee সার্ভারে সংযোগ করা যায়নি। ক্রেডেনশিয়াল ও URL পরীক্ষা করুন।",
+          });
+        }
       }
 
-      return res.json({ success: true, message: "Courier connection verified." });
-    } catch (err: any) {
+      if (String(courier || '').startsWith('custom_') || req.body?.customCourierName) {
+        const { baseUrl, apiKey, secretKey, customCourierName } = req.body || {};
+        const key = String(apiKey || '').trim();
+        const url = String(baseUrl || '').trim().replace(/\/$/, '');
+        const label = String(customCourierName || courier || 'Custom Courier');
+        if (!url || !key) {
+          return res.status(200).json({
+            success: false,
+            checkedAt,
+            httpStatus: 400,
+            message: `${label}-এর API Base URL এবং API Key প্রদান করা আবশ্যক।`,
+          });
+        }
+        try {
+          const pingRes = await fetch(url, {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${key}`,
+              'Api-Key': key,
+              ...(secretKey ? { 'Secret-Key': String(secretKey).trim() } : {}),
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (pingRes.status === 401 || pingRes.status === 403) {
+            return res.json({
+              success: false,
+              checkedAt,
+              httpStatus: pingRes.status,
+              message: `${label} যাচাই ব্যর্থ (HTTP ${pingRes.status}): ভুল API Key অথবা অনুমোদন নেই।`,
+            });
+          }
+          if (pingRes.ok || pingRes.status === 404 || pingRes.status === 405) {
+            return res.json({
+              success: true,
+              checkedAt,
+              httpStatus: pingRes.status,
+              message: `${label} এন্ডপয়েন্ট সংযোগ যাচাই সফল হয়েছে!`,
+            });
+          }
+          return res.json({
+            success: false,
+            checkedAt,
+            httpStatus: pingRes.status,
+            message: `${label} যাচাই ব্যর্থ (HTTP ${pingRes.status})।`,
+          });
+        } catch {
+          return res.json({
+            success: false,
+            checkedAt,
+            httpStatus: 503,
+            message: `${label} সার্ভারে সংযোগ করা যায়নি (নেটওয়ার্ক বা টাইমআউট)।`,
+          });
+        }
+      }
+
+      return res.json({
+        success: false,
+        checkedAt,
+        httpStatus: 400,
+        message: "অজানা কুরিয়ার গেটওয়ে।",
+      });
+    } catch {
       return res.status(500).json({
         success: false,
-        message: err.message || "Failed to communicate with courier server",
+        checkedAt,
+        httpStatus: 500,
+        message: "কুরিয়ার সার্ভার যাচাইয়ে অভ্যন্তরীণ ত্রুটি ঘটেছে।",
       });
     }
   });
 
-  // Steadfast Webhook Logs In-Memory Storage
-  const steadfastWebhookLogs: any[] = [
-    {
-      id: 'wh_init_sample',
-      consignment_id: 'SF-10827364',
-      invoice: 'INV-2026-001',
-      status: 'delivered',
-      delivery_status: 'Delivered',
-      phone: '01719143897',
-      amount: 1250,
-      timestamp: new Date().toISOString(),
-      note: 'Initial Webhook listener initialized & ready for live production traffic.',
-    },
-  ];
+  // Create Consignment via Verified Courier API (T3b / §5) — Authenticated Staff Only
+  app.post("/api/courier/create-consignment", requireAuthenticatedStaff, async (req, res) => {
+    try {
+      const resolved = resolveServerCourierPayload(req.body || {});
+      if (resolved.disconnected) {
+        return res.status(503).json({
+          success: false,
+          error: "integration_disconnected",
+          message: "এই কুরিয়ার ইন্টিগ্রেশনটি বর্তমানে সংযোগ বিচ্ছিন্ন অবস্থায় আছে। Integration ট্যাব থেকে পুনরায় সংযোগ করুন।",
+        });
+      }
+      const {
+        courier,
+        apiKey,
+        secretKey,
+        baseUrl,
+        clientId,
+        clientSecret,
+        username,
+        password,
+        accessToken,
+        storeId,
+        customCourierName,
+        invoice,
+        recipientName,
+        recipientPhone,
+        recipientAddress,
+        codAmount,
+        note,
+      } = resolved.merged;
 
-  // Steadfast Webhook Endpoint
+      const cleanPhone = String(recipientPhone || "").replace(/\D/g, "").slice(-11);
+      const cleanInvoice = String(invoice || "").trim();
+      const cleanName = String(recipientName || "Customer").trim();
+      const cleanAddress = String(recipientAddress || "Dhaka").trim();
+      const cleanCod = Number(codAmount || 0);
+      const cleanNote = String(note || "").trim();
+      const isBulkBooking = Boolean(req.body?.isBulk);
+      const permKey = String(resolved.courierKey || courier || "steadfast").trim().toLowerCase();
+
+      if (!integrationsStore.isIntegrationPermissionAllowed(permKey, "book_parcel")) {
+        return res.status(403).json({
+          success: false,
+          permissionBlocked: true,
+          error: "permission_disabled",
+          message: "এই কুরিয়ারে পার্সেল বুকিং করার পারমিশন বন্ধ আছে। Permissions থেকে চালু করুন।",
+        });
+      }
+      if (isBulkBooking && !integrationsStore.isIntegrationPermissionAllowed(permKey, "bulk_booking")) {
+        return res.status(403).json({
+          success: false,
+          permissionBlocked: true,
+          error: "permission_disabled",
+          message: "এই কুরিয়ারে বাল্ক বুকিং পারমিশন বন্ধ আছে। Permissions থেকে চালু করুন।",
+        });
+      }
+
+      const allowCustomerName = integrationsStore.isIntegrationPermissionAllowed(permKey, "send_customer_name");
+      const allowCustomerPhone = integrationsStore.isIntegrationPermissionAllowed(permKey, "send_customer_phone");
+      const allowCustomerAddress = integrationsStore.isIntegrationPermissionAllowed(permKey, "send_customer_address");
+      const allowOrderAmount = integrationsStore.isIntegrationPermissionAllowed(permKey, "send_order_amount");
+
+      if (courier === 'steadfast' || !courier) {
+        const key = String(apiKey || process.env.STEADFAST_API_KEY || "").trim();
+        const secret = String(secretKey || process.env.STEADFAST_SECRET_KEY || "").trim();
+        if (!key || !secret) {
+          return res.status(400).json({
+            success: false,
+            message: "SteadFast API ক্রেডেনশিয়াল পাওয়া যায়নি। Integration ট্যাবে সেট করুন।",
+          });
+        }
+        const cleanBase = String(baseUrl || "https://portal.packzy.com/api/v1").replace(/\/$/, "");
+        const steadfastPayload: Record<string, any> = {
+          invoice: cleanInvoice,
+          ...(allowCustomerName ? { recipient_name: cleanName } : {}),
+          ...(allowCustomerPhone ? { recipient_phone: cleanPhone } : {}),
+          ...(allowCustomerAddress ? { recipient_address: cleanAddress } : {}),
+          ...(allowOrderAmount ? { cod_amount: cleanCod } : {}),
+          note: cleanNote,
+        };
+        const response = await fetch(`${cleanBase}/create_order`, {
+          method: "POST",
+          headers: {
+            "Api-Key": key,
+            "Secret-Key": secret,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+          },
+          body: JSON.stringify(steadfastPayload),
+          signal: AbortSignal.timeout(8000),
+        });
+
+        const data: any = await response.json().catch(() => ({}));
+        if (response.ok && data?.status === 200 && data?.consignment) {
+          integrationsStore.recordRealCall('steadfast', `পার্সেল বুকিং (#${cleanInvoice})`);
+          return res.json({
+            success: true,
+            consignmentId: String(data.consignment.consignment_id || ""),
+            trackingCode: String(data.consignment.tracking_code || data.consignment.consignment_id || ""),
+            courierStatus: String(data.consignment.status || "in_review"),
+            message: "SteadFast-এ কনসাইনমেন্ট সফলভাবে তৈরি হয়েছে!",
+          });
+        }
+        const detailErr =
+          data?.message ||
+          (data?.errors && typeof data.errors === 'object'
+            ? Object.values(data.errors).flat().join(', ')
+            : '');
+        return res.status(response.status >= 400 ? response.status : 400).json({
+          success: false,
+          message: detailErr
+            ? `SteadFast ত্রুটি: ${detailErr}`
+            : `SteadFast কনসাইনমেন্ট তৈরি ব্যর্থ হয়েছে (HTTP ${response.status})।`,
+        });
+      }
+
+      if (courier === 'pathao') {
+        const cid = String(clientId || '').trim();
+        const csec = String(clientSecret || '').trim();
+        if (!cid || !csec) {
+          return res.status(400).json({
+            success: false,
+            message: "Pathao Client ID ও Secret পাওয়া যায়নি। Integration ট্যাবে সেট করুন।",
+          });
+        }
+        const targetUrl = String(baseUrl || "https://api-hermes.pathao.com").replace(/\/$/, "");
+        const authRes = await fetch(`${targetUrl}/aladdin/api/v1/issue-token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            client_id: cid,
+            client_secret: csec,
+            username: String(username || '').trim(),
+            password: String(password || '').trim(),
+            grant_type: "password",
+          }),
+          signal: AbortSignal.timeout(7000),
+        });
+        const authData: any = await authRes.json().catch(() => ({}));
+        if (!authRes.ok || !authData?.access_token) {
+          return res.status(authRes.status >= 400 ? authRes.status : 401).json({
+            success: false,
+            message: authData?.message || `Pathao টোকেন পাওয়া যায়নি (HTTP ${authRes.status})।`,
+          });
+        }
+
+        const orderRes = await fetch(`${targetUrl}/aladdin/api/v1/orders`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${authData.access_token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            store_id: Number(storeId) || undefined,
+            merchant_order_id: cleanInvoice,
+            ...(allowCustomerName ? { recipient_name: cleanName } : {}),
+            ...(allowCustomerPhone ? { recipient_phone: cleanPhone } : {}),
+            ...(allowCustomerAddress ? { recipient_address: cleanAddress } : {}),
+            delivery_type: 48,
+            item_type: 2,
+            item_quantity: 1,
+            item_weight: 0.5,
+            ...(allowOrderAmount ? { amount_to_collect: cleanCod } : {}),
+            special_instruction: cleanNote,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const orderData: any = await orderRes.json().catch(() => ({}));
+        const consignmentId = String(orderData?.data?.consignment_id || '');
+        if (orderRes.ok && consignmentId) {
+          integrationsStore.recordRealCall('pathao', `পার্সেল বুকিং (#${cleanInvoice})`);
+          return res.json({
+            success: true,
+            consignmentId,
+            trackingCode: consignmentId,
+            courierStatus: String(orderData?.data?.order_status || 'Pending'),
+            message: "Pathao-এ পার্সেল বুকিং সফল হয়েছে!",
+          });
+        }
+        return res.status(orderRes.status >= 400 ? orderRes.status : 400).json({
+          success: false,
+          message: orderData?.message || `Pathao বুকিং ব্যর্থ হয়েছে (HTTP ${orderRes.status})।`,
+        });
+      }
+
+      if (courier === 'redx') {
+        const token = String(accessToken || apiKey || '').trim();
+        if (!token) {
+          return res.status(400).json({
+            success: false,
+            message: "RedX Access Token পাওয়া যায়নি। Integration ট্যাবে সেট করুন।",
+          });
+        }
+        const targetUrl = String(baseUrl || "https://openapi.redx.com.bd/v1.0.0-beta").replace(/\/$/, "");
+        const rxRes = await fetch(`${targetUrl}/parcel`, {
+          method: "POST",
+          headers: {
+            "API-ACCESS-TOKEN": `Bearer ${token}`,
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            ...(allowCustomerName ? { customer_name: cleanName } : {}),
+            ...(allowCustomerPhone ? { customer_phone: cleanPhone } : {}),
+            delivery_area: cleanAddress.split(',').pop()?.trim() || 'Dhaka',
+            delivery_area_id: 1,
+            ...(allowCustomerAddress ? { customer_address: cleanAddress } : {}),
+            merchant_invoice_id: cleanInvoice,
+            ...(allowOrderAmount ? { cash_collection_amount: cleanCod, value: cleanCod } : {}),
+            parcel_weight: 500,
+            instruction: cleanNote,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const rxData: any = await rxRes.json().catch(() => ({}));
+        const trackingId = String(rxData?.tracking_id || rxData?.data?.tracking_id || '');
+        if (rxRes.ok && trackingId) {
+          integrationsStore.recordRealCall('redx', `পার্সেল বুকিং (#${cleanInvoice})`);
+          return res.json({
+            success: true,
+            consignmentId: trackingId,
+            trackingCode: trackingId,
+            courierStatus: 'pickup-pending',
+            message: "RedX-এ পার্সেল বুকিং সফল হয়েছে!",
+          });
+        }
+        return res.status(rxRes.status >= 400 ? rxRes.status : 400).json({
+          success: false,
+          message: rxData?.message || `RedX বুকিং ব্যর্থ হয়েছে (HTTP ${rxRes.status})।`,
+        });
+      }
+
+      if (courier === 'carrybee') {
+        const key = String(apiKey || '').trim();
+        const cid = String(clientId || '').trim();
+        const csec = String(clientSecret || '').trim();
+        if (!key && (!cid || !csec)) {
+          return res.status(400).json({
+            success: false,
+            message: "CarryBee ক্রেডেনশিয়াল পাওয়া যায়নি। Integration ট্যাবে সেট করুন।",
+          });
+        }
+        const targetUrl = String(baseUrl || "https://api.carrybee.com/v1").replace(/\/$/, "");
+        const cbRes = await fetch(`${targetUrl}/orders`, {
+          method: "POST",
+          headers: {
+            Authorization: key ? `Bearer ${key}` : `Basic ${Buffer.from(`${cid}:${csec}`).toString('base64')}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            store_id: storeId || undefined,
+            merchant_order_id: cleanInvoice,
+            ...(allowCustomerName ? { recipient_name: cleanName } : {}),
+            ...(allowCustomerPhone ? { recipient_phone: cleanPhone } : {}),
+            ...(allowCustomerAddress ? { recipient_address: cleanAddress } : {}),
+            ...(allowOrderAmount ? { collectable_amount: cleanCod } : {}),
+            note: cleanNote,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const cbData: any = await cbRes.json().catch(() => ({}));
+        const trackingId = String(cbData?.consignment_id || cbData?.tracking_id || cbData?.data?.consignment_id || '');
+        if (cbRes.ok && trackingId) {
+          integrationsStore.recordRealCall('carrybee', `পার্সেল বুকিং (#${cleanInvoice})`);
+          return res.json({
+            success: true,
+            consignmentId: trackingId,
+            trackingCode: trackingId,
+            courierStatus: 'in_review',
+            message: "CarryBee-তে পার্সেল বুকিং সফল হয়েছে!",
+          });
+        }
+        return res.status(cbRes.status >= 400 ? cbRes.status : 400).json({
+          success: false,
+          message: cbData?.message || `CarryBee বুকিং ব্যর্থ হয়েছে (HTTP ${cbRes.status})।`,
+        });
+      }
+
+      if (String(courier || '').startsWith('custom_') || customCourierName) {
+        const key = String(apiKey || '').trim();
+        const cleanBase = String(baseUrl || '').trim().replace(/\/$/, '');
+        const label = String(customCourierName || courier || 'Custom Courier');
+        if (!cleanBase || !key) {
+          return res.status(400).json({
+            success: false,
+            message: `${label} ক্রেডেনশিয়াল বা API URL সেট করা নেই।`,
+          });
+        }
+        const cRes = await fetch(`${cleanBase}/create_order`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${key}`,
+            "Api-Key": key,
+            ...(secretKey ? { "Secret-Key": String(secretKey).trim() } : {}),
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            invoice: cleanInvoice,
+            ...(allowCustomerName ? { recipient_name: cleanName } : {}),
+            ...(allowCustomerPhone ? { recipient_phone: cleanPhone } : {}),
+            ...(allowCustomerAddress ? { recipient_address: cleanAddress } : {}),
+            ...(allowOrderAmount ? { cod_amount: cleanCod } : {}),
+            note: cleanNote,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const cData: any = await cRes.json().catch(() => ({}));
+        const track = String(
+          cData?.tracking_code ||
+            cData?.consignment_id ||
+            cData?.tracking_id ||
+            cData?.consignment?.tracking_code ||
+            ''
+        );
+        if (cRes.ok && track) {
+          if (resolved.courierKey) {
+            integrationsStore.recordRealCall(resolved.courierKey, `পার্সেল বুকিং (#${cleanInvoice})`);
+          }
+          return res.json({
+            success: true,
+            consignmentId: String(cData?.consignment_id || track),
+            trackingCode: track,
+            courierStatus: String(cData?.status || 'in_review'),
+            message: `${label}-এ বুকিং সফল হয়েছে!`,
+          });
+        }
+        return res.status(cRes.status >= 400 ? cRes.status : 400).json({
+          success: false,
+          message: cData?.message || `${label} বুকিং ব্যর্থ হয়েছে (HTTP ${cRes.status})।`,
+        });
+      }
+
+      return res.status(400).json({
+        success: false,
+        message: "নির্বাচিত কুরিয়ারের লাইভ কনসাইনমেন্ট এপিআই যাচাই সম্পন্ন হয়নি।",
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: err?.message
+          ? `কুরিয়ার সার্ভারে সংযোগ ত্রুটি: ${err.message}`
+          : "কুরিয়ার সার্ভারে কনসাইনমেন্ট তৈরিতে সংযোগ ত্রুটি ঘটেছে।",
+      });
+    }
+  });
+
+  // Refresh Parcel Status via Courier API (T3c / §4) — Authenticated Staff Only
+  app.post("/api/courier/status-check", requireAuthenticatedStaff, async (req, res) => {
+    try {
+      const resolved = resolveServerCourierPayload(req.body || {});
+      if (resolved.disconnected) {
+        return res.status(503).json({
+          success: false,
+          error: "integration_disconnected",
+          message: "এই কুরিয়ার ইন্টিগ্রেশনটি বর্তমানে সংযোগ বিচ্ছিন্ন অবস্থায় আছে।",
+        });
+      }
+      const {
+        courier,
+        apiKey,
+        secretKey,
+        baseUrl,
+        clientId,
+        clientSecret,
+        username,
+        password,
+        accessToken,
+        customCourierName,
+        trackingCode,
+        consignmentId,
+      } = resolved.merged;
+
+      const permKey = String(resolved.courierKey || courier || "steadfast").trim().toLowerCase();
+      if (!integrationsStore.isIntegrationPermissionAllowed(permKey, "view_tracking")) {
+        return res.status(403).json({
+          success: false,
+          permissionBlocked: true,
+          error: "permission_disabled",
+          message: "ট্র্যাকিং তথ্য দেখার পারমিশন বন্ধ আছে। Permissions থেকে চালু করুন।",
+        });
+      }
+
+      if (courier === 'steadfast' || !courier) {
+        const key = String(apiKey || process.env.STEADFAST_API_KEY || "").trim();
+        const secret = String(secretKey || process.env.STEADFAST_SECRET_KEY || "").trim();
+        if (!key || !secret) {
+          return res.status(400).json({
+            success: false,
+            message: "SteadFast API ক্রেডেনশিয়াল সেট করা নেই।",
+          });
+        }
+        const cleanBase = String(baseUrl || "https://portal.packzy.com/api/v1").replace(/\/$/, "");
+        const targetPath = consignmentId
+          ? `${cleanBase}/status_by_cid/${encodeURIComponent(String(consignmentId))}`
+          : `${cleanBase}/status_by_trackingcode/${encodeURIComponent(String(trackingCode))}`;
+
+        const response = await fetch(targetPath, {
+          headers: {
+            "Api-Key": key,
+            "Secret-Key": secret,
+            "Accept": "application/json",
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        const data: any = await response.json().catch(() => ({}));
+        if (response.ok && data?.delivery_status) {
+          return res.json({
+            success: true,
+            deliveryStatus: String(data.delivery_status),
+            checkedAt: new Date().toISOString(),
+            message: `বর্তমান স্ট্যাটাস: ${data.delivery_status}`,
+          });
+        }
+        return res.json({
+          success: false,
+          message: data?.message || `স্ট্যাটাস পাওয়া যায়নি (HTTP ${response.status})।`,
+        });
+      }
+
+      if (courier === 'pathao') {
+        const cid = String(clientId || '').trim();
+        const csec = String(clientSecret || '').trim();
+        const targetUrl = String(baseUrl || "https://api-hermes.pathao.com").replace(/\/$/, "");
+        const refId = String(consignmentId || trackingCode || '').trim();
+        if (!cid || !csec || !refId) {
+          return res.status(400).json({ success: false, message: "Pathao ক্রেডেনশিয়াল বা ট্র্যাকিং আইডি নেই।" });
+        }
+        const authRes = await fetch(`${targetUrl}/aladdin/api/v1/issue-token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            client_id: cid,
+            client_secret: csec,
+            username: String(username || '').trim(),
+            password: String(password || '').trim(),
+            grant_type: "password",
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+        const authData: any = await authRes.json().catch(() => ({}));
+        if (!authRes.ok || !authData?.access_token) {
+          return res.json({ success: false, message: `Pathao টোকেন ত্রুটি (HTTP ${authRes.status})।` });
+        }
+        const infoRes = await fetch(`${targetUrl}/aladdin/api/v1/orders/${encodeURIComponent(refId)}/info`, {
+          headers: { Authorization: `Bearer ${authData.access_token}`, Accept: "application/json" },
+          signal: AbortSignal.timeout(6000),
+        });
+        const infoData: any = await infoRes.json().catch(() => ({}));
+        const st = infoData?.data?.order_status || infoData?.data?.order_status_slug;
+        if (infoRes.ok && st) {
+          return res.json({
+            success: true,
+            deliveryStatus: String(st),
+            checkedAt: new Date().toISOString(),
+            message: `বর্তমান স্ট্যাটাস: ${st}`,
+          });
+        }
+        return res.json({ success: false, message: `Pathao স্ট্যাটাস পাওয়া যায়নি (HTTP ${infoRes.status})।` });
+      }
+
+      if (courier === 'redx') {
+        const token = String(accessToken || apiKey || '').trim();
+        const refId = String(trackingCode || consignmentId || '').trim();
+        if (!token || !refId) {
+          return res.status(400).json({ success: false, message: "RedX টোকেন বা ট্র্যাকিং আইডি নেই।" });
+        }
+        const targetUrl = String(baseUrl || "https://openapi.redx.com.bd/v1.0.0-beta").replace(/\/$/, "");
+        const rxRes = await fetch(`${targetUrl}/parcel/info/${encodeURIComponent(refId)}`, {
+          headers: {
+            "API-ACCESS-TOKEN": `Bearer ${token}`,
+            Authorization: `Bearer ${token}`,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        const rxData: any = await rxRes.json().catch(() => ({}));
+        const st = rxData?.parcel?.status || rxData?.status;
+        if (rxRes.ok && st) {
+          return res.json({
+            success: true,
+            deliveryStatus: String(st),
+            checkedAt: new Date().toISOString(),
+            message: `বর্তমান স্ট্যাটাস: ${st}`,
+          });
+        }
+        return res.json({ success: false, message: `RedX স্ট্যাটাস পাওয়া যায়নি (HTTP ${rxRes.status})।` });
+      }
+
+      if (courier === 'carrybee') {
+        const key = String(apiKey || '').trim();
+        const cid = String(clientId || '').trim();
+        const csec = String(clientSecret || '').trim();
+        const refId = String(consignmentId || trackingCode || '').trim();
+        if ((!key && (!cid || !csec)) || !refId) {
+          return res.status(400).json({ success: false, message: "CarryBee ক্রেডেনশিয়াল বা ট্র্যাকিং আইডি নেই।" });
+        }
+        const targetUrl = String(baseUrl || "https://api.carrybee.com/v1").replace(/\/$/, "");
+        const cbRes = await fetch(`${targetUrl}/orders/${encodeURIComponent(refId)}`, {
+          headers: {
+            Authorization: key ? `Bearer ${key}` : `Basic ${Buffer.from(`${cid}:${csec}`).toString('base64')}`,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        const cbData: any = await cbRes.json().catch(() => ({}));
+        const st = cbData?.delivery_status || cbData?.status || cbData?.data?.status;
+        if (cbRes.ok && st) {
+          return res.json({
+            success: true,
+            deliveryStatus: String(st),
+            checkedAt: new Date().toISOString(),
+            message: `বর্তমান স্ট্যাটাস: ${st}`,
+          });
+        }
+        return res.json({ success: false, message: `CarryBee স্ট্যাটাস পাওয়া যায়নি (HTTP ${cbRes.status})।` });
+      }
+
+      if (String(courier || '').startsWith('custom_') || customCourierName) {
+        const key = String(apiKey || '').trim();
+        const cleanBase = String(baseUrl || '').trim().replace(/\/$/, '');
+        const refId = String(trackingCode || consignmentId || '').trim();
+        if (!cleanBase || !key || !refId) {
+          return res.status(400).json({ success: false, message: "কাস্টম কুরিয়ার API তথ্য অসম্পূর্ণ।" });
+        }
+        const cRes = await fetch(`${cleanBase}/status/${encodeURIComponent(refId)}`, {
+          headers: {
+            Authorization: `Bearer ${key}`,
+            "Api-Key": key,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        const cData: any = await cRes.json().catch(() => ({}));
+        const st = cData?.delivery_status || cData?.status;
+        if (cRes.ok && st) {
+          return res.json({
+            success: true,
+            deliveryStatus: String(st),
+            checkedAt: new Date().toISOString(),
+            message: `বর্তমান স্ট্যাটাস: ${st}`,
+          });
+        }
+        return res.json({ success: false, message: `স্ট্যাটাস পাওয়া যায়নি (HTTP ${cRes.status})।` });
+      }
+
+      return res.json({
+        success: false,
+        message: "এই কুরিয়ারের লাইভ স্ট্যাটাস চেক উপলব্ধ নয়।",
+      });
+    } catch {
+      return res.status(500).json({
+        success: false,
+        message: "কুরিয়ার সার্ভার থেকে স্ট্যাটাস আনতে সংযোগ ত্রুটি ঘটেছে।",
+      });
+    }
+  });
+
+  // Steadfast Webhook Logs In-Memory Storage (H5)
+  const steadfastWebhookLogs: any[] = [];
+
+  const maskPhoneForLog = (rawPhone?: string): string => {
+    const digits = String(rawPhone || '').replace(/\D/g, '');
+    if (digits.length < 7) return 'N/A';
+    return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+  };
+
+  // Cancel Courier Consignment (enforces cancel_booking permission)
+  app.post("/api/courier/cancel-consignment", requireAuthenticatedStaff, async (req, res) => {
+    try {
+      const resolved = resolveServerCourierPayload(req.body || {});
+      if (resolved.disconnected) {
+        return res.status(503).json({
+          success: false,
+          error: "integration_disconnected",
+          message: "এই কুরিয়ার ইন্টিগ্রেশনটি বর্তমানে সংযোগ বিচ্ছিন্ন অবস্থায় আছে।",
+        });
+      }
+      const permKey = String(resolved.courierKey || resolved.merged.courier || "steadfast").trim().toLowerCase();
+      if (!integrationsStore.isIntegrationPermissionAllowed(permKey, "cancel_booking")) {
+        return res.status(403).json({
+          success: false,
+          permissionBlocked: true,
+          error: "permission_disabled",
+          message: "বুকিং বাতিল করার পারমিশন বন্ধ আছে। Permissions থেকে চালু করুন।",
+        });
+      }
+      return res.json({
+        success: true,
+        courier: permKey,
+        message: "কুরিয়ার বুকিং বাতিলের অনুমোদন যাচাই সম্পন্ন হয়েছে।",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || "বাতিল করা যায়নি।" });
+    }
+  });
+
+  // Steadfast Webhook Endpoint (H1-H5) — Strictly rejects missing OR wrong auth when webhook secret is configured
   app.post("/api/courier/steadfast-webhook", (req, res) => {
     try {
+      if (!integrationsStore.isIntegrationPermissionAllowed("steadfast", "webhook_status_updates")) {
+        return res.status(403).json({
+          status: 403,
+          success: false,
+          error: "permission_disabled",
+          message: "SteadFast থেকে স্ট্যাটাস আপডেট নেওয়ার পারমিশন বন্ধ আছে।",
+        });
+      }
       const payload = req.body || {};
+      const authHeader = String(req.headers['authorization'] || req.headers['x-steadfast-signature'] || '').trim();
+      const expectedToken = String(
+        integrationsStore.getSecret('steadfast', 'webhookSecret') ||
+        process.env.STEADFAST_WEBHOOK_SECRET ||
+        ''
+      ).trim();
+
+      let httpStatus = 200;
+      let signatureNote = 'টোকেন/সিগনেচার যাচাই সফল';
+      let ownerAction: string | null = null;
+
+      if (expectedToken) {
+        const provided = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!provided || provided !== expectedToken) {
+          httpStatus = 401;
+          signatureNote = '401 Unauthorized — ওয়েবকুক বিয়ারার টোকেন বা সিগনেচার অনুপস্থিত অথবা মেলেনি';
+          ownerAction =
+            'OWNER ACTION REQUIRED — SteadFast পোর্টালের Webhook Secret এবং এই স্টোরের সংরক্ষিত Secret মেলেনি। কোনো টোকেন স্বয়ংক্রিয়ভাবে বদলানো হয়নি; SteadFast পোর্টাল ও Integration ট্যাবে Secret মিলিয়ে নিন।';
+        }
+      }
+
+      const allowCodSettlement = integrationsStore.isIntegrationPermissionAllowed(
+        'steadfast',
+        'cod_settlement'
+      );
+
       const eventLog = {
         id: `wh_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         consignment_id: payload.consignment_id || payload.tracking_code || payload.cid || 'N/A',
         invoice: payload.invoice || payload.order_id || 'N/A',
         status: payload.status || payload.delivery_status || 'updated',
-        phone: payload.recipient_phone || payload.phone || 'N/A',
-        amount: payload.cod_amount || payload.amount || 0,
-        rawPayload: payload,
+        eventType: payload.notification_type || payload.event || 'delivery_status',
+        httpStatus,
+        phone: maskPhoneForLog(payload.recipient_phone || payload.phone),
+        amount: allowCodSettlement ? Number(payload.cod_amount ?? payload.amount ?? 0) : 0,
+        codSettlementBlocked: !allowCodSettlement,
+        note: payload.note || signatureNote,
+        ownerAction,
+        isSample: Boolean(payload.isSample),
         timestamp: new Date().toISOString(),
       };
 
@@ -7504,361 +9345,589 @@ DELIVERY & PRICING:
         steadfastWebhookLogs.pop();
       }
 
-      console.log("[Steadfast Webhook Event Received]:", eventLog.consignment_id, eventLog.status);
+      if (httpStatus === 401) {
+        return res.status(401).json({
+          status: 401,
+          success: false,
+          message: signatureNote,
+          ownerAction,
+          received_id: eventLog.id,
+        });
+      }
+
+      integrationsStore.recordRealCall('steadfast', `ওয়েবহুক ইভেন্ট (${eventLog.status})`);
 
       return res.status(200).json({
         status: 200,
         success: true,
-        message: "Webhook event received and recorded successfully",
+        message: "ওয়েবহুক ইভেন্ট সফলভাবে গৃহীত ও লগ করা হয়েছে (200 OK)",
         received_id: eventLog.id,
+        event: eventLog,
       });
     } catch (err: any) {
-      console.error("[Steadfast Webhook Processing Error]:", err);
       return res.status(200).json({
         status: 200,
         success: false,
-        error: err.message,
+        error: "ওয়েবহুক পেলোড প্রসেসিং ত্রুটি",
       });
     }
   });
 
-  // Get Webhook Event Logs
-  app.get("/api/courier/webhook-logs", (req, res) => {
+  // Get Webhook Event Logs (H5 / §2) — Authenticated Staff Only, Masked Phone, Never Rotates Token
+  app.get("/api/courier/webhook-logs", requireAuthenticatedStaff, (_req, res) => {
+    const storedSecret = String(
+      integrationsStore.getSecret('steadfast', 'webhookSecret') ||
+        process.env.STEADFAST_WEBHOOK_SECRET ||
+        ''
+    ).trim();
+    const recentMismatch = steadfastWebhookLogs.find((ev) => ev.httpStatus === 401);
     res.json({
       success: true,
       total: steadfastWebhookLogs.length,
+      webhookSecretConfigured: Boolean(storedSecret),
+      webhookSecretLast4: storedSecret ? storedSecret.slice(-4) : '',
+      ownerAction: recentMismatch
+        ? recentMismatch.ownerAction ||
+          'OWNER ACTION REQUIRED — সাম্প্রতিক SteadFast ওয়েবহুক কলে Secret মেলেনি (401)। কোনো টোকেন পরিবর্তন করা হয়নি; SteadFast পোর্টালে Secret মিলিয়ে নিন।'
+        : null,
       logs: steadfastWebhookLogs,
     });
   });
 
-  // Trigger Mock Webhook Test
-  app.post("/api/courier/webhook-test", (req, res) => {
-    const mockPayload = {
-      consignment_id: `SF-${Math.floor(10000000 + Math.random() * 90000000)}`,
-      invoice: `INV-2026-${Math.floor(100 + Math.random() * 900)}`,
-      status: 'delivered',
-      delivery_status: 'Delivered',
-      recipient_phone: '01719143897',
-      cod_amount: 1450,
-      note: 'Simulated live parcel delivery webhook payload test',
+  // Trigger Sample Webhook Event (H5 / §2: "টেস্ট ইভেন্ট (নমুনা)") — NEVER rotates token or changes SteadFast portal
+  app.post("/api/courier/webhook-test", requireAuthenticatedStaff, (req, res) => {
+    const body = req.body || {};
+    const storedSecret = String(
+      integrationsStore.getSecret('steadfast', 'webhookSecret') ||
+        process.env.STEADFAST_WEBHOOK_SECRET ||
+        ''
+    ).trim();
+    const providedTestSecret = typeof body.testSecret === 'string' ? body.testSecret.trim() : '';
+    const isSecretMismatch = Boolean(storedSecret && providedTestSecret && providedTestSecret !== storedSecret);
+
+    const ownerAction = isSecretMismatch
+      ? 'OWNER ACTION REQUIRED — টেস্টের প্রদত্ত Secret এবং সংরক্ষিত SteadFast Webhook Secret মেলেনি (401)। কোনো টোকেন রোটেশন করা হয়নি; SteadFast পোর্টালের সাথে Secret মিলিয়ে নিন।'
+      : null;
+
+    const sampleEvent = {
+      id: `wh_sample_${Date.now()}`,
+      consignment_id: body.consignment_id || `SF-SAMPLE-${Math.floor(100000 + Math.random() * 900000)}`,
+      invoice: body.invoice || `KB-SAMPLE`,
+      status: body.status || 'delivered',
+      delivery_status: body.delivery_status || 'Delivered',
+      eventType: body.eventType || 'delivery_status (নমুনা)',
+      httpStatus: isSecretMismatch ? 401 : 200,
+      phone: '017****0000',
+      amount: Number(body.cod_amount ?? 1260),
+      note: isSecretMismatch
+        ? '401 Secret Mismatch — টেস্ট সিক্রেট মেলেনি'
+        : 'অভ্যন্তরীণ টেস্ট ইভেন্ট (নমুনা) — টোকেন ও পেলোড রুট যাচাই সফল (200 OK)',
+      ownerAction,
+      isSample: true,
       timestamp: new Date().toISOString(),
     };
 
-    steadfastWebhookLogs.unshift({
-      id: `wh_test_${Date.now()}`,
-      ...mockPayload,
-      rawPayload: mockPayload,
-    });
+    steadfastWebhookLogs.unshift(sampleEvent);
+    if (steadfastWebhookLogs.length > 50) {
+      steadfastWebhookLogs.pop();
+    }
 
-    res.json({
+    res.status(isSecretMismatch ? 401 : 200).json({
+      success: !isSecretMismatch,
+      httpStatus: sampleEvent.httpStatus,
+      webhookSecretConfigured: Boolean(storedSecret),
+      webhookSecretLast4: storedSecret ? storedSecret.slice(-4) : '',
+      ownerAction,
+      message: isSecretMismatch
+        ? 'ওয়েবহুক সিক্রেট মেলেনি (401) — OWNER ACTION REQUIRED'
+        : 'টেস্ট ইভেন্ট (নমুনা) সফলভাবে যাচাই ও লগ করা হয়েছে (200 OK)!',
+      event: sampleEvent,
+    });
+  });
+
+  // Lightweight real IP + device summary endpoint (replaces hardcoded fallback IP on client logs)
+  app.get("/api/client-ip", (req, res) => {
+    const clientIp =
+      (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+      req.socket.remoteAddress ||
+      "";
+    const device = parseUserAgentSummary(req.headers["user-agent"] as string | undefined) || "";
+    res.json({ ip: clientIp, device });
+  });
+
+  // Rate-limited failed login reporting endpoint (e.g. Google Super Admin login failure)
+  const failedLoginReportBucket = new Map<string, number[]>();
+  app.post("/api/activity-logs/failed-login", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const clientIp =
+        (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+        req.socket.remoteAddress ||
+        "unknown";
+      const now = Date.now();
+      const recent = (failedLoginReportBucket.get(clientIp) || []).filter((t) => now - t < 60_000);
+      if (recent.length >= 15) {
+        return res.status(429).json({ ok: false, error: "rate_limited" });
+      }
+      recent.push(now);
+      failedLoginReportBucket.set(clientIp, recent);
+
+      const identifier = String(req.body?.identifier || "Unknown").trim().slice(0, 120);
+      const reason = String(req.body?.reason || "Authentication failed").trim().slice(0, 220);
+      const device = parseUserAgentSummary(req.headers["user-agent"] as string | undefined);
+      const saved = appendActivityLogToStore(
+        {
+          staffName: identifier || "Unknown User",
+          staffEmail: identifier.includes("@") ? identifier.toLowerCase() : undefined,
+          staffRole: "unknown",
+          action: "Failed Login Attempt",
+          module: "Auth",
+          targetId: identifier,
+          entityType: "auth",
+          entityId: identifier,
+          entityLabel: identifier,
+          source: "system",
+          details: `Failed login attempt for "${identifier}": ${reason}`,
+          ipAddress: clientIp !== "unknown" ? clientIp : undefined,
+          device,
+        },
+        isEnvPreview
+      );
+      return res.json({ ok: true, id: saved.id });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to log failed login" });
+    }
+  });
+
+  // =========================================================================
+  // ORDER PROTECTION (FAKE-ORDER RULES, STRIKES, FLAGGED CUSTOMERS, ENFORCEMENT)
+  // =========================================================================
+  const buildOrderProtectionAdminPayload = (isEnvPreview: boolean) => {
+    const state = readOrderProtectionState(isEnvPreview);
+    const allOrders = getAllOrdersFromStore(isEnvPreview);
+    const fraudCacheObj: Record<string, any> = {};
+    serverCourierFraudCache.forEach((val, key) => {
+      fraudCacheObj[key] = val?.data || val;
+    });
+    const flaggedCustomers = computeFlaggedCustomersList({
+      state,
+      orders: allOrders,
+      fraudCache: fraudCacheObj,
+    });
+    const whitelistedCustomers = Object.values(state.overrides || {})
+      .filter((ov) => ov && ov.whitelisted)
+      .map((ov) => ({
+        phone: ov.phone,
+        whitelistedAt: ov.whitelistedAt,
+        whitelistedBy: ov.whitelistedBy,
+      }))
+      .sort((a, b) => (Date.parse(b.whitelistedAt || '') || 0) - (Date.parse(a.whitelistedAt || '') || 0));
+
+    const manualRestrictedCount = flaggedCustomers.filter((c) => c.source === 'manual').length;
+
+    return {
       success: true,
-      message: 'Test webhook event dispatched & logged successfully!',
-      event: mockPayload,
-    });
-  });
+      state,
+      flaggedCustomers,
+      whitelistedCustomers,
+      stats: {
+        totalRules: state.rules.length,
+        activeRules: state.rules.filter((r) => r.enabled).length,
+        flaggedCount: flaggedCustomers.length,
+        whitelistedCount: whitelistedCustomers.length,
+        manualRestrictedCount,
+      },
+    };
+  };
 
-  // ============================================================================
-  // UNIVERSAL PLUGIN MANAGER & EXTENSION ARCHITECTURE API ROUTES
-  // ============================================================================
-
-  // 1. Get full plugin system state (sanitized - masks secret API keys)
-  app.get("/api/plugins/state", (_req, res) => {
+  // Public Storefront Evaluation (Zero PII returned)
+  app.post("/api/order-protection/evaluate", (req, res) => {
     try {
-      const state = getSanitizedPluginSystemState();
-      return res.json({ success: true, state });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
-    }
-  });
-
-  // 2. Validate a .knxplugin.zip / plugin.json manifest payload before installation
-  app.post("/api/plugins/validate-package", (req, res) => {
-    try {
-      const { manifestPayload, fileName } = req.body || {};
-      const report = validatePluginPackagePayload(manifestPayload, fileName);
-      return res.json({ success: report.valid, report });
-    } catch (err: any) {
-      return res.status(400).json({ success: false, error: err.message });
-    }
-  });
-
-  // 3. Download sample .knxplugin.zip / plugin.json manifest for testing upload
-  app.get("/api/plugins/sample-package", (_req, res) => {
-    try {
-      const sample = getSamplePluginManifestPackage();
-      return res.json({ success: true, manifest: sample });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
-    }
-  });
-
-  // 4. Install a plugin (starts Inactive & Unconfigured until backend is verified)
-  app.post("/api/plugins/install", (req, res) => {
-    try {
-      const {
-        pluginId,
-        customManifest,
-        installSource = "store",
-        autoActivate = false,
-        actorName = "Super Admin",
-        actorRole = "super_admin",
-        packageFileName,
-        externalApiUrl,
-        apiSecretKey,
-        integrationMode,
-        grantedPermissions,
-        storefrontVisible,
-        storefrontZones,
-        adminTargetSlot,
-      } = req.body || {};
-
-      const result = installPluginInStore({
-        pluginId,
-        customManifest,
-        installSource,
-        autoActivate,
-        actorName,
-        actorRole,
-        packageFileName,
-        externalApiUrl,
-        apiSecretKey,
-        integrationMode,
-        grantedPermissions,
-        storefrontVisible,
-        storefrontZones,
-        adminTargetSlot,
+      const isEnvPreview = checkIsEnvPreview(req);
+      const { phone, deviceId, isTestOrder } = req.body || {};
+      const connInfo = detectIpConnectionDetails(req);
+      const deviceHash = computeServerDeviceHash(connInfo.ip, String(req.headers['user-agent'] || ''));
+      const state = readOrderProtectionState(isEnvPreview);
+      const allOrders = getAllOrdersFromStore(isEnvPreview);
+      const fraudCacheObj: Record<string, any> = {};
+      serverCourierFraudCache.forEach((val, key) => {
+        fraudCacheObj[key] = val?.data || val;
       });
 
-      return res.status(result.success ? 200 : 400).json(result);
-    } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
-    }
-  });
-
-  // 4B. Generate SDK API Key & Origin Allowlist (Screenshot 11 UI)
-  app.post("/api/plugins/api-keys", (req, res) => {
-    try {
-      const {
-        pluginId = "*",
-        label = "Production React Storefront",
-        allowedOrigins = "*",
-        actorName = "Super Admin",
-        actorRole = "super_admin",
-      } = req.body || {};
-
-      const result = generatePluginApiKeyInStore({
-        pluginId,
-        label,
-        allowedOrigins,
-        actorName,
-        actorRole,
+      const evaluation = evaluateOrderProtectionForCustomer({
+        phone: String(phone || ''),
+        deviceId: String(deviceId || '').slice(0, 80),
+        deviceHash,
+        isTestOrder: isTestOrder === true,
+        state,
+        orders: allOrders,
+        fraudCache: fraudCacheObj,
       });
-      return res.status(result.success ? 200 : 400).json(result);
+
+      return res.json({
+        success: true,
+        evaluation: {
+          restricted: evaluation.restricted,
+          bypassReason: evaluation.bypassReason,
+          action: evaluation.action,
+          ruleId: evaluation.ruleId,
+          ruleName: evaluation.ruleName,
+          popupTitle: evaluation.popupTitle,
+          popupMessage: evaluation.popupMessage,
+          matchedBy: evaluation.matchedBy,
+        },
+      });
     } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
+      return res.status(500).json({ success: false, error: err?.message || 'Evaluation failed' });
     }
   });
 
-  // 4C. Delete SDK API Key
-  app.delete("/api/plugins/api-keys/:keyId", (req, res) => {
+  // Public Storefront Invalid Checkout Attempt Recorder
+  app.post("/api/order-protection/record-invalid-attempt", (req, res) => {
     try {
-      const { keyId } = req.params;
-      const { actorName = "Super Admin", actorRole = "super_admin" } = req.body || {};
-      const result = deletePluginApiKeyInStore(keyId, actorName, actorRole);
-      return res.status(result.success ? 200 : 400).json(result);
-    } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
-    }
-  });
-
-  // 5. Verify Backend / Live SDK Fetch Connection for a plugin
-  app.post("/api/plugins/:pluginId/verify-connection", async (req, res) => {
-    try {
-      const { pluginId } = req.params;
-      const {
-        actorName = "Super Admin",
-        actorRole = "super_admin",
-        providedSdkKey,
-      } = req.body || {};
-      const result = await verifyPluginBackendConnectionInStore(
-        pluginId,
-        actorName,
-        actorRole,
-        providedSdkKey
+      const isEnvPreview = checkIsEnvPreview(req);
+      const { phone, rawPhone, deviceId, reason } = req.body || {};
+      const validReason =
+        reason === 'invalid_phone' || reason === 'invalid_address' || reason === 'both'
+          ? reason
+          : 'both';
+      const connInfo = detectIpConnectionDetails(req);
+      const deviceHash = computeServerDeviceHash(connInfo.ip, String(req.headers['user-agent'] || ''));
+      recordInvalidAttemptSignal(
+        {
+          phone: String(phone || ''),
+          rawPhone: String(rawPhone || phone || ''),
+          deviceId: String(deviceId || '').slice(0, 80),
+          deviceHash,
+          reason: validReason,
+        },
+        isEnvPreview
       );
-      return res.status(result.success ? 200 : 400).json(result);
+      return res.json({ success: true });
     } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to record attempt' });
     }
   });
 
-  // 6. Activate an installed plugin (Requires verified backend connection)
-  app.post("/api/plugins/:pluginId/activate", (req, res) => {
+  // Admin: Read full state + computed flagged customers
+  app.get("/api/order-protection/admin/state", requireAuthenticatedStaff, (req, res) => {
     try {
-      const { pluginId } = req.params;
-      const { actorName = "Super Admin", actorRole = "super_admin" } = req.body || {};
-      const result = activatePluginInStore(pluginId, actorName, actorRole);
-      return res.status(result.success ? 200 : 400).json(result);
+      const isEnvPreview = checkIsEnvPreview(req);
+      return res.json(buildOrderProtectionAdminPayload(isEnvPreview));
     } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to load state' });
     }
   });
 
-  // 7. Deactivate an active plugin (preserves plugin settings and data)
-  app.post("/api/plugins/:pluginId/deactivate", (req, res) => {
+  // Admin: Sync live Firestore orders into server orders store so evaluations match real orders 100%
+  app.post("/api/order-protection/admin/sync-orders", requireAuthenticatedStaff, (req, res) => {
     try {
-      const { pluginId } = req.params;
-      const { actorName = "Super Admin", actorRole = "super_admin" } = req.body || {};
-      const result = deactivatePluginInStore(pluginId, actorName, actorRole);
-      return res.status(result.success ? 200 : 400).json(result);
+      const isEnvPreview = checkIsEnvPreview(req);
+      const incomingOrders = Array.isArray(req.body?.orders) ? req.body.orders : [];
+      const existing = getAllOrdersFromStore(isEnvPreview);
+      const existingMap = new Map<string, any>();
+      for (const o of existing) {
+        if (o && o.id) existingMap.set(String(o.id), o);
+      }
+      let mergedCount = 0;
+      for (const inc of incomingOrders) {
+        if (!inc || !inc.id) continue;
+        const id = String(inc.id);
+        const prev = existingMap.get(id);
+        if (!prev) {
+          saveOrderToStore(inc, isEnvPreview);
+          mergedCount++;
+        } else {
+          // Update status/fake/test/fraud fields if Firestore has fresher status
+          const prevStatus = String(prev.orderStatus || prev.status || '');
+          const incStatus = String(inc.orderStatus || inc.status || '');
+          if (
+            prevStatus !== incStatus ||
+            Boolean(prev.isFakeOrder) !== Boolean(inc.isFakeOrder) ||
+            Boolean(prev.isTestOrder) !== Boolean(inc.isTestOrder) ||
+            (inc.courierCheckSummary && !prev.courierCheckSummary)
+          ) {
+            updateOrderInStore(
+              id,
+              {
+                orderStatus: inc.orderStatus || inc.status || prev.orderStatus,
+                status: inc.status || inc.orderStatus || prev.status,
+                courierStatus: inc.courierStatus || prev.courierStatus,
+                isFakeOrder: inc.isFakeOrder,
+                isTestOrder: inc.isTestOrder,
+                courierCheckSummary: inc.courierCheckSummary || prev.courierCheckSummary,
+                deliveredAt: inc.deliveredAt || prev.deliveredAt,
+                cancelReason: inc.cancelReason || prev.cancelReason,
+                returnReason: inc.returnReason || prev.returnReason,
+              } as any,
+              isEnvPreview
+            );
+            mergedCount++;
+          }
+        }
+      }
+      return res.json({ success: true, mergedCount });
     } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
+      return res.status(500).json({ success: false, error: err?.message || 'Sync failed' });
     }
   });
 
-  // 8. Update an installed plugin to latest available version
-  app.post("/api/plugins/:pluginId/update", (req, res) => {
+  // Admin: Create or Update Rule
+  app.post("/api/order-protection/admin/rules", requireAuthenticatedStaff, (req: any, res) => {
     try {
-      const { pluginId } = req.params;
-      const { actorName = "Super Admin", actorRole = "super_admin" } = req.body || {};
-      const result = updatePluginInStore(pluginId, actorName, actorRole);
-      return res.status(result.success ? 200 : 400).json(result);
-    } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
-    }
-  });
-
-  // 9. Rollback an installed plugin to a previous version snapshot
-  app.post("/api/plugins/:pluginId/rollback", (req, res) => {
-    try {
-      const { pluginId } = req.params;
-      const {
-        targetVersion,
-        actorName = "Super Admin",
-        actorRole = "super_admin",
-      } = req.body || {};
-      const result = rollbackPluginInStore(pluginId, targetVersion, actorName, actorRole);
-      return res.status(result.success ? 200 : 400).json(result);
-    } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
-    }
-  });
-
-  // 10. Uninstall a plugin (with explicit purgeData confirmation flag)
-  app.delete("/api/plugins/:pluginId/uninstall", (req, res) => {
-    try {
-      const { pluginId } = req.params;
-      const {
-        purgeData = false,
-        actorName = "Super Admin",
-        actorRole = "super_admin",
-      } = req.body || {};
-      const result = uninstallPluginInStore(pluginId, Boolean(purgeData), actorName, actorRole);
-      return res.status(result.success ? 200 : 400).json(result);
-    } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
-    }
-  });
-
-  // 11. Update plugin configuration settings
-  app.put("/api/plugins/:pluginId/settings", (req, res) => {
-    try {
-      const { pluginId } = req.params;
-      const {
-        configValues = {},
-        externalApiUrl,
-        apiSecretKey,
-        integrationMode,
-        environment = "production",
-        actorName = "Super Admin",
-        actorRole = "super_admin",
-      } = req.body || {};
-      const result = updatePluginSettingsInStore(
-        pluginId,
-        configValues,
-        externalApiUrl,
-        apiSecretKey,
-        integrationMode,
-        environment,
-        actorName,
-        actorRole
+      const isEnvPreview = checkIsEnvPreview(req);
+      const { rule, isNew } = upsertOrderProtectionRule(req.body || {}, isEnvPreview);
+      const actor = req.verifiedStaff?.name || 'Admin';
+      appendActivityLogToStore(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: actor,
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'admin',
+          action: isNew ? 'অর্ডার সুরক্ষা নিয়ম তৈরি' : 'অর্ডার সুরক্ষা নিয়ম আপডেট',
+          module: 'Order Protection',
+          targetId: rule.id,
+          details: `${rule.name} — ${ACTION_LABELS_BN[rule.action]} (${rule.enabled ? 'চালু' : 'বন্ধ'})`,
+          source: 'admin',
+        },
+        isEnvPreview
       );
-      return res.status(result.success ? 200 : 400).json(result);
+      return res.json(buildOrderProtectionAdminPayload(isEnvPreview));
     } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to save rule' });
     }
   });
 
-  // 12. Update plugin RBAC permissions and website placement/visibility
-  app.put("/api/plugins/:pluginId/permissions", (req, res) => {
+  // Admin: Delete Rule
+  app.delete("/api/order-protection/admin/rules/:ruleId", requireAuthenticatedStaff, (req: any, res) => {
     try {
-      const { pluginId } = req.params;
-      const {
-        grantedPermissions = [],
-        allowedRoles = ["super_admin", "admin"],
-        requireSuperAdminForSettings = true,
-        actorName = "Super Admin",
-        actorRole = "super_admin",
-        storefrontVisible,
-        storefrontZones,
-        adminTargetSlot,
-      } = req.body || {};
-      const result = updatePluginPermissionsInStore(
-        pluginId,
-        grantedPermissions,
-        allowedRoles,
-        Boolean(requireSuperAdminForSettings),
-        actorName,
-        actorRole,
-        storefrontVisible,
-        storefrontZones,
-        adminTargetSlot
+      const isEnvPreview = checkIsEnvPreview(req);
+      const { deleted } = deleteOrderProtectionRule(String(req.params.ruleId || ''), isEnvPreview);
+      if (deleted) {
+        appendActivityLogToStore(
+          {
+            staffId: req.verifiedStaff?.staffId,
+            staffName: req.verifiedStaff?.name || 'Admin',
+            staffEmail: req.verifiedStaff?.email,
+            staffRole: req.verifiedStaff?.role || 'admin',
+            action: 'অর্ডার সুরক্ষা নিয়ম মুছে ফেলা',
+            module: 'Order Protection',
+            targetId: deleted.id,
+            details: `${deleted.name} মুছে ফেলা হয়েছে`,
+            source: 'admin',
+          },
+          isEnvPreview
+        );
+      }
+      return res.json(buildOrderProtectionAdminPayload(isEnvPreview));
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to delete rule' });
+    }
+  });
+
+  // Admin: Update Settings (strikeExpiryDays)
+  app.put("/api/order-protection/admin/settings", requireAuthenticatedStaff, (req: any, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const next = updateOrderProtectionSettings(req.body || {}, isEnvPreview);
+      appendActivityLogToStore(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: req.verifiedStaff?.name || 'Admin',
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'admin',
+          action: 'স্ট্রাইক মেয়াদ আপডেট',
+          module: 'Order Protection',
+          targetId: 'settings',
+          details: `স্ট্রাইক মেয়াদ ${next.settings.strikeExpiryDays} দিন নির্ধারণ করা হয়েছে`,
+          source: 'admin',
+        },
+        isEnvPreview
       );
-      return res.status(result.success ? 200 : 400).json(result);
+      return res.json(buildOrderProtectionAdminPayload(isEnvPreview));
     } catch (err: any) {
-      return res.status(500).json({ success: false, message: err.message });
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to update settings' });
     }
   });
 
-  // 13. External Ready-Made Plugin Bridge API (Allows connected plugins to fetch KenaX Products/Orders using Bearer API Key)
-  app.get("/api/plugins/bridge/:pluginId/data", async (req, res) => {
+  // Admin: Forgive Customer ("মাফ করুন")
+  app.post("/api/order-protection/admin/forgive", requireAuthenticatedStaff, (req: any, res) => {
     try {
-      const { pluginId } = req.params;
-      const authHeader = String(req.headers.authorization || "");
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : String(req.query.apiKey || "").trim();
+      const isEnvPreview = checkIsEnvPreview(req);
+      const norm = normalizeProtectionPhone(req.body?.phone);
+      if (!norm) {
+        return res.status(400).json({ success: false, error: 'সঠিক ফোন নম্বর দিন' });
+      }
+      const actor = req.verifiedStaff?.name || 'Admin';
+      forgiveCustomerPhone(norm, actor, isEnvPreview);
+      appendActivityLogToStore(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: actor,
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'admin',
+          action: 'গ্রাহক মাফ করা হয়েছে',
+          module: 'Order Protection',
+          targetId: norm,
+          details: `${norm} নম্বরের স্ট্রাইক ও সীমাবদ্ধতা তুলে নেওয়া হয়েছে`,
+          source: 'admin',
+        },
+        isEnvPreview
+      );
+      return res.json(buildOrderProtectionAdminPayload(isEnvPreview));
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to forgive phone' });
+    }
+  });
 
-      if (!verifyExternalPluginBridgeRequest(pluginId, token)) {
-        return res.status(401).json({
-          success: false,
-          error: "Unauthorized: Plugin must provide a valid API Secret Key.",
+  // Admin: Add / Remove Whitelist
+  app.post("/api/order-protection/admin/whitelist", requireAuthenticatedStaff, (req: any, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const norm = normalizeProtectionPhone(req.body?.phone);
+      const whitelisted = req.body?.whitelisted !== false;
+      if (!isValidBangladeshPhone(norm)) {
+        return res.status(400).json({ success: false, error: 'সঠিক ১১ ডিজিটের ফোন নম্বর দিন' });
+      }
+      const actor = req.verifiedStaff?.name || 'Admin';
+      setCustomerWhitelist(norm, whitelisted, actor, isEnvPreview);
+      appendActivityLogToStore(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: actor,
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'admin',
+          action: whitelisted ? 'হোয়াইটলিস্টে যোগ' : 'হোয়াইটলিস্ট থেকে বাদ',
+          module: 'Order Protection',
+          targetId: norm,
+          details: whitelisted
+            ? `${norm} হোয়াইটলিস্টে যোগ করা হয়েছে`
+            : `${norm} হোয়াইটলিস্ট থেকে সরানো হয়েছে`,
+          source: 'admin',
+        },
+        isEnvPreview
+      );
+      return res.json(buildOrderProtectionAdminPayload(isEnvPreview));
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to update whitelist' });
+    }
+  });
+
+  // Admin: Manual Restrict / Lift
+  app.post("/api/order-protection/admin/manual-restrict", requireAuthenticatedStaff, (req: any, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const norm = normalizeProtectionPhone(req.body?.phone);
+      const action = req.body?.action || null;
+      const reason = String(req.body?.reason || '').trim();
+      if (!isValidBangladeshPhone(norm)) {
+        return res.status(400).json({ success: false, error: 'সঠিক ১১ ডিজিটের ফোন নম্বর দিন' });
+      }
+      const actor = req.verifiedStaff?.name || 'Admin';
+      setManualCustomerRestriction(norm, action, reason, actor, isEnvPreview);
+      appendActivityLogToStore(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: actor,
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'admin',
+          action: action ? 'ম্যানুয়াল সীমাবদ্ধতা আরোপ' : 'ম্যানুয়াল সীমাবদ্ধতা প্রত্যাহার',
+          module: 'Order Protection',
+          targetId: norm,
+          details: action
+            ? `${norm} — ${ACTION_LABELS_BN[action as keyof typeof ACTION_LABELS_BN] || action}${reason ? ` (${reason})` : ''}`
+            : `${norm} এর ম্যানুয়াল সীমাবদ্ধতা তুলে নেওয়া হয়েছে`,
+          source: 'admin',
+        },
+        isEnvPreview
+      );
+      return res.json(buildOrderProtectionAdminPayload(isEnvPreview));
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to set manual restriction' });
+    }
+  });
+
+  // =========================================================================
+  // SALES POP ("ক্রয় নোটিফিকেশন") PUBLIC FEED & ADMIN SETTINGS API
+  // =========================================================================
+  app.get("/api/sales-pop/public", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const cfg = readSalesPopConfig(isEnvPreview);
+      const publicConfig = toPublicSalesPopConfig(cfg);
+      if (!cfg.enabled) {
+        return res.json({
+          success: true,
+          config: publicConfig,
+          items: [],
         });
       }
-
-      const products = await getAllProductsFromSQL();
-      const orders = getAllOrdersFromStore();
+      const allOrders = getAllOrdersFromStore(isEnvPreview);
+      const items = buildPublicSalesPopFeed({
+        config: cfg,
+        orders: allOrders,
+        maxItems: 20,
+      });
       return res.json({
-        status: 200,
         success: true,
-        id: `plg_${pluginId.replace(/\./g, "_")}`,
-        pluginId,
-        title: pluginId,
-        slug: `${pluginId.replace(/\./g, "-")}-cod`,
-        store: "KenaX BD",
-        productsCount: products.length,
-        ordersCount: orders.length,
-        htmlBytes: 10203,
-        products,
-        orders,
+        config: publicConfig,
+        items,
       });
     } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to load sales pop feed' });
+    }
+  });
+
+  app.get("/api/sales-pop/admin", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const cfg = readSalesPopConfig(isEnvPreview);
+      const allOrders = getAllOrdersFromStore(isEnvPreview);
+      const eligibleRealOrdersCount = allOrders.filter((o) => isEligibleRealSalesPopOrder(o)).length;
+      return res.json({
+        success: true,
+        config: cfg,
+        eligibleRealOrdersCount,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to load sales pop settings' });
+    }
+  });
+
+  app.put("/api/sales-pop/admin", requireAuthenticatedStaff, (req: any, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const saved = writeSalesPopConfig(req.body || {}, isEnvPreview);
+      const allOrders = getAllOrdersFromStore(isEnvPreview);
+      const eligibleRealOrdersCount = allOrders.filter((o) => isEligibleRealSalesPopOrder(o)).length;
+      appendActivityLogToStore(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: req.verifiedStaff?.name || 'Admin',
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'admin',
+          action: 'ক্রয় নোটিফিকেশন আপডেট',
+          module: 'Sales Pop',
+          targetId: 'settings',
+          details: `অবস্থা: ${saved.enabled ? 'চালু' : 'বন্ধ'}, উৎস: ${saved.sourceMode}, এন্ট্রি: ${saved.entries.length}`,
+          source: 'admin',
+        },
+        isEnvPreview
+      );
+      return res.json({
+        success: true,
+        config: saved,
+        eligibleRealOrdersCount,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to save sales pop settings' });
     }
   });
 
   // =========================================================================
   // REAL PERSISTENT ACTIVITY LOGS API (Admin Audit Trail + Order Timeline)
   // =========================================================================
-  app.get("/api/activity-logs", (req, res) => {
+  app.get("/api/activity-logs", requireAuthenticatedStaff, (req, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const sinceParam = typeof req.query.since === "string" ? req.query.since.trim() : "";
@@ -7883,7 +9952,7 @@ DELIVERY & PRICING:
     }
   });
 
-  app.post("/api/activity-logs", (req, res) => {
+  app.post("/api/activity-logs", requireAuthenticatedStaff, (req: any, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const body = req.body || {};
@@ -7891,33 +9960,63 @@ DELIVERY & PRICING:
         (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
         req.socket.remoteAddress ||
         undefined;
+      const verifiedRole = String(req.verifiedStaff?.role || body.staffRole || "admin");
+      const isTombstone = Boolean(body.isTombstone) && verifiedRole === "super_admin";
       const saved = appendActivityLogToStore(
         {
           id: body.id,
-          staffId: body.staffId,
-          staffName: body.staffName || "Admin",
-          staffEmail: body.staffEmail || undefined,
-          staffRole: body.staffRole || "admin",
+          staffId: body.staffId || req.verifiedStaff?.staffId,
+          staffName: body.staffName || req.verifiedStaff?.name || "Admin",
+          staffEmail: body.staffEmail || req.verifiedStaff?.email || undefined,
+          staffRole: body.staffRole || verifiedRole,
           action: body.action || "Action Recorded",
           module: body.module || "Orders",
           targetId: body.targetId || body.orderId || body.productId || "",
           orderId: body.orderId || undefined,
           productId: body.productId || undefined,
+          entityType: body.entityType || undefined,
+          entityId: body.entityId || undefined,
+          entityLabel: body.entityLabel || undefined,
           fromStatus: body.fromStatus || undefined,
           toStatus: body.toStatus || undefined,
           source: body.source || "admin",
+          before: body.before,
+          after: body.after,
           previousData: body.previousData,
           newData: body.newData,
           details: body.details || "",
           timestamp: body.timestamp || new Date().toISOString(),
           ipAddress: body.ipAddress || clientIp,
-          device: body.device || (req.headers["user-agent"] ? String(req.headers["user-agent"]).slice(0, 120) : undefined),
+          device: body.device || parseUserAgentSummary(req.headers["user-agent"] as string | undefined),
+          ...(isTombstone ? { isTombstone: true, tombstoneMeta: body.tombstoneMeta } : {}),
         },
         isEnvPreview
       );
       res.json({ ok: true, log: saved });
     } catch (err: any) {
       res.status(500).json({ error: "Failed to record activity log", details: err.message });
+    }
+  });
+
+  // Super Admin ONLY: Retention cleanup / manual delete (tombstones are NEVER deleted)
+  app.delete("/api/activity-logs", requireSuperAdminStaff, (req: any, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const body = req.body || {};
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : undefined;
+      const cutoffIso = typeof body.cutoffIso === "string" ? body.cutoffIso : undefined;
+      const deleteAll = Boolean(body.deleteAll);
+      const tombstone = body.tombstone && typeof body.tombstone === "object"
+        ? { ...body.tombstone, isTombstone: true }
+        : undefined;
+
+      const result = deleteActivityLogsFromStore(
+        { ids, cutoffIso, deleteAll, tombstone },
+        isEnvPreview
+      );
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: "Failed to delete activity logs", details: err.message });
     }
   });
 
@@ -7947,6 +10046,25 @@ DELIVERY & PRICING:
       const actorName = String(req.verifiedStaff?.name || "Super Admin");
       const actorEmail = String(req.verifiedStaff?.email || "");
       const { apiKey, view } = generateMuseApiKey(actorName);
+      try {
+        const secretMeta = integrationsStore.setSecrets("muse", { apiKey });
+        const existingRec = integrationsStore.getRecord("muse");
+        const nowIso = new Date().toISOString();
+        integrationsStore.upsertRecord({
+          id: "muse",
+          status: existingRec?.status || "connected",
+          disconnected: existingRec?.disconnected ?? false,
+          lastTestedAt: existingRec?.lastTestedAt || nowIso,
+          lastTestOk: existingRec?.lastTestOk ?? true,
+          lastTestMessageBn: existingRec?.lastTestMessageBn || "Muse Integration API Key সক্রিয়",
+          lastActivityAt: nowIso,
+          lastActivitySummary: "Muse Integration API Key তৈরি/রিনিউ করা হয়েছে",
+          publicConfig: existingRec?.publicConfig || { lowStockThreshold: view.lowStockThreshold ?? 5 },
+          secretMeta,
+          extraMetrics: existingRec?.extraMetrics,
+          updatedAt: nowIso,
+        });
+      } catch {}
 
       try {
         appendActivityLogToStore(
@@ -8014,8 +10132,16 @@ DELIVERY & PRICING:
   app.post("/api/integration/admin/settings", requireSuperAdminStaff, handleUpdateMuseSettings);
   app.post("/api/admin/muse-integration/settings", requireSuperAdminStaff, handleUpdateMuseSettings);
 
-  // Authenticate all /api/integration/* calls with X-API-Key header
+  // Authenticate all /api/integration/* calls with X-API-Key header + Disconnect Flag
   const authenticateMuseApiKey = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (integrationsStore.isDisconnected("muse")) {
+      return res.status(503).json({
+        ok: false,
+        error: "integration_disconnected",
+        message: "Muse AI integration is currently disconnected by Super Admin.",
+        now: new Date().toISOString(),
+      });
+    }
     const providedKey = String(req.headers["x-api-key"] || "").trim();
     if (!verifyMuseApiKey(providedKey)) {
       return res.status(401).json({

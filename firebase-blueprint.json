@@ -18,6 +18,9 @@
         "sku": { "type": "string" },
         "images": { "type": "array" },
         "videoUrl": { "type": "string" },
+        "videoSourceType": { "type": "string" },
+        "status": { "type": "string" },
+        "publishStatus": { "type": "string" },
         "description": { "type": "string" },
         "productType": { "type": "string" },
         "rating": { "type": "number" },
@@ -85,19 +88,30 @@
     },
     "ActivityLog": {
       "title": "ActivityLog",
-      "description": "Permanent immutable audit trail for actions by Admin, Manager, and Moderator staff",
+      "description": "Audit trail for admin, staff, Muse AI, auth, money, settings, and system events (Super Admin retention cleanup leaves permanent tombstones)",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "staffId": { "type": "string" },
         "staffName": { "type": "string" },
+        "staffEmail": { "type": "string" },
         "staffRole": { "type": "string" },
         "action": { "type": "string" },
         "module": { "type": "string" },
         "targetId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "productId": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "entityLabel": { "type": "string" },
+        "fromStatus": { "type": "string" },
+        "toStatus": { "type": "string" },
+        "source": { "type": "string" },
         "details": { "type": "string" },
         "timestamp": { "type": "string" },
-        "ipAddress": { "type": "string" }
+        "ipAddress": { "type": "string" },
+        "device": { "type": "string" },
+        "isTombstone": { "type": "boolean" }
       },
       "required": ["id", "staffName", "staffRole", "action", "module", "details", "timestamp"]
     },
@@ -261,6 +275,353 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["current"]
+    },
+    "StaffPreference": {
+      "title": "StaffPreference",
+      "description": "Per-staff persisted admin dashboard preferences such as Orders table column layout",
+      "type": "object",
+      "properties": {
+        "ordersTableLayout": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["ordersTableLayout"]
+    },
+    "AlertSettings": {
+      "title": "AlertSettings",
+      "description": "Super-Admin-only master switches and polling interval for multi-channel alert tools",
+      "type": "object",
+      "properties": {
+        "sendEmailAlerts": { "type": "boolean" },
+        "sendWhatsAppAlerts": { "type": "boolean" },
+        "sendTelegramAlerts": { "type": "boolean" },
+        "sendSmsAlerts": { "type": "boolean" },
+        "checkIntervalMinutes": { "type": "number", "enum": [5, 15, 30, 60, 120, 360] },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["sendEmailAlerts", "checkIntervalMinutes"]
+    },
+    "AlertRule": {
+      "title": "AlertRule",
+      "description": "Super-Admin-managed multi-channel alert rule read by alert dispatchers",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "channel": { "type": "string", "enum": ["Email", "WhatsApp", "Telegram", "SMS"] },
+        "channels": { "type": "array", "description": "Selected delivery channels for this rule" },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "New Order",
+            "Order Status Change",
+            "Low Stock",
+            "Out of Stock",
+            "New Customer",
+            "Incomplete Orders Digest",
+            "Daily Sales Summary"
+          ]
+        },
+        "frequency": { "type": "string", "enum": ["Instant", "Batch", "Daily"] },
+        "intervalMinutes": { "type": "number", "enum": [15, 30, 60, 120, 360] },
+        "dailyTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "enabled": { "type": "boolean" }
+      },
+      "required": ["name", "channel", "eventType", "frequency", "enabled"]
+    },
+    "CustomerStaffNote": {
+      "title": "CustomerStaffNote",
+      "description": "Staff-only internal note attached to a unified phone/email customer identity (never readable by storefront customers)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "identityKey": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "normalizedPhone": { "type": "string", "maxLength": 30 },
+        "customerEmail": { "type": "string", "maxLength": 200 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorRole": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "identityKey", "text", "authorId", "authorName", "createdAt"]
+    },
+    "OrderPresence": {
+      "title": "OrderPresence",
+      "description": "Staff-only active work lock per order for single-editor concurrency control with takeover",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "staffId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "staffRole": { "type": "string", "maxLength": 40 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "openedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "lastHeartbeatAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "inEditMode": { "type": "boolean" },
+        "hasUnsavedChanges": { "type": "boolean" }
+      },
+      "required": ["orderId", "staffId", "staffName", "sessionId", "openedAt", "lastHeartbeatAt", "inEditMode", "hasUnsavedChanges"]
+    },
+    "VariantType": {
+      "title": "VariantType",
+      "description": "Reusable product variation type (সাইজ, রং, ওজন, পরিমাণ, স্টোরেজ, or custom) in the Variants Library",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "kind": { "type": "string", "enum": ["text", "color", "measurement"] },
+        "unit": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "isDefaultStarter": { "type": "boolean" },
+        "order": { "type": "number" },
+        "values": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "kind", "isActive", "order", "values"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer product review with moderation status, optional order/customer references, seller reply, hide reason, and featured flag",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "customerName": { "type": "string" },
+        "userName": { "type": "string" },
+        "customerEmail": { "type": "string" },
+        "orderId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerKey": { "type": "string" },
+        "rating": { "type": "number" },
+        "comment": { "type": "string" },
+        "photos": { "type": "array" },
+        "verifiedPurchase": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["approved", "pending", "rejected", "hidden"] },
+        "createdAt": { "type": "string" },
+        "isDemo": { "type": "boolean" },
+        "sellerReply": { "type": "string" },
+        "sellerReplyAt": { "type": "string" },
+        "sellerReplyBy": { "type": "string" },
+        "hideReason": { "type": "string" },
+        "isFeatured": { "type": "boolean" },
+        "moderatedBy": { "type": "string" },
+        "moderatedByRole": { "type": "string" },
+        "moderatedAt": { "type": "string" },
+        "moderatedAction": { "type": "string" }
+      },
+      "required": ["id", "productId", "rating", "comment", "status", "createdAt"]
+    },
+    "Brand": {
+      "title": "Brand",
+      "description": "Reusable brand master library entry linked to store products",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "logoUrl": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "isActive"]
+    },
+    "BlockedIpEntry": {
+      "title": "BlockedIpEntry",
+      "description": "Super-Admin-only store IP block list record with audit metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ip": { "type": "string" },
+        "customerName": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["blocked", "unblocked"] },
+        "blockedBy": { "type": "string" },
+        "blockedById": { "type": "string" },
+        "blockedAt": { "type": "string" },
+        "unblockedBy": { "type": "string" },
+        "unblockedAt": { "type": "string" },
+        "sourceOrderId": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "ip", "status", "blockedBy", "blockedAt"]
+    },
+    "BlockedIpIndex": {
+      "title": "BlockedIpIndex",
+      "description": "Zero-PII active boolean lookup doc keyed by normalized IP for storefront checkout enforcement",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["active"]
+    },
+    "IpBlockingRule": {
+      "title": "IpBlockingRule",
+      "description": "Super-Admin-managed Bangla IP blocking policy rule",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["id", "title", "description", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "IntegrationSecret": {
+      "title": "IntegrationSecret",
+      "description": "Server-only API keys, tokens, passwords, and webhook secrets (Firestore rules deny ALL client reads & writes)",
+      "type": "object",
+      "properties": {
+        "integrationId": { "type": "string" },
+        "secrets": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["integrationId", "updatedAt"]
+    },
+    "AlertWarning": {
+      "title": "AlertWarning",
+      "description": "Super-Admin-only Alert Center warning created when an integration connection test fails",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "integrationId": { "type": "string" },
+        "integrationName": { "type": "string" },
+        "messageBn": { "type": "string" },
+        "detail": { "type": "string" },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "resolvedAt": { "type": "string" },
+        "resolvedBy": { "type": "string" }
+      },
+      "required": ["id", "integrationId", "integrationName", "messageBn", "resolved", "createdAt"]
+    },
+    "PushToken": {
+      "title": "PushToken",
+      "description": "Registered FCM Web Push device subscription token",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "token": { "type": "string" },
+        "customerId": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "token", "createdAt"]
+    },
+    "LandingPage": {
+      "title": "LandingPage",
+      "description": "Dedicated conversion landing pages linked either to a store product or a page-exclusive standalone product",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "slug": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "active", "closed"] },
+        "productSource": { "type": "string", "enum": ["store", "standalone"] },
+        "productId": { "type": "string" },
+        "templateId": { "type": "string" },
+        "themeColor": { "type": "string" },
+        "viewsCount": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "IncompleteOrder": {
+      "title": "IncompleteOrder",
+      "description": "Quietly captured abandoned/partial order leads from store checkout or landing pages (auto-purged after 30 days)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sessionKey": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMobile": { "type": "string" },
+        "normalizedPhone": { "type": "string" },
+        "fullAddress": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["store", "landing_page"] },
+        "landingPageId": { "type": "string" },
+        "landingPageName": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "customerIp": { "type": "string" },
+        "progressStage": { "type": "string", "enum": ["name_only", "phone_reached", "address_reached"] },
+        "status": { "type": "string", "enum": ["abandoned", "converted_later", "converted_manual"] },
+        "convertedOrderId": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "StaffSalaryRecord": {
+      "title": "StaffSalaryRecord",
+      "description": "Super-Admin-only monthly salary, edit history, and manual month-end deductions per staff member",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "staffKey": { "type": "string" },
+        "staffId": { "type": "string" },
+        "staffName": { "type": "string" },
+        "email": { "type": "string" },
+        "monthlySalary": { "type": "number" },
+        "history": { "type": "array" },
+        "deductions": { "type": "array" },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "staffKey", "updatedAt"]
+    },
+    "AccountingSpend": {
+      "title": "AccountingSpend",
+      "description": "Single-ledger business & partner spend entry in Accounting (হিসাবখাতা)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "spenderType": { "type": "string", "enum": ["partner", "business"] },
+        "partnerId": { "type": "string", "maxLength": 160 },
+        "spenderName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "category": { "type": "string", "maxLength": 120 },
+        "purpose": { "type": "string", "maxLength": 240 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "recipient": { "type": "string", "maxLength": 160 },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "bKash", "Bank Transfer", "Other", "cash", "bkash", "bank", "other"] },
+        "reference": { "type": "string", "maxLength": 160 },
+        "isRecurring": { "type": "boolean" },
+        "recurringPeriod": { "type": "string", "enum": ["monthly", "weekly"] },
+        "receiptPhotoUrl": { "type": "string", "maxLength": 600000 },
+        "migratedFromExpenseId": { "type": "string", "maxLength": 160 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "spenderType", "partnerId", "spenderName", "amount", "category", "purpose", "date", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AccountingIncome": {
+      "title": "AccountingIncome",
+      "description": "Single-ledger manual income entry or Super-Admin delivered-order income adjustment in Accounting (হিসাবখাতা)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "entryKind": { "type": "string", "enum": ["manual", "order_adjustment"] },
+        "sourceName": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 240 },
+        "sourceOrigin": { "type": "string", "maxLength": 160 },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "bKash", "Bank Transfer", "Other", "cash", "bkash", "bank", "other"] },
+        "reference": { "type": "string", "maxLength": 160 },
+        "linkedOrderId": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "migratedFromProfitId": { "type": "string", "maxLength": 160 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "entryKind", "sourceName", "amount", "date", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -279,6 +640,10 @@
     "/orders/{orderId}": {
       "schema": "Order",
       "description": "Customer orders with delivery and tracking details (private to staff and owning customer)"
+    },
+    "/orderPresence/{orderId}": {
+      "schema": "OrderPresence",
+      "description": "Staff-only active presence lock per order (never accessible to storefront customers)"
     },
     "/cartActivities/{activityId}": {
       "schema": "CartActivity",
@@ -324,6 +689,18 @@
       "schema": "StaffCredential",
       "description": "Server-only salted scrypt password hashes (strictly inaccessible to clients)"
     },
+    "/integration_secrets/{docId}": {
+      "schema": "IntegrationSecret",
+      "description": "Server-only integration API keys, tokens, passwords, and webhook secrets (client access denied)"
+    },
+    "/alertWarnings/{warningId}": {
+      "schema": "AlertWarning",
+      "description": "Super-Admin-only Alert Center integration failure warnings"
+    },
+    "/pushTokens/{tokenId}": {
+      "schema": "PushToken",
+      "description": "Registered FCM Web Push device subscription records"
+    },
     "/system/{docId}": {
       "schema": "OrderCounter",
       "description": "Atomic monotonic order counter (orderCounter), seed status, and transactional migration lock"
@@ -335,6 +712,90 @@
     "/settings/musePermissionsMeta": {
       "schema": "EntityDefinition",
       "description": "Super-Admin-only metadata (labels, groups, custom rule definitions) for the data-driven Muse Permissions screen"
+    },
+    "/integrationPermissions/{integrationId}": {
+      "schema": "EntityDefinition",
+      "description": "Super-Admin-only per-integration boolean permission toggles (all starting OFF) for owner-added integrations"
+    },
+    "/staffPreferences/{staffId}": {
+      "schema": "StaffPreference",
+      "description": "Per-staff saved UI preferences including Orders table column order and visibility"
+    },
+    "/settings/alertSettings": {
+      "schema": "AlertSettings",
+      "description": "Super-Admin-only Alert Center master settings (sendEmailAlerts, checkIntervalMinutes)"
+    },
+    "/alertRules/{ruleId}": {
+      "schema": "AlertRule",
+      "description": "Super-Admin-only Alert Center rule definitions read by external alert tools"
+    },
+    "/customerStaffNotes/{noteId}": {
+      "schema": "CustomerStaffNote",
+      "description": "Staff-only internal notes attached to a unified phone-based customer profile"
+    },
+    "/partners/{partnerId}": {
+      "schema": "AccountingPartner",
+      "description": "Super-Admin-only business partners registry for Accounting"
+    },
+    "/investments/{investmentId}": {
+      "schema": "AccountingInvestment",
+      "description": "Super-Admin-only partner capital deposits and withdrawals"
+    },
+    "/spends/{spendId}": {
+      "schema": "AccountingSpend",
+      "description": "Single-ledger partner and business spends in Accounting (Staff RBAC via costs.*/expenses.* permissions)"
+    },
+    "/incomes/{incomeId}": {
+      "schema": "AccountingIncome",
+      "description": "Single-ledger manual income entries (Staff RBAC) and Super-Admin-only delivered-order income correction adjustments"
+    },
+    "/profitRules/{ruleId}": {
+      "schema": "AccountingProfitRule",
+      "description": "Super-Admin-only built-in and custom partner profit-share rules"
+    },
+    "/distributions/{distributionId}": {
+      "schema": "AccountingDistribution",
+      "description": "Super-Admin-only recorded partner profit payout distributions"
+    },
+    "/accountingActivities/{activityId}": {
+      "schema": "AccountingActivity",
+      "description": "Immutable append-only audit trail for Accounting actions (Super Admin read, active staff create)"
+    },
+    "/variantTypes/{typeId}": {
+      "schema": "VariantType",
+      "description": "Publicly readable reusable variation types library (Manager+ write)"
+    },
+    "/brands/{brandId}": {
+      "schema": "Brand",
+      "description": "Publicly readable reusable brand master library (Manager+ write, Admin+ delete)"
+    },
+    "/reviews/{reviewId}": {
+      "schema": "Review",
+      "description": "Product reviews moderated by staff with public read access"
+    },
+    "/blockedIps/{entryId}": {
+      "schema": "BlockedIpEntry",
+      "description": "Super-Admin-only single store IP block list with customer name, reason, blocker, and unblock history"
+    },
+    "/blockedIpIndex/{ipKey}": {
+      "schema": "BlockedIpIndex",
+      "description": "Zero-PII single-document active flag checked by storefront checkout before order creation"
+    },
+    "/ipBlockingRules/{ruleId}": {
+      "schema": "IpBlockingRule",
+      "description": "Super-Admin-managed IP blocking rules displayed in IP Management tab"
+    },
+    "/landingPages/{pageId}": {
+      "schema": "LandingPage",
+      "description": "Dedicated marketing & sales landing pages (publicly readable, Manager+ write, Admin+ delete)"
+    },
+    "/incompleteOrders/{leadId}": {
+      "schema": "IncompleteOrder",
+      "description": "Private PII-protected abandoned/partial order leads captured silently during checkout (Moderator+ read/delete)"
+    },
+    "/staffSalaries/{docId}": {
+      "schema": "StaffSalaryRecord",
+      "description": "Super-Admin-only monthly salary, edit audit history, and manual deductions per staff member"
     }
   }
 }

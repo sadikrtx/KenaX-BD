@@ -16,7 +16,6 @@ import type {
 import {
   DEFAULT_HERO_BANNERS,
   DEFAULT_HERO_SIDE_BANNER,
-  DEFAULT_STORAGE_SETTINGS,
 } from '../types/index.ts';
 import { DEFAULT_PROMO_GRID_SETTINGS } from './defaultPromoBanners.ts';
 import { DEFAULT_NAV_ITEMS } from './defaultNavItems.ts';
@@ -416,26 +415,58 @@ export const INITIAL_CATEGORIES: Category[] = [
 ];
 
 export const DEFAULT_SEO_SETTINGS = {
-  metaTitle: 'KenaX BD - Best Online Shopping & Dropshipping Platform in Bangladesh | KenaX',
-  metaDescription: "Shop genuine smart gadgets, electronics, fashion, and lifestyle items at best prices in Bangladesh. Enjoy nationwide Cash on Delivery with KenaX BD.",
-  metaKeywords: 'kena x bd, KenaX, kenaxbd, KenaX BD, shopx, shopx bd, online shopping bangladesh, dropshipping platform, bd online shop, gadgets bangladesh',
-  ogTitle: 'KenaX BD | Smart Shopping, Better Living',
-  ogDescription: "Bangladesh's trusted e-commerce & dropshipping platform with authentic products & fast Cash on Delivery.",
-  ogImage: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1200&auto=format&fit=crop&q=80',
+  metaTitle: 'KenaX BD - Fashion & Lifestyle Shopping in Bangladesh',
+  metaDescription:
+    'Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD.',
+  metaKeywords:
+    'KenaX BD, kenaxbd, কেনা এক্স বিডি, fashion bangladesh, lifestyle shopping bd, online shopping bangladesh, cash on delivery bd',
+  canonicalUrl: 'https://gen-lang-client-0077501500.web.app/',
+  ogTitle: 'KenaX BD - Fashion & Lifestyle Shopping in Bangladesh',
+  ogDescription:
+    'Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD.',
+  ogImage: 'https://gen-lang-client-0077501500.web.app/logo.png',
   ogType: 'website',
+  ogUrl: 'https://gen-lang-client-0077501500.web.app/',
+  ogSiteName: 'KenaX BD',
+  ogLocale: 'bn_BD',
+  ogImageAlt: 'KenaX BD Logo',
   twitterCard: 'summary_large_image',
+  twitterTitle: '',
+  twitterDescription: '',
+  twitterImage: '',
   googleSiteVerification: 'oDWELWT2DC5Y0wsoDioQaSks9CW8jsZ-GEZy-wZcwDA',
-  canonicalUrl: 'https://kenaxbd.com',
+  robotsIndex: true,
+  robotsFollow: true,
 };
 
 export const INITIAL_WEBSITE_SETTINGS: WebsiteSettings = {
   id: 'site-settings-main',
   siteName: 'KenaX BD',
+  siteNameBn: 'কেনাক্স বিডি',
+  siteNameEn: 'KenaX BD',
   tagline: 'Smart Shopping, Better Living',
   bengaliTagline: 'Your Need, Our Promise.',
-  phone: '+880 1700-123456',
-  email: 'support@kenaxbd.com',
-  address: 'Level 4, House 12, Road 27, Dhanmondi, Dhaka 1209, Bangladesh',
+  phone: '+880 1887-713212',
+  primaryPhoneLabel: 'call',
+  secondaryPhone: '',
+  secondaryPhoneLabel: 'whatsapp',
+  email: 'kenaxbd@gmail.com',
+  address: 'Tangail, Bangladesh',
+  experienceCenterAddress: 'Tangail, Bangladesh',
+  helplines: ['+880 1887-713212'],
+  officialEmails: ['kenaxbd@gmail.com'],
+  supportHours: 'সকাল ৯টা – রাত ১০টা',
+  announcementBarText: 'সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি | হটলাইন: +880 1887-713212',
+  announcementBarEnabled: true,
+  announcementBarStyle: 'normal',
+  showHeaderTrustStrip: true,
+  showHeaderOpenStatusPill: true,
+  footerAboutLine: 'KenaX BD — সারা বাংলাদেশে বিশ্বস্ত অনলাইন শপিং, অরিজিনাল পণ্য ও দ্রুত ক্যাশ অন ডেলিভারি।',
+  footerShowBkash: true,
+  footerShowNagad: true,
+  footerShowCod: true,
+  tradeLicenceNumber: '',
+  showQrContactCard: false,
   insideDhakaDeliveryCharge: 60,
   outsideDhakaDeliveryCharge: 120,
   insideDhakaDeliveryFee: 60,
@@ -452,33 +483,31 @@ export const INITIAL_WEBSITE_SETTINGS: WebsiteSettings = {
   enableCod: true,
   enableFullPayment: true,
   enableDeliveryOnlyPayment: true,
-  sheetsSyncEnabled: true,
   emailNotificationsEnabled: true,
   heroBanners: DEFAULT_HERO_BANNERS,
   heroSideBanner: DEFAULT_HERO_SIDE_BANNER,
   promoGrid: DEFAULT_PROMO_GRID_SETTINGS,
   seoSettings: DEFAULT_SEO_SETTINGS,
   navigationItems: DEFAULT_NAV_ITEMS,
+  headerStyle: 'classic',
   // KenaX AI Bot & Official Contact Numbers
   aiBotEnabled: true,
   aiBotName: 'KenaX AI Bot',
   aiBotWelcomeMessage: 'হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!',
   aiBotAllowOrdering: true,
-  officialWhatsAppAgentNumber: '01719143897',
+  officialWhatsAppAgentNumber: '01887713212',
   whatsappSuperAdminNumber: '01887713212',
-  whatsappNumber: '01719143897',
+  whatsappNumber: '01887713212',
   telegramBotUsername: 'kenaxbd_bot',
   messengerLink: 'https://m.me/kenaxbd',
-  // Steadfast Courier & Live Fraud Checker
-  steadfastApiKey: 'xfzizfogajtskvtyurjofrrlsdznmjff',
-  steadfastSecretKey: 'wwegm30unwgnsqv6eiepby7r',
-  steadfastWebhookEnabled: false, // Default: Analog mode active currently
-  steadfastWebhookSecret: 'knx_wh_sf_8f93a12d',
+  // Steadfast Courier & Live Fraud Checker (all secrets reside server-side only)
+  steadfastApiKey: '',
+  steadfastSecretKey: '',
+  steadfastWebhookEnabled: false,
+  steadfastWebhookSecret: '',
   autoUpdateOrderStatusFromWebhook: true,
   fraudAlertThresholdPercent: 70,
   advanceDeliveryFeeAmount: 120,
-  // Cloud Storage & Google Drive Marketplace Settings
-  storageSettings: DEFAULT_STORAGE_SETTINGS,
 };
 
 export const INITIAL_DELIVERY_ZONES: DeliveryZone[] = [
@@ -526,7 +555,7 @@ export const INITIAL_COUPONS: Coupon[] = [
     maxDiscount: 500,
     expiryDate: '2026-12-31',
     usageLimit: 1000,
-    usedCount: 142,
+    usedCount: 0,
     isActive: true,
   },
   {
@@ -537,7 +566,7 @@ export const INITIAL_COUPONS: Coupon[] = [
     minSpend: 1000,
     expiryDate: '2026-12-31',
     usageLimit: 500,
-    usedCount: 78,
+    usedCount: 0,
     isActive: true,
   },
   {
@@ -548,7 +577,7 @@ export const INITIAL_COUPONS: Coupon[] = [
     minSpend: 5000,
     expiryDate: '2026-12-31',
     usageLimit: 200,
-    usedCount: 35,
+    usedCount: 0,
     isActive: true,
   },
 ];
@@ -603,7 +632,7 @@ export const INITIAL_STAFF = [
     status: 'active' as const,
     isActive: true,
     permissions: ['*'],
-    phone: '+880 1700-123456',
+    phone: '+880 1887-713212',
     avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
     lastLogin: '2026-09-08T03:00:00Z',
     createdAt: '2025-01-01T00:00:00Z',
@@ -687,50 +716,8 @@ export const INITIAL_EXPENSES: ExpenseRecord[] = [];
 
 export const INITIAL_OTHER_PROFITS: OtherProfitRecord[] = [];
 
-export const INITIAL_REVIEWS: Review[] = [
-  {
-    id: 'rev-01',
-    productId: 'prod-xiaomi-buds-5',
-    productName: 'Xiaomi Redmi Buds 5',
-    customerName: 'Tanvir Hossain',
-    customerEmail: 'tanvir@gmail.com',
-    rating: 5,
-    comment: 'পণ্যটি অরিজিনাল এবং কোয়ালিটি অত্যন্ত প্রিমিয়াম। প্যাকেজিং চমৎকার ছিল এবং ২ দিনের মধ্যেই ডেলিভারি পেয়েছি।',
-    photos: ['https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=400'],
-    verifiedPurchase: true,
-    status: 'approved',
-    createdAt: '2025-02-14T10:00:00Z',
-    isDemo: false,
-  },
-  {
-    id: 'rev-02',
-    productId: 'prod-redmi-note-13',
-    productName: 'Redmi Note 13',
-    customerName: 'Sadia Rahman',
-    customerEmail: 'sadia@gmail.com',
-    rating: 5,
-    comment: 'Authentic item as described. The color matches the picture perfectly. Highly recommended KenaX BD!',
-    photos: [],
-    verifiedPurchase: true,
-    status: 'approved',
-    createdAt: '2025-02-12T14:00:00Z',
-    isDemo: true,
-  },
-  {
-    id: 'rev-03',
-    productId: 'prod-haylou-rs4-plus',
-    productName: 'Haylou RS4 Plus Smartwatch',
-    customerName: 'Mahmudul Hasan',
-    customerEmail: 'mahmudul@gmail.com',
-    rating: 4,
-    comment: 'Great value for money. Cash on delivery was hassle-free. Customer support was very responsive.',
-    photos: [],
-    verifiedPurchase: true,
-    status: 'approved',
-    createdAt: '2025-02-11T09:00:00Z',
-    isDemo: false,
-  },
-];
+export const INITIAL_REVIEWS: Review[] = [];
+
 
 
 

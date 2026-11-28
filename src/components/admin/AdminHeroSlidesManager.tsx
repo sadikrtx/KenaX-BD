@@ -1,1641 +1,1959 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  SaasDonutChart,
-  SaasBarChart,
-  CollapsibleAnalyticsPanel,
-} from './charts/AdminCharts';
-import {
-  HeroBannerSlide,
-  DEFAULT_HERO_BANNERS,
-  HeroSideBannerSettings,
-} from '../../types';
-import { AdminHeroSideBannerManager } from './AdminHeroSideBannerManager';
-import {
-  ImageIcon,
-  Plus,
-  Trash2,
-  ChevronUp,
-  ChevronDown,
-  Upload,
-  Video,
-  Youtube,
-  Play,
-  CheckCircle,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Calendar,
+  Check,
+  Clock,
+  Copy,
+  Crosshair,
+  ExternalLink,
+  Eye,
+  GripVertical,
+  Image as ImageIcon,
+  Layout,
   Monitor,
+  MousePointerClick,
+  Palette,
+  Plus,
+  Save,
   Smartphone,
   Sparkles,
-  CreditCard,
-  RotateCcw,
-  Save,
-  FileText,
-  Eye,
+  Trash2,
+  Type,
+  Upload,
   X,
-  Palette,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  Sliders,
 } from 'lucide-react';
-import { extractYouTubeId } from '../HeroBanner';
-import { getOptimizedImageUrl, handleImageError, formatGoogleDriveImageUrl } from '../../utils/imageOptimizer';
+import {
+  CategoryItem,
+  DEFAULT_HERO_BANNERS,
+  HeroBannerItem,
+  HeroSlideType,
+  HeroTextPosition,
+  Product,
+} from '../../types';
+import { HeroSlideFrame } from '../HeroBanner';
+import {
+  checkHeroTextContrastWarning,
+  compressAndMeasureImageDataUrl,
+  describeDestination,
+  detectLabelDestinationMismatch,
+  getHeroSlideLifecycleStatus,
+  getSlideBadgeText,
+  getSlideButtonDestination,
+  getSlideButtonText,
+  getSlideOneLineText,
+  HERO_POSITION_GRID,
+  HERO_READY_TEMPLATES,
+  ImageColorHarmonyAnalysis,
+  inferHeroSlideType,
+  KNOWN_TAG_COLLECTIONS,
+  resolveMobileTextPosition,
+  sampleImageBrightnessAndColor,
+  toBanglaNumber,
+} from '../../utils/heroAndNavHelpers';
 
-interface AdminHeroSlidesManagerProps {
-  heroBanners: HeroBannerSlide[];
-  setHeroBanners: React.Dispatch<React.SetStateAction<HeroBannerSlide[]>>;
-  handleSlideImageUpload: (index: number, e: React.ChangeEvent<HTMLInputElement>) => void;
-  handleSlideMobileImageUpload: (index: number, e: React.ChangeEvent<HTMLInputElement>) => void;
-  handleSlideVideoUpload: (index: number, e: React.ChangeEvent<HTMLInputElement>) => void;
-  onSaveInstant: (customBanners?: HeroBannerSlide[]) => Promise<void>;
-  isSavingDirectly?: boolean;
-  directSaveToast?: string | null;
-  onDismissToast?: () => void;
-  heroSideBanner?: HeroSideBannerSettings;
-  setHeroSideBanner?: React.Dispatch<React.SetStateAction<HeroSideBannerSettings>>;
-  onSaveSideBannerInstant?: (sideBanner: HeroSideBannerSettings) => Promise<void>;
+const heroEditorialImg = new URL('../../assets/storefront/hero-editorial.jpg', import.meta.url).href;
+
+export interface AdminHeroSlidesManagerProps {
+  slides?: HeroBannerItem[];
+  heroTransition?: 'fade' | 'slide' | 'zoom';
+  heroRotationSeconds?: number;
+  categories?: CategoryItem[];
+  products?: Product[];
+  onSave: (
+    slides: HeroBannerItem[],
+    extraSettings?: {
+      heroTransition?: 'fade' | 'slide' | 'zoom';
+      heroRotationSeconds?: number;
+    }
+  ) => Promise<void> | void;
+  showToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
+const PANEL_COLOR_PRESETS: { hex: string; labelBn: string; textMode: 'light' | 'dark' }[] = [
+  { hex: '#FAF6F0', labelBn: 'ওয়ার্ম আইভরি', textMode: 'dark' },
+  { hex: '#FFFFFF', labelBn: 'সাদা', textMode: 'dark' },
+  { hex: '#0E6B5C', labelBn: 'ডিপ টিল', textMode: 'light' },
+  { hex: '#1B1B1B', labelBn: 'গাঢ় চারকোল', textMode: 'light' },
+];
+
+const SLIDES_PER_PAGE = 8;
+
 export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
-  heroBanners,
-  setHeroBanners,
-  handleSlideImageUpload,
-  handleSlideMobileImageUpload,
-  handleSlideVideoUpload,
-  onSaveInstant,
-  isSavingDirectly = false,
-  directSaveToast = null,
-  onDismissToast,
-  heroSideBanner,
-  setHeroSideBanner,
-  onSaveSideBannerInstant,
+  slides,
+  heroTransition: initialTransition = 'fade',
+  heroRotationSeconds: initialRotationSeconds = 5,
+  categories = [],
+  products = [],
+  onSave,
+  showToast,
 }) => {
-  // Slides collapsed by default on initial load for a clean overview
-  const [expandedSlideIds, setExpandedSlideIds] = useState<Record<string, boolean>>({});
-  const [activeSlideSubtabs, setActiveSlideSubtabs] = useState<Record<string, 'content' | 'badges_buttons' | 'media' | 'preview'>>({});
-  const [slideToDeleteIndex, setSlideToDeleteIndex] = useState<number | null>(null);
+  const [localSlides, setLocalSlides] = useState<HeroBannerItem[]>(() =>
+    Array.isArray(slides) && slides.length > 0 ? slides : DEFAULT_HERO_BANNERS
+  );
+  const [transitionMode, setTransitionMode] = useState<'fade' | 'slide' | 'zoom'>(
+    initialTransition || 'fade'
+  );
+  const [globalDurationSec, setGlobalDurationSec] = useState<number>(
+    initialRotationSeconds || 5
+  );
 
-  const toggleSlideExpanded = (slideKey: string) => {
-    setExpandedSlideIds((prev) => ({
-      ...prev,
-      [slideKey]: !prev[slideKey],
-    }));
-  };
+  const [selectedSlideId, setSelectedSlideId] = useState<string>('');
 
-  const setAllSlidesExpanded = (expand: boolean) => {
-    const updated: Record<string, boolean> = {};
-    heroBanners.forEach((slide, idx) => {
-      updated[slide.id || `slide-${idx}`] = expand;
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
+  const [focalPickMode, setFocalPickMode] = useState<boolean>(false);
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [saveErrorBn, setSaveErrorBn] = useState<string | null>(null);
+  const [lastSavedTimeBn, setLastSavedTimeBn] = useState<string | null>(null);
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  // Store media picker modal state
+  const [mediaPickerTarget, setMediaPickerTarget] = useState<'desktop' | 'mobile' | null>(null);
+  const [uploadingSlot, setUploadingSlot] = useState<'desktop' | 'mobile' | null>(null);
+  const [aspectWarnings, setAspectWarnings] = useState<{
+    desktop?: string | null;
+    mobile?: string | null;
+  }>({});
+  const [colorHarmony, setColorHarmony] = useState<ImageColorHarmonyAnalysis | null>(null);
+
+  const desktopInputRef = useRef<HTMLInputElement>(null);
+  const mobileInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync incoming slides when not dirty (never auto-open any slide editor)
+  useEffect(() => {
+    if (!isDirty && Array.isArray(slides) && slides.length > 0) {
+      setLocalSlides(slides);
+      if (selectedSlideId && !slides.some((s) => s.id === selectedSlideId)) {
+        setSelectedSlideId('');
+      }
+    }
+  }, [slides, isDirty, selectedSlideId]);
+
+  useEffect(() => {
+    if (!isDirty && initialTransition) {
+      setTransitionMode(initialTransition);
+    }
+  }, [initialTransition, isDirty]);
+
+  const activeSlideIndex = useMemo(() => {
+    if (!selectedSlideId) return -1;
+    return localSlides.findIndex((s) => s.id === selectedSlideId);
+  }, [localSlides, selectedSlideId]);
+
+  const currentSlide: HeroBannerItem | undefined =
+    activeSlideIndex >= 0 ? localSlides[activeSlideIndex] : undefined;
+
+  // Sample brightness & dominant color harmony whenever currentSlide.image changes
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentSlide?.image) {
+      setColorHarmony(null);
+      return;
+    }
+    sampleImageBrightnessAndColor(currentSlide.image).then((res) => {
+      if (!cancelled) {
+        setColorHarmony(res);
+      }
     });
-    setExpandedSlideIds(updated);
-  };
-
-  const handleAddNewSlide = () => {
-    const newSlideId = `slide-${Date.now()}`;
-    const newSlide: HeroBannerSlide = {
-      id: newSlideId,
-      image: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1600&auto=format&fit=crop&q=80',
-      mobileImage: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=800&auto=format&fit=crop&q=80',
-      mediaType: 'image',
-      badge: 'New Collection',
-      title: 'Exciting Deals Await',
-      subtitle: 'Premium Quality Assured',
-      description: 'Discover best sellers with express nationwide home delivery across Bangladesh.',
-      bengali: 'Discover best sellers with express nationwide home delivery across Bangladesh.',
-      buttonText: 'Shop Deals',
-      theme: 'from-blue-900 via-sky-900 to-slate-950',
-      badges: [
-        { id: `b-${Date.now()}-1`, text: '🔥 Hot Deals', icon: 'flame', color: 'rose' },
-        { id: `b-${Date.now()}-2`, text: '🚚 Nationwide Delivery', icon: 'truck', color: 'sky' },
-      ],
-      buttons: [
-        { id: `btn-${Date.now()}-1`, text: 'Shop Deals', link: 'shop', variant: 'primary' },
-        { id: `btn-${Date.now()}-2`, text: 'Trending', link: 'trending', variant: 'outline' },
-      ],
+    return () => {
+      cancelled = true;
     };
-    const updated = [...heroBanners, newSlide];
-    setHeroBanners(updated);
-    setExpandedSlideIds((prev) => ({ ...prev, [newSlideId]: true }));
-    onSaveInstant(updated);
+  }, [currentSlide?.image]);
+
+  // Plain summary counts for slides
+  const slideCounts = useMemo(() => {
+    let imageOnlyCount = 0;
+    let withTextCount = 0;
+    let activeNowCount = 0;
+    const now = Date.now();
+    for (const s of localSlides) {
+      const st = inferHeroSlideType(s);
+      if (st === 'image_only') imageOnlyCount++;
+      else withTextCount++;
+      if (getHeroSlideLifecycleStatus(s, now).status === 'active') {
+        activeNowCount++;
+      }
+    }
+    return {
+      total: localSlides.length,
+      imageOnlyCount,
+      withTextCount,
+      activeNowCount,
+    };
+  }, [localSlides]);
+
+  const markModified = () => {
+    setIsDirty(true);
+    setSaveErrorBn(null);
   };
 
-  const handleDeleteSlide = async (idx: number) => {
-    if (heroBanners.length <= 1) {
-      alert('You must have at least one hero slide in the banner carousel.');
+  const updateSlideById = (slideId: string, updater: (prev: HeroBannerItem) => HeroBannerItem) => {
+    setLocalSlides((prev) => prev.map((s) => (s.id === slideId ? updater(s) : s)));
+    markModified();
+  };
+
+  const updateCurrentSlide = (patch: Partial<HeroBannerItem>) => {
+    if (!currentSlide) return;
+    updateSlideById(currentSlide.id, (prev) => {
+      const next: HeroBannerItem = { ...prev, ...patch };
+      // Keep legacy buttons[0] and subtitle/bengali in sync for backwards compatibility
+      if (patch.buttonText !== undefined || patch.buttonLink !== undefined) {
+        const text = patch.buttonText !== undefined ? patch.buttonText : getSlideButtonText(prev);
+        const link =
+          patch.buttonLink !== undefined ? patch.buttonLink : getSlideButtonDestination(prev);
+        next.buttonText = text;
+        next.buttonLink = link;
+        next.buttons = text
+          ? [{ id: prev.buttons?.[0]?.id || 'btn-primary', text, link, variant: 'primary' }]
+          : [];
+      }
+      if (patch.subtitle !== undefined) {
+        next.bengali = patch.subtitle;
+      }
+      return next;
+    });
+  };
+
+  const handleCreateBlankSlide = () => {
+    const nextOrder = localSlides.length + 1;
+    const newSlide: HeroBannerItem = {
+      id: `slide-${Date.now()}`,
+      enabled: true,
+      order: nextOrder,
+      slideType: 'text_over_image',
+      badge: 'নতুন কালেকশন',
+      title: 'আপনার নতুন হিরো শিরোনাম',
+      subtitle: 'এক লাইনে আপনার অফার বা কালেকশনের কথা লিখুন।',
+      bengali: 'এক লাইনে আপনার অফার বা কালেকশনের কথা লিখুন।',
+      buttonText: 'এখনই দেখুন',
+      buttonLink: 'shop',
+      buttonStyle: 'filled',
+      textColorMode: 'light',
+      overlayOpacity: 50,
+      textPosition: 'center-left',
+      contentAlignment: 'left',
+      focalPoint: { x: 50, y: 50 },
+      durationSeconds: globalDurationSec || 5,
+      kenBurns: false,
+      viewsCount: 0,
+      clicksCount: 0,
+      image: heroEditorialImg,
+      mobileImage: heroEditorialImg,
+      mediaType: 'image',
+    };
+    const updated = [...localSlides, newSlide];
+    setLocalSlides(updated);
+    setSelectedSlideId(newSlide.id);
+    setCurrentPage(Math.ceil(updated.length / SLIDES_PER_PAGE));
+    markModified();
+    showToast?.('নতুন স্লাইড যোগ হয়েছে। তথ্য পূরণ করে সেভ করুন।', 'info');
+  };
+
+  const handleApplyReadyTemplate = (templateId: string) => {
+    const tpl = HERO_READY_TEMPLATES.find((t) => t.id === templateId);
+    if (!tpl) return;
+    const nextOrder = localSlides.length + 1;
+    const created = tpl.createSlide(nextOrder);
+    const updated = [...localSlides, created];
+    setLocalSlides(updated);
+    setSelectedSlideId(created.id);
+    setCurrentPage(Math.ceil(updated.length / SLIDES_PER_PAGE));
+    markModified();
+    showToast?.(
+      `"${tpl.nameBn}" টেমপ্লেট যোগ হয়েছে (এখন বন্ধ আছে — ছবি ও লেখা মিলিয়ে চালু করুন)।`,
+      'info'
+    );
+  };
+
+  const handleDuplicateSlide = (slide: HeroBannerItem) => {
+    const copy: HeroBannerItem = {
+      ...slide,
+      id: `slide-copy-${Date.now()}`,
+      title: slide.title ? `${slide.title} (কপি)` : '',
+      enabled: false,
+      viewsCount: 0,
+      clicksCount: 0,
+      order: localSlides.length + 1,
+    };
+    const idx = localSlides.findIndex((s) => s.id === slide.id);
+    const updated = [...localSlides];
+    updated.splice(idx + 1, 0, copy);
+    setLocalSlides(updated.map((s, i) => ({ ...s, order: i + 1 })));
+    setSelectedSlideId(copy.id);
+    markModified();
+    showToast?.('স্লাইডটি ডুপ্লিকেট করা হয়েছে।', 'info');
+  };
+
+  const handleDeleteSlide = (slideId: string) => {
+    if (localSlides.length <= 1) {
+      showToast?.('অন্তত একটি হিরো স্লাইড থাকা প্রয়োজন।', 'error');
+      setConfirmDeleteId(null);
       return;
     }
-    const updated = heroBanners.filter((_, i) => i !== idx);
-    setHeroBanners(updated);
-    await onSaveInstant(updated);
+    const updated = localSlides
+      .filter((s) => s.id !== slideId)
+      .map((s, idx) => ({ ...s, order: idx + 1 }));
+    setLocalSlides(updated);
+    if (selectedSlideId === slideId) {
+      setSelectedSlideId(updated[0]?.id || '');
+    }
+    setConfirmDeleteId(null);
+    markModified();
+    showToast?.('স্লাইড মুছে ফেলা হয়েছে।', 'info');
   };
 
-  const handleMoveSlide = (idx: number, direction: 'up' | 'down') => {
-    if ((direction === 'up' && idx === 0) || (direction === 'down' && idx === heroBanners.length - 1)) {
+  const handleMoveSlide = (index: number, direction: 'up' | 'down') => {
+    const targetIdx = direction === 'up' ? index - 1 : index + 1;
+    if (targetIdx < 0 || targetIdx >= localSlides.length) return;
+    const copy = [...localSlides];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(targetIdx, 0, moved);
+    setLocalSlides(copy.map((s, idx) => ({ ...s, order: idx + 1 })));
+    markModified();
+  };
+
+  const handleDragStart = (index: number) => {
+    setDraggedIndex(index);
+  };
+
+  const handleDragOver = (e: React.DragEvent, index: number) => {
+    e.preventDefault();
+    if (draggedIndex === null || draggedIndex === index) return;
+    const copy = [...localSlides];
+    const [moved] = copy.splice(draggedIndex, 1);
+    copy.splice(index, 0, moved);
+    setLocalSlides(copy.map((s, idx) => ({ ...s, order: idx + 1 })));
+    setDraggedIndex(index);
+    markModified();
+  };
+
+  const handleDragEnd = () => {
+    setDraggedIndex(null);
+  };
+
+  const handleImageFileUpload = async (file: File, slot: 'desktop' | 'mobile') => {
+    if (!currentSlide) return;
+    if (!file.type.startsWith('image/')) {
+      showToast?.('অনুগ্রহ করে একটি সঠিক ছবির ফাইল (JPG, PNG, WebP) দিন।', 'error');
       return;
     }
-    const updated = [...heroBanners];
-    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-    const temp = updated[idx];
-    updated[idx] = updated[targetIdx];
-    updated[targetIdx] = temp;
-    setHeroBanners(updated);
+
+    setUploadingSlot(slot);
+    try {
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('ছবি পড়া যায়নি'));
+        reader.readAsDataURL(file);
+      });
+
+      const compressed = await compressAndMeasureImageDataUrl(rawDataUrl, file.size, {
+        slot,
+        maxWidth: slot === 'mobile' ? 900 : 1600,
+        quality: 0.82,
+      });
+
+      setAspectWarnings((prev) => ({ ...prev, [slot]: compressed.aspectWarning }));
+
+      // Sample brightness & dominant color if desktop image
+      let harmonyPatch: Partial<HeroBannerItem> = {};
+      if (slot === 'desktop') {
+        const harmony = await sampleImageBrightnessAndColor(compressed.dataUrl);
+        setColorHarmony(harmony);
+        if (currentSlide.overlayOpacity === undefined) {
+          harmonyPatch.overlayOpacity = harmony.suggestedOverlayOpacity;
+        }
+        harmonyPatch.sampledPanelColor = harmony.dominantPanelHex;
+      }
+
+      const prevCompression = currentSlide.compressionInfo || {};
+      updateCurrentSlide({
+        ...(slot === 'desktop'
+          ? { image: compressed.dataUrl }
+          : { mobileImage: compressed.dataUrl }),
+        ...harmonyPatch,
+        compressionInfo: {
+          ...prevCompression,
+          [slot]: {
+            beforeKb: compressed.beforeKb,
+            afterKb: compressed.afterKb,
+            width: compressed.width,
+            height: compressed.height,
+          },
+        },
+      });
+
+      showToast?.(
+        `${slot === 'desktop' ? 'ডেস্কটপ' : 'মোবাইল'} ছবি ওয়েবের জন্য অপ্টিমাইজ করা হয়েছে (${toBanglaNumber(
+          compressed.beforeKb
+        )} KB → ${toBanglaNumber(compressed.afterKb)} KB)।`,
+        'success'
+      );
+    } catch {
+      showToast?.('ছবি আপলোড করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'error');
+    } finally {
+      setUploadingSlot(null);
+    }
   };
 
-  const allExpanded = heroBanners.length > 0 && heroBanners.every((s, i) => Boolean(expandedSlideIds[s.id || `slide-${i}`]));
+  const handleSaveAndPublish = async () => {
+    setIsSaving(true);
+    setSaveErrorBn(null);
+    try {
+      const normalized = localSlides.map((s, idx) => ({
+        ...s,
+        order: idx + 1,
+        slideType: inferHeroSlideType(s),
+      }));
+      await onSave(normalized, {
+        heroTransition: transitionMode,
+        heroRotationSeconds: globalDurationSec,
+      });
+      const nowStr = new Date().toLocaleTimeString('bn-BD', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      setLastSavedTimeBn(nowStr);
+      setIsDirty(false);
+      showToast?.('হিরো স্লাইড সেভ ও স্টোরফ্রন্টে প্রকাশ করা হয়েছে।', 'success');
+    } catch {
+      const errMsg =
+        'সেভ করতে সমস্যা হয়েছে। আপনার লেখা পরিবর্তনগুলো অক্ষত আছে — ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।';
+      setSaveErrorBn(errMsg);
+      showToast?.(errMsg, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
-  const heroChartData = useMemo(() => {
-    const imgCount = heroBanners.filter((s) => (s.mediaType || 'image') === 'image').length;
-    const vidCount = heroBanners.filter((s) => s.mediaType === 'video').length;
-    const ytCount = heroBanners.filter((s) => s.mediaType === 'youtube').length;
-
-    const mediaSlices = [
-      { id: 'image', label: 'Image Banner', value: imgCount, color: '#2563EB' },
-      { id: 'video', label: 'Uploaded Video', value: vidCount, color: '#7C3AED' },
-      { id: 'youtube', label: 'YouTube Embed', value: ytCount, color: '#E11D48' },
-    ];
-
-    const slideBars = heroBanners.map((s, idx) => ({
-      id: s.id || `slide-${idx}`,
-      label: `Slide #${idx + 1}`,
-      value: s.badges?.length || (s.badge ? 1 : 0),
-      secondaryValue: s.buttons?.length || 1,
+  // Pagination for slide list when 10+ slides exist
+  const totalPages = Math.max(1, Math.ceil(localSlides.length / SLIDES_PER_PAGE));
+  const paginatedSlides = useMemo(() => {
+    const start = (currentPage - 1) * SLIDES_PER_PAGE;
+    return localSlides.slice(start, start + SLIDES_PER_PAGE).map((slide, idx) => ({
+      slide,
+      absoluteIndex: start + idx,
     }));
+  }, [localSlides, currentPage]);
 
-    return { mediaSlices, slideBars };
-  }, [heroBanners]);
+  // Derived fields for currentSlide
+  const currentSlideType: HeroSlideType = currentSlide
+    ? inferHeroSlideType(currentSlide)
+    : 'text_over_image';
+  const currentFocal = currentSlide?.focalPoint || { x: 50, y: 50 };
+  const currentTextPos: HeroTextPosition = currentSlide?.textPosition || 'center-left';
+  const mobileSanity = resolveMobileTextPosition(currentTextPos, currentFocal);
+  const currentButtonText = currentSlide ? getSlideButtonText(currentSlide) : '';
+  const currentDestinationRaw = currentSlide ? getSlideButtonDestination(currentSlide) : 'shop';
+  const parsedDestination = describeDestination(currentDestinationRaw, categories, products);
+  const destinationMismatchWarning = currentSlide
+    ? detectLabelDestinationMismatch(
+        currentButtonText || currentSlide.title,
+        currentDestinationRaw,
+        categories,
+        products
+      )
+    : null;
+  const contrastWarning = currentSlide
+    ? checkHeroTextContrastWarning(currentSlide, colorHarmony?.brightness ?? 155)
+    : null;
+
+  const handleDestinationKindChange = (newKind: string) => {
+    if (newKind === 'home') {
+      updateCurrentSlide({ buttonLink: 'home' });
+    } else if (newKind === 'shop') {
+      updateCurrentSlide({ buttonLink: 'shop' });
+    } else if (newKind === 'category') {
+      const firstCat = categories[0]?.name || 'Fashion';
+      updateCurrentSlide({ buttonLink: `category:${firstCat}` });
+    } else if (newKind === 'product') {
+      const firstProd = products[0]?.id || '';
+      updateCurrentSlide({ buttonLink: `product:${firstProd}` });
+    } else if (newKind === 'tag') {
+      updateCurrentSlide({ buttonLink: 'tag:Flash Sale' });
+    } else if (newKind === 'custom') {
+      updateCurrentSlide({ buttonLink: 'custom:track' });
+    }
+  };
+
+  // Collect store media gallery from products + default editorial banner
+  const storeMediaGallery = useMemo(() => {
+    const items: { label: string; url: string }[] = [
+      { label: 'KenaX BD এডিটোরিয়াল ব্যানার', url: heroEditorialImg },
+    ];
+    const seen = new Set<string>([heroEditorialImg]);
+    for (const p of products) {
+      const img = p.image || p.images?.[0];
+      if (img && !seen.has(img)) {
+        seen.add(img);
+        items.push({ label: p.name, url: img });
+      }
+      if (items.length >= 24) break;
+    }
+    return items;
+  }, [products]);
 
   return (
-    <div id="admin-hero-slides-manager" className="p-3 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3.5 sm:space-y-4">
-      {/* Top Header & Cloud Sync Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <div className="p-1.5 sm:p-2 rounded-xl bg-sky-50 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 border border-sky-200 dark:border-sky-800 shrink-0">
-              <ImageIcon className="w-4 h-4 sm:w-5 sm:h-5" />
+    <div className="space-y-6">
+      {/* Top Header Strip: Plain Counts + U3 Hero Transition + Truthful Save State + Publish Button */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900">হিরো স্লাইড</h2>
+              {/* Truthful Save State Badge */}
+              {isDirty ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                  <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                  অসেভ করা পরিবর্তন আছে
+                </span>
+              ) : lastSavedTimeBn ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-teal-50 text-[#0F766E] border border-teal-200">
+                  <Check className="w-3.5 h-3.5" />
+                  সেভ হয়েছে · {lastSavedTimeBn}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                  সব পরিবর্তন সংরক্ষিত
+                </span>
+              )}
+
+              {/* Direct link to inspect live storefront after save */}
+              <a
+                href="/?view=home"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline px-2 py-1 rounded-lg hover:bg-teal-50/70 transition-colors"
+              >
+                <span>স্টোরফ্রন্টে দেখুন</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             </div>
-            <h3 className="font-black text-xs sm:text-base text-slate-900 dark:text-white">
-              Top Hero Banner Carousel Slides
-            </h3>
-            <span className="hidden sm:inline-block text-[10px] font-black px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-              {heroBanners.length} Active Slides
-            </span>
-            <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Synced</span>
-            </span>
+
+            {/* Plain count line for slides */}
+            <p className="text-xs sm:text-sm font-medium text-slate-600">
+              মোট স্লাইড {toBanglaNumber(slideCounts.total)} · ছবির স্লাইড{' '}
+              {toBanglaNumber(slideCounts.imageOnlyCount)} · লেখাসহ{' '}
+              {toBanglaNumber(slideCounts.withTextCount)} · স্টোরফ্রন্টে চলছে{' '}
+              {toBanglaNumber(slideCounts.activeNowCount)}
+            </p>
           </div>
-          {/* Subtext hidden on mobile as requested */}
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 hidden sm:block">
-            Manage top storefront slides, desktop &amp; mobile optimized artwork, floating badges, and call-to-action buttons.
-          </p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-          <button
-            type="button"
-            id="btn-toggle-expand-slides"
-            onClick={() => setAllSlidesExpanded(!allExpanded)}
-            className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer"
-          >
-            {allExpanded ? 'Collapse All' : 'Expand All'}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {/* U3: Hero-Level Transition Picker */}
+            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <span className="text-xs font-semibold text-slate-600 px-2">স্লাইড বদল:</span>
+              {(
+                [
+                  { id: 'fade', labelBn: 'ফেড' },
+                  { id: 'slide', labelBn: 'স্লাইড' },
+                  { id: 'zoom', labelBn: 'হালকা জুম' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTransitionMode(t.id);
+                    markModified();
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    transitionMode === t.id
+                      ? 'bg-[#0F766E] text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-white/70'
+                  }`}
+                >
+                  {t.labelBn}
+                </button>
+              ))}
+            </div>
 
-          <button
-            type="button"
-            id="btn-add-hero-slide-top"
-            onClick={handleAddNewSlide}
-            className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1 shadow-xs transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Slide</span>
-          </button>
-
-          <button
-            type="button"
-            id="btn-save-hero-slides-top"
-            disabled={isSavingDirectly}
-            onClick={() => onSaveInstant()}
-            className="px-3 sm:px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] sm:text-xs font-black flex items-center gap-1 shadow-sm transition-all active:scale-98 cursor-pointer disabled:opacity-50"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{isSavingDirectly ? 'Saving...' : 'Save Slides'}</span>
-          </button>
-
-          <button
-            type="button"
-            id="btn-reset-hero-slides"
-            onClick={() => {
-              if (confirm('Reset hero slides to standard defaults?')) {
-                setHeroBanners(DEFAULT_HERO_BANNERS);
-                onSaveInstant(DEFAULT_HERO_BANNERS);
-              }
-            }}
-            title="Reset to default slides"
-            className="text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 p-1.5 rounded-xl transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Direct Save Toast Notification */}
-      {directSaveToast && (
-        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-xs font-bold flex items-center justify-between gap-2 animate-in fade-in shadow-xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>{directSaveToast}</span>
-          </div>
-          {onDismissToast && (
+            {/* ONE Primary Save & Publish Button */}
             <button
               type="button"
-              onClick={onDismissToast}
-              className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 cursor-pointer"
+              onClick={handleSaveAndPublish}
+              disabled={isSaving}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0d645d] disabled:opacity-60 text-white text-sm font-semibold shadow-xs transition-all cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <Save className="w-4 h-4" />
+              <span>{isSaving ? 'সেভ হচ্ছে...' : 'সেভ ও প্রকাশ করুন'}</span>
             </button>
-          )}
+          </div>
         </div>
-      )}
 
-      {/* Hero Slides Analytics */}
-      <CollapsibleAnalyticsPanel title="Hero Carousel Breakdown" defaultOpen={true}>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SaasDonutChart
-            title="Media Format Mix"
-            subtitle="Image banners vs video & YouTube slides"
-            data={heroChartData.mediaSlices}
-            centerLabel="Slides"
-          />
-          <SaasBarChart
-            title="Badges & CTA Buttons per Slide"
-            subtitle="Click a slide bar to expand its editor"
-            data={heroChartData.slideBars}
-            primaryLabel="Badges"
-            secondaryLabel="CTA Buttons"
-            onSelectBar={(bar) => {
-              if (bar.id) {
-                setExpandedSlideIds((prev) => ({ ...prev, [bar.id!]: true }));
-              }
-            }}
-          />
+        {saveErrorBn && (
+          <div className="mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-medium flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{saveErrorBn}</span>
+          </div>
+        )}
+      </div>
+
+      {/* §1 Slide List + "+ নতুন স্লাইড" (Marigold #F2A007) + U5 Ready Templates */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-100">
+          <h3 className="text-base font-bold text-slate-900">স্লাইড তালিকা</h3>
+
+          <button
+            type="button"
+            onClick={handleCreateBlankSlide}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F2A007] hover:bg-[#d98e06] text-slate-950 text-sm font-bold shadow-xs transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>+ নতুন স্লাইড</span>
+          </button>
         </div>
-      </CollapsibleAnalyticsPanel>
 
-      {/* Compact Accordion Slides List */}
-      <div className="space-y-3">
-        {heroBanners.map((slide, idx) => {
-          const slideKey = slide.id || `slide-${idx}`;
-          const isExpanded = Boolean(expandedSlideIds[slideKey]);
-          const activeSubtab = activeSlideSubtabs[slideKey] || 'content';
-          const badgesCount = slide.badges?.length || (slide.badge ? 1 : 0);
-          const buttonsCount = slide.buttons?.length || 1;
-          const mediaType = slide.mediaType || 'image';
-
-          return (
-            <div
-              key={slideKey}
-              id={`slide-card-${idx}`}
-              className={`rounded-2xl border transition-all duration-200 overflow-hidden ${
-                isExpanded
-                  ? 'bg-white dark:bg-slate-900 border-sky-300 dark:border-sky-800 shadow-md ring-1 ring-sky-200 dark:ring-sky-900'
-                  : 'bg-slate-50/90 dark:bg-slate-800/60 hover:bg-slate-100/90 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-800 shadow-2xs'
-              }`}
+        {/* 4 One-Tap Ready Templates */}
+        <div className="flex flex-wrap items-center gap-2 bg-[#FFF9EC] border border-[#F2A007]/30 rounded-xl p-3">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 mr-1">
+            <Sparkles className="w-3.5 h-3.5 text-[#F2A007]" />
+            রেডি টেমপ্লেট:
+          </span>
+          {HERO_READY_TEMPLATES.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => handleApplyReadyTemplate(tpl.id)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-teal-50 text-slate-800 hover:text-[#0F766E] border border-slate-200 hover:border-teal-300 text-xs font-semibold transition-all cursor-pointer"
             >
-              {/* Compact Slide Header Bar (Click to toggle) */}
-              <div className="p-2 sm:p-3 flex items-center justify-between gap-2 select-none">
-                <div
-                  onClick={() => toggleSlideExpanded(slideKey)}
-                  className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 cursor-pointer"
-                >
-                  {/* Slide Index Badge */}
-                  <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg sm:rounded-xl bg-slate-900 text-white font-black text-[10px] sm:text-xs flex items-center justify-center shrink-0 shadow-2xs">
-                    #{idx + 1}
-                  </span>
+              <Plus className="w-3.5 h-3.5 text-[#0F766E]" />
+              <span>{tpl.nameBn}</span>
+            </button>
+          ))}
+        </div>
 
-                  {/* Mini Thumbnail */}
-                  <div className="w-10 h-7 sm:w-12 sm:h-8 rounded-lg overflow-hidden bg-slate-800 border border-slate-300 shrink-0 relative flex items-center justify-center shadow-2xs">
-                    {mediaType === 'youtube' && slide.youtubeUrl ? (
-                      <Youtube className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-500" />
-                    ) : mediaType === 'video' && slide.videoUrl ? (
-                      <Video className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400" />
-                    ) : slide.image && slide.image.trim() !== '' ? (
-                      <img
-                        src={getOptimizedImageUrl(slide.image, 200)}
-                        alt="Slide thumbnail"
-                        className="w-full h-full object-cover"
-                        referrerPolicy="no-referrer"
-                        onError={(e) => handleImageError(e, slide.image)}
+        {/* Slide Cards Grid/List */}
+        <div className="space-y-2.5">
+          {paginatedSlides.map(({ slide, absoluteIndex }) => {
+            const isSelected = slide.id === currentSlide?.id;
+            const lifecycle = getHeroSlideLifecycleStatus(slide);
+            const sType = inferHeroSlideType(slide);
+            const displayHeadline =
+              sType === 'image_only'
+                ? 'শুধু ছবি'
+                : (slide.title || '').trim() || 'শিরোনামহীন স্লাইড';
+            const views = slide.viewsCount ?? 0;
+            const clicks = slide.clicksCount ?? 0;
+            const isEnabled = slide.enabled !== false;
+
+            return (
+              <div
+                key={slide.id}
+                draggable
+                onDragStart={() => handleDragStart(absoluteIndex)}
+                onDragOver={(e) => handleDragOver(e, absoluteIndex)}
+                onDragEnd={handleDragEnd}
+                onClick={() => setSelectedSlideId(slide.id)}
+                className={`group rounded-xl border p-3 sm:p-3.5 transition-all cursor-pointer ${
+                  isSelected
+                    ? 'border-[#0F766E] bg-teal-50/35 ring-2 ring-[#0F766E]/15'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  {/* Left: Drag Handle + Order # + Thumbnail + Headline + Status Chip + Stats */}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="flex flex-col items-center gap-0.5 text-slate-400 hover:text-slate-700 cursor-grab"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        aria-label="উপরে নিন"
+                        disabled={absoluteIndex === 0}
+                        onClick={() => handleMoveSlide(absoluteIndex, 'up')}
+                        className="min-w-[32px] min-h-[28px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-1 hover:text-[#0F766E] disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <GripVertical className="w-4 h-4" />
+                      <button
+                        type="button"
+                        aria-label="নিচে নিন"
+                        disabled={absoluteIndex === localSlides.length - 1}
+                        onClick={() => handleMoveSlide(absoluteIndex, 'down')}
+                        className="min-w-[32px] min-h-[28px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-1 hover:text-[#0F766E] disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold shrink-0">
+                      #{toBanglaNumber(absoluteIndex + 1)}
+                    </span>
+
+                    {/* Real Thumbnail with Deep Teal fallback */}
+                    <div className="w-16 h-11 sm:w-20 sm:h-12 rounded-lg overflow-hidden bg-[#0F766E] border border-slate-200 shrink-0 relative">
+                      {slide.image ? (
+                        <img
+                          src={slide.image}
+                          alt={displayHeadline}
+                          style={{
+                            objectPosition: `${slide.focalPoint?.x ?? 50}% ${
+                              slide.focalPoint?.y ?? 50
+                            }%`,
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-white/80">
+                          <ImageIcon className="w-4 h-4" />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-slate-900 truncate max-w-[240px] sm:max-w-[340px]">
+                          {displayHeadline}
+                        </p>
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${lifecycle.chipClass}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${lifecycle.dotClass}`} />
+                          {lifecycle.labelBn}
+                        </span>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600">
+                          {sType === 'image_only'
+                            ? 'শুধু ছবি'
+                            : sType === 'text_beside_image'
+                            ? 'পাশে লেখা'
+                            : 'ছবির উপর লেখা'}
+                        </span>
+                      </div>
+
+                      {/* U7: Honest per-slide views & button clicks */}
+                      <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500 font-medium">
+                        <span className="inline-flex items-center gap-1">
+                          <Eye className="w-3.5 h-3.5 text-slate-400" />
+                          দেখা হয়েছে {toBanglaNumber(views)}
+                        </span>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <MousePointerClick className="w-3.5 h-3.5 text-slate-400" />
+                          বাটনে ক্লিক {toBanglaNumber(clicks)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Active Switch + Edit / Duplicate / Delete */}
+                  <div
+                    className="flex flex-wrap items-center justify-end gap-2 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <label className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-2 cursor-pointer select-none mr-1">
+                      <input
+                        type="checkbox"
+                        checked={isEnabled}
+                        onChange={(e) =>
+                          updateSlideById(slide.id, (prev) => ({
+                            ...prev,
+                            enabled: e.target.checked,
+                          }))
+                        }
+                        className="sr-only peer"
                       />
+                      <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all relative peer-checked:bg-[#0F766E]" />
+                      <span className="text-xs font-semibold text-slate-700">
+                        {isEnabled ? 'চালু' : 'বন্ধ'}
+                      </span>
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSlideId(slide.id)}
+                      className={`min-h-[44px] sm:min-h-[34px] px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      সম্পাদনা
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateSlide(slide)}
+                      title="ডুপ্লিকেট করুন"
+                      aria-label="ডুপ্লিকেট করুন"
+                      className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center p-2 sm:p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer"
+                    >
+                      <Copy className="w-4 h-4" />
+                    </button>
+
+                    {confirmDeleteId === slide.id ? (
+                      <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1 min-h-[44px] sm:min-h-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSlide(slide.id)}
+                          className="text-xs font-bold text-rose-700 hover:underline px-1 cursor-pointer"
+                        >
+                          নিশ্চিত মুছুন
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="text-slate-500 hover:text-slate-800 p-1 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     ) : (
-                      <ImageIcon className="w-3.5 h-3.5 text-slate-400" />
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(slide.id)}
+                        title="মুছুন"
+                        aria-label="মুছুন"
+                        className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center p-2 sm:p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 border border-slate-200 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Clean Pagination when > 8 slides */}
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs font-semibold text-slate-600">
+            <span>
+              পৃষ্ঠা {toBanglaNumber(currentPage)} / {toBanglaNumber(totalPages)}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                আগের পৃষ্ঠা
+              </button>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                পরের পৃষ্ঠা
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Responsive Slide Editor Modal / Sheet — ONLY opens for the clicked slide */}
+      {currentSlide && (
+        <div
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-slate-900/60 backdrop-blur-xs md:p-5"
+          onClick={() => setSelectedSlideId('')}
+        >
+          <div
+            className="w-full md:max-w-6xl bg-[#F8FAFC] rounded-t-2xl md:rounded-2xl border border-slate-200 shadow-2xl h-[92vh] md:max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-white px-4 sm:px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="px-2.5 py-1 rounded-lg bg-[#0F766E] text-white text-xs font-bold shrink-0">
+                  #{toBanglaNumber(activeSlideIndex + 1)}
+                </span>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                  {(currentSlide.title || '').trim() || 'স্লাইড সম্পাদনা'}
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSaveAndPublish();
+                  }}
+                  disabled={isSaving}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0d645d] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isSaving ? 'সেভ হচ্ছে...' : 'সেভ করুন'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSlideId('')}
+                  aria-label="বন্ধ করুন"
+                  className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* LEFT PANE: 3 Calm Steps on One Screen */}
+                <div className="lg:col-span-7 space-y-6">
+                  {/* STEP (১) ছবি */}
+                  <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-7 h-7 rounded-lg bg-[#0F766E] text-white text-xs font-bold flex items-center justify-center">
+                          ১
+                        </span>
+                        <h3 className="text-base font-bold text-slate-900">
+                          ছবি (স্লাইড #{toBanglaNumber(activeSlideIndex + 1)})
+                        </h3>
+                      </div>
+                    </div>
+
+              {/* Hidden File Inputs */}
+              <input
+                ref={desktopInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handleImageFileUpload(file, 'desktop');
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={mobileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handleImageFileUpload(file, 'mobile');
+                  e.target.value = '';
+                }}
+              />
+
+              {/* Desktop & Mobile Dropzones Side-by-Side */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Desktop Image Slot (1600x700) */}
+                <div className="rounded-xl border border-slate-200 p-3.5 bg-slate-50/60 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
+                      ডেস্কটপ ছবি
+                    </label>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      প্রস্তাবিত ১৬০০×৭০০
+                    </span>
+                  </div>
+
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) handleImageFileUpload(file, 'desktop');
+                    }}
+                    onClick={() => desktopInputRef.current?.click()}
+                    className="relative h-32 rounded-xl overflow-hidden border-2 border-dashed border-slate-300 hover:border-[#0F766E] bg-white flex flex-col items-center justify-center cursor-pointer group transition-colors"
+                  >
+                    {currentSlide.image ? (
+                      <>
+                        <img
+                          src={currentSlide.image}
+                          alt="ডেস্কটপ প্রিভিউ"
+                          style={{
+                            objectPosition: `${currentFocal.x}% ${currentFocal.y}%`,
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-semibold gap-1.5">
+                          <Upload className="w-4 h-4" />
+                          <span>নতুন ছবি আপলোড করুন</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-center p-3">
+                        <Upload className="w-6 h-6 text-[#0F766E] mx-auto mb-1" />
+                        <p className="text-xs font-semibold text-slate-700">
+                          ট্যাপ করুন বা ছবি টেনে আনুন
+                        </p>
+                      </div>
                     )}
                   </div>
 
-                  {/* Slide Titles & Summary */}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                        {slide.title || `Slide #${idx + 1}`}
+                  {uploadingSlot === 'desktop' && (
+                    <p className="text-xs font-semibold text-[#0F766E]">
+                      ছবি রিসাইজ ও কম্প্রেস হচ্ছে...
+                    </p>
+                  )}
+
+                  {currentSlide.compressionInfo?.desktop && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[#0F766E] text-[11px] font-semibold">
+                      <Check className="w-3 h-3" />
+                      <span>
+                        ওয়েব অপ্টিমাইজড:{' '}
+                        {toBanglaNumber(currentSlide.compressionInfo.desktop.beforeKb)} KB →{' '}
+                        {toBanglaNumber(currentSlide.compressionInfo.desktop.afterKb)} KB
                       </span>
-                      {slide.subtitle && (
-                        <span className="hidden sm:inline text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
-                          — {slide.subtitle}
-                        </span>
-                      )}
                     </div>
+                  )}
 
-                    <div className="flex items-center gap-1 sm:gap-1.5 mt-0.5 overflow-hidden flex-nowrap">
-                      {/* Media Type Chip */}
-                      <span className="text-[9px] sm:text-[10px] font-bold px-1.5 py-0.2 rounded-md bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 shrink-0">
-                        {mediaType === 'youtube' ? '📺 YT' : mediaType === 'video' ? '🎬 Video' : '🖼️ Image'}
-                      </span>
+                  {aspectWarnings.desktop && (
+                    <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                      {aspectWarnings.desktop}
+                    </p>
+                  )}
 
-                      {/* Badges count chip */}
-                      <span className="text-[9px] sm:text-[10px] font-bold px-1.5 py-0.2 rounded-md bg-sky-50 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 shrink-0">
-                        🏷️ {badgesCount} {badgesCount === 1 ? 'Badge' : 'Badges'}
-                      </span>
-
-                      {/* Buttons count chip */}
-                      <span className="text-[9px] sm:text-[10px] font-bold px-1.5 py-0.2 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
-                        🔘 {buttonsCount} {buttonsCount === 1 ? 'Button' : 'Buttons'}
-                      </span>
-
-                      {slide.badge && (
-                        <span className="hidden md:inline text-[10px] font-semibold text-slate-500 truncate max-w-[120px]">
-                          Tag: {slide.badge}
-                        </span>
-                      )}
-                    </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => desktopInputRef.current?.click()}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer"
+                    >
+                      ফাইল আপলোড
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaPickerTarget('desktop')}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#0F766E] border border-teal-200 text-xs font-semibold cursor-pointer"
+                    >
+                      স্টোর মিডিয়া
+                    </button>
                   </div>
                 </div>
 
-                {/* Quick Toolbar (Always accessible) */}
-                <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => handleMoveSlide(idx, 'up')}
-                    title="Move Up"
-                    className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-20 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  >
-                    <ChevronUp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                  </button>
+                {/* Mobile Image Slot (900x1200 optional) */}
+                <div className="rounded-xl border border-slate-200 p-3.5 bg-slate-50/60 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-[#0F766E]" />
+                      মোবাইলের ছবি (ঐচ্ছিক)
+                    </label>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      প্রস্তাবিত ৯০০×১২০০
+                    </span>
+                  </div>
 
-                  <button
-                    type="button"
-                    disabled={idx === heroBanners.length - 1}
-                    onClick={() => handleMoveSlide(idx, 'down')}
-                    title="Move Down"
-                    className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-20 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) handleImageFileUpload(file, 'mobile');
+                    }}
+                    onClick={() => mobileInputRef.current?.click()}
+                    className="relative h-32 rounded-xl overflow-hidden border-2 border-dashed border-slate-300 hover:border-[#0F766E] bg-white flex flex-col items-center justify-center cursor-pointer group transition-colors"
                   >
-                    <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                  </button>
+                    {currentSlide.mobileImage ? (
+                      <>
+                        <img
+                          src={currentSlide.mobileImage}
+                          alt="মোবাইল প্রিভিউ"
+                          style={{
+                            objectPosition: `${currentFocal.x}% ${currentFocal.y}%`,
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-semibold gap-1.5">
+                          <Upload className="w-4 h-4" />
+                          <span>মোবাইল ছবি বদলান</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-center p-3">
+                        <Upload className="w-6 h-6 text-slate-400 mx-auto mb-1" />
+                        <p className="text-xs font-semibold text-slate-600">
+                          না দিলে ডেস্কটপ ছবি ফোকাস অনুযায়ী দেখাবে
+                        </p>
+                      </div>
+                    )}
+                  </div>
 
-                  <button
-                    type="button"
-                    disabled={heroBanners.length <= 1}
-                    onClick={() => setSlideToDeleteIndex(idx)}
-                    title="Delete Slide"
-                    className="p-1 sm:p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 disabled:opacity-20 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                  </button>
+                  {uploadingSlot === 'mobile' && (
+                    <p className="text-xs font-semibold text-[#0F766E]">
+                      মোবাইল ছবি রিসাইজ ও কম্প্রেস হচ্ছে...
+                    </p>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => toggleSlideExpanded(slideKey)}
-                    title={isExpanded ? 'Collapse Slide' : 'Expand Slide'}
-                    className={`p-1 rounded-lg transition-transform duration-200 cursor-pointer ${
-                      isExpanded ? 'bg-sky-100 text-sky-700 rotate-180' : 'text-slate-500 hover:bg-slate-200'
-                    }`}
-                  >
-                    <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                  </button>
+                  {currentSlide.compressionInfo?.mobile && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[#0F766E] text-[11px] font-semibold">
+                      <Check className="w-3 h-3" />
+                      <span>
+                        ওয়েব অপ্টিমাইজড:{' '}
+                        {toBanglaNumber(currentSlide.compressionInfo.mobile.beforeKb)} KB →{' '}
+                        {toBanglaNumber(currentSlide.compressionInfo.mobile.afterKb)} KB
+                      </span>
+                    </div>
+                  )}
+
+                  {aspectWarnings.mobile && (
+                    <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                      {aspectWarnings.mobile}
+                    </p>
+                  )}
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => mobileInputRef.current?.click()}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer"
+                    >
+                      ফাইল আপলোড
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaPickerTarget('mobile')}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#0F766E] border border-teal-200 text-xs font-semibold cursor-pointer"
+                    >
+                      স্টোর মিডিয়া
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {/* Expanded Configuration Panel */}
-              {isExpanded && (
-                <div className="p-3 sm:p-5 border-t border-slate-200 bg-white space-y-3.5 sm:space-y-4">
-                  {/* Sub-tab Navigation */}
-                  <div className="flex items-center gap-1 sm:gap-1.5 border-b border-slate-200 pb-2 overflow-x-auto no-scrollbar scroll-smooth">
-                    <button
-                      type="button"
-                      onClick={() => setActiveSlideSubtabs((prev) => ({ ...prev, [slideKey]: 'content' }))}
-                      className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
-                        activeSubtab === 'content'
-                          ? 'bg-sky-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>1. Titles &amp; Content</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveSlideSubtabs((prev) => ({ ...prev, [slideKey]: 'badges_buttons' }))}
-                      className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
-                        activeSubtab === 'badges_buttons'
-                          ? 'bg-sky-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>2. Badges &amp; Buttons ({badgesCount + buttonsCount})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveSlideSubtabs((prev) => ({ ...prev, [slideKey]: 'media' }))}
-                      className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
-                        activeSubtab === 'media'
-                          ? 'bg-sky-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <ImageIcon className="w-3.5 h-3.5" />
-                      <span>3. Media &amp; Artwork</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveSlideSubtabs((prev) => ({ ...prev, [slideKey]: 'preview' }))}
-                      className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
-                        activeSubtab === 'preview'
-                          ? 'bg-indigo-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>4. Live Preview</span>
-                    </button>
+              {/* Focal Point Control (ছবির ফোকাস) */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <Crosshair className="w-4 h-4 text-[#0F766E]" />
+                    <span className="text-xs font-bold text-slate-900">
+                      ছবির ফোকাস ({toBanglaNumber(currentFocal.x)}% ×{' '}
+                      {toBanglaNumber(currentFocal.y)}%)
+                    </span>
                   </div>
+                  <p className="text-xs text-slate-600">
+                    ছবির মূল অংশে (মুখ বা পণ্য) ফোকাস রাখলে মোবাইলে সেটি কখনো কেটে যাবে না।
+                  </p>
+                </div>
 
-                  {/* ---------------------------------------------------- */}
-                  {/* SUBTAB 1: Titles & Content */}
-                  {/* ---------------------------------------------------- */}
-                  {activeSubtab === 'content' && (
-                    <div className="space-y-3 animate-in fade-in duration-150">
-                      {/* One-click Clean Image Banner helper */}
-                      <div className="p-2.5 rounded-xl bg-sky-50/80 border border-sky-200 flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-[11px] text-sky-900">
-                          <span className="font-bold">💡 শুধু ইমেজ ব্যানার দেখাতে চান?</span>{' '}
-                          <span className="text-slate-600">কোনো লেখা ও বাটন ছাড়া ক্লিয়ার ইমেজ দেখাতে চাইলে নিচের বাটনে ক্লিক করুন।</span>
-                        </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setFocalPickMode((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      focalPickMode
+                        ? 'bg-[#F2A007] text-slate-950 border-[#F2A007] shadow-xs'
+                        : 'bg-white text-slate-800 border-slate-300 hover:border-[#0F766E]'
+                    }`}
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                    <span>
+                      {focalPickMode
+                        ? 'ডানপাশের প্রিভিউ ছবিতে ট্যাপ করুন'
+                        : 'প্রিভিউতে ট্যাপ করে ফোকাস ঠিক করুন'}
+                    </span>
+                  </button>
+                  {(currentFocal.x !== 50 || currentFocal.y !== 50) && (
+                    <button
+                      type="button"
+                      onClick={() => updateCurrentSlide({ focalPoint: { x: 50, y: 50 } })}
+                      className="px-2.5 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      মাঝখানে রিসেট
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* STEP (২) লেখা ও বাটন */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-5">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-7 h-7 rounded-lg bg-[#0F766E] text-white text-xs font-bold flex items-center justify-center">
+                    ২
+                  </span>
+                  <h3 className="text-base font-bold text-slate-900">লেখা ও বাটন</h3>
+                </div>
+              </div>
+
+              {/* ধরন (Slide Type) — Clean Option Cards without subtitles */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-800">স্লাইডের ধরন</label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        id: 'image_only',
+                        titleBn: 'শুধু ছবি',
+                      },
+                      {
+                        id: 'text_over_image',
+                        titleBn: 'ছবির উপর লেখা',
+                      },
+                      {
+                        id: 'text_beside_image',
+                        titleBn: 'পাশে লেখা',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = currentSlideType === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateCurrentSlide({ slideType: opt.id })}
+                        className={`min-h-[44px] text-left px-3.5 py-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
+                          active
+                            ? 'border-[#0F766E] bg-teal-50/50 ring-2 ring-[#0F766E]/15'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="text-xs font-bold text-slate-900">{opt.titleBn}</span>
+                        {active && <Check className="w-4 h-4 text-[#0F766E] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* When 'image_only' is selected, ALL text/overlay/button-text fields collapse away! */}
+              {currentSlideType === 'image_only' ? (
+                <div className="rounded-xl bg-[#FFF9EC] border border-[#F2A007]/30 p-4 space-y-3">
+                  <p className="text-xs font-semibold text-slate-800">
+                    "শুধু ছবি" মোড চালু আছে — ছবির উপর কোনো অতিরিক্ত লেখা বা বাটন দেখানো হবে না।
+                  </p>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-700">
+                      ছবিতে ক্লিক করলে কোথায় যাবে (ঐচ্ছিক)
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'shop', labelBn: 'শপ (সব পণ্য)' },
+                          { id: 'home', labelBn: 'হোম পেজ' },
+                          { id: 'category', labelBn: 'নির্দিষ্ট ক্যাটাগরি' },
+                          { id: 'product', labelBn: 'নির্দিষ্ট প্রোডাক্ট' },
+                          { id: 'tag', labelBn: 'ট্যাগ কালেকশন' },
+                          { id: 'custom', labelBn: 'কাস্টম লিংক' },
+                        ] as const
+                      ).map((k) => (
                         <button
+                          key={k.id}
                           type="button"
-                          onClick={() => {
-                            const updated = [...heroBanners];
-                            updated[idx].title = '';
-                            updated[idx].subtitle = '';
-                            updated[idx].description = '';
-                            updated[idx].bengali = '';
-                            updated[idx].badge = '';
-                            updated[idx].badges = [];
-                            updated[idx].buttonText = '';
-                            updated[idx].buttons = [];
-                            updated[idx].overlayOpacity = 0;
-                            setHeroBanners(updated);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                          onClick={() => handleDestinationKindChange(k.id)}
+                          className={`px-3 py-2 rounded-lg text-xs font-semibold border text-left cursor-pointer ${
+                            parsedDestination.kind === k.id
+                              ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
                         >
-                          <Trash2 className="w-3 h-3" />
-                          <span>সব টেক্সট ও বাটন ক্লিয়ার করুন (Image-Only)</span>
+                          {k.labelBn}
                         </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* Text & Button Controls for 'text_over_image' and 'text_beside_image' */
+                <div className="space-y-5">
+                  {/* T1: Overlay Darkness Slider (0-100%) for 'text_over_image' */}
+                  {currentSlideType === 'text_over_image' && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-800">
+                          ছবির উপর অন্ধকার ওভারলে ({toBanglaNumber(currentSlide.overlayOpacity ?? 45)}%)
+                        </label>
+                        {colorHarmony && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCurrentSlide({
+                                overlayOpacity: colorHarmony.suggestedOverlayOpacity,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#0F766E] border border-teal-200 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>
+                              ছবির উজ্জ্বলতা অনুযায়ী প্রস্তাবিত:{' '}
+                              {toBanglaNumber(colorHarmony.suggestedOverlayOpacity)}%
+                            </span>
+                          </button>
+                        )}
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="block text-[11px] font-bold text-slate-700">
-                              Top Header Badge Tag (Optional)
-                            </label>
-                            {slide.badge ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const updated = [...heroBanners];
-                                  updated[idx].badge = '';
-                                  if (updated[idx].badges && updated[idx].badges!.length <= 1) {
-                                    updated[idx].badges = [];
-                                  }
-                                  setHeroBanners(updated);
-                                }}
-                                className="text-[10px] text-rose-500 hover:text-rose-700 font-bold flex items-center gap-0.5 cursor-pointer"
-                                title="Remove badge"
-                              >
-                                <X className="w-3 h-3" /> Remove Badge
-                              </button>
-                            ) : null}
-                          </div>
-                          <input
-                            type="text"
-                            placeholder="e.g. Cash on delivery available / Special Eid & festival deals (leave blank for none)"
-                            value={slide.badge || ''}
-                            onChange={(e) => {
-                              const updated = [...heroBanners];
-                              updated[idx].badge = e.target.value;
-                              if (e.target.value) {
-                                const currBadges = updated[idx].badges || [];
-                                if (currBadges.length === 0) {
-                                  updated[idx].badges = [{ id: `b-${Date.now()}`, text: e.target.value, icon: 'sparkles', color: 'sky' }];
-                                } else {
-                                  currBadges[0].text = e.target.value;
-                                  updated[idx].badges = [...currBadges];
-                                }
-                              }
-                              setHeroBanners(updated);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 bg-white focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
-                          />
-                          {/* Quick Badge Suggestions */}
-                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
-                            <span className="text-[10px] text-slate-600 font-medium">Quick Pick:</span>
-                            {[
-                              'Cash on delivery available',
-                              'Special Eid and festival deals',
-                              'Welcome to KenaX BD',
-                              '🔥 Mega Gadget Fest',
-                              '⚡ 100% Genuine Products',
-                            ].map((preset) => (
-                              <button
-                                key={preset}
-                                type="button"
-                                onClick={() => {
-                                  const updated = [...heroBanners];
-                                  updated[idx].badge = preset;
-                                  const currBadges = updated[idx].badges || [];
-                                  if (currBadges.length === 0) {
-                                    updated[idx].badges = [{ id: `b-${Date.now()}`, text: preset, icon: 'sparkles', color: 'sky' }];
-                                  } else {
-                                    currBadges[0].text = preset;
-                                    updated[idx].badges = [...currBadges];
-                                  }
-                                  setHeroBanners(updated);
-                                }}
-                                className={`text-[10px] px-2 py-0.5 rounded-md border transition-all cursor-pointer ${
-                                  slide.badge === preset
-                                    ? 'bg-sky-100 border-sky-400 text-sky-800 font-bold'
-                                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                                }`}
-                              >
-                                {preset}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={currentSlide.overlayOpacity ?? 45}
+                        onChange={(e) =>
+                          updateCurrentSlide({ overlayOpacity: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#0F766E] cursor-pointer"
+                      />
 
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="block text-[11px] font-bold text-slate-700">
-                              Main Heading (Title) (Optional)
-                            </label>
-                            {slide.title && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const updated = [...heroBanners];
-                                  updated[idx].title = '';
-                                  setHeroBanners(updated);
-                                }}
-                                className="text-[10px] font-bold text-rose-600 hover:text-rose-800 flex items-center gap-0.5 cursor-pointer"
-                              >
-                                <X className="w-3 h-3" /> Clear Title
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="text"
-                            placeholder="e.g. Smart Shopping (leave blank for image-only banner)"
-                            value={slide.title || ''}
-                            onChange={(e) => {
-                              const updated = [...heroBanners];
-                              updated[idx].title = e.target.value;
-                              setHeroBanners(updated);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 bg-white focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
-                          />
-                        </div>
+                      <div className="flex justify-between text-[11px] text-slate-500 font-medium">
+                        <span>০% (কোনো ওভারলে নেই)</span>
+                        <span>৫০% (মাঝারি)</span>
+                        <span>১০০% (সম্পূর্ণ গাঢ়)</span>
+                      </div>
 
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="block text-[11px] font-bold text-slate-700">
-                              Sub-heading (Subtitle) (Optional)
-                            </label>
-                            {slide.subtitle && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const updated = [...heroBanners];
-                                  updated[idx].subtitle = '';
-                                  setHeroBanners(updated);
-                                }}
-                                className="text-[10px] font-bold text-rose-600 hover:text-rose-800 flex items-center gap-0.5 cursor-pointer"
-                              >
-                                <X className="w-3 h-3" /> Clear Subtitle
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="text"
-                            placeholder="e.g. Better Living (leave blank for none)"
-                            value={slide.subtitle || ''}
-                            onChange={(e) => {
-                              const updated = [...heroBanners];
-                              updated[idx].subtitle = e.target.value;
-                              setHeroBanners(updated);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 bg-white focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
-                          />
+                      {contrastWarning && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{contrastWarning}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* U6: Panel Side & Colour Harmony for 'text_beside_image' */}
+                  {currentSlideType === 'text_beside_image' && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <span className="text-xs font-bold text-slate-800">
+                          লেখার প্যানেলের অবস্থান
+                        </span>
+                        <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200">
+                          {(
+                            [
+                              { id: 'left', labelBn: 'বামে প্যানেল' },
+                              { id: 'right', labelBn: 'ডানে প্যানেল' },
+                            ] as const
+                          ).map((side) => (
+                            <button
+                              key={side.id}
+                              type="button"
+                              onClick={() => updateCurrentSlide({ panelSide: side.id })}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                                (currentSlide.panelSide || 'left') === side.id
+                                  ? 'bg-[#0F766E] text-white'
+                                  : 'text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {side.labelBn}
+                            </button>
+                          ))}
                         </div>
                       </div>
 
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="block text-[11px] font-bold text-slate-700">
-                            Promotional Description (Optional)
-                          </label>
-                          {(slide.description || slide.bengali) && (
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                          <Palette className="w-3.5 h-3.5 text-[#0F766E]" />
+                          প্যানেলের রঙ (ছবির রঙের সাথে মিল রেখে প্রস্তাবিত)
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {colorHarmony?.dominantPanelHex && (
                             <button
                               type="button"
-                              onClick={() => {
-                                const updated = [...heroBanners];
-                                updated[idx].description = '';
-                                updated[idx].bengali = '';
-                                setHeroBanners(updated);
-                              }}
-                              className="text-[10px] font-bold text-rose-600 hover:text-rose-800 flex items-center gap-0.5 cursor-pointer"
+                              onClick={() =>
+                                updateCurrentSlide({
+                                  panelColor: colorHarmony.dominantPanelHex,
+                                  textColorMode: 'dark',
+                                })
+                              }
+                              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                                currentSlide.panelColor === colorHarmony.dominantPanelHex
+                                  ? 'border-[#0F766E] ring-2 ring-[#0F766E]/20 bg-white'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
                             >
-                              <X className="w-3 h-3" /> Clear Description
+                              <span
+                                style={{ backgroundColor: colorHarmony.dominantPanelHex }}
+                                className="w-4 h-4 rounded-full border border-slate-300"
+                              />
+                              <span>{colorHarmony.dominantLabelBn}</span>
                             </button>
                           )}
-                        </div>
-                        <input
-                          type="text"
-                          placeholder="e.g. Genuine Products Delivered Nationwide (leave blank for none)"
-                          value={slide.description || slide.bengali || ''}
-                          onChange={(e) => {
-                            const updated = [...heroBanners];
-                            updated[idx].description = e.target.value;
-                            updated[idx].bengali = e.target.value;
-                            setHeroBanners(updated);
-                          }}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
-                        />
-                      </div>
 
-                      {/* Gradient Theme Preset Selector */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          Gradient Background Preset
+                          {PANEL_COLOR_PRESETS.map((preset) => (
+                            <button
+                              key={preset.hex}
+                              type="button"
+                              onClick={() =>
+                                updateCurrentSlide({
+                                  panelColor: preset.hex,
+                                  textColorMode: preset.textMode,
+                                })
+                              }
+                              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                                (currentSlide.panelColor || '#FAF6F0') === preset.hex
+                                  ? 'border-[#0F766E] ring-2 ring-[#0F766E]/20 bg-white'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <span
+                                style={{ backgroundColor: preset.hex }}
+                                className="w-4 h-4 rounded-full border border-slate-300"
+                              />
+                              <span>{preset.labelBn}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* T2: 3x3 Text Position Pad + Text Alignment + T3 Mobile 360px Sanity Notice */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-slate-200 p-4">
+                    {currentSlideType === 'text_over_image' && (
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                          <Layout className="w-3.5 h-3.5 text-[#0F766E]" />
+                          ছবির উপর লেখার জায়গা (৩×৩ গ্রিড)
                         </label>
-                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                          {[
-                            { name: 'Sky Midnight', theme: 'from-blue-900 via-sky-900 to-slate-950', preview: 'bg-gradient-to-r from-blue-900 to-sky-900' },
-                            { name: 'Royal Indigo', theme: 'from-indigo-900 via-slate-900 to-sky-950', preview: 'bg-gradient-to-r from-indigo-900 to-slate-900' },
-                            { name: 'Deep Slate', theme: 'from-slate-900 via-sky-950 to-blue-900', preview: 'bg-gradient-to-r from-slate-900 to-sky-950' },
-                            { name: 'Emerald Wave', theme: 'from-emerald-950 via-teal-900 to-slate-950', preview: 'bg-gradient-to-r from-emerald-950 to-teal-900' },
-                            { name: 'Crimson Night', theme: 'from-rose-950 via-slate-900 to-zinc-950', preview: 'bg-gradient-to-r from-rose-950 to-slate-900' },
-                          ].map((preset) => {
-                            const isSelected = (slide.theme || '').includes(preset.theme) || slide.theme === preset.theme;
+                        <div className="grid grid-cols-3 gap-1.5 max-w-[240px]">
+                          {HERO_POSITION_GRID.map((cell) => {
+                            const active = currentTextPos === cell.id;
                             return (
                               <button
-                                key={preset.name}
+                                key={cell.id}
                                 type="button"
-                                onClick={() => {
-                                  const updated = [...heroBanners];
-                                  updated[idx].theme = preset.theme;
-                                  setHeroBanners(updated);
-                                }}
-                                className={`p-2 rounded-xl border text-left flex items-center gap-2 transition-all cursor-pointer ${
-                                  isSelected ? 'border-sky-500 ring-2 ring-sky-300 bg-sky-50/60' : 'border-slate-200 bg-white hover:bg-slate-50'
+                                onClick={() => updateCurrentSlide({ textPosition: cell.id })}
+                                className={`py-2 px-1.5 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                                  active
+                                    ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                                 }`}
                               >
-                                <div className={`w-4 h-4 rounded-full shrink-0 ${preset.preview}`} />
-                                <span className="text-[11px] font-bold text-slate-800 truncate">{preset.name}</span>
+                                {cell.labelBn}
                               </button>
                             );
                           })}
                         </div>
                       </div>
+                    )}
 
-                      {/* ---------------------------------------------------- */}
-                      {/* NEW: Overlay Opacity & Text Positioning Controls */}
-                      {/* ---------------------------------------------------- */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
-                        {/* 1. Dark Overlay Opacity Control */}
-                        <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                          <div className="flex items-center justify-between">
-                            <label className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                              <Sliders className="w-4 h-4 text-sky-600" />
-                              <span>Overlay Opacity (অপাসিটি কমানো/বাড়ানো)</span>
-                            </label>
-                            <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 border border-sky-200">
-                              {slide.overlayOpacity !== undefined ? `${slide.overlayOpacity}%` : '85% (Auto)'}
-                            </span>
-                          </div>
-
-                          <p className="text-[11px] text-slate-500 leading-relaxed">
-                            <strong>0%</strong> নির্বাচন করলে ইমেজে কোনো ডার্ক অপাসিটি থাকবে না (সম্পূর্ণ ক্লিয়ার ইমেজে ফুল অপাসিটি)।
-                          </p>
-
-                          <div className="flex items-center gap-3">
-                            <input
-                              type="range"
-                              min="0"
-                              max="100"
-                              step="5"
-                              value={slide.overlayOpacity !== undefined ? slide.overlayOpacity : 85}
-                              onChange={(e) => {
-                                const updated = [...heroBanners];
-                                updated[idx].overlayOpacity = parseInt(e.target.value, 10);
-                                setHeroBanners(updated);
-                              }}
-                              className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-sky-600"
-                            />
-                          </div>
-
-                          {/* Quick Opacity Presets */}
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                            {[
-                              { label: '0% Clean (No Dark)', val: 0 },
-                              { label: '30% Light', val: 30 },
-                              { label: '60% Medium', val: 60 },
-                              { label: '85% Default', val: 85 },
-                            ].map((p) => {
-                              const currVal = slide.overlayOpacity !== undefined ? slide.overlayOpacity : 85;
-                              const isSel = currVal === p.val;
-                              return (
-                                <button
-                                  key={p.val}
-                                  type="button"
-                                  onClick={() => {
-                                    const updated = [...heroBanners];
-                                    updated[idx].overlayOpacity = p.val;
-                                    setHeroBanners(updated);
-                                  }}
-                                  className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-all cursor-pointer ${
-                                    isSel
-                                      ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
-                                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  {p.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* 2. Content & Text Alignment Position (Left, Center, Right) */}
-                        <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                          <label className="text-xs font-black text-slate-900 block">
-                            Content Position (টেক্সট ও বাটন কোনপাশে থাকবে - মিডিলে নাকি সেন্টারে)
-                          </label>
-
-                          <p className="text-[11px] text-slate-500 leading-relaxed">
-                            হিরো স্লাইডের টাইটেল, বেইজ, সাবটাইটেল এবং বাটনগুলোর পজিশনিং সেট করুন।
-                          </p>
-
-                          <div className="grid grid-cols-3 gap-2 pt-1">
-                            {[
-                              { key: 'left', label: 'Left (বামপাশে)', icon: AlignLeft },
-                              { key: 'center', label: 'Center (মিডিলে/সেন্টারে)', icon: AlignCenter },
-                              { key: 'right', label: 'Right (ডানপাশে)', icon: AlignRight },
-                            ].map((pos) => {
-                              const IconComponent = pos.icon;
-                              const currentAlign = slide.contentAlignment || 'left';
-                              const isSel = currentAlign === pos.key;
-                              return (
-                                <button
-                                  key={pos.key}
-                                  type="button"
-                                  onClick={() => {
-                                    const updated = [...heroBanners];
-                                    updated[idx].contentAlignment = pos.key as 'left' | 'center' | 'right';
-                                    setHeroBanners(updated);
-                                  }}
-                                  className={`p-2.5 rounded-xl border flex flex-col items-center justify-center gap-1 text-center transition-all cursor-pointer ${
-                                    isSel
-                                      ? 'bg-sky-600 text-white border-sky-600 shadow-2xs font-bold'
-                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 font-semibold'
-                                  }`}
-                                >
-                                  <IconComponent className="w-4 h-4" />
-                                  <span className="text-[10px]">{pos.label}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* ---------------------------------------------------- */}
-                  {/* SUBTAB 2: Badges & Buttons */}
-                  {/* ---------------------------------------------------- */}
-                  {activeSubtab === 'badges_buttons' && (
-                    <div className="space-y-4 animate-in fade-in duration-150">
-                      {/* 1. Badges Manager */}
-                      <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200/70 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h5 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                              <Sparkles className="w-4 h-4 text-sky-600" />
-                              <span>Feature &amp; Highlight Badges ({slide.badges?.length || 0})</span>
-                            </h5>
-                            <p className="text-[11px] text-slate-500">
-                              Floating pill badges displayed above the slide headline. You can have 0, 1, 2, 3 or more badges.
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            {slide.badges && slide.badges.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const updated = [...heroBanners];
-                                  updated[idx].badges = [];
-                                  updated[idx].badge = '';
-                                  setHeroBanners(updated);
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Clear All Badges (0)</span>
-                              </button>
-                            )}
+                    <div className="space-y-3">
+                      {/* Text Alignment: বাম / মাঝ / ডান */}
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                          <Type className="w-3.5 h-3.5 text-[#0F766E]" />
+                          লেখার অ্যালাইনমেন্ট
+                        </label>
+                        <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                          {(
+                            [
+                              { id: 'left', labelBn: 'বাম' },
+                              { id: 'center', labelBn: 'মাঝ' },
+                              { id: 'right', labelBn: 'ডান' },
+                            ] as const
+                          ).map((al) => (
                             <button
+                              key={al.id}
                               type="button"
-                              onClick={() => {
-                                const updated = [...heroBanners];
-                                const currentBadges = updated[idx].badges || [];
-                                const newBadge = { id: `b-${Date.now()}`, text: '🔥 100% Genuine', icon: 'sparkles', color: 'sky' as const };
-                                updated[idx].badges = [...currentBadges, newBadge];
-                                if (!updated[idx].badge) {
-                                  updated[idx].badge = newBadge.text;
-                                }
-                                setHeroBanners(updated);
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1 shadow-2xs cursor-pointer"
+                              onClick={() => updateCurrentSlide({ contentAlignment: al.id })}
+                              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                                (currentSlide.contentAlignment || 'left') === al.id
+                                  ? 'bg-[#0F766E] text-white shadow-xs'
+                                  : 'text-slate-700 hover:bg-white'
+                              }`}
                             >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Add Badge</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Quick Preset Badges */}
-                        <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-xl bg-white border border-sky-100">
-                          <span className="text-[10px] text-slate-500 font-bold">Quick Add:</span>
-                          {[
-                            { text: '🚚 Cash on delivery available', color: 'emerald' },
-                            { text: '🌙 Special Eid & festival deals', color: 'amber' },
-                            { text: '🔥 Hot Deals', color: 'rose' },
-                            { text: '⚡ 100% Genuine Products', color: 'sky' },
-                            { text: '📦 Free Return BD', color: 'purple' },
-                          ].map((preset) => (
-                            <button
-                              key={preset.text}
-                              type="button"
-                              onClick={() => {
-                                const updated = [...heroBanners];
-                                const currentBadges = updated[idx].badges || [];
-                                const newBadge = { id: `b-${Date.now()}-${Math.random()}`, text: preset.text, icon: 'sparkles', color: preset.color as any };
-                                updated[idx].badges = [...currentBadges, newBadge];
-                                if (!updated[idx].badge) {
-                                  updated[idx].badge = preset.text;
-                                }
-                                setHeroBanners(updated);
-                              }}
-                              className="text-[10px] px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-sky-50 hover:border-sky-300 text-slate-700 font-semibold transition-all cursor-pointer flex items-center gap-1"
-                            >
-                              <Plus className="w-2.5 h-2.5" />
-                              <span>{preset.text}</span>
+                              {al.labelBn}
                             </button>
                           ))}
                         </div>
-
-                        {(!slide.badges || slide.badges.length === 0) ? (
-                          <div className="p-3 text-center bg-white rounded-xl border border-sky-100 text-xs text-slate-400 italic">
-                            0 badges active. This slide has no badges. Click &quot;Add Badge&quot; above if you want to add highlight pills.
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            {slide.badges.map((badge, bIdx) => (
-                              <div
-                                key={badge.id || bIdx}
-                                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2 p-2 rounded-xl bg-white border border-sky-200"
-                              >
-                                <input
-                                  type="text"
-                                  placeholder="Badge label (e.g. 🚚 Fast Delivery)"
-                                  value={badge.text}
-                                  onChange={(e) => {
-                                    const updated = [...heroBanners];
-                                    if (updated[idx].badges) {
-                                      updated[idx].badges![bIdx].text = e.target.value;
-                                      if (bIdx === 0) {
-                                        updated[idx].badge = e.target.value;
-                                      }
-                                      setHeroBanners(updated);
-                                    }
-                                  }}
-                                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-900 focus:ring-1 focus:ring-sky-500 focus:outline-hidden"
-                                />
-
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <select
-                                    value={badge.color || 'sky'}
-                                    onChange={(e) => {
-                                      const updated = [...heroBanners];
-                                      if (updated[idx].badges) {
-                                        updated[idx].badges![bIdx].color = e.target.value as any;
-                                        setHeroBanners(updated);
-                                      }
-                                    }}
-                                    className="flex-1 sm:flex-none px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
-                                  >
-                                    <option value="sky">Sky Blue</option>
-                                    <option value="emerald">Emerald Green</option>
-                                    <option value="rose">Rose Red</option>
-                                    <option value="amber">Amber Gold</option>
-                                    <option value="purple">Purple</option>
-                                    <option value="indigo">Indigo</option>
-                                  </select>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updated = [...heroBanners];
-                                      if (updated[idx].badges) {
-                                        const remainingBadges = updated[idx].badges!.filter((_, i) => i !== bIdx);
-                                        updated[idx].badges = remainingBadges;
-                                        if (remainingBadges.length === 0) {
-                                          updated[idx].badge = '';
-                                        } else {
-                                          updated[idx].badge = remainingBadges[0].text || '';
-                                        }
-                                        setHeroBanners(updated);
-                                      }
-                                    }}
-                                    title="Delete badge"
-                                    className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
                       </div>
 
-                      {/* 2. Action Buttons Manager */}
-                      <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200/70 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h5 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                              <CreditCard className="w-4 h-4 text-indigo-600" />
-                              <span>Action &amp; Navigation Buttons ({slide.buttons?.length || 0})</span>
-                            </h5>
-                            <p className="text-[11px] text-slate-500">
-                              Interactive buttons that direct shoppers to categories, offers, or pages. You can have 0, 1, 2, or 3 buttons.
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            {slide.buttons && slide.buttons.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const updated = [...heroBanners];
-                                  updated[idx].buttons = [];
-                                  updated[idx].buttonText = '';
-                                  setHeroBanners(updated);
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Clear (0)</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const updated = [...heroBanners];
-                                const currentBtns = updated[idx].buttons || [];
-                                const newBtn = { id: `btn-${Date.now()}`, text: 'Explore Now', link: 'shop', variant: 'primary' as const };
-                                updated[idx].buttons = [...currentBtns, newBtn];
-                                if (!updated[idx].buttonText) {
-                                  updated[idx].buttonText = newBtn.text;
-                                }
-                                setHeroBanners(updated);
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1 shadow-2xs cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Add Button</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {(!slide.buttons || slide.buttons.length === 0) ? (
-                          <div className="p-3 text-center bg-white rounded-xl border border-indigo-100 text-xs text-slate-400 italic">
-                            0 buttons active. This slide will render cleanly without buttons. Click &quot;Add Button&quot; if you want action buttons.
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            {slide.buttons.map((btn, btnIdx) => (
-                              <div
-                                key={btn.id || btnIdx}
-                                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2 p-2 rounded-xl bg-white border border-indigo-200"
-                              >
-                                <input
-                                  type="text"
-                                  placeholder="Button text (e.g. Shop Now)"
-                                  value={btn.text}
-                                  onChange={(e) => {
-                                    const updated = [...heroBanners];
-                                    if (updated[idx].buttons) {
-                                      updated[idx].buttons![btnIdx].text = e.target.value;
-                                      if (btnIdx === 0) {
-                                        updated[idx].buttonText = e.target.value;
-                                      }
-                                      setHeroBanners(updated);
-                                    }
-                                  }}
-                                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-900 focus:ring-1 focus:ring-indigo-500 focus:outline-hidden"
-                                />
-
-                                <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
-                                  <select
-                                    value={btn.link || 'shop'}
-                                    onChange={(e) => {
-                                      const updated = [...heroBanners];
-                                      if (updated[idx].buttons) {
-                                        updated[idx].buttons![btnIdx].link = e.target.value;
-                                        setHeroBanners(updated);
-                                      }
-                                    }}
-                                    className="flex-1 sm:flex-none min-w-[120px] px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
-                                  >
-                                    <option value="shop">All Products (Shop)</option>
-                                    <option value="trending">🔥 Trending Deals</option>
-                                    <option value="flash_sale">⚡ Flash Sale</option>
-                                    <option value="bestsellers">⭐ Best Sellers</option>
-                                    <option value="new_arrivals">✨ New Arrivals</option>
-                                    <option value="top_rated">🌟 Top Rated</option>
-                                    <option value="electronics">Electronics &amp; Gadgets</option>
-                                    <option value="fashion">Fashion &amp; Lifestyle</option>
-                                    <option value="home">Home &amp; Kitchen</option>
-                                    <option value="contact">Contact Us</option>
-                                    <option value="about">About Us</option>
-                                  </select>
-
-                                  <select
-                                    value={btn.variant || 'primary'}
-                                    onChange={(e) => {
-                                      const updated = [...heroBanners];
-                                      if (updated[idx].buttons) {
-                                        updated[idx].buttons![btnIdx].variant = e.target.value as any;
-                                        setHeroBanners(updated);
-                                      }
-                                    }}
-                                    className="flex-1 sm:flex-none px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
-                                  >
-                                    <option value="primary">Sky Glow</option>
-                                    <option value="dark">Dark</option>
-                                    <option value="emerald">Green</option>
-                                    <option value="secondary">White</option>
-                                    <option value="whatsapp">WhatsApp</option>
-                                  </select>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updated = [...heroBanners];
-                                      if (updated[idx].buttons) {
-                                        const remainingButtons = updated[idx].buttons!.filter((_, i) => i !== btnIdx);
-                                        updated[idx].buttons = remainingButtons;
-                                        if (remainingButtons.length === 0) {
-                                          updated[idx].buttonText = '';
-                                        } else {
-                                          updated[idx].buttonText = remainingButtons[0].text || '';
-                                        }
-                                        setHeroBanners(updated);
-                                      }
-                                    }}
-                                    title="Delete button"
-                                    className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* ---------------------------------------------------- */}
-                  {/* SUBTAB 3: Media & Artwork */}
-                  {/* ---------------------------------------------------- */}
-                  {activeSubtab === 'media' && (
-                    <div className="space-y-4 animate-in fade-in duration-150">
-                      {/* Media Mode Segmented Switcher */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
-                          Slide Media Source Type
+                      {/* U1: Text Colour per slide (সাদা / গাঢ়) */}
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-slate-800">
+                          লেখার রঙ
                         </label>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const updated = [...heroBanners];
-                              updated[idx].mediaType = 'image';
-                              setHeroBanners(updated);
-                            }}
-                            className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
-                              mediaType === 'image'
-                                ? 'bg-sky-50 border-sky-400 ring-1 ring-sky-300'
-                                : 'bg-white border-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            <div className="p-1.5 rounded-lg bg-sky-100 text-sky-700">
-                              <ImageIcon className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="block text-xs font-bold text-slate-900">High-Res Image</span>
-                              <span className="block text-[10px] text-slate-500">Desktop + Mobile artwork</span>
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const updated = [...heroBanners];
-                              updated[idx].mediaType = 'video';
-                              setHeroBanners(updated);
-                            }}
-                            className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
-                              mediaType === 'video'
-                                ? 'bg-sky-50 border-sky-400 ring-1 ring-sky-300'
-                                : 'bg-white border-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            <div className="p-1.5 rounded-lg bg-purple-100 text-purple-700">
-                              <Video className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="block text-xs font-bold text-slate-900">Device Video File</span>
-                              <span className="block text-[10px] text-slate-500">Upload MP4/WebM video</span>
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const updated = [...heroBanners];
-                              updated[idx].mediaType = 'youtube';
-                              setHeroBanners(updated);
-                            }}
-                            className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
-                              mediaType === 'youtube'
-                                ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-300'
-                                : 'bg-white border-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            <div className="p-1.5 rounded-lg bg-rose-100 text-rose-700">
-                              <Youtube className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="block text-xs font-bold text-slate-900">YouTube Loop</span>
-                              <span className="block text-[10px] text-slate-500">Clean borderless loop</span>
-                            </div>
-                          </button>
+                        <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                          {(
+                            [
+                              { id: 'light', labelBn: 'সাদা (হালকা)' },
+                              { id: 'dark', labelBn: 'গাঢ় (চারকোল)' },
+                            ] as const
+                          ).map((tc) => (
+                            <button
+                              key={tc.id}
+                              type="button"
+                              onClick={() => updateCurrentSlide({ textColorMode: tc.id })}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                                (currentSlide.textColorMode ||
+                                  (currentSlideType === 'text_beside_image' ? 'dark' : 'light')) ===
+                                tc.id
+                                  ? 'bg-[#0F766E] text-white shadow-xs'
+                                  : 'text-slate-700 hover:bg-white'
+                              }`}
+                            >
+                              {tc.labelBn}
+                            </button>
+                          ))}
                         </div>
                       </div>
-
-                      {/* 1. Image Mode Controls */}
-                      {mediaType === 'image' && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {/* Desktop Image Box */}
-                          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                                <Monitor className="w-4 h-4 text-sky-600" />
-                                <span>Desktop View Image</span>
-                              </span>
-                              <span className="text-[10px] text-slate-400">1600x600 px (Wide)</span>
-                            </div>
-
-                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                              <label className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors shrink-0 shadow-2xs">
-                                <Upload className="w-3.5 h-3.5" />
-                                <span>Upload File</span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  onChange={(e) => handleSlideImageUpload(idx, e)}
-                                  className="hidden"
-                                />
-                              </label>
-
-                              <div className="flex-1 flex items-center gap-1.5 w-full">
-                                <input
-                                  type="url"
-                                  placeholder="Paste Google Drive, Facebook, or Direct Image URL..."
-                                  value={slide.image || ''}
-                                  onChange={(e) => {
-                                    const rawVal = e.target.value.trim();
-                                    const formatted = formatGoogleDriveImageUrl(rawVal);
-                                    const updated = [...heroBanners];
-                                    updated[idx].image = formatted;
-                                    setHeroBanners(updated);
-                                  }}
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono text-slate-900 bg-white"
-                                />
-                                {slide.image && slide.image.trim() !== '' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updated = [...heroBanners];
-                                      updated[idx].image = '';
-                                      setHeroBanners(updated);
-                                    }}
-                                    className="px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-                                    title="Clear desktop image"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>Clear</span>
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <p className="text-[10px] text-slate-500 italic">
-                              💡 Supports: Local Device file upload, Google Drive sharing links, Facebook photo links, & Direct web URLs.
-                            </p>
-
-                            {slide.image && slide.image.trim() !== '' && (
-                              <div className="relative h-24 w-full rounded-lg overflow-hidden border border-slate-300 bg-slate-900">
-                                <img
-                                  src={getOptimizedImageUrl(slide.image, 1600)}
-                                  alt={`Desktop preview ${idx + 1}`}
-                                  className="w-full h-full object-cover"
-                                  referrerPolicy="no-referrer"
-                                  onError={(e) => handleImageError(e, slide.image)}
-                                />
-                                <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-bold">
-                                  Desktop View
-                                </span>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Mobile Image Box */}
-                          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                                <Smartphone className="w-4 h-4 text-emerald-600" />
-                                <span>Mobile View Image</span>
-                              </span>
-                              <span className="text-[10px] text-slate-400">800x800 px (Square/Portrait)</span>
-                            </div>
-
-                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                              <label className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors shrink-0 shadow-2xs">
-                                <Upload className="w-3.5 h-3.5" />
-                                <span>Upload Mobile</span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  onChange={(e) => handleSlideMobileImageUpload(idx, e)}
-                                  className="hidden"
-                                />
-                              </label>
-
-                              <div className="flex-1 flex items-center gap-1.5 w-full">
-                                <input
-                                  type="url"
-                                  placeholder="Paste Google Drive, Facebook, or Direct Image URL..."
-                                  value={slide.mobileImage || ''}
-                                  onChange={(e) => {
-                                    const rawVal = e.target.value.trim();
-                                    const formatted = formatGoogleDriveImageUrl(rawVal);
-                                    const updated = [...heroBanners];
-                                    updated[idx].mobileImage = formatted;
-                                    setHeroBanners(updated);
-                                  }}
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono text-slate-900 bg-white"
-                                />
-                                {slide.mobileImage && slide.mobileImage.trim() !== '' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updated = [...heroBanners];
-                                      updated[idx].mobileImage = '';
-                                      setHeroBanners(updated);
-                                    }}
-                                    className="px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-                                    title="Clear mobile image"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>Clear</span>
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <p className="text-[10px] text-slate-500 italic">
-                              💡 Supports: Local Device file upload, Google Drive sharing links, Facebook photo links, & Direct web URLs.
-                            </p>
-
-                            {slide.mobileImage && slide.mobileImage.trim() !== '' ? (
-                              <div className="relative h-24 w-full rounded-lg overflow-hidden border border-slate-300 bg-slate-900">
-                                <img
-                                  src={getOptimizedImageUrl(slide.mobileImage, 800)}
-                                  alt={`Mobile preview ${idx + 1}`}
-                                  className="w-full h-full object-cover"
-                                  referrerPolicy="no-referrer"
-                                  onError={(e) => handleImageError(e, slide.mobileImage)}
-                                />
-                                <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-emerald-700 text-white text-[9px] font-bold">
-                                  Mobile View
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="p-3 rounded-lg bg-slate-100 text-[11px] text-slate-500 font-medium italic">
-                                No separate mobile image set. Using desktop image fallback automatically.
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* 2. Device Video File Controls */}
-                      {mediaType === 'video' && (
-                        <div className="p-3.5 rounded-xl bg-purple-50/70 border border-purple-200/80 space-y-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                              <Video className="w-4 h-4 text-purple-600" />
-                              <span>Upload Video File (MP4, WebM)</span>
-                            </span>
-                            <span className="text-[10px] text-purple-700 font-bold bg-purple-100 px-2 py-0.5 rounded-full">
-                              Backed up to Firestore Chunks
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors shrink-0">
-                              <Upload className="w-4 h-4" />
-                              <span>Upload Video from Device</span>
-                              <input
-                                type="file"
-                                accept="video/mp4,video/webm,video/ogg"
-                                onChange={(e) => handleSlideVideoUpload(idx, e)}
-                                className="hidden"
-                              />
-                            </label>
-
-                            <input
-                              type="url"
-                              placeholder="Or direct video URL (.mp4)..."
-                              value={slide.videoUrl || ''}
-                              onChange={(e) => {
-                                const updated = [...heroBanners];
-                                updated[idx].videoUrl = e.target.value;
-                                setHeroBanners(updated);
-                              }}
-                              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-purple-200 text-xs font-mono text-slate-900 bg-white"
-                            />
-                          </div>
-
-                          {slide.videoUrl && (
-                            <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-purple-300 max-h-48">
-                              <video
-                                src={slide.videoUrl}
-                                autoPlay
-                                loop
-                                muted
-                                playsInline
-                                className="w-full h-full object-cover max-h-48"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* 3. YouTube Loop Controls */}
-                      {mediaType === 'youtube' && (
-                        <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200/80 space-y-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                              <Youtube className="w-4 h-4 text-rose-600" />
-                              <span>YouTube Video / Shorts Link</span>
-                            </span>
-                            <span className="text-[10px] text-rose-700 font-bold bg-rose-100 px-2 py-0.5 rounded-full">
-                              Clean Continuous Loop
-                            </span>
-                          </div>
-
-                          <input
-                            type="url"
-                            placeholder="e.g. https://www.youtube.com/watch?v=dQw4w9WgXcQ or https://youtu.be/... or shorts link"
-                            value={slide.youtubeUrl || ''}
-                            onChange={(e) => {
-                              const updated = [...heroBanners];
-                              updated[idx].youtubeUrl = e.target.value;
-                              setHeroBanners(updated);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl border border-rose-200 text-xs font-mono text-slate-900 bg-white"
-                          />
-
-                          {slide.youtubeUrl && (() => {
-                            const ytId = extractYouTubeId(slide.youtubeUrl);
-                            if (ytId) {
-                              return (
-                                <div className="p-2.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold flex items-center gap-2">
-                                  <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-                                  <span>Valid YouTube ID: <code className="bg-emerald-100 px-1.5 py-0.5 rounded font-mono">{ytId}</code></span>
-                                </div>
-                              );
-                            }
-                            return (
-                              <div className="p-2.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
-                                ⚠️ Please paste a valid YouTube video link or Shorts URL.
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      )}
                     </div>
-                  )}
 
-                  {/* ---------------------------------------------------- */}
-                  {/* SUBTAB 4: Live Miniature Preview */}
-                  {/* ---------------------------------------------------- */}
-                  {activeSubtab === 'preview' && (
-                    <div className="space-y-4 animate-in fade-in duration-150">
-                      <div className="p-3 rounded-xl bg-indigo-50/50 border border-indigo-200 text-xs text-indigo-900 font-medium">
-                        👁️ This is a real-time live preview of how Slide #{idx + 1} appears to visitors on desktop and mobile view.
+                    {/* T3 Mobile 360px Sanity Fallback Notice */}
+                    {currentSlideType === 'text_over_image' &&
+                      mobileSanity.didFallbackToBottomCenter && (
+                        <div className="sm:col-span-2 p-2.5 rounded-xl bg-teal-50/80 border border-teal-200 text-[#0F766E] text-xs font-medium">
+                          {mobileSanity.reasonBn}
+                        </div>
+                      )}
+                  </div>
+
+                  {/* Headline & One-Line Text Fields */}
+                  <div className="grid grid-cols-1 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                        শিরোনাম (সর্বোচ্চ ২ লাইন)
+                      </label>
+                      <input
+                        type="text"
+                        value={currentSlide.title || ''}
+                        onChange={(e) => updateCurrentSlide({ title: e.target.value })}
+                        placeholder="যেমন: মৌসুমের নতুন ফ্যাশন ও হোম কালেকশন"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0F766E] focus:outline-none text-sm text-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                        এক লাইনের কথা (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="text"
+                        value={getSlideOneLineText(currentSlide)}
+                        onChange={(e) => updateCurrentSlide({ subtitle: e.target.value })}
+                        placeholder="যেমন: সারা দেশে ক্যাশ অন ডেলিভারি ও সহজ রিটার্ন সুবিধা।"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0F766E] focus:outline-none text-sm text-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Button Text + U2 Button Style + Real Destination Picker */}
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-4 bg-slate-50/40">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                          বাটনের লেখা (ঐচ্ছিক — ফাঁকা রাখলে বাটন দেখাবে না)
+                        </label>
+                        <input
+                          type="text"
+                          value={currentButtonText}
+                          onChange={(e) => updateCurrentSlide({ buttonText: e.target.value })}
+                          placeholder="যেমন: কালেকশন দেখুন"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0F766E] focus:outline-none text-sm text-slate-900 bg-white"
+                        />
                       </div>
 
-                      {/* Miniature Desktop Preview */}
-                      <div className="rounded-2xl overflow-hidden border border-slate-300 shadow-md bg-slate-950 relative min-h-[160px] p-5 flex flex-col justify-between">
-                        {/* Background Media */}
-                        {mediaType === 'image' && slide.image && slide.image.trim() !== '' && (
-                          <img
-                            src={getOptimizedImageUrl(slide.image, 1600)}
-                            alt="Desktop preview"
-                            className="absolute inset-0 w-full h-full object-cover opacity-40 mix-blend-overlay"
-                            referrerPolicy="no-referrer"
-                            onError={(e) => handleImageError(e, slide.image)}
-                          />
-                        )}
-                        <div className={`absolute inset-0 bg-gradient-to-r ${slide.theme || 'from-blue-900 via-sky-900 to-slate-950'} opacity-75`} />
-
-                        <div className="relative z-10 space-y-2 max-w-lg">
-                          {/* Badges */}
-                          <div className="flex flex-wrap gap-1.5">
-                            {slide.badge && (
-                              <span className="px-2 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-black backdrop-blur-xs">
-                                {slide.badge}
-                              </span>
-                            )}
-                            {slide.badges?.map((b) => (
-                              <span key={b.id} className="px-2 py-0.5 rounded-full bg-sky-500/30 text-sky-200 text-[10px] font-bold border border-sky-400/30">
-                                {b.text}
-                              </span>
-                            ))}
-                          </div>
-
-                          {/* Title & Subtitle */}
-                          <div>
-                            <h4 className="text-base sm:text-lg font-black text-white leading-tight">
-                              {slide.title || 'Main Headline'}
-                            </h4>
-                            {slide.subtitle && (
-                              <p className="text-xs font-bold text-sky-300">
-                                {slide.subtitle}
-                              </p>
-                            )}
-                            <p className="text-[11px] text-slate-200 mt-1 line-clamp-2">
-                              {slide.description || slide.bengali || 'Your Need, Our Promise.'}
-                            </p>
-                          </div>
-
-                          {/* Buttons */}
-                          <div className="flex flex-wrap gap-2 pt-1">
-                            {slide.buttons?.map((b) => (
-                              <span
-                                key={b.id}
-                                className="px-3 py-1 rounded-lg bg-sky-500 text-white font-black text-[11px] shadow-xs inline-block"
-                              >
-                                {b.text}
-                              </span>
-                            ))}
-                          </div>
+                      {/* U2: Button Style per slide */}
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                          বাটনের ধরন
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'filled', labelBn: 'ভরা' },
+                              { id: 'outline', labelBn: 'আউটলাইন' },
+                              { id: 'link', labelBn: 'সাধারণ লিংক' },
+                            ] as const
+                          ).map((bs) => (
+                            <button
+                              key={bs.id}
+                              type="button"
+                              onClick={() => updateCurrentSlide({ buttonStyle: bs.id })}
+                              className={`py-2.5 px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                                (currentSlide.buttonStyle || 'filled') === bs.id
+                                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {bs.labelBn}
+                            </button>
+                          ))}
                         </div>
+                      </div>
+                    </div>
 
-                        <span className="relative z-10 self-end text-[9px] font-bold px-2 py-0.5 rounded bg-black/70 text-white">
-                          Desktop Layout
+                    {/* Real Destination Picker (বাটন যেখানে যাবে) */}
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-800">
+                          বাটন যেখানে যাবে
+                        </label>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-teal-50 text-[#0F766E] border border-teal-200 text-xs font-semibold">
+                          বর্তমান গন্তব্য: {parsedDestination.displayLabelBn}
                         </span>
                       </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: 'home', labelBn: 'হোম' },
+                            { id: 'shop', labelBn: 'শপ' },
+                            { id: 'category', labelBn: 'নির্দিষ্ট ক্যাটাগরি' },
+                            { id: 'product', labelBn: 'নির্দিষ্ট প্রোডাক্ট' },
+                            { id: 'tag', labelBn: 'ট্যাগ কালেকশন' },
+                            { id: 'custom', labelBn: 'কাস্টম লিংক' },
+                          ] as const
+                        ).map((k) => (
+                          <button
+                            key={k.id}
+                            type="button"
+                            onClick={() => handleDestinationKindChange(k.id)}
+                            className={`px-3 py-2 rounded-xl text-xs font-semibold border text-left transition-all cursor-pointer ${
+                              parsedDestination.kind === k.id
+                                ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {k.labelBn}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Secondary Target Selector for Category / Product / Tag / Custom */}
+                      {parsedDestination.kind === 'category' && (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            ক্যাটাগরি বেছে নিন
+                          </label>
+                          <select
+                            value={parsedDestination.value}
+                            onChange={(e) =>
+                              updateCurrentSlide({ buttonLink: `category:${e.target.value}` })
+                            }
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                          >
+                            {categories.map((cat) => (
+                              <option key={cat.id} value={cat.name}>
+                                {cat.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {parsedDestination.kind === 'product' && (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            প্রোডাক্ট বেছে নিন
+                          </label>
+                          <select
+                            value={parsedDestination.value}
+                            onChange={(e) =>
+                              updateCurrentSlide({ buttonLink: `product:${e.target.value}` })
+                            }
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                          >
+                            <option value="">-- প্রোডাক্ট নির্বাচন করুন --</option>
+                            {products.map((prod) => (
+                              <option key={prod.id} value={prod.id}>
+                                {prod.name} (৳{prod.price})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {parsedDestination.kind === 'tag' && (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            ট্যাগ কালেকশন বেছে নিন
+                          </label>
+                          <select
+                            value={parsedDestination.value}
+                            onChange={(e) =>
+                              updateCurrentSlide({ buttonLink: `tag:${e.target.value}` })
+                            }
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                          >
+                            {KNOWN_TAG_COLLECTIONS.map((t) => (
+                              <option key={t.value} value={t.value}>
+                                {t.labelBn}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {parsedDestination.kind === 'custom' && (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            কাস্টম পেজ বা লিংক লিখুন (যেমন: track, about, contact বা https://...)
+                          </label>
+                          <input
+                            type="text"
+                            value={parsedDestination.value}
+                            onChange={(e) =>
+                              updateCurrentSlide({ buttonLink: `custom:${e.target.value}` })
+                            }
+                            placeholder="track অথবা https://..."
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                          />
+                        </div>
+                      )}
+
+                      {/* Label / Destination Mismatch Warning */}
+                      {destinationMismatchWarning && (
+                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{destinationMismatchWarning}</span>
+                        </div>
+                      )}
                     </div>
-                  )}
+                  </div>
                 </div>
               )}
             </div>
-          );
-        })}
-      </div>
 
-      {/* Bottom Quick Add & Direct Save Actions */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-        <button
-          type="button"
-          id="btn-add-hero-slide-bottom"
-          onClick={handleAddNewSlide}
-          className="w-full sm:w-auto px-4 py-2.5 rounded-xl border-2 border-dashed border-sky-300 hover:border-sky-500 bg-sky-50/50 hover:bg-sky-50 text-sky-700 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Another Hero Slide ({heroBanners.length} total)</span>
-        </button>
+            {/* STEP (৩) আচরণ */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-7 h-7 rounded-lg bg-[#0F766E] text-white text-xs font-bold flex items-center justify-center">
+                    ৩
+                  </span>
+                  <h3 className="text-base font-bold text-slate-900">আচরণ ও সময়সূচি</h3>
+                </div>
+              </div>
 
-        <button
-          type="button"
-          id="btn-save-hero-slides-bottom"
-          disabled={isSavingDirectly}
-          onClick={() => onSaveInstant()}
-          className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md cursor-pointer flex items-center justify-center gap-2 transition-all active:scale-98 disabled:opacity-50"
-        >
-          <Save className="w-4 h-4" />
-          <span>{isSavingDirectly ? 'Saving Slides to Firestore...' : 'Save & Publish Hero Slides Now'}</span>
-        </button>
-      </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* ব্যাজ (Optional short text) */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    ব্যাজ (ঐচ্ছিক ছোট লেখা, যেমন: "নতুন" বা "ঈদ অফার")
+                  </label>
+                  <input
+                    type="text"
+                    value={getSlideBadgeText(currentSlide)}
+                    onChange={(e) => updateCurrentSlide({ badge: e.target.value })}
+                    disabled={currentSlideType === 'image_only'}
+                    placeholder={
+                      currentSlideType === 'image_only'
+                        ? 'শুধু ছবি মোডে ব্যাজ বন্ধ থাকে'
+                        : 'যেমন: ঈদ অফার'
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0F766E] focus:outline-none text-sm text-slate-900 disabled:bg-slate-100"
+                  />
+                </div>
 
-      {/* ========================================================= */}
-      {/* HERO SIDE BANNER & COD CARD MANAGER */}
-      {/* ========================================================= */}
-      {heroSideBanner && setHeroSideBanner && (
-        <div className="pt-6 border-t-2 border-dashed border-slate-200">
-          <AdminHeroSideBannerManager
-            sideBanner={heroSideBanner}
-            onChangeSideBanner={setHeroSideBanner}
-            onSaveInstant={onSaveSideBannerInstant}
-          />
+                {/* কতক্ষণ থাকবে (Per-slide duration in seconds) */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#0F766E]" />
+                    কতক্ষণ থাকবে (সেকেন্ড)
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={30}
+                    value={currentSlide.durationSeconds ?? globalDurationSec}
+                    onChange={(e) => {
+                      const val = Math.max(2, Math.min(30, Number(e.target.value) || 5));
+                      updateCurrentSlide({ durationSeconds: val });
+                      setGlobalDurationSec(val);
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0F766E] focus:outline-none text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* কখন চলবে (Optional Start & End Date-Times) */}
+              <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/60 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-[#0F766E]" />
+                    কখন চলবে (ঐচ্ছিক শুরুর ও শেষের সময়)
+                  </span>
+                  {(currentSlide.startDate || currentSlide.endDate) && (
+                    <button
+                      type="button"
+                      onClick={() => updateCurrentSlide({ startDate: '', endDate: '' })}
+                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      সময়সূচি মুছুন
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      শুরুর সময় (নির্ধারিত)
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={currentSlide.startDate || ''}
+                      onChange={(e) => updateCurrentSlide({ startDate: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      শেষের সময় (মেয়াদ শেষ)
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={currentSlide.endDate || ''}
+                      onChange={(e) => updateCurrentSlide({ endDate: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* U4 Ken Burns Toggle + Slide Active Switch */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <label className="min-h-[48px] flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-white cursor-pointer">
+                  <span className="text-xs font-bold text-slate-900 pr-2">হালকা জুম ইফেক্ট</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(currentSlide.kenBurns)}
+                    onChange={(e) => updateCurrentSlide({ kenBurns: e.target.checked })}
+                    className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                  />
+                </label>
+
+                <label className="min-h-[48px] flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-white cursor-pointer">
+                  <span className="text-xs font-bold text-slate-900 pr-2">স্লাইড চালু</span>
+                  <input
+                    type="checkbox"
+                    checked={currentSlide.enabled !== false}
+                    onChange={(e) => updateCurrentSlide({ enabled: e.target.checked })}
+                    className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT PANE: Sticky Pixel-Faithful Live Preview (§3 & Addendum S1) */}
+          <div className="lg:col-span-5 lg:sticky lg:top-6 space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]" />
+                  <h3 className="text-sm font-bold text-slate-900">লাইভ প্রিভিউ</h3>
+                  {(() => {
+                    const st = getHeroSlideLifecycleStatus(currentSlide);
+                    return (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${st.chipClass}`}
+                      >
+                        {st.labelBn}
+                      </span>
+                    );
+                  })()}
+                </div>
+
+                {/* ডেস্কটপ / মোবাইল Toggle */}
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDevice('desktop')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      previewDevice === 'desktop'
+                        ? 'bg-[#0F766E] text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>ডেস্কটপ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDevice('mobile')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      previewDevice === 'mobile'
+                        ? 'bg-[#0F766E] text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>মোবাইল (৩৬০px)</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Exact Shared HeroSlideFrame Renderer */}
+              <div className="bg-[#FAF6F0] p-3 rounded-2xl border border-[#EDE7DD]">
+                <HeroSlideFrame
+                  slide={currentSlide}
+                  previewMode={previewDevice}
+                  isFirstSlide={true}
+                  interactiveFocalPicker={focalPickMode}
+                  onPickFocalPoint={(pt) => {
+                    updateCurrentSlide({ focalPoint: pt });
+                    showToast?.(
+                      `ছবির ফোকাস পয়েন্ট (${toBanglaNumber(pt.x)}%, ${toBanglaNumber(
+                        pt.y
+                      )}%) সেট করা হয়েছে।`,
+                      'info'
+                    );
+                  }}
+                />
+              </div>
+
+              {/* Preview Footer Metadata */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                <span>
+                  ফোকাস পয়েন্ট: {toBanglaNumber(currentFocal.x)}% ×{' '}
+                  {toBanglaNumber(currentFocal.y)}%
+                </span>
+                <span>গন্তব্য: {parsedDestination.displayLabelBn}</span>
+              </div>
+            </div>
+          </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {slideToDeleteIndex !== null && heroBanners[slideToDeleteIndex] && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-center gap-3 text-rose-600">
-              <div className="p-3 rounded-full bg-rose-50 border border-rose-200">
-                <Trash2 className="w-6 h-6 text-rose-600" />
-              </div>
-              <div>
-                <h4 className="font-black text-slate-900 text-base">Confirm Slide Deletion</h4>
-                <p className="text-xs text-slate-500">Delete Hero Slide #{slideToDeleteIndex + 1}</p>
-              </div>
-            </div>
-            
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
-              <p className="font-bold text-slate-900">
-                Are you sure you want to delete this hero banner slide?
-              </p>
-              <p className="text-slate-600">
-                • <strong>Title:</strong> "{heroBanners[slideToDeleteIndex].title || 'Untitled Slide'}"<br />
-                • <strong>Slide Position:</strong> #{slideToDeleteIndex + 1} of {heroBanners.length}
-              </p>
-              <p className="text-rose-600 font-semibold pt-1">
-                ⚠️ Once confirmed, the slide will be permanently removed from the storefront and database.
-              </p>
+      {/* Store Media Picker Modal */}
+      {mediaPickerTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[82vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <h3 className="text-base font-bold text-slate-900">
+                স্টোরের মিডিয়া থেকে ছবি বেছে নিন (
+                {mediaPickerTarget === 'desktop' ? 'ডেস্কটপ' : 'মোবাইল'})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMediaPickerTarget(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setSlideToDeleteIndex(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const idx = slideToDeleteIndex;
-                  setSlideToDeleteIndex(null);
-                  handleDeleteSlide(idx);
-                }}
-                className="px-4 py-2.5 rounded-xl text-xs font-black text-white bg-rose-600 hover:bg-rose-500 shadow-sm cursor-pointer flex items-center gap-1.5 transition-all active:scale-95"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Confirm Delete</span>
-              </button>
+            <div className="p-5 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {storeMediaGallery.map((item, idx) => (
+                <button
+                  key={`${item.url}-${idx}`}
+                  type="button"
+                  onClick={async () => {
+                    if (mediaPickerTarget === 'desktop') {
+                      const harmony = await sampleImageBrightnessAndColor(item.url);
+                      setColorHarmony(harmony);
+                      updateCurrentSlide({
+                        image: item.url,
+                        sampledPanelColor: harmony.dominantPanelHex,
+                      });
+                    } else {
+                      updateCurrentSlide({ mobileImage: item.url });
+                    }
+                    setMediaPickerTarget(null);
+                    showToast?.('স্টোর মিডিয়া থেকে ছবি নির্বাচন করা হয়েছে।', 'success');
+                  }}
+                  className="group text-left rounded-xl border border-slate-200 hover:border-[#0F766E] overflow-hidden bg-slate-50 transition-all cursor-pointer"
+                >
+                  <div className="h-28 w-full overflow-hidden bg-slate-200">
+                    <img
+                      src={item.url}
+                      alt={item.label}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                    />
+                  </div>
+                  <p className="p-2 text-xs font-semibold text-slate-800 truncate">
+                    {item.label}
+                  </p>
+                </button>
+              ))}
             </div>
           </div>
         </div>

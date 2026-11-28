@@ -43,7 +43,10 @@ service cloud.firestore {
       return isSignedIn()
         && request.auth.token.staffId is string
         && request.auth.token.staffId.size() > 0
-        && request.auth.token.role in ['super_admin', 'admin', 'manager', 'moderator', 'staff'];
+        && (
+          request.auth.token.role in ['super_admin', 'admin', 'manager', 'moderator', 'staff']
+          || request.auth.token.role.matches('^custom_[a-z0-9_]{2,48}$')
+        );
     }
 
     function staffData() {
@@ -86,7 +89,13 @@ service cloud.firestore {
 
     function isModeratorOrAbove() {
       return isBootstrapSuperAdmin()
-        || (isActiveStaff() && liveStaffRole() in ['super_admin', 'admin', 'manager', 'moderator', 'staff']);
+        || (
+          isActiveStaff()
+          && (
+            liveStaffRole() in ['super_admin', 'admin', 'manager', 'moderator', 'staff']
+            || liveStaffRole().matches('^custom_[a-z0-9_]{2,48}$')
+          )
+        );
     }
 
     function hasValidProductDoc(data) {
@@ -182,18 +191,117 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
-    // Moderators can update operational status/tracking/notes, NOT pricing/items, and cannot cancel Delivered orders
+    // Validated Super-Admin-only Per-Integration Permissions document (integrationPermissions/{integrationId})
+    function isValidIntegrationPermissions(data) {
+      return data.keys().size() <= 100
+        && (!('viewOrders' in data) || data.viewOrders is bool)
+        && (!('changeOrderStatus' in data) || data.changeOrderStatus is bool)
+        && (!('assignOrders' in data) || data.assignOrders is bool)
+        && (!('addOrders' in data) || data.addOrders is bool)
+        && (!('courierCheck' in data) || data.courierCheck is bool)
+        && (!('viewProducts' in data) || data.viewProducts is bool)
+        && (!('manageProducts' in data) || data.manageProducts is bool)
+        && (!('viewProductPerformance' in data) || data.viewProductPerformance is bool)
+        && (!('viewInventory' in data) || data.viewInventory is bool)
+        && (!('updateStock' in data) || data.updateStock is bool)
+        && (!('viewActivity' in data) || data.viewActivity is bool)
+        && (!('viewSalesReports' in data) || data.viewSalesReports is bool)
+        && (!('viewDashboardOverview' in data) || data.viewDashboardOverview is bool)
+        && (!('buildReports' in data) || data.buildReports is bool)
+        && (!('sendWhatsAppAlerts' in data) || data.sendWhatsAppAlerts is bool)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    // Validated Super-Admin-only Alert Center master settings (settings/alertSettings)
+    function isValidAlertSettings(data) {
+      return data.keys().hasAll(['sendEmailAlerts', 'checkIntervalMinutes'])
+        && data.keys().hasOnly([
+          'sendEmailAlerts', 'sendWhatsAppAlerts', 'sendTelegramAlerts', 'sendSmsAlerts',
+          'checkIntervalMinutes', 'updatedAt', 'updatedBy'
+        ])
+        && data.sendEmailAlerts is bool
+        && (!('sendWhatsAppAlerts' in data) || data.sendWhatsAppAlerts is bool)
+        && (!('sendTelegramAlerts' in data) || data.sendTelegramAlerts is bool)
+        && (!('sendSmsAlerts' in data) || data.sendSmsAlerts is bool)
+        && data.checkIntervalMinutes in [5, 15, 30, 60, 120, 360]
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    // Validated Super-Admin-only Alert Center rule document (alertRules/{ruleId})
+    function isValidAlertRule(data) {
+      return data.keys().hasAll(['name', 'channel', 'eventType', 'frequency', 'enabled'])
+        && data.keys().hasOnly(['name', 'channel', 'channels', 'eventType', 'frequency', 'intervalMinutes', 'dailyTime', 'enabled'])
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 160
+        && data.channel in ['Email', 'WhatsApp', 'Telegram', 'SMS']
+        && (!('channels' in data) || (
+          data.channels is list
+          && data.channels.size() >= 1
+          && data.channels.size() <= 4
+          && data.channels.hasOnly(['Email', 'WhatsApp', 'Telegram', 'SMS'])
+        ))
+        && data.eventType in [
+          'New Order',
+          'Order Status Change',
+          'Low Stock',
+          'Out of Stock',
+          'New Customer',
+          'Incomplete Orders Digest',
+          'Daily Sales Summary'
+        ]
+        && data.frequency in ['Instant', 'Batch', 'Daily']
+        && data.enabled is bool
+        && (
+          (data.frequency == 'Batch' && 'intervalMinutes' in data && data.intervalMinutes in [15, 30, 60, 120, 360] && !('dailyTime' in data))
+          || (data.frequency == 'Daily' && 'dailyTime' in data && data.dailyTime is string && data.dailyTime.size() == 5 && data.dailyTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$') && !('intervalMinutes' in data))
+          || (data.frequency == 'Instant' && !('intervalMinutes' in data) && !('dailyTime' in data))
+        );
+    }
+
+    // Moderators can update operational status/tracking/notes/timeline/fraud/hold, NOT pricing/items, and cannot cancel Delivered orders
     function isAllowedModeratorOrderUpdate() {
       let changedKeys = incoming().diff(resource.data).affectedKeys();
       let prevStatus = resource.data.orderStatus;
       let nextStatus = incoming().orderStatus;
       return changedKeys.hasOnly([
-          'orderStatus', 'status', 'fulfillmentStatus', 'trackingNumber', 'courierName',
-          'courierTrackingUrl', 'courierConsignmentId', 'courierStatus', 'notes',
-          'staffNotes', 'internalNotes', 'statusHistory', 'updatedAt', 'updatedAtServer',
-          'assignedTo', 'callStatus', 'followUpDate', 'isV2Order'
+          'orderStatus', 'status', 'fulfillmentStatus', 'holdPreviousStatus', 'orderVersion',
+          'trackingNumber', 'trackingUrl', 'courierName',
+          'courierTrackingUrl', 'courierConsignmentId', 'courierStatus',
+          'courierCheckStatus', 'courierCheckSummary',
+          'notes', 'adminNotes', 'staffNotes', 'internalNotes', 'internalNotesList',
+          'timeline', 'statusHistory', 'returnReason',
+          'handledByStaffId', 'handledByStaffName', 'handledByStaffRole',
+          'confirmedByStaffId', 'confirmedByStaffName', 'confirmedByStaffRole', 'confirmedAt',
+          'stockDeducted', 'stockDeductedAt', 'stockLifecycleState',
+          'returnStockDisposition', 'returnStockHandledAt', 'returnStockHandledBy',
+          'updatedAt', 'updatedAtServer',
+          'assignedTo', 'callStatus', 'followUpDate', 'isV2Order', 'isFakeOrder'
         ])
         && !(prevStatus in ['Delivered', 'Completed'] && nextStatus in ['Cancelled', 'Spam', 'Fake Order']);
+    }
+
+    function isValidOrderPresence(data, orderId) {
+      return isValidId(orderId)
+        && data.keys().hasAll([
+          'orderId', 'staffId', 'staffName', 'sessionId',
+          'openedAt', 'lastHeartbeatAt', 'inEditMode', 'hasUnsavedChanges'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'staffId', 'staffName', 'staffRole', 'sessionId',
+          'openedAt', 'lastHeartbeatAt', 'inEditMode', 'hasUnsavedChanges', 'updatedAtServer'
+        ])
+        && data.orderId is string && data.orderId == orderId
+        && data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 160
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 160
+        && (!('staffRole' in data) || (data.staffRole is string && data.staffRole.size() <= 40))
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 120
+        && data.openedAt is string && data.openedAt.size() >= 1 && data.openedAt.size() <= 64
+        && data.lastHeartbeatAt is string && data.lastHeartbeatAt.size() >= 1 && data.lastHeartbeatAt.size() <= 64
+        && data.inEditMode is bool
+        && data.hasUnsavedChanges is bool;
     }
 
     function isValidStaffDoc(data, staffId) {
@@ -209,13 +317,51 @@ service cloud.firestore {
         && data.email is string
         && data.email.size() > 3
         && data.email.size() <= 200
-        && data.role in ['super_admin', 'admin', 'manager', 'moderator'];
+        && (
+          data.role in ['super_admin', 'admin', 'manager', 'moderator']
+          || data.role.matches('^custom_[a-z0-9_]{2,48}$')
+        )
+        && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 200000))
+        && (!('ownerNote' in data) || (data.ownerNote is string && data.ownerNote.size() <= 2000));
+    }
+
+    function isValidCustomerStaffNote(data, noteId) {
+      return isValidId(noteId)
+        && noteId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.keys().hasAll(['id', 'identityKey', 'text', 'authorId', 'authorName', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'identityKey', 'normalizedPhone', 'customerEmail', 'text',
+          'authorId', 'authorName', 'authorRole', 'createdAt', 'updatedAt',
+          'createdAtServer', 'updatedAtServer'
+        ])
+        && data.id is string && data.id == noteId
+        && data.identityKey is string && data.identityKey.size() >= 1 && data.identityKey.size() <= 200
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 160
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && (!('normalizedPhone' in data) || (data.normalizedPhone is string && data.normalizedPhone.size() <= 30))
+        && (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 200))
+        && (!('authorRole' in data) || (data.authorRole is string && data.authorRole.size() <= 40))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isNoteAuthor(data) {
+      return isSignedIn() && (
+        (hasStaffClaim() && data.authorId == request.auth.token.staffId)
+        || data.authorId == request.auth.uid
+        || ('email' in request.auth.token && request.auth.token.email_verified == true && data.authorId == request.auth.token.email)
+      );
     }
 
     // -------------------------------------------------------------------------
     // Server-Only Secrets & Credentials — NEVER accessible to ANY client SDK
     // -------------------------------------------------------------------------
     match /integration_secrets/{docId} {
+      allow read, write: if false;
+    }
+
+    match /integrations/{docId} {
       allow read, write: if false;
     }
 
@@ -250,6 +396,15 @@ service cloud.firestore {
       allow write: if isSuperAdmin() && isValidId(permissionId);
     }
 
+    match /staffPreferences/{staffId} {
+      allow read: if isSuperAdmin()
+        || (isActiveStaff() && request.auth.token.staffId == staffId);
+      allow create, update: if isValidId(staffId)
+        && (isSuperAdmin() || (isActiveStaff() && request.auth.token.staffId == staffId))
+        && incoming().keys().size() <= 15;
+      allow delete: if isSuperAdmin() && isValidId(staffId);
+    }
+
     // -------------------------------------------------------------------------
     // Public Storefront Catalog & Branding (Public Read, Staff RBAC Write)
     // -------------------------------------------------------------------------
@@ -274,6 +429,44 @@ service cloud.firestore {
     match /deletedCategories/{categoryId} {
       allow read: if true;
       allow write: if isAdminOrAbove() && isValidId(categoryId);
+    }
+
+    function isValidVariantTypeDoc(data, typeId) {
+      return isValidId(typeId)
+        && data.keys().hasAll(['id', 'name', 'kind', 'isActive', 'order', 'values'])
+        && data.keys().size() <= 16
+        && data.id == typeId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && data.kind in ['text', 'color', 'measurement']
+        && data.isActive is bool
+        && data.order is number
+        && data.values is list && data.values.size() <= 150
+        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 40))
+        && (!('isDefaultStarter' in data) || data.isDefaultStarter is bool);
+    }
+
+    match /variantTypes/{typeId} {
+      allow read: if true;
+      allow create, update: if isManagerOrAbove() && isValidVariantTypeDoc(incoming(), typeId);
+      allow delete: if isAdminOrAbove() && isValidId(typeId);
+    }
+
+    function isValidBrandDoc(data, brandId) {
+      return isValidId(brandId)
+        && data.keys().hasAll(['id', 'name', 'isActive'])
+        && data.keys().size() <= 10
+        && data.id == brandId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.isActive is bool
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 250000))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    match /brands/{brandId} {
+      allow read: if true;
+      allow create, update: if isManagerOrAbove() && isValidBrandDoc(incoming(), brandId);
+      allow delete: if isAdminOrAbove() && isValidId(brandId);
     }
 
     match /deliveryZones/{zoneId} {
@@ -311,9 +504,78 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Per-Integration Permissions (non-Muse integrations) — strictly Super Admin ONLY
+    match /integrationPermissions/{integrationId} {
+      allow get: if isSuperAdmin() && isValidId(integrationId);
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidId(integrationId) && isValidIntegrationPermissions(incoming());
+      allow delete: if isSuperAdmin() && isValidId(integrationId);
+    }
+
+    // Alert Center — strictly Super Admin ONLY
+    match /settings/alertSettings {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidAlertSettings(incoming());
+      allow delete: if false;
+    }
+
+    match /alertRules/{ruleId} {
+      allow get: if isSuperAdmin() && isValidId(ruleId);
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin() && isValidId(ruleId) && isValidAlertRule(incoming());
+      allow update: if isSuperAdmin() && isValidId(ruleId) && isValidAlertRule(incoming());
+      allow delete: if isSuperAdmin() && isValidId(ruleId);
+    }
+
+    function isValidAlertWarning(data, warningId) {
+      return isValidId(warningId)
+        && data.keys().hasAll(['id', 'integrationId', 'integrationName', 'messageBn', 'createdAt', 'resolved'])
+        && data.keys().hasOnly([
+          'id', 'integrationId', 'integrationName', 'messageBn', 'detail',
+          'createdAt', 'resolved', 'resolvedAt', 'resolvedBy', 'actorName', 'updatedAt'
+        ])
+        && data.id == warningId
+        && data.integrationId is string && data.integrationId.size() > 0 && data.integrationId.size() <= 120
+        && data.integrationName is string && data.integrationName.size() > 0 && data.integrationName.size() <= 160
+        && data.messageBn is string && data.messageBn.size() > 0 && data.messageBn.size() <= 1000
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.resolved is bool;
+    }
+
+    match /alertWarnings/{warningId} {
+      allow get: if isSuperAdmin() && isValidId(warningId);
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidAlertWarning(incoming(), warningId);
+      allow delete: if isSuperAdmin() && isValidId(warningId);
+    }
+
+    match /pushTokens/{tokenId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // Role & Permission Matrix — Super Admin editable, Active Staff readable for live RBAC enforcement
+    match /settings/rolePermissions {
+      allow read: if isActiveStaff() || isSuperAdmin();
+      allow create, update: if isSuperAdmin()
+        && incoming().keys().hasAll(['version', 'roles'])
+        && incoming().roles is list
+        && incoming().roles.size() >= 4
+        && incoming().roles.size() <= 25;
+      allow delete: if false;
+    }
+
     match /settings/{settingId} {
-      allow read: if settingId != 'musePermissions' && settingId != 'musePermissionsMeta' && settingId != 'musePermissionMeta';
-      allow write: if settingId != 'musePermissions' && settingId != 'musePermissionsMeta' && settingId != 'musePermissionMeta' && isAdminOrAbove() && isValidId(settingId);
+      allow read: if !(settingId in [
+        'musePermissions', 'musePermissionsMeta', 'musePermissionMeta',
+        'alertSettings', 'rolePermissions', 'integrations', 'integrationSecrets',
+        'integrationsRegistry', 'sms', 'google_drive'
+      ]);
+      allow write: if !(settingId in [
+        'musePermissions', 'musePermissionsMeta', 'musePermissionMeta',
+        'alertSettings', 'rolePermissions', 'integrations', 'integrationSecrets',
+        'integrationsRegistry'
+      ]) && isAdminOrAbove() && isValidId(settingId);
     }
 
     match /heroBannerVideos/{videoId} {
@@ -326,6 +588,15 @@ service cloud.firestore {
     }
 
     match /productImageMedia/{mediaId} {
+      allow read: if true;
+      allow write: if isManagerOrAbove() && isValidId(mediaId);
+      match /chunks/{chunkId} {
+        allow read: if true;
+        allow write: if isManagerOrAbove() && isValidId(chunkId);
+      }
+    }
+
+    match /productVideoMedia/{mediaId} {
       allow read: if true;
       allow write: if isManagerOrAbove() && isValidId(mediaId);
       match /chunks/{chunkId} {
@@ -386,6 +657,14 @@ service cloud.firestore {
       allow delete: if isAdminOrAbove() && isValidId(orderId);
     }
 
+    // Staff-only live presence locks per order (never accessible to storefront customers)
+    match /orderPresence/{orderId} {
+      allow get: if isModeratorOrAbove() && isValidId(orderId);
+      allow list: if isModeratorOrAbove();
+      allow create, update: if isModeratorOrAbove() && isValidOrderPresence(incoming(), orderId);
+      allow delete: if isModeratorOrAbove() && isValidId(orderId);
+    }
+
     // -------------------------------------------------------------------------
     // Customers & Users PII (Strictly Private — No Public Reads)
     // -------------------------------------------------------------------------
@@ -419,6 +698,25 @@ service cloud.firestore {
     match /deletedCustomers/{customerId} {
       allow read: if isModeratorOrAbove();
       allow write: if isAdminOrAbove() && isValidId(customerId);
+    }
+
+    // Staff-only internal notes per customer identity (strictly inaccessible to storefront customers)
+    match /customerStaffNotes/{noteId} {
+      allow get: if isModeratorOrAbove() && isValidId(noteId);
+      allow list: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove()
+        && isValidCustomerStaffNote(incoming(), noteId)
+        && (isSuperAdmin() || isNoteAuthor(incoming()));
+      allow update: if isModeratorOrAbove()
+        && isValidCustomerStaffNote(incoming(), noteId)
+        && incoming().id == resource.data.id
+        && incoming().identityKey == resource.data.identityKey
+        && incoming().authorId == resource.data.authorId
+        && incoming().createdAt == resource.data.createdAt
+        && incoming().diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt', 'updatedAtServer'])
+        && (isSuperAdmin() || isNoteAuthor(resource.data));
+      allow delete: if isValidId(noteId)
+        && (isSuperAdmin() || (isModeratorOrAbove() && isNoteAuthor(resource.data)));
     }
 
     match /users/{userId} {
@@ -486,11 +784,40 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Immutable append-only audit trails
+    function hasValidActivityLogDoc(data) {
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 160
+        && data.staffName is string
+        && data.staffName.size() > 0
+        && data.staffName.size() <= 160
+        && data.staffRole is string
+        && data.staffRole.size() > 0
+        && data.staffRole.size() <= 80
+        && data.action is string
+        && data.action.size() > 0
+        && data.action.size() <= 200
+        && data.module is string
+        && data.module.size() > 0
+        && data.module.size() <= 80
+        && data.details is string
+        && data.details.size() <= 4000
+        && data.timestamp is string
+        && data.timestamp.size() > 0
+        && data.timestamp.size() <= 64
+        && (!('device' in data) || (data.device is string && data.device.size() <= 200))
+        && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 100))
+        && (!('entityType' in data) || (data.entityType is string && data.entityType.size() <= 60))
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 160))
+        && (!('isTombstone' in data) || (data.isTombstone is bool && (!data.isTombstone || isSuperAdmin())));
+    }
+
+    // Append-only audit trail (Super Admin may purge non-tombstone entries per retention policy; tombstones are permanent)
     match /activityLogs/{logId} {
       allow read: if isModeratorOrAbove();
-      allow create: if isModeratorOrAbove() && isValidId(logId);
-      allow update, delete: if false;
+      allow create: if isModeratorOrAbove() && isValidId(logId) && hasValidActivityLogDoc(incoming());
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidId(logId) && (resource == null || resource.data.get('isTombstone', false) != true);
     }
 
     match /auditLogs/{logId} {
@@ -560,6 +887,14 @@ service cloud.firestore {
       allow update, delete: if isManagerOrAbove() && isValidId(subscriberId);
     }
 
+    match /newsletterTemplates/{templateId} {
+      allow read, create, update, delete: if isManagerOrAbove() && isValidId(templateId);
+    }
+
+    match /newsletterCampaigns/{campaignId} {
+      allow read, create, delete: if isManagerOrAbove() && isValidId(campaignId);
+    }
+
     match /emailLogs/{logId} {
       allow read, create: if isModeratorOrAbove() && isValidId(logId);
       allow update, delete: if isAdminOrAbove() && isValidId(logId);
@@ -571,7 +906,7 @@ service cloud.firestore {
     }
 
     match /googleSheetsSync/{syncId} {
-      allow read, write: if isManagerOrAbove() && isValidId(syncId);
+      allow read, write: if false;
     }
 
     match /whatsapp_messages/{messageId} {
@@ -591,6 +926,476 @@ service cloud.firestore {
     match /telegram_logs/{logId} {
       allow read, create: if isModeratorOrAbove() && isValidId(logId);
       allow update, delete: if isAdminOrAbove() && isValidId(logId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Super-Admin Accounting Module (100% Separate from Costs & Expenses)
+    // -------------------------------------------------------------------------
+    function isValidAccountingPartner(data, partnerId) {
+      return isValidId(partnerId)
+        && data.keys().hasAll(['id', 'name', 'phone', 'joinedDate', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 16
+        && data.id == partnerId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() <= 40
+        && data.joinedDate is string && data.joinedDate.size() <= 30
+        && data.status in ['active', 'inactive']
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160;
+    }
+
+    function isValidAccountingInvestment(data, investmentId) {
+      return isValidId(investmentId)
+        && data.keys().hasAll(['id', 'partnerId', 'partnerName', 'amount', 'entryType', 'date', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 16
+        && data.id == investmentId
+        && data.partnerId is string && data.partnerId.size() > 0 && data.partnerId.size() <= 160
+        && data.partnerName is string && data.partnerName.size() > 0 && data.partnerName.size() <= 120
+        && data.amount is number && data.amount != 0 && data.amount >= -1000000000 && data.amount <= 1000000000
+        && data.entryType in ['deposit', 'withdrawal']
+        && data.date is string && data.date.size() == 10
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160;
+    }
+
+    function isValidAccountingSpend(data, spendId) {
+      return isValidId(spendId)
+        && data.keys().hasAll(['id', 'spenderType', 'partnerId', 'spenderName', 'amount', 'category', 'purpose', 'date', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 24
+        && data.id == spendId
+        && data.spenderType in ['partner', 'business']
+        && data.partnerId is string && data.partnerId.size() > 0 && data.partnerId.size() <= 160
+        && data.spenderName is string && data.spenderName.size() > 0 && data.spenderName.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 120
+        && data.purpose is string && data.purpose.size() > 0 && data.purpose.size() <= 240
+        && data.date is string && data.date.size() == 10
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && (!('recipient' in data) || (data.recipient is string && data.recipient.size() <= 160))
+        && (!('paymentMethod' in data) || data.paymentMethod in ['Cash', 'bKash', 'Bank Transfer', 'Other', 'cash', 'bkash', 'bank', 'other'])
+        && (!('reference' in data) || (data.reference is string && data.reference.size() <= 160))
+        && (!('isRecurring' in data) || data.isRecurring is bool)
+        && (!('recurringPeriod' in data) || data.recurringPeriod in ['monthly', 'weekly'])
+        && (!('receiptPhotoUrl' in data) || (data.receiptPhotoUrl is string && data.receiptPhotoUrl.size() <= 600000))
+        && (!('migratedFromExpenseId' in data) || (data.migratedFromExpenseId is string && data.migratedFromExpenseId.size() <= 160))
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160;
+    }
+
+    function isValidAccountingIncome(data, incomeId) {
+      return isValidId(incomeId)
+        && data.keys().hasAll(['id', 'entryKind', 'sourceName', 'amount', 'date', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 22
+        && data.id == incomeId
+        && data.entryKind in ['manual', 'order_adjustment']
+        && data.sourceName is string && data.sourceName.size() > 0 && data.sourceName.size() <= 160
+        && data.amount is number && data.amount != 0 && data.amount >= -1000000000 && data.amount <= 1000000000
+        && (data.entryKind != 'manual' || data.amount > 0)
+        && (data.entryKind != 'order_adjustment' || (
+          'linkedOrderId' in data && data.linkedOrderId is string && data.linkedOrderId.size() > 0 && data.linkedOrderId.size() <= 120
+          && 'note' in data && data.note is string && data.note.size() > 0 && data.note.size() <= 1000
+        ))
+        && data.date is string && data.date.size() == 10
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && (!('title' in data) || (data.title is string && data.title.size() <= 240))
+        && (!('sourceOrigin' in data) || (data.sourceOrigin is string && data.sourceOrigin.size() <= 160))
+        && (!('paymentMethod' in data) || data.paymentMethod in ['Cash', 'bKash', 'Bank Transfer', 'Other', 'cash', 'bkash', 'bank', 'other'])
+        && (!('reference' in data) || (data.reference is string && data.reference.size() <= 160))
+        && (!('migratedFromProfitId' in data) || (data.migratedFromProfitId is string && data.migratedFromProfitId.size() <= 160))
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160;
+    }
+
+    function isValidAccountingProfitRule(data, ruleId) {
+      return isValidId(ruleId)
+        && data.keys().hasAll(['id', 'name', 'ruleType', 'isBuiltIn', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 16
+        && data.id == ruleId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.ruleType in ['investment', 'work', 'combined', 'fixed', 'equal']
+        && data.isBuiltIn is bool
+        && data.isActive is bool
+        && (!('investmentWeight' in data) || (data.investmentWeight is number && data.investmentWeight >= 0 && data.investmentWeight <= 100))
+        && (!('workWeight' in data) || (data.workWeight is number && data.workWeight >= 0 && data.workWeight <= 100))
+        && (!('partnerShares' in data) || data.partnerShares is map)
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160;
+    }
+
+    function isValidAccountingDistribution(data, distId) {
+      return isValidId(distId)
+        && data.keys().hasAll(['id', 'date', 'periodLabel', 'periodPreset', 'ruleId', 'ruleName', 'totalProfitPool', 'roundingRemainder', 'allocations', 'createdBy', 'createdAt'])
+        && data.keys().size() <= 16
+        && data.id == distId
+        && data.date is string && data.date.size() == 10
+        && data.periodLabel is string && data.periodLabel.size() > 0 && data.periodLabel.size() <= 120
+        && data.periodPreset in ['this_month', 'last_month', 'this_year', 'custom']
+        && data.ruleId is string && data.ruleId.size() > 0 && data.ruleId.size() <= 160
+        && data.ruleName is string && data.ruleName.size() > 0 && data.ruleName.size() <= 120
+        && data.totalProfitPool is number && data.totalProfitPool >= -1000000000 && data.totalProfitPool <= 1000000000
+        && data.roundingRemainder is number && data.roundingRemainder >= -1000000 && data.roundingRemainder <= 1000000
+        && data.allocations is list && data.allocations.size() <= 100
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160;
+    }
+
+    function isValidAccountingActivity(data, activityId) {
+      return isValidId(activityId)
+        && data.keys().hasAll(['id', 'action', 'entityType', 'entityId', 'summary', 'staffName', 'staffRole', 'timestamp'])
+        && data.keys().size() <= 14
+        && data.id == activityId
+        && data.action in ['add', 'edit', 'delete', 'activate_rule', 'distribute']
+        && data.entityType in ['partner', 'investment', 'spend', 'income', 'order_adjustment', 'profit_rule', 'distribution']
+        && data.entityId is string && data.entityId.size() > 0 && data.entityId.size() <= 160
+        && data.summary is string && data.summary.size() > 0 && data.summary.size() <= 400
+        && data.staffName is string && data.staffName.size() > 0 && data.staffName.size() <= 160
+        && data.staffRole is string && data.staffRole.size() > 0 && data.staffRole.size() <= 80;
+    }
+
+    match /partners/{partnerId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidAccountingPartner(incoming(), partnerId);
+      allow delete: if isSuperAdmin() && isValidId(partnerId);
+    }
+
+    match /investments/{investmentId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidAccountingInvestment(incoming(), investmentId);
+      allow delete: if isSuperAdmin() && isValidId(investmentId);
+    }
+
+    match /spends/{spendId} {
+      allow read: if isModeratorOrAbove();
+      allow create, update: if isModeratorOrAbove() && isValidAccountingSpend(incoming(), spendId);
+      allow delete: if isModeratorOrAbove() && isValidId(spendId);
+    }
+
+    match /incomes/{incomeId} {
+      allow read: if isModeratorOrAbove();
+      allow create, update: if isValidAccountingIncome(incoming(), incomeId)
+        && (isSuperAdmin() || (isModeratorOrAbove() && incoming().entryKind == 'manual'));
+      allow delete: if isValidId(incomeId)
+        && (isSuperAdmin() || (isModeratorOrAbove() && resource.data.entryKind == 'manual'));
+    }
+
+    match /profitRules/{ruleId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidAccountingProfitRule(incoming(), ruleId);
+      allow delete: if isSuperAdmin() && isValidId(ruleId);
+    }
+
+    match /distributions/{distributionId} {
+      allow read: if isSuperAdmin();
+      allow create: if isSuperAdmin() && isValidAccountingDistribution(incoming(), distributionId);
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidId(distributionId);
+    }
+
+    match /accountingActivities/{activityId} {
+      allow read: if isSuperAdmin();
+      allow create: if isModeratorOrAbove() && isValidAccountingActivity(incoming(), activityId);
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // IP Management — Super Admin Block List, Zero-PII Checkout Index, & Rules
+    // -------------------------------------------------------------------------
+    function isValidBlockedIpDoc(data, entryId) {
+      return isValidId(entryId)
+        && data.keys().hasAll(['id', 'ip', 'status', 'blockedBy', 'blockedAt'])
+        && data.keys().size() <= 14
+        && data.id == entryId
+        && data.ip is string && data.ip.size() >= 3 && data.ip.size() <= 64
+        && data.status in ['blocked', 'unblocked']
+        && data.blockedBy is string && data.blockedBy.size() > 0 && data.blockedBy.size() <= 120
+        && data.blockedAt is string && data.blockedAt.size() > 0 && data.blockedAt.size() <= 64
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 160))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 400))
+        && (!('blockedById' in data) || (data.blockedById is string && data.blockedById.size() <= 120))
+        && (!('unblockedBy' in data) || (data.unblockedBy is string && data.unblockedBy.size() <= 120))
+        && (!('unblockedAt' in data) || (data.unblockedAt is string && data.unblockedAt.size() <= 64))
+        && (!('sourceOrderId' in data) || (data.sourceOrderId is string && data.sourceOrderId.size() <= 80))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidBlockedIpIndexDoc(data) {
+      return data.keys().hasAll(['active'])
+        && data.keys().size() <= 3
+        && data.active is bool
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidIpBlockingRuleDoc(data, ruleId) {
+      return isValidId(ruleId)
+        && data.keys().hasAll(['id', 'title', 'description', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 10
+        && data.id == ruleId
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 800
+        && data.sortOrder is number
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 120));
+    }
+
+    match /blockedIps/{entryId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidBlockedIpDoc(incoming(), entryId);
+      allow delete: if isSuperAdmin() && isValidId(entryId);
+    }
+
+    match /blockedIpIndex/{ipKey} {
+      // Zero-PII single-document check for storefront checkout (no listing, no customer names/reasons)
+      allow get: if isValidId(ipKey);
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidId(ipKey) && isValidBlockedIpIndexDoc(incoming());
+      allow delete: if isSuperAdmin() && isValidId(ipKey);
+    }
+
+    match /ipBlockingRules/{ruleId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidIpBlockingRuleDoc(incoming(), ruleId);
+      allow delete: if isSuperAdmin() && isValidId(ruleId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Dedicated Landing Pages (/landingPages/{pageId})
+    // -------------------------------------------------------------------------
+    function isValidLandingPageDoc(data, pageId) {
+      return isValidId(pageId)
+        && data.keys().hasAll(['id', 'name', 'slug', 'status', 'productSource', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 35
+        && data.id == pageId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.slug is string && data.slug.size() > 0 && data.slug.size() <= 160
+        && data.status in ['draft', 'active', 'closed']
+        && data.productSource in ['store', 'standalone']
+        && (!('productId' in data) || (data.productId is string && data.productId.size() <= 160))
+        && (!('themeColor' in data) || (data.themeColor is string && data.themeColor.size() <= 40))
+        && (!('templateId' in data) || data.templateId in ['classic_teal', 'bold_hero', 'editorial_warm', 'minimal_card'])
+        && (!('viewsCount' in data) || (data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 1000000000))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /landingPages/{pageId} {
+      allow read: if true;
+      allow create: if isManagerOrAbove() && isValidLandingPageDoc(incoming(), pageId);
+      allow update: if isValidLandingPageDoc(incoming(), pageId) && (
+        isManagerOrAbove()
+        || (
+          resource.data.status == 'active'
+          && incoming().diff(resource.data).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
+          && incoming().viewsCount is number
+          && incoming().viewsCount == (resource.data.viewsCount is number ? resource.data.viewsCount : 0) + 1
+        )
+      );
+      allow delete: if isAdminOrAbove() && isValidId(pageId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Incomplete Orders Capture (/incompleteOrders/{leadId}) — PII Protected
+    // -------------------------------------------------------------------------
+    function isValidIncompleteOrderDoc(data, leadId) {
+      return isValidId(leadId)
+        && data.keys().hasAll(['id', 'sessionKey', 'sourceType', 'landingPageName', 'progressStage', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 30
+        && data.id == leadId
+        && data.sessionKey is string && data.sessionKey.size() >= 8 && data.sessionKey.size() <= 120
+        && data.sourceType in ['store', 'landing_page']
+        && data.landingPageName is string && data.landingPageName.size() > 0 && data.landingPageName.size() <= 200
+        && data.progressStage in ['name_only', 'phone_reached', 'address_reached']
+        && data.status in ['abandoned', 'converted_later', 'converted_manual']
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 200))
+        && (!('customerMobile' in data) || (data.customerMobile is string && data.customerMobile.size() <= 40))
+        && (!('normalizedPhone' in data) || (data.normalizedPhone is string && data.normalizedPhone.size() <= 32))
+        && (!('fullAddress' in data) || (data.fullAddress is string && data.fullAddress.size() <= 500))
+        && (!('division' in data) || (data.division is string && data.division.size() <= 100))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 100))
+        && (!('upazila' in data) || (data.upazila is string && data.upazila.size() <= 100))
+        && (!('zoneId' in data) || (data.zoneId is string && data.zoneId.size() <= 100))
+        && (!('landingPageId' in data) || (data.landingPageId is string && data.landingPageId.size() <= 160))
+        && (!('landingPageSlug' in data) || (data.landingPageSlug is string && data.landingPageSlug.size() <= 160))
+        && (!('productId' in data) || (data.productId is string && data.productId.size() <= 160))
+        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 300))
+        && (!('variantSummary' in data) || (data.variantSummary is string && data.variantSummary.size() <= 240))
+        && (!('customerIp' in data) || (data.customerIp is string && data.customerIp.size() <= 64))
+        && (!('convertedOrderId' in data) || (data.convertedOrderId is string && data.convertedOrderId.size() <= 120))
+        && (!('convertedAt' in data) || (data.convertedAt is string && data.convertedAt.size() <= 64))
+        && (!('quantity' in data) || (data.quantity is number && data.quantity >= 0 && data.quantity <= 10000))
+        && (!('estimatedTotal' in data) || (data.estimatedTotal is number && data.estimatedTotal >= 0 && data.estimatedTotal <= 100000000))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 50))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /incompleteOrders/{leadId} {
+      // Strictly staff-only PII access (public visitors can NEVER read or list leads)
+      allow read: if isModeratorOrAbove();
+      allow create: if isValidIncompleteOrderDoc(incoming(), leadId)
+        && incoming().status == 'abandoned';
+      allow update: if isValidIncompleteOrderDoc(incoming(), leadId) && (
+        isModeratorOrAbove()
+        || (
+          resource.data.sessionKey == incoming().sessionKey
+          && resource.data.status == 'abandoned'
+          && incoming().createdAt == resource.data.createdAt
+          && incoming().sourceType == resource.data.sourceType
+          && incoming().diff(resource.data).affectedKeys().hasOnly([
+            'customerName', 'customerMobile', 'normalizedPhone', 'fullAddress',
+            'division', 'district', 'upazila', 'zoneId',
+            'productId', 'productName', 'variantSummary', 'quantity', 'estimatedTotal', 'items',
+            'customerIp', 'progressStage', 'status', 'convertedOrderId', 'convertedAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isModeratorOrAbove() && isValidId(leadId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Courier Invoices (/courierInvoices/{invoiceId}) — Strictly Staff/Admin Only
+    // -------------------------------------------------------------------------
+    match /courierInvoices/{invoiceId} {
+      allow read, write: if isModeratorOrAbove() && isValidId(invoiceId);
+      match /chunks/{chunkId} {
+        allow read, write: if isModeratorOrAbove() && isValidId(chunkId);
+      }
+    }
+
+    match /preview_courierInvoices/{invoiceId} {
+      allow read, write: if isModeratorOrAbove() && isValidId(invoiceId);
+      match /chunks/{chunkId} {
+        allow read, write: if isModeratorOrAbove() && isValidId(chunkId);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Staff Performance Profiles, Attendance & Leave Requests
+    // -------------------------------------------------------------------------
+    function isValidStaffPerfProfileDoc(data, docId) {
+      return isValidId(docId)
+        && data.keys().hasAll(['id', 'staffKey'])
+        && data.keys().size() <= 16
+        && data.id == docId
+        && data.staffKey is string && data.staffKey.size() > 0 && data.staffKey.size() <= 160;
+    }
+
+    function isValidStaffAttendanceDoc(data, docId) {
+      return isValidId(docId)
+        && data.keys().hasAll(['id', 'staffKey', 'staffName', 'dateKey', 'status', 'source', 'updatedAt'])
+        && data.keys().size() <= 16
+        && data.id == docId
+        && data.staffKey is string && data.staffKey.size() > 0 && data.staffKey.size() <= 160
+        && data.staffName is string && data.staffName.size() > 0 && data.staffName.size() <= 200
+        && data.dateKey is string && data.dateKey.size() == 10
+        && data.status in ['present', 'absent', 'leave', 'weekly_off', 'half_day']
+        && data.source in ['auto_login', 'self_checkin', 'owner_override', 'leave_approved', 'weekly_off_auto']
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidStaffLeaveRequestDoc(data, docId) {
+      return isValidId(docId)
+        && data.keys().hasAll(['id', 'staffKey', 'staffId', 'staffEmail', 'staffName', 'fromDate', 'toDate', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 16
+        && data.id == docId
+        && data.staffKey is string && data.staffKey.size() > 0 && data.staffKey.size() <= 160
+        && data.staffName is string && data.staffName.size() > 0 && data.staffName.size() <= 200
+        && data.fromDate is string && data.fromDate.size() == 10
+        && data.toDate is string && data.toDate.size() == 10
+        && data.reason is string && data.reason.size() <= 500
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /staffPerformanceProfiles/{profileId} {
+      allow read: if isModeratorOrAbove();
+      allow create, update: if isSuperAdmin() && isValidStaffPerfProfileDoc(incoming(), profileId);
+      allow delete: if isSuperAdmin() && isValidId(profileId);
+    }
+
+    match /preview_staffPerformanceProfiles/{profileId} {
+      allow read: if isModeratorOrAbove();
+      allow create, update: if isSuperAdmin() && isValidStaffPerfProfileDoc(incoming(), profileId);
+      allow delete: if isSuperAdmin() && isValidId(profileId);
+    }
+
+    match /staffAttendance/{recordId} {
+      allow read: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove()
+        && isValidStaffAttendanceDoc(incoming(), recordId)
+        && (isSuperAdmin() || incoming().source in ['auto_login', 'self_checkin']);
+      allow update: if isModeratorOrAbove()
+        && isValidStaffAttendanceDoc(incoming(), recordId)
+        && (
+          isSuperAdmin()
+          || (
+            resource.data.source != 'owner_override'
+            && resource.data.source != 'leave_approved'
+            && incoming().source in ['auto_login', 'self_checkin']
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(recordId);
+    }
+
+    match /preview_staffAttendance/{recordId} {
+      allow read: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove()
+        && isValidStaffAttendanceDoc(incoming(), recordId)
+        && (isSuperAdmin() || incoming().source in ['auto_login', 'self_checkin']);
+      allow update: if isModeratorOrAbove()
+        && isValidStaffAttendanceDoc(incoming(), recordId)
+        && (
+          isSuperAdmin()
+          || (
+            resource.data.source != 'owner_override'
+            && resource.data.source != 'leave_approved'
+            && incoming().source in ['auto_login', 'self_checkin']
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(recordId);
+    }
+
+    match /staffLeaveRequests/{reqId} {
+      allow read: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove()
+        && isValidStaffLeaveRequestDoc(incoming(), reqId)
+        && (isSuperAdmin() || incoming().status == 'pending');
+      allow update: if isSuperAdmin() && isValidStaffLeaveRequestDoc(incoming(), reqId);
+      allow delete: if isSuperAdmin() && isValidId(reqId);
+    }
+
+    match /preview_staffLeaveRequests/{reqId} {
+      allow read: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove()
+        && isValidStaffLeaveRequestDoc(incoming(), reqId)
+        && (isSuperAdmin() || incoming().status == 'pending');
+      allow update: if isSuperAdmin() && isValidStaffLeaveRequestDoc(incoming(), reqId);
+      allow delete: if isSuperAdmin() && isValidId(reqId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Staff Salaries (/staffSalaries/{docId}) — Strictly Super Admin ONLY
+    // -------------------------------------------------------------------------
+    function isValidStaffSalaryDoc(data, docId) {
+      return isValidId(docId)
+        && data.keys().hasAll(['id', 'staffKey', 'updatedAt'])
+        && data.keys().size() <= 12
+        && data.id == docId
+        && data.staffKey is string && data.staffKey.size() > 0 && data.staffKey.size() <= 160
+        && (!('monthlySalary' in data) || data.monthlySalary == null || (data.monthlySalary is number && data.monthlySalary >= 0 && data.monthlySalary <= 100000000))
+        && (!('history' in data) || (data.history is list && data.history.size() <= 200))
+        && (!('deductions' in data) || (data.deductions is list && data.deductions.size() <= 450))
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /staffSalaries/{docId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidStaffSalaryDoc(incoming(), docId);
+      allow delete: if isSuperAdmin() && isValidId(docId);
+    }
+
+    match /preview_staffSalaries/{docId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidStaffSalaryDoc(incoming(), docId);
+      allow delete: if isSuperAdmin() && isValidId(docId);
     }
 
     // Connectivity health-check document (read-only single doc)

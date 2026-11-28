@@ -1,0 +1,14 @@
+# KenaX BD — Settings Rebuild, Prompt B: Tag Collection Banners — FULL REMOVAL — 2026-11-23 — READY, NOT SENT
+# Owner decision 2026-11-23 ~22:33 (voice call): he does NOT want the Tag Collection Banners feature at all — "এটা পুরোপুরি remove". This replaces the earlier plan of a separate Tag Banners rebuild prompt (never written). Removal only — nothing else in the সেটিংস tab is touched by this prompt.
+
+REMOVE the **Tag Collection Banners** feature completely from the KenaX BD app (Firebase web app, Bangla-first):
+
+1. ADMIN: delete the Tag Collection Banners editor (its sub-view inside the সেটিংস / Store Settings tab) — its nav entry, screen, forms and charts (including the "Active Tag Collections" bar) are gone. The rest of the সেটিংস tab renders and saves exactly as before; removing this section must not break the tab's save model or any other section.
+2. STOREFRONT: the tag collection banner section no longer renders anywhere (homepage or elsewhere) — no empty gap, no placeholder, no layout shift where it used to sit.
+3. CODE: delete the feature's components, rendering code and settings wiring so no dead references remain (no imports of deleted files, no orphaned settings keys read at runtime, build passes clean).
+4. NOT this feature — do NOT touch: product tags on products, the Categories tab and its tag images, SEO keywords, or any other banner (Hero slides, Promo Grid, Mid Promo Banner all stay).
+5. STORED DATA — FULL removal means the feature's own data goes too: delete the tag-banner feature's own stored configuration (its settings section / banner documents) as part of this removal. BEFORE deleting, enumerate in your report exactly which stored keys/documents you will delete; if any of that data is shared with or read by another LIVE feature, do NOT delete the shared part — keep it and say so in the report.
+6. Full Bangla UI unchanged elsewhere; the সেটিংস tab stays fully responsive.
+
+## REPORT (required)
+Files deleted/changed; proof the সেটিংস tab opens and saves with the section gone; proof the storefront homepage renders cleanly with no tag-banner section and no gap; the stored-data deletion list from §5 (what was deleted, what shared data was kept and why); build/test results.

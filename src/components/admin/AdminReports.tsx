@@ -1,1226 +1,2288 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  BarChart3,
-  Download,
-  Printer,
-  Pin,
-  Truck,
-  Tag,
-  DollarSign,
-  ShoppingCart,
-  TrendingUp,
-  CreditCard,
-  CheckCircle2,
   AlertTriangle,
-  MapPin,
-  FileText,
-  PieChart,
-  Layers,
-  ArrowUpRight,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Award,
+  BarChart3,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Filter,
+  Package,
+  Pin,
+  PinOff,
+  Printer,
+  RotateCcw,
+  ShieldCheck,
+  ShoppingBag,
+  Truck,
+  Users,
+  Wallet,
 } from 'lucide-react';
-import { Order, Product, UserRole, ExpenseRecord } from '../../types';
-import { PluginSlotRenderer } from './PluginSlotRenderer';
+import type {
+  Category,
+  CustomerRecord,
+  ExpenseRecord,
+  Order,
+  OtherProfitRecord,
+  Product,
+  SiteSettings,
+  StaffUser,
+  StockLog,
+  UserRole,
+} from '../../types';
+import type { AdminTab } from './AdminSidebar';
+import { DashboardDateRange, DashboardDateRangePreset } from '../../utils/dashboardOverviewHelpers';
 import {
-  SaasDonutChart,
-  SaasBarChart,
-  SaasLineAreaChart,
-  SAAS_CHART_COLORS,
-} from './charts/AdminCharts';
+  buildReportAnalyticsDataset,
+  DeadStockWindowDays,
+  formatReportBnDate,
+  formatReportBnDateTime,
+  formatReportPercent,
+  ReportAnalyticsDataset,
+  ReportFilters,
+  ReportProductRow,
+  toBanglaDigits,
+  UNASSIGNED_COURIER_KEY,
+  UNASSIGNED_COURIER_LABEL_BN,
+  UNCATEGORIZED_KEY,
+  UNCATEGORIZED_LABEL_BN,
+} from '../../utils/reportAnalyticsEngine';
 import {
-  computeStoreSalesSummary,
-  deduplicateOrdersById,
-  isCancelledOrSpamOrder,
-  isNonRevenueOrder,
-} from '../../utils/salesAnalytics';
+  formatReportCount,
+  formatReportTaka,
+  ReportCategoryShareCard,
+  ReportDailyRevenueChart,
+  ReportPaymentGatewayCard,
+  ReportSplitCard,
+  SplitBarItem,
+} from './AdminReportCharts';
+import { downloadReportStatementPng } from '../../utils/reportStatementPng';
 
 interface AdminReportsProps {
   orders: Order[];
   products: Product[];
-  currentRole: UserRole;
+  categories?: Category[];
   expenses?: ExpenseRecord[];
+  otherProfits?: OtherProfitRecord[];
+  customers?: CustomerRecord[];
+  stockLogs?: StockLog[];
+  staffList?: StaffUser[];
+  settings?: SiteSettings | null;
+  currentRole: UserRole;
+  onSelectTab?: (tab: AdminTab) => void;
+}
+
+const PINNED_REPORT_STORAGE_KEY = 'kenax_pinned_report_view_v1';
+
+const DATE_PRESETS: Array<{ id: DashboardDateRangePreset; labelBn: string }> = [
+  { id: 'today', labelBn: 'আজ' },
+  { id: 'yesterday', labelBn: 'গতকাল' },
+  { id: '7d', labelBn: '৭ দিন' },
+  { id: '30d', labelBn: '৩০ দিন' },
+  { id: 'month', labelBn: 'চলতি মাস' },
+  { id: 'all', labelBn: 'সব দিন' },
+  { id: 'custom', labelBn: 'কাস্টম' },
+];
+
+const ORDER_STATUS_OPTIONS: Array<{ value: string; labelBn: string }> = [
+  { value: 'all', labelBn: 'সব স্ট্যাটাস' },
+  { value: 'delivered', labelBn: 'ডেলিভার্ড' },
+  { value: 'confirmed', labelBn: 'কনফার্মড' },
+  { value: 'pending', labelBn: 'পেন্ডিং' },
+  { value: 'processing', labelBn: 'প্রসেসিং' },
+  { value: 'ready_to_ship', labelBn: 'রেডি টু শিপ' },
+  { value: 'in_transit', labelBn: 'কুরিয়ারে / পথে' },
+  { value: 'hold', labelBn: 'হোল্ড' },
+  { value: 'returned', labelBn: 'ফেরত' },
+  { value: 'failed_delivery', labelBn: 'ব্যর্থ ডেলিভারি' },
+  { value: 'cancelled', labelBn: 'বাতিল' },
+  { value: 'spam', labelBn: 'স্প্যাম' },
+];
+
+const SECTION_NAV_LINKS: Array<{ id: string; labelBn: string }> = [
+  { id: 'rpt-summary', labelBn: 'সারসংক্ষেপ' },
+  { id: 'rpt-sales', labelBn: 'বিক্রয়' },
+  { id: 'rpt-pnl', labelBn: 'লাভ-ক্ষতি' },
+  { id: 'rpt-courier', labelBn: 'কুরিয়ার' },
+  { id: 'rpt-customers', labelBn: 'কাস্টমার' },
+  { id: 'rpt-stock', labelBn: 'স্টক' },
+  { id: 'rpt-returns', labelBn: 'রিটার্ন ও ড্যামেজ' },
+  { id: 'rpt-expenses', labelBn: 'খরচ' },
+  { id: 'rpt-staff', labelBn: 'স্টাফ' },
+];
+
+type ProductSortKey = 'name' | 'unitsSold' | 'revenue' | 'cost' | 'profit' | 'marginPct';
+
+interface PinnedReportConfig {
+  dateRange: DashboardDateRange;
+  compareEnabled: boolean;
+  category: string;
+  courier: string;
+  paymentMethod: string;
+  orderStatus: string;
+  excludeTestOrders: boolean;
+  deadStockDays: DeadStockWindowDays;
+}
+
+function loadPinnedReportConfig(): PinnedReportConfig | null {
+  try {
+    const raw = localStorage.getItem(PINNED_REPORT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PinnedReportConfig>;
+    if (!parsed?.dateRange?.preset) return null;
+    return {
+      dateRange: parsed.dateRange,
+      compareEnabled: Boolean(parsed.compareEnabled),
+      category: parsed.category || 'all',
+      courier: parsed.courier || 'all',
+      paymentMethod: parsed.paymentMethod || 'all',
+      orderStatus: parsed.orderStatus || 'all',
+      excludeTestOrders: parsed.excludeTestOrders !== false,
+      deadStockDays: parsed.deadStockDays === 60 || parsed.deadStockDays === 90 ? parsed.deadStockDays : 30,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export const AdminReports: React.FC<AdminReportsProps> = ({
   orders,
   products,
-  currentRole,
+  categories = [],
   expenses = [],
+  otherProfits = [],
+  customers = [],
+  stockLogs = [],
+  staffList = [],
+  settings = null,
+  currentRole: _currentRole,
+  onSelectTab,
 }) => {
-  const [dateFilter, setDateFilter] = useState<'all' | 'today' | '7d' | '30d' | 'month'>('all');
-  const [isPinned, setIsPinned] = useState<boolean>(false);
+  const [initialPinned] = useState<PinnedReportConfig | null>(() => loadPinnedReportConfig());
 
-  // Deduplicate and filter orders by date range
-  const filteredOrders = deduplicateOrdersById(orders).filter((o) => {
-    if (dateFilter === 'all') return true;
-    if (!o.createdAt) return true;
-    const orderDate = new Date(o.createdAt);
-    const now = new Date();
+  const [dateRange, setDateRange] = useState<DashboardDateRange>(
+    () => initialPinned?.dateRange || { preset: '30d' }
+  );
+  const [compareEnabled, setCompareEnabled] = useState<boolean>(
+    () => initialPinned?.compareEnabled ?? false
+  );
+  const [categoryFilter, setCategoryFilter] = useState<string>(
+    () => initialPinned?.category || 'all'
+  );
+  const [courierFilter, setCourierFilter] = useState<string>(
+    () => initialPinned?.courier || 'all'
+  );
+  const [paymentFilter, setPaymentFilter] = useState<string>(
+    () => initialPinned?.paymentMethod || 'all'
+  );
+  const [statusFilter, setStatusFilter] = useState<string>(
+    () => initialPinned?.orderStatus || 'all'
+  );
+  const [excludeTestOrders, setExcludeTestOrders] = useState<boolean>(
+    () => initialPinned?.excludeTestOrders ?? true
+  );
+  const [deadStockDays, setDeadStockDays] = useState<DeadStockWindowDays>(
+    () => initialPinned?.deadStockDays || 30
+  );
 
-    if (dateFilter === 'today') {
-      return orderDate.toDateString() === now.toDateString();
-    }
-    if (dateFilter === '7d') {
-      const diffDays = (now.getTime() - orderDate.getTime()) / (1000 * 3600 * 24);
-      return diffDays <= 7;
-    }
-    if (dateFilter === '30d') {
-      const diffDays = (now.getTime() - orderDate.getTime()) / (1000 * 3600 * 24);
-      return diffDays <= 30;
-    }
-    if (dateFilter === 'month') {
-      return orderDate.getMonth() === now.getMonth() && orderDate.getFullYear() === now.getFullYear();
-    }
-    return true;
-  });
+  const [isPinned, setIsPinned] = useState<boolean>(() => Boolean(initialPinned));
+  const [pinToast, setPinToast] = useState<string | null>(null);
+  const [isDownloadingPng, setIsDownloadingPng] = useState<boolean>(false);
 
-  const salesSummary = computeStoreSalesSummary(filteredOrders, products);
-  const validOrders = filteredOrders.filter((o) => !isNonRevenueOrder(o));
-  const cancelledOrders = filteredOrders.filter((o) => isCancelledOrSpamOrder(o));
+  // Interactive states inside sections
+  const [productSortKey, setProductSortKey] = useState<ProductSortKey>('revenue');
+  const [productSortDir, setProductSortDir] = useState<'asc' | 'desc'>('desc');
+  const [expandedPnlRowId, setExpandedPnlRowId] = useState<string | null>(null);
+  const [activeNavId, setActiveNavId] = useState<string>('rpt-summary');
 
-  // Key Financial Metrics (Single Source of Truth — matches Overview & /api/integration/sales-summary)
-  const grossSales = salesSummary.grossSales;
-  const netProductSales = salesSummary.netProductSales;
-  const deliveryCharges = salesSummary.deliveryCollected;
-  const discountsGiven = salesSummary.discountsGiven;
-  const averageOrderValue = salesSummary.averageOrderValue;
-  const cancelledRevenueLoss = salesSummary.cancelledRevenueLoss;
+  const filters: ReportFilters = useMemo(
+    () => ({
+      dateRange,
+      compareEnabled,
+      category: categoryFilter,
+      courier: courierFilter,
+      paymentMethod: paymentFilter,
+      orderStatus: statusFilter,
+      excludeTestOrders,
+      deadStockDays,
+    }),
+    [
+      dateRange,
+      compareEnabled,
+      categoryFilter,
+      courierFilter,
+      paymentFilter,
+      statusFilter,
+      excludeTestOrders,
+      deadStockDays,
+    ]
+  );
 
-  // Paid vs Unpaid / Pending COD Collection
-  const paidOrders = validOrders.filter((o) => o.paymentStatus === 'Paid');
-  const totalPaidAmount = salesSummary.totalPaidAmount;
-  const pendingCollectionAmount = salesSummary.pendingCOD;
-
-  // Regional breakdown (Dhaka vs Outside Dhaka)
-  const dhakaOrders = validOrders.filter((o) => (o.customerDivision || 'dhaka').toLowerCase().includes('dhaka'));
-  const outsideDhakaOrders = validOrders.filter((o) => !(o.customerDivision || 'dhaka').toLowerCase().includes('dhaka'));
-  const dhakaSales = dhakaOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
-  const outsideDhakaSales = outsideDhakaOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
-  const dhakaDelivery = dhakaOrders.reduce((sum, o) => sum + (o.deliveryCharge || 0), 0);
-  const outsideDhakaDelivery = outsideDhakaOrders.reduce((sum, o) => sum + (o.deliveryCharge || 0), 0);
-
-  // Top Category performance from valid orders
-  const categorySalesMap = new Map<string, { count: number; revenue: number }>();
-  validOrders.forEach((order) => {
-    (order.items || []).forEach((item) => {
-      const p = products.find((prod) => prod.id === item.productId);
-      const catName = p?.categoryName || 'General';
-      const current = categorySalesMap.get(catName) || { count: 0, revenue: 0 };
-      categorySalesMap.set(catName, {
-        count: current.count + item.quantity,
-        revenue: current.revenue + item.price * item.quantity,
-      });
-    });
-  });
-  const topCategories = Array.from(categorySalesMap.entries())
-    .map(([name, data]) => ({ name, ...data }))
-    .sort((a, b) => b.revenue - a.revenue)
-    .slice(0, 5);
-
-  // Draw rounded rectangle helper for canvas report generation
-  const drawRoundRect = (
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    radius: number,
-    fillColor: string,
-    borderColor?: string
-  ) => {
-    ctx.beginPath();
-    if (typeof ctx.roundRect === 'function') {
-      ctx.roundRect(x, y, w, h, radius);
-    } else {
-      ctx.moveTo(x + radius, y);
-      ctx.lineTo(x + w - radius, y);
-      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
-      ctx.lineTo(x + w, y + h - radius);
-      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
-      ctx.lineTo(x + radius, y + h);
-      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
-      ctx.lineTo(x, y + radius);
-      ctx.quadraticCurveTo(x, y, x + radius, y);
-    }
-    ctx.closePath();
-    if (fillColor) {
-      ctx.fillStyle = fillColor;
-      ctx.fill();
-    }
-    if (borderColor) {
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-  };
-
-  // Helper to get detailed period metadata for report headers
-  const getPeriodMeta = (filter: string) => {
-    switch (filter) {
-      case 'today':
-        return { title: "TODAY'S REPORT", code: "TODAY" };
-      case '7d':
-        return { title: "LAST 7 DAYS REPORT", code: "LAST 7 DAYS" };
-      case '30d':
-        return { title: "LAST 30 DAYS REPORT", code: "LAST 30 DAYS" };
-      case 'month':
-        return { title: "THIS MONTH REPORT", code: "THIS MONTH" };
-      case 'all':
-      default:
-        return { title: "ALL TIME REPORT", code: "ALL TIME" };
-    }
-  };
-
-  const currentPeriodMeta = getPeriodMeta(dateFilter);
-
-  // Draw curved text along circle arc for official seal
-  const drawCurvedSealText = (
-    ctx: CanvasRenderingContext2D,
-    text: string,
-    cx: number,
-    cy: number,
-    radius: number,
-    startAngle: number,
-    angleStep: number
-  ) => {
-    ctx.save();
-    ctx.font = 'bold 10px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#0284c7';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    for (let i = 0; i < text.length; i++) {
-      const char = text[i];
-      const angle = startAngle + i * angleStep;
-      ctx.save();
-      ctx.translate(cx + radius * Math.cos(angle), cy + radius * Math.sin(angle));
-      ctx.rotate(angle + Math.PI / 2);
-      ctx.fillText(char, 0, 0);
-      ctx.restore();
-    }
-    ctx.restore();
-  };
-
-  // Authentic handwritten cursive signature for "Sadik" inside the seal
-  const drawSadikSignature = (ctx: CanvasRenderingContext2D, centerX: number, centerY: number) => {
-    ctx.save();
-    ctx.strokeStyle = '#02479e'; // Rich authentic fountain pen blue ink
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    // Capital 'S' - expressive calligraphic ascender, loop, and flowing body
-    ctx.lineWidth = 3.6;
-    ctx.beginPath();
-    ctx.moveTo(centerX - 48, centerY + 8);
-    ctx.bezierCurveTo(centerX - 56, centerY + 4, centerX - 62, centerY - 8, centerX - 56, centerY - 18);
-    ctx.bezierCurveTo(centerX - 50, centerY - 28, centerX - 38, centerY - 28, centerX - 36, centerY - 16);
-    ctx.bezierCurveTo(centerX - 34, centerY - 6, centerX - 50, centerY + 6, centerX - 40, centerY + 12);
-    ctx.bezierCurveTo(centerX - 32, centerY + 15, centerX - 24, centerY + 8, centerX - 26, centerY - 2);
-    ctx.stroke();
-
-    // Connecting to 'a'
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(centerX - 26, centerY - 2);
-    ctx.bezierCurveTo(centerX - 22, centerY - 8, centerX - 12, centerY - 8, centerX - 12, centerY);
-    ctx.bezierCurveTo(centerX - 12, centerY + 8, centerX - 24, centerY + 8, centerX - 18, centerY + 10);
-    ctx.bezierCurveTo(centerX - 14, centerY + 12, centerX - 8, centerY + 8, centerX - 6, centerY + 2);
-    ctx.stroke();
-
-    // Connecting to 'd' with tall ascender loop
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(centerX - 6, centerY + 2);
-    ctx.bezierCurveTo(centerX - 4, centerY - 6, centerX + 4, centerY - 6, centerX + 6, centerY);
-    ctx.bezierCurveTo(centerX + 8, centerY + 6, centerX - 2, centerY + 8, centerX + 6, centerY + 9);
-    ctx.bezierCurveTo(centerX + 8, centerY + 9, centerX + 9, centerY + 2, centerX + 11, centerY - 22);
-    ctx.bezierCurveTo(centerX + 12, centerY - 30, centerX + 16, centerY - 28, centerX + 15, centerY - 20);
-    ctx.lineTo(centerX + 15, centerY + 9);
-    ctx.bezierCurveTo(centerX + 15, centerY + 12, centerX + 20, centerY + 11, centerX + 22, centerY + 5);
-    ctx.stroke();
-
-    // Connecting to 'i'
-    ctx.beginPath();
-    ctx.moveTo(centerX + 22, centerY + 5);
-    ctx.bezierCurveTo(centerX + 25, centerY - 3, centerX + 28, centerY - 5, centerX + 30, centerY);
-    ctx.lineTo(centerX + 30, centerY + 9);
-    ctx.bezierCurveTo(centerX + 30, centerY + 12, centerX + 34, centerY + 12, centerX + 37, centerY + 6);
-    ctx.stroke();
-
-    // Dot on 'i'
-    ctx.beginPath();
-    ctx.fillStyle = '#02479e';
-    ctx.arc(centerX + 31, centerY - 13, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Connecting to 'k' with signature loop
-    ctx.beginPath();
-    ctx.moveTo(centerX + 37, centerY + 6);
-    ctx.bezierCurveTo(centerX + 40, centerY - 4, centerX + 44, centerY - 20, centerX + 47, centerY - 26);
-    ctx.bezierCurveTo(centerX + 49, centerY - 32, centerX + 53, centerY - 30, centerX + 52, centerY - 20);
-    ctx.lineTo(centerX + 49, centerY + 9);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(centerX + 49, centerY);
-    ctx.bezierCurveTo(centerX + 54, centerY - 5, centerX + 60, centerY - 2, centerX + 56, centerY + 4);
-    ctx.bezierCurveTo(centerX + 54, centerY + 8, centerX + 62, centerY + 11, centerX + 70, centerY + 12);
-    ctx.stroke();
-
-    // Dynamic signature underline swoosh sweeping under the name
-    ctx.beginPath();
-    ctx.lineWidth = 2.6;
-    ctx.strokeStyle = '#032b69';
-    ctx.moveTo(centerX + 70, centerY + 12);
-    ctx.bezierCurveTo(centerX + 84, centerY + 14, centerX + 95, centerY + 6, centerX + 90, centerY - 4);
-    ctx.bezierCurveTo(centerX + 84, centerY - 14, centerX + 65, centerY - 2, centerX + 30, centerY + 16);
-    ctx.bezierCurveTo(centerX - 2, centerY + 25, centerX - 42, centerY + 24, centerX - 75, centerY + 19);
-    ctx.bezierCurveTo(centerX - 82, centerY + 18, centerX - 88, centerY + 15, centerX - 84, centerY + 12);
-    ctx.bezierCurveTo(centerX - 80, centerY + 9, centerX - 60, centerY + 13, centerX - 30, centerY + 18);
-    ctx.bezierCurveTo(centerX + 15, centerY + 22, centerX + 60, centerY + 19, centerX + 92, centerY + 16);
-    ctx.stroke();
-
-    // Signature end dot
-    ctx.beginPath();
-    ctx.fillStyle = '#032b69';
-    ctx.arc(centerX + 99, centerY + 16, 2.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.restore();
-  };
-
-  // Fallback drawing for Black-background KenaX BD Logo
-  const drawBlackKenaXLogo = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => {
-    ctx.save();
-    // Black background container
-    drawRoundRect(ctx, x, y, w, h, 14, '#000000', '#334155');
-
-    // 1. Store Shopping Cart on Top (Pure White)
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.lineWidth = 2.4;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    const cartStartX = x + 92;
-    const cartStartY = y + 10;
-    // Speed lines
-    ctx.beginPath();
-    ctx.moveTo(cartStartX - 16, cartStartY + 3);
-    ctx.lineTo(cartStartX - 4, cartStartY + 3);
-    ctx.moveTo(cartStartX - 22, cartStartY + 8);
-    ctx.lineTo(cartStartX - 6, cartStartY + 8);
-    ctx.moveTo(cartStartX - 17, cartStartY + 13);
-    ctx.lineTo(cartStartX - 4, cartStartY + 13);
-    ctx.stroke();
-
-    // Basket frame
-    ctx.beginPath();
-    ctx.moveTo(cartStartX, cartStartY);
-    ctx.lineTo(cartStartX + 6, cartStartY);
-    ctx.lineTo(cartStartX + 12, cartStartY + 13);
-    ctx.lineTo(cartStartX + 34, cartStartY + 13);
-    ctx.lineTo(cartStartX + 38, cartStartY + 3);
-    ctx.lineTo(cartStartX + 9, cartStartY + 3);
-    ctx.stroke();
-
-    // Wheels
-    ctx.beginPath();
-    ctx.arc(cartStartX + 15, cartStartY + 18, 2.4, 0, Math.PI * 2);
-    ctx.arc(cartStartX + 31, cartStartY + 18, 2.4, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 2. "Kena" text in pure White
-    ctx.font = '900 36px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('Kena', x + 24, y + 54);
-
-    // 3. "X" with Blue/Cyan Gradient
-    const xPos = x + 118;
-    const xGrad = ctx.createLinearGradient(xPos, y + 26, xPos + 24, y + 56);
-    xGrad.addColorStop(0, '#0066FF');
-    xGrad.addColorStop(0.5, '#00A8FF');
-    xGrad.addColorStop(1, '#00E5FF');
-    ctx.fillStyle = xGrad;
-    ctx.fillText('X', xPos, y + 54);
-
-    // 4. "BD" in pure White as requested: "BD lekha ta sada hobe"
-    ctx.font = '900 13px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.textAlign = 'center';
-    ctx.fillText('BD', x + w / 2, y + 70);
-
-    // Side accent lines for BD
-    ctx.strokeStyle = '#00A8FF';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x + w / 2 - 40, y + 66);
-    ctx.lineTo(x + w / 2 - 16, y + 66);
-    ctx.moveTo(x + w / 2 + 16, y + 66);
-    ctx.lineTo(x + w / 2 + 40, y + 66);
-    ctx.stroke();
-
-    ctx.textAlign = 'left';
-    ctx.restore();
-  };
-
-  // Fallback procedural seal drawing with small KenaX BD logo and cursive Sadik signature inside
-  const drawProceduralSeal = (ctx: CanvasRenderingContext2D, cx: number, cy: number) => {
-    ctx.save();
-    // Outer concentric rings
-    ctx.strokeStyle = '#032b69';
-    ctx.lineWidth = 4.5;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 76, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 71, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 54, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Curved text on top arc: ★ KENAX BD OFFICIAL SEAL ★
-    drawCurvedSealText(ctx, '★ KENAX BD OFFICIAL SEAL ★', cx, cy, 62, -Math.PI * 0.85, 0.12);
-
-    // Small KenaX BD Logo inside seal
-    ctx.font = '900 13px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#032b69';
-    ctx.textAlign = 'center';
-    ctx.fillText('KenaX BD', cx, cy - 24);
-
-    ctx.font = '700 8px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#0284c7';
-    ctx.fillText('SMART SHOPPING', cx, cy - 14);
-
-    // Cursive handwritten "Sadik" signature directly inside seal
-    drawSadikSignature(ctx, cx, cy + 12);
-
-    // Sub-seal verification text
-    ctx.font = 'bold 8px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#032b69';
-    ctx.textAlign = 'center';
-    ctx.fillText('★ AUTHORIZED & VERIFIED ★', cx, cy + 42);
-
-    ctx.restore();
-  };
-
-  // Download Report as HD PNG Image
-  const handleDownloadReport = async () => {
-    const canvas = document.createElement('canvas');
-    const width = 1200;
-    const height = 1680;
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // Load official logo and seal images concurrently
-    const [logoImg, sealImg] = await Promise.all([
-      new Promise<HTMLImageElement | null>((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = '/kenax-logo.svg';
+  const dataset: ReportAnalyticsDataset = useMemo(
+    () =>
+      buildReportAnalyticsDataset({
+        orders,
+        products,
+        categories,
+        expenses,
+        otherProfits,
+        customers,
+        stockLogs,
+        staffList,
+        settings,
+        filters,
       }),
-      new Promise<HTMLImageElement | null>((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = '/kenax-seal.svg';
-      }),
-    ]);
+    [orders, products, categories, expenses, otherProfits, customers, stockLogs, staffList, settings, filters]
+  );
 
-    const periodMeta = getPeriodMeta(dateFilter);
+  const isCustomDirty =
+    dateRange.preset !== '30d' ||
+    compareEnabled ||
+    categoryFilter !== 'all' ||
+    courierFilter !== 'all' ||
+    paymentFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    !excludeTestOrders;
 
-    // Canvas Background
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0, 0, width, height);
-
-    // Outer Border Frame
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 8;
-    ctx.strokeRect(4, 4, width - 8, height - 8);
-
-    // Header Dark Card Gradient
-    const grad = ctx.createLinearGradient(40, 40, width - 40, 250);
-    grad.addColorStop(0, '#0f172a');
-    grad.addColorStop(1, '#1e293b');
-    ctx.fillStyle = grad;
-    drawRoundRect(ctx, 40, 40, width - 80, 210, 24, '#0f172a');
-
-    // Official Logo Container (Black Card with sleek border)
-    drawRoundRect(ctx, 65, 48, 224, 76, 14, '#000000', '#334155');
-
-    if (logoImg) {
-      try {
-        ctx.drawImage(logoImg, 65, 48, 224, 76);
-      } catch {
-        // Fallback logo drawing (White Kena, vibrant X, White BD, White Cart Store Sign)
-        drawBlackKenaXLogo(ctx, 65, 48, 224, 76);
-      }
-    } else {
-      drawBlackKenaXLogo(ctx, 65, 48, 224, 76);
-    }
-
-    // Official Badges on Top Right (No Overlap)
-    drawRoundRect(ctx, width - 260, 60, 190, 40, 10, '#0284c7');
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
-    ctx.fillText('OFFICIAL REPORT', width - 232, 85);
-
-    drawRoundRect(ctx, width - 260, 110, 190, 36, 10, '#0369a1');
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`PERIOD: ${periodMeta.code}`, width - 245, 133);
-
-    // Header Title & Filter Metadata (Placed Below Logo & Separated from Badges)
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
-    ctx.fillText('FINANCIAL & SALES ANALYTICS REPORT', 65, 148);
-
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`REPORT PERIOD: ${periodMeta.title}`, 65, 176);
-
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '13px system-ui, -apple-system, sans-serif';
-    ctx.fillText(
-      `Generated On: ${new Date().toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })} | Total Orders Processed: ${filteredOrders.length}`,
-      65,
-      202
-    );
-
-    // 1. Financial Performance Section
-    let startY = 280;
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
-    ctx.fillText('1. FINANCIAL PERFORMANCE OVERVIEW', 40, startY);
-
-    startY += 20;
-
-    // KPI Box 1: Gross Sales
-    drawRoundRect(ctx, 40, startY, 540, 130, 18, '#ffffff', '#cbd5e1');
-    ctx.fillStyle = '#64748b';
-    ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
-    ctx.fillText('GROSS TOTAL SALES', 65, startY + 40);
-    ctx.fillStyle = '#0284c7';
-    ctx.font = 'bold 36px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${grossSales.toLocaleString()}`, 65, startY + 92);
-
-    // KPI Box 2: Net Product Sales
-    drawRoundRect(ctx, 620, startY, 540, 130, 18, '#ffffff', '#cbd5e1');
-    ctx.fillStyle = '#64748b';
-    ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
-    ctx.fillText('NET PRODUCT REVENUE', 645, startY + 40);
-    ctx.fillStyle = '#4f46e5';
-    ctx.font = 'bold 36px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${netProductSales.toLocaleString()}`, 645, startY + 92);
-
-    startY += 150;
-
-    // KPI Box 3: Total Courier Shipping
-    drawRoundRect(ctx, 40, startY, 540, 130, 18, '#ffffff', '#cbd5e1');
-    ctx.fillStyle = '#64748b';
-    ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
-    ctx.fillText('TOTAL COURIER SHIPPING COLLECTED', 65, startY + 40);
-    ctx.fillStyle = '#0891b2';
-    ctx.font = 'bold 36px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${deliveryCharges.toLocaleString()}`, 65, startY + 92);
-
-    // KPI Box 4: Average Order Value
-    drawRoundRect(ctx, 620, startY, 540, 130, 18, '#ffffff', '#cbd5e1');
-    ctx.fillStyle = '#64748b';
-    ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
-    ctx.fillText('AVERAGE ORDER VALUE (AOV)', 645, startY + 40);
-    ctx.fillStyle = '#d97706';
-    ctx.font = 'bold 36px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${averageOrderValue.toLocaleString()}`, 645, startY + 92);
-
-    // 2. Payment Collections & Regional Breakdown Section
-    startY += 180;
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
-    ctx.fillText('2. PAYMENT COLLECTIONS & REGIONAL BREAKDOWN', 40, startY);
-
-    startY += 20;
-
-    // Payment Box Left
-    drawRoundRect(ctx, 40, startY, 540, 220, 18, '#ffffff', '#cbd5e1');
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 18px system-ui, -apple-system, sans-serif';
-    ctx.fillText('Payment Collections', 65, startY + 40);
-
-    ctx.fillStyle = '#16a34a';
-    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${totalPaidAmount.toLocaleString()}`, 65, startY + 85);
-    ctx.fillStyle = '#64748b';
-    ctx.font = '15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Total Paid Online / bKash (${paidOrders.length} orders)`, 65, startY + 115);
-
-    ctx.fillStyle = '#ea580c';
-    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${pendingCollectionAmount.toLocaleString()}`, 65, startY + 165);
-    ctx.fillStyle = '#64748b';
-    ctx.font = '15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Pending Cash-on-Delivery (${validOrders.length - paidOrders.length} orders)`, 65, startY + 195);
-
-    // Regional Box Right
-    drawRoundRect(ctx, 620, startY, 540, 220, 18, '#ffffff', '#cbd5e1');
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 18px system-ui, -apple-system, sans-serif';
-    ctx.fillText('Regional Sales Breakdown', 645, startY + 40);
-
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${dhakaSales.toLocaleString()}`, 645, startY + 85);
-    ctx.fillStyle = '#64748b';
-    ctx.font = '15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Inside Dhaka (${dhakaOrders.length} orders • Shipping: ৳${dhakaDelivery.toLocaleString()})`, 645, startY + 115);
-
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`৳${outsideDhakaSales.toLocaleString()}`, 645, startY + 165);
-    ctx.fillStyle = '#64748b';
-    ctx.font = '15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Outside Dhaka (${outsideDhakaOrders.length} orders • Shipping: ৳${outsideDhakaDelivery.toLocaleString()})`, 645, startY + 195);
-
-    // 3. Order Fulfillment & Top Categories
-    startY += 260;
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
-    ctx.fillText('3. ORDER FULFILLMENT & TOP CATEGORIES', 40, startY);
-
-    startY += 20;
-    drawRoundRect(ctx, 40, startY, 1120, 220, 18, '#ffffff', '#cbd5e1');
-
-    ctx.fillStyle = '#16a34a';
-    ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Fulfilled / Active Orders: ${validOrders.length}`, 65, startY + 45);
-
-    ctx.fillStyle = '#dc2626';
-    ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Cancelled Orders: ${cancelledOrders.length} (Lost Revenue: ৳${cancelledRevenueLoss.toLocaleString()})`, 540, startY + 45);
-
-    // Horizontal Divider line inside Box
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(65, startY + 70);
-    ctx.lineTo(1100, startY + 70);
-    ctx.stroke();
-
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
-    ctx.fillText('TOP SELLING CATEGORIES:', 65, startY + 105);
-
-    topCategories.forEach((cat, idx) => {
-      const px = 65 + (idx % 3) * 350;
-      const py = startY + 142 + Math.floor(idx / 3) * 36;
-      ctx.fillStyle = '#334155';
-      ctx.font = '15px system-ui, -apple-system, sans-serif';
-      ctx.fillText(`${idx + 1}. ${cat.name}: ৳${cat.revenue.toLocaleString()} (${cat.count} items)`, px, py);
-    });
-
-    // 4. Official KenaX BD Circular Seal & Signature Verification Section
-    startY += 260;
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
-    ctx.fillText('4. OFFICIAL AUTHORIZATION & CERTIFICATION', 40, startY);
-
-    startY += 20;
-    drawRoundRect(ctx, 40, startY, 1120, 260, 20, '#ffffff', '#cbd5e1');
-
-    // Left side verification metadata
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 18px system-ui, -apple-system, sans-serif';
-    ctx.fillText('Official Report Verification', 70, startY + 45);
-
-    ctx.fillStyle = '#475569';
-    ctx.font = '14px system-ui, -apple-system, sans-serif';
-    ctx.fillText('This document is an officially generated financial statement of KenaX BD E-Commerce Platform.', 70, startY + 78);
-    ctx.fillText(`Downloaded Filter Target: ${periodMeta.title}`, 70, startY + 104);
-
-    // Hash box
-    drawRoundRect(ctx, 70, startY + 125, 520, 48, 10, '#f1f5f9', '#cbd5e1');
-    ctx.fillStyle = '#334155';
-    ctx.font = 'bold 12px monospace';
-    const reportHash = `VERIFIED-KENAX-BD-${periodMeta.code.replace(/\s+/g, '_')}-${Date.now().toString(36).toUpperCase()}`;
-    ctx.fillText(`HASH: ${reportHash}`, 85, startY + 154);
-
-    // Status badge
-    drawRoundRect(ctx, 70, startY + 188, 220, 36, 10, '#dcfce7', '#86efac');
-    ctx.fillStyle = '#15803d';
-    ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
-    ctx.fillText('✓ VERIFIED & CONFIRMED', 85, startY + 211);
-
-    // Right Side: Official KenaX BD Stamp Seal & Authorized Signature Overlay
-    const sealSize = 172;
-    const sealX = 860;
-    const sealY = startY + 12;
-    const sealCenterX = sealX + sealSize / 2;
-
-    if (sealImg) {
-      try {
-        ctx.save();
-        ctx.globalAlpha = 0.98; // Authentic seal stamp ink density
-        ctx.drawImage(sealImg, sealX, sealY, sealSize, sealSize);
-        ctx.restore();
-      } catch {
-        // Fallback procedural seal with small logo and cursive Sadik signature
-        drawProceduralSeal(ctx, sealCenterX, sealY + sealSize / 2);
-      }
-    } else {
-      // Procedural fallback seal with small logo and cursive Sadik signature
-      drawProceduralSeal(ctx, sealCenterX, sealY + sealSize / 2);
-    }
-
-    // Signature Underline and Executive Authority Labels (Sadik is converted to signature and placed INSIDE the seal)
-    ctx.beginPath();
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1.6;
-    ctx.moveTo(sealCenterX - 85, startY + 204);
-    ctx.lineTo(sealCenterX + 85, startY + 204);
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
-    ctx.fillText('Authorized Signature', sealCenterX, startY + 222);
-
-    ctx.fillStyle = '#64748b';
-    ctx.font = '11px system-ui, -apple-system, sans-serif';
-    ctx.fillText('KenaX BD Executive Authority', sealCenterX, startY + 238);
-
-    // Reset textAlign for footer
-    ctx.textAlign = 'left';
-
-    // Footer Info Bar
-    startY += 290;
-    drawRoundRect(ctx, 40, startY, 1120, 60, 14, '#0f172a');
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`KENAX BD ADMIN INTELLIGENCE • ${periodMeta.title}`, 65, startY + 35);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillText('OFFICIAL CONFIDENTIAL REPORT', width - 330, startY + 35);
-
-    // Trigger PNG Download
-    const imageURI = canvas.toDataURL('image/png');
-    const link = document.createElement('a');
-    link.href = imageURI;
-    link.download = `kenax_bd_sales_report_${dateFilter}_${new Date().toISOString().split('T')[0]}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleResetFilters = () => {
+    setDateRange({ preset: '30d' });
+    setCompareEnabled(false);
+    setCategoryFilter('all');
+    setCourierFilter('all');
+    setPaymentFilter('all');
+    setStatusFilter('all');
+    setExcludeTestOrders(true);
+    setDeadStockDays(30);
   };
 
-  const handlePrint = () => {
+  const handleTogglePinReport = () => {
+    if (isPinned) {
+      try {
+        localStorage.removeItem(PINNED_REPORT_STORAGE_KEY);
+      } catch {}
+      setIsPinned(false);
+      setPinToast('পিন সরানো হয়েছে');
+      window.setTimeout(() => setPinToast(null), 2200);
+      return;
+    }
+    const payload: PinnedReportConfig = {
+      dateRange,
+      compareEnabled,
+      category: categoryFilter,
+      courier: courierFilter,
+      paymentMethod: paymentFilter,
+      orderStatus: statusFilter,
+      excludeTestOrders,
+      deadStockDays,
+    };
+    try {
+      localStorage.setItem(PINNED_REPORT_STORAGE_KEY, JSON.stringify(payload));
+      setIsPinned(true);
+      setPinToast('বর্তমান রিপোর্ট ভিউ পিন করা হয়েছে');
+      window.setTimeout(() => setPinToast(null), 2400);
+    } catch {}
+  };
+
+  const handleDownloadStatementPng = async () => {
+    if (isDownloadingPng) return;
+    setIsDownloadingPng(true);
+    try {
+      await downloadReportStatementPng(dataset, dateRange.preset);
+    } finally {
+      setIsDownloadingPng(false);
+    }
+  };
+
+  const handlePrintReport = () => {
     window.print();
   };
 
-  return (
-    <div className="space-y-4 sm:space-y-6 pb-12">
-      {/* Extension Slot: Advanced Analytics -> Reports Menu */}
-      <PluginSlotRenderer
-        slot="admin.reports.panel"
-        userRole={currentRole}
-        orders={orders}
-        products={products}
-      />
+  const scrollToSection = (sectionId: string) => {
+    setActiveNavId(sectionId);
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
-      {/* Header & Controls */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight">Financial & Sales Analytics</h2>
+  const handleSortProductColumn = (key: ProductSortKey) => {
+    if (productSortKey === key) {
+      setProductSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setProductSortKey(key);
+      setProductSortDir(key === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  const sortedProducts = useMemo(() => {
+    const list = [...dataset.salesReport.productsTable];
+    list.sort((a: ReportProductRow, b: ReportProductRow) => {
+      if (productSortKey === 'name') {
+        return productSortDir === 'asc'
+          ? a.name.localeCompare(b.name)
+          : b.name.localeCompare(a.name);
+      }
+      const va =
+        productSortKey === 'marginPct'
+          ? a.marginPct ?? -999999
+          : Number(a[productSortKey]) || 0;
+      const vb =
+        productSortKey === 'marginPct'
+          ? b.marginPct ?? -999999
+          : Number(b[productSortKey]) || 0;
+      return productSortDir === 'asc' ? va - vb : vb - va;
+    });
+    return list;
+  }, [dataset.salesReport.productsTable, productSortKey, productSortDir]);
+
+  // Build F2 Split Card payloads
+  const collectionSplitItems: SplitBarItem[] = useMemo(() => {
+    const cs = dataset.salesReport.collectionSplit;
+    return [
+      {
+        id: 'paid',
+        label: 'আদায় হয়েছে (পরিশোধিত)',
+        value: cs.paidAmount,
+        count: cs.paidCount,
+        sharePct: cs.paidSharePct,
+        color: '#0F766E',
+        emptyLineText: 'পরিশোধিত অর্ডার: এই সময়ে কোনো লেনদেন নেই',
+      },
+      {
+        id: 'pending_cod',
+        label: 'ক্যাশ অন ডেলিভারি বাকি',
+        value: cs.pendingCodAmount,
+        count: cs.pendingCodCount,
+        sharePct: cs.pendingSharePct,
+        color: '#F2A007',
+        emptyLineText: 'বাকি সিওডি: এই সময়ে কোনো বাকি নেই',
+      },
+    ];
+  }, [dataset.salesReport.collectionSplit]);
+
+  const regionalSplitItems: SplitBarItem[] = useMemo(() => {
+    const rs = dataset.salesReport.regionalSplit;
+    return [
+      {
+        id: 'inside_dhaka',
+        label: 'ঢাকার ভিতরে',
+        value: rs.insideDhaka.revenue,
+        count: rs.insideDhaka.ordersCount,
+        sharePct: rs.insideDhaka.sharePct,
+        color: '#0F766E',
+        emptyLineText: 'ঢাকার ভিতরে: এই সময়ে কোনো অর্ডার নেই',
+      },
+      {
+        id: 'outside_dhaka',
+        label: 'ঢাকার বাইরে',
+        value: rs.outsideDhaka.revenue,
+        count: rs.outsideDhaka.ordersCount,
+        sharePct: rs.outsideDhaka.sharePct,
+        color: '#14B8A6',
+        emptyLineText: 'ঢাকার বাইরে: এই সময়ে কোনো অর্ডার নেই',
+      },
+    ];
+  }, [dataset.salesReport.regionalSplit]);
+
+  const {
+    summaryStrip,
+    salesReport,
+    pnlReport,
+    courierReport,
+    customerReport,
+    stockReport,
+    returnsAndDamageReport,
+    expensesSummary,
+    staffSummary,
+    statementMeta,
+  } = dataset;
+
+  const renderSortIcon = (key: ProductSortKey) => {
+    if (productSortKey !== key) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400 inline-block mr-1" />;
+    }
+    return productSortDir === 'asc' ? (
+      <ArrowUp className="w-3 h-3 text-[#0F766E] inline-block mr-1" />
+    ) : (
+      <ArrowDown className="w-3 h-3 text-[#0F766E] inline-block mr-1" />
+    );
+  };
+
+  return (
+    <div className="space-y-5 pb-10 min-w-0 max-w-full">
+      {/* =====================================================================
+       * UNIFIED TOP TOOLBAR (Title + Pin/PNG/Print + Date Presets + Compare + Filters)
+       * ===================================================================== */}
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-4">
+        {/* Title Row + Action Buttons */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-[#0F766E]/10 dark:bg-teal-900/40 flex items-center justify-center shrink-0">
+              <BarChart3 className="w-5 h-5 text-[#0F766E] dark:text-teal-400" />
+            </div>
+            <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              রিপোর্ট ও বিশ্লেষণ
+            </h1>
             {isPinned && (
-              <span className="bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 border border-amber-200 dark:border-amber-800">
-                <Pin className="w-3 h-3 fill-amber-600 text-amber-600 dark:text-amber-400" />
-                Pinned
+              <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-[#B46900] dark:text-[#F2A007]">
+                পিন করা
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
-            <span>Real-time breakdown of revenue, courier costs, discounts, and payment gateways</span>
-            <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-              · Last updated: {new Date(salesSummary.calculatedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-            </span>
-          </p>
-        </div>
 
-        {/* Date Filters & Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-between md:justify-end">
-          {/* Filter Pills */}
-          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold overflow-x-auto max-w-full border dark:border-slate-700">
-            {(
-              [
-                { id: 'all', label: 'All Time' },
-                { id: 'today', label: 'Today' },
-                { id: '7d', label: '7 Days' },
-                { id: '30d', label: '30 Days' },
-                { id: 'month', label: 'This Month' },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                onClick={() => setDateFilter(f.id)}
-                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-[11px] font-bold whitespace-nowrap ${
-                  dateFilter === f.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Action Buttons: Pin Report & Download Report */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            {pinToast && (
+              <span className="text-xs font-bold text-[#0F766E] dark:text-teal-400 bg-[#E6F4F1] dark:bg-teal-900/40 px-2.5 py-1 rounded-lg">
+                {pinToast}
+              </span>
+            )}
             <button
-              onClick={() => setIsPinned(!isPinned)}
-              className={`px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
+              type="button"
+              onClick={handleTogglePinReport}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors ${
                 isPinned
-                  ? 'bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700 shadow-2xs'
-                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  ? 'bg-[#FFF9EC] dark:bg-slate-800 border-[#F2A007] text-[#B46900] dark:text-[#F2A007]'
+                  : 'bg-white dark:bg-slate-900 border-[#EAE0C8] dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
-              title="Pin this report to quick view"
             >
-              <Pin className={`w-3.5 h-3.5 ${isPinned ? 'fill-amber-600 text-amber-600 dark:text-amber-400' : ''}`} />
-              <span className="hidden sm:inline">{isPinned ? 'Pinned' : 'Pin Report'}</span>
+              {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+              <span>{isPinned ? 'পিন সরান' : 'পিন রিপোর্ট'}</span>
             </button>
 
             <button
-              onClick={handleDownloadReport}
-              className="px-3.5 py-1.5 sm:py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+              type="button"
+              onClick={handlePrintReport}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>প্রিন্ট</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadStatementPng}
+              disabled={isDownloadingPng}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-[#0F766E] hover:bg-[#115E59] text-white transition-colors disabled:opacity-60"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Download Report</span>
-            </button>
-
-            <button
-              onClick={handlePrint}
-              className="p-1.5 sm:p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs transition-colors cursor-pointer border dark:border-slate-700"
-              title="Print Report"
-            >
-              <Printer className="w-4 h-4" />
+              <span>{isDownloadingPng ? 'তৈরি হচ্ছে...' : 'রিপোর্ট ডাউনলোড'}</span>
             </button>
           </div>
         </div>
-      </div>
 
-      {/* 1. Primary Financial KPIs (Mobile 2x2 Grid) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-        {/* Gross Total Sales */}
-        <div className="p-3.5 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between hover:border-sky-300 dark:hover:border-sky-600 transition-colors">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Gross Total Sales</span>
-            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-sky-50 dark:bg-sky-950/80 text-sky-600 dark:text-sky-300 flex items-center justify-center font-bold text-xs sm:text-sm shrink-0 border dark:border-sky-800">
-              ৳
-            </div>
-          </div>
-          <div className="mt-2 sm:mt-3">
-            <h3 className="text-base sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight truncate">৳{grossSales.toLocaleString()}</h3>
-            <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 font-medium mt-1 truncate">
-              From {validOrders.length} active orders
-            </p>
-          </div>
-        </div>
-
-        {/* Net Product Value */}
-        <div className="p-3.5 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between hover:border-emerald-300 dark:hover:border-emerald-600 transition-colors">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Net Product Sales</span>
-            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-300 flex items-center justify-center font-bold text-xs sm:text-sm shrink-0 border dark:border-emerald-800">
-              <ShoppingCart className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </div>
-          </div>
-          <div className="mt-2 sm:mt-3">
-            <h3 className="text-base sm:text-2xl font-black text-emerald-700 dark:text-emerald-400 tracking-tight truncate">৳{netProductSales.toLocaleString()}</h3>
-            <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 font-medium mt-1 truncate">
-              Excludes courier shipping
-            </p>
-          </div>
-        </div>
-
-        {/* Total Courier Delivery Collected */}
-        <div className="p-3.5 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Total Delivery Cost</span>
-            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0 border dark:border-indigo-800">
-              <Truck className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </div>
-          </div>
-          <div className="mt-2 sm:mt-3">
-            <h3 className="text-base sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 tracking-tight truncate">৳{deliveryCharges.toLocaleString()}</h3>
-            <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 font-medium mt-1 truncate">
-              Courier fee collected
-            </p>
-          </div>
-        </div>
-
-        {/* Promotional Discounts */}
-        <div className="p-3.5 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between hover:border-rose-300 dark:hover:border-rose-600 transition-colors">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Total Discounts</span>
-            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-rose-50 dark:bg-rose-950/80 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0 border dark:border-rose-800">
-              <Tag className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </div>
-          </div>
-          <div className="mt-2 sm:mt-3">
-            <h3 className="text-base sm:text-2xl font-black text-rose-600 dark:text-rose-400 tracking-tight truncate">৳{discountsGiven.toLocaleString()}</h3>
-            <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 font-medium mt-1 truncate">
-              Coupons & promo savings
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. Secondary Metrics (AOV, Paid vs COD, Regional, Cancelled) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-        {/* Average Order Value */}
-        <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 flex items-center justify-center shrink-0 font-bold text-xs border dark:border-purple-800">
-            <TrendingUp className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block truncate">Avg Order Value</span>
-            <p className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">৳{averageOrderValue.toLocaleString()}</p>
-          </div>
-        </div>
-
-        {/* Paid Collection */}
-        <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0 font-bold text-xs border dark:border-emerald-800">
-            <CheckCircle2 className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block truncate">Paid Amount</span>
-            <p className="text-sm sm:text-base font-black text-emerald-700 dark:text-emerald-400 truncate">৳{totalPaidAmount.toLocaleString()}</p>
-          </div>
-        </div>
-
-        {/* Pending COD Collection */}
-        <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 font-bold text-xs border dark:border-amber-800">
-            <DollarSign className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block truncate">Pending COD</span>
-            <p className="text-sm sm:text-base font-black text-amber-800 dark:text-amber-400 truncate">৳{pendingCollectionAmount.toLocaleString()}</p>
-          </div>
-        </div>
-
-        {/* Cancelled Loss */}
-        <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-rose-100 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0 font-bold text-xs border dark:border-rose-800">
-            <AlertTriangle className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block truncate">Cancelled Loss</span>
-            <p className="text-sm sm:text-base font-black text-rose-700 dark:text-rose-400 truncate">৳{cancelledRevenueLoss.toLocaleString()} ({cancelledOrders.length})</p>
-          </div>
-        </div>
-      </div>
-
-      {/* 2B. Visual Reports: Daily Sales Trend, Top Categories Donut & Collection/Regional Comparison */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
-        <SaasLineAreaChart
-          title="Daily Revenue & Order Trend"
-          subtitle="Grouped by order date"
-          primaryLabel="Sales (৳)"
-          secondaryLabel="Orders"
-          primaryFormat="currency"
-          secondaryFormat="number"
-          primaryColor="#0284C7"
-          secondaryColor="#EA580C"
-          data={(() => {
-            const byDay = new Map<string, { primary: number; secondary: number; sortKey: number }>();
-            validOrders.forEach((o) => {
-              const dt = o.createdAt ? new Date(o.createdAt) : new Date();
-              if (isNaN(dt.getTime())) return;
-              const key = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-              const cur = byDay.get(key) || { primary: 0, secondary: 0, sortKey: new Date(dt.toDateString()).getTime() };
-              cur.primary += o.totalAmount || 0;
-              cur.secondary += 1;
-              byDay.set(key, cur);
-            });
-            return Array.from(byDay.entries())
-              .sort((a, b) => a[1].sortKey - b[1].sortKey)
-              .slice(-10)
-              .map(([label, v]) => ({ label, primary: v.primary, secondary: v.secondary }));
-          })()}
-        />
-
-        <SaasDonutChart
-          title="Top Categories Revenue Share"
-          subtitle={`${topCategories.length} active categories`}
-          valueFormat="currency"
-          centerLabel="Top Sales"
-          data={topCategories.map((cat, idx) => ({
-            label: cat.name,
-            value: cat.revenue,
-            color: SAAS_CHART_COLORS[idx % SAAS_CHART_COLORS.length],
-          }))}
-        />
-
-        <SaasBarChart
-          title="Collection & Regional Comparison"
-          subtitle="Paid vs Pending COD & Dhaka vs Outside"
-          valueFormat="currency"
-          data={[
-            { label: 'Paid', value: totalPaidAmount, color: '#059669' },
-            { label: 'Pending COD', value: Math.max(0, pendingCollectionAmount), color: '#D97706' },
-            { label: 'Dhaka', value: dhakaSales, color: '#2563EB' },
-            { label: 'Outside Dhaka', value: outsideDhakaSales, color: '#7C3AED' },
-            { label: 'Cancelled', value: cancelledRevenueLoss, color: '#E11D48' },
-          ]}
-        />
-      </div>
-
-      {/* 3. Detailed Regional & Gateway Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
-        {/* Payment Gateway Distribution */}
-        <div className="p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <CreditCard className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-              <h3 className="font-bold text-sm text-slate-900 dark:text-white">Payment Gateway Distribution</h3>
-            </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">{filteredOrders.length} total checkouts</span>
-          </div>
-
-          <div className="space-y-3">
-            {[
-              { name: 'bKash', color: 'bg-pink-500', bg: 'bg-pink-50 dark:bg-pink-950/60', text: 'text-pink-700 dark:text-pink-300' },
-              { name: 'Nagad', color: 'bg-orange-500', bg: 'bg-orange-50 dark:bg-orange-950/60', text: 'text-orange-700 dark:text-orange-300' },
-              { name: 'Cash on Delivery', color: 'bg-emerald-600', bg: 'bg-emerald-50 dark:bg-emerald-950/60', text: 'text-emerald-800 dark:text-emerald-300' },
-            ].map((gateway) => {
-              const matchedOrders = filteredOrders.filter((o) =>
-                (o.paymentMethod || "").toLowerCase().includes(gateway.name.toLowerCase().split(' ')[0])
-              );
-              const count = matchedOrders.length;
-              const revenue = matchedOrders.filter((o) => o.orderStatus !== 'Cancelled').reduce((s, o) => s + (o.totalAmount || 0), 0);
-              const percentage = filteredOrders.length > 0 ? Math.round((count / filteredOrders.length) * 100) : 0;
-
+        {/* Date Presets + Compare Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[#EAE0C8]/70 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Calendar className="w-4 h-4 text-[#0F766E] dark:text-teal-400 mr-1 shrink-0" />
+            {DATE_PRESETS.map((p) => {
+              const active = dateRange.preset === p.id;
               return (
-                <div key={gateway.name} className="p-3 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70">
-                  <div className="flex items-center justify-between text-xs sm:text-sm font-bold">
-                    <span className="text-slate-900 dark:text-white">{gateway.name}</span>
-                    <span className={gateway.text}>৳{revenue.toLocaleString()} ({count} orders)</span>
-                  </div>
-
-                  <div className="mt-2 flex items-center gap-3">
-                    <div className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                      <div className={`h-full ${gateway.color} transition-all duration-500`} style={{ width: `${percentage}%` }} />
-                    </div>
-                    <span className="text-[11px] font-extrabold text-slate-600 dark:text-slate-400 w-9 text-right">{percentage}%</span>
-                  </div>
-                </div>
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() =>
+                    setDateRange((prev) =>
+                      p.id === 'custom'
+                        ? {
+                            preset: 'custom',
+                            startDate: prev.startDate || new Date().toISOString().split('T')[0],
+                            endDate: prev.endDate || new Date().toISOString().split('T')[0],
+                          }
+                        : { preset: p.id }
+                    )
+                  }
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    active
+                      ? 'bg-[#0F766E] text-white'
+                      : 'bg-[#FFF9EC] dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-[#EAE0C8] dark:border-slate-700 hover:border-[#0F766E]/40'
+                  }`}
+                >
+                  {p.labelBn}
+                </button>
               );
             })}
           </div>
-        </div>
 
-        {/* Regional Delivery Breakdown (Dhaka vs Outside Dhaka) */}
-        <div className="p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <h3 className="font-bold text-sm text-slate-900 dark:text-white">Regional Delivery Performance</h3>
-            </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Inside vs Outside Dhaka</span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Inside Dhaka */}
-            <div className="p-4 rounded-xl bg-sky-50/70 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-sky-900 dark:text-sky-200">Inside Dhaka</span>
-                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-sky-200 dark:bg-sky-800 text-sky-800 dark:text-sky-200">
-                  {dhakaOrders.length} Orders
-                </span>
-              </div>
-              <p className="text-xl font-black text-sky-950 dark:text-white mt-2">৳{dhakaSales.toLocaleString()}</p>
-              <div className="mt-2 text-[11px] text-sky-800 dark:text-sky-300 space-y-0.5 border-t border-sky-200/60 dark:border-sky-800/60 pt-2">
-                <div className="flex justify-between">
-                  <span>Shipping Fee:</span>
-                  <span className="font-bold">৳{dhakaDelivery.toLocaleString()}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Avg per order:</span>
-                  <span className="font-bold">৳{dhakaOrders.length > 0 ? Math.round(dhakaSales / dhakaOrders.length) : 0}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Outside Dhaka */}
-            <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">Outside Dhaka</span>
-                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-indigo-200 dark:bg-indigo-800 text-indigo-800 dark:text-indigo-200">
-                  {outsideDhakaOrders.length} Orders
-                </span>
-              </div>
-              <p className="text-xl font-black text-indigo-950 dark:text-white mt-2">৳{outsideDhakaSales.toLocaleString()}</p>
-              <div className="mt-2 text-[11px] text-indigo-800 dark:text-indigo-300 space-y-0.5 border-t border-indigo-200/60 dark:border-indigo-800/60 pt-2">
-                <div className="flex justify-between">
-                  <span>Shipping Fee:</span>
-                  <span className="font-bold">৳{outsideDhakaDelivery.toLocaleString()}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Avg per order:</span>
-                  <span className="font-bold">৳{outsideDhakaOrders.length > 0 ? Math.round(outsideDhakaSales / outsideDhakaOrders.length) : 0}</span>
-                </div>
-              </div>
-            </div>
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 cursor-pointer text-xs font-bold text-slate-800 dark:text-slate-100 select-none">
+              <input
+                type="checkbox"
+                checked={compareEnabled}
+                onChange={(e) => setCompareEnabled(e.target.checked)}
+                className="accent-[#0F766E] w-3.5 h-3.5 rounded"
+              />
+              <span>আগের সময়ের সাথে তুলনা</span>
+            </label>
+            {compareEnabled && dateRange.preset === 'all' && (
+              <span className="text-[11px] font-semibold text-[#B46900] dark:text-[#F2A007]">
+                সব দিনের জন্য তুলনা প্রযোজ্য নয়
+              </span>
+            )}
           </div>
         </div>
-      </div>
 
-      {/* 4. Top Category Sales Performance */}
-      <div className="p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-            <h3 className="font-bold text-sm text-slate-900 dark:text-white">Top Product Categories Contribution</h3>
-          </div>
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Based on sales volume</span>
-        </div>
-
-        {topCategories.length === 0 ? (
-          <p className="text-xs text-slate-400 dark:text-slate-500 italic py-4 text-center">No completed sales recorded for this period.</p>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-            {topCategories.map((cat, i) => {
-              const catPercent = grossSales > 0 ? Math.round((cat.revenue / grossSales) * 100) : 0;
-              return (
-                <div key={cat.name} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-5 h-5 rounded-md bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 font-bold text-[10px] flex items-center justify-center border dark:border-purple-800">
-                        #{i + 1}
-                      </span>
-                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate max-w-[120px]">{cat.name}</span>
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{cat.count} items sold</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-black text-slate-900 dark:text-white">৳{cat.revenue.toLocaleString()}</p>
-                    <p className="text-[10px] font-bold text-purple-700 dark:text-purple-400">{catPercent}% share</p>
-                  </div>
-                </div>
-              );
-            })}
+        {/* Custom Date Range Pickers */}
+        {dateRange.preset === 'custom' && (
+          <div className="flex flex-wrap items-center gap-3 p-3 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700">
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+              <span>শুরুর তারিখ:</span>
+              <input
+                type="date"
+                value={dateRange.startDate || ''}
+                onChange={(e) =>
+                  setDateRange((prev) => ({ ...prev, preset: 'custom', startDate: e.target.value }))
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-[#EAE0C8] dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+              <span>শেষের তারিখ:</span>
+              <input
+                type="date"
+                value={dateRange.endDate || ''}
+                onChange={(e) =>
+                  setDateRange((prev) => ({ ...prev, preset: 'custom', endDate: e.target.value }))
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-[#EAE0C8] dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+            </label>
           </div>
         )}
+
+        {/* Multi-Filter Controls */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 print:hidden">
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+              <Filter className="w-3 h-3" />
+              <span>ক্যাটাগরি</span>
+            </span>
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              aria-label="ক্যাটাগরি ফিল্টার"
+              className="h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100"
+            >
+              <option value="all">সব ক্যাটাগরি</option>
+              {dataset.availableCategories.map((cat) => (
+                <option
+                  key={cat}
+                  value={cat === UNCATEGORIZED_LABEL_BN ? UNCATEGORIZED_KEY : cat}
+                >
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              কুরিয়ার
+            </span>
+            <select
+              value={courierFilter}
+              onChange={(e) => setCourierFilter(e.target.value)}
+              aria-label="কুরিয়ার ফিল্টার"
+              className="h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100"
+            >
+              <option value="all">সব কুরিয়ার</option>
+              <option value={UNASSIGNED_COURIER_KEY}>{UNASSIGNED_COURIER_LABEL_BN}</option>
+              {dataset.availableCouriers.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              পেমেন্ট মাধ্যম
+            </span>
+            <select
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value)}
+              aria-label="পেমেন্ট মাধ্যম ফিল্টার"
+              className="h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100"
+            >
+              <option value="all">সব মাধ্যম</option>
+              <option value="cod">ক্যাশ অন ডেলিভারি</option>
+              <option value="bkash">বিকাশ</option>
+              <option value="nagad">নগদ</option>
+              <option value="rocket">রকেট</option>
+              <option value="other">অন্যান্য</option>
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              অর্ডার স্ট্যাটাস
+            </span>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="অর্ডার স্ট্যাটাস ফিল্টার"
+              className="h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100"
+            >
+              {ORDER_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.labelBn}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col justify-end gap-1.5">
+            <div className="flex items-center gap-2">
+              <label className="flex-1 h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800/60 flex items-center justify-between gap-2 cursor-pointer text-xs font-bold text-slate-800 dark:text-slate-100 select-none">
+                <span>টেস্ট বাদে</span>
+                <input
+                  type="checkbox"
+                  checked={excludeTestOrders}
+                  onChange={(e) => setExcludeTestOrders(e.target.checked)}
+                  className="accent-[#0F766E] w-3.5 h-3.5"
+                />
+              </label>
+
+              {isCustomDirty && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  title="ফিল্টার রিসেট"
+                  className="h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>রিসেট</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Coverage Note + Test Warning Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EAE0C8]/70 dark:border-slate-800 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300 font-semibold">
+            <span>
+              {dataset.periodCoverageNoteBn || `${dataset.activePeriodLabelBn}: এই সময়ে কোনো অর্ডার পাওয়া যায়নি`}
+            </span>
+            {dataset.filtersAppliedCount > 0 && (
+              <span className="px-2 py-0.5 rounded-md bg-[#E6F4F1] dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300 font-bold tabular-nums">
+                {toBanglaDigits(dataset.filtersAppliedCount)}টি ফিল্টার সক্রিয়
+              </span>
+            )}
+          </div>
+
+          {dataset.hasTestOrdersIncluded ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 font-bold tabular-nums">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                টেস্ট অর্ডার অন্তর্ভুক্ত ({formatReportCount(dataset.includedTestOrdersCount)}টি) — স্টেটমেন্ট পরীক্ষাধীন হিসেবে চিহ্নিত হবে
+              </span>
+            </span>
+          ) : dataset.detectedTestOrdersTotal > 0 ? (
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+              {formatReportCount(dataset.detectedTestOrdersTotal)}টি টেস্ট অর্ডার হিসাবের বাইরে রাখা হয়েছে
+            </span>
+          ) : null}
+        </div>
       </div>
 
-      {/* 5. Official Financial Statement & Executive Seal Preview */}
-      <div className="p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-5 border-b border-slate-100 dark:border-slate-800 pb-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileText className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-              <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white">
-                Official Statement &amp; Verified Seal Preview
-              </h3>
+      {/* =====================================================================
+       * SECTION NAVIGATION PILLS (Scroll jump inside Reporting Hub)
+       * ===================================================================== */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 print:hidden">
+        {SECTION_NAV_LINKS.map((sec) => {
+          const isActive = activeNavId === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              onClick={() => scrollToSection(sec.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors border ${
+                isActive
+                  ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                  : 'bg-white dark:bg-slate-900 border-[#EAE0C8] dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#0F766E]/50'
+              }`}
+            >
+              {sec.labelBn}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* =====================================================================
+       * SECTION 1: সারসংক্ষেপ (Slim 6-Metric Strip — NOT giant Dashboard hero cards)
+       * ===================================================================== */}
+      <section id="rpt-summary" className="scroll-mt-4">
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              ১. সারসংক্ষেপ ({dataset.activePeriodLabelBn})
+            </h2>
+            {summaryStrip.deltas && (
+              <span className="text-[11px] font-bold text-[#0F766E] dark:text-teal-400">
+                {summaryStrip.deltas.labelBn}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 tabular-nums">
+            {[
+              {
+                label: 'মোট বিক্রয়',
+                value: formatReportTaka(summaryStrip.grossSales),
+                delta: summaryStrip.deltas?.grossSales,
+                accent: 'text-[#0F766E] dark:text-teal-400',
+              },
+              {
+                label: 'নিট বিক্রয় (পণ্য)',
+                value: formatReportTaka(summaryStrip.netProductSales),
+                delta: summaryStrip.deltas?.netProductSales,
+                accent: 'text-slate-900 dark:text-white',
+              },
+              {
+                label: 'নিট লাভ',
+                value: formatReportTaka(summaryStrip.netProfit),
+                delta: summaryStrip.deltas?.netProfit,
+                accent:
+                  summaryStrip.netProfit >= 0
+                    ? 'text-[#0F766E] dark:text-teal-400'
+                    : 'text-rose-600 dark:text-rose-400',
+              },
+              {
+                label: 'মোট খরচ',
+                value: formatReportTaka(summaryStrip.totalExpenses),
+                delta: summaryStrip.deltas?.totalExpenses,
+                accent: 'text-[#B46900] dark:text-[#F2A007]',
+              },
+              {
+                label: 'সক্রিয় অর্ডার',
+                value: `${formatReportCount(summaryStrip.ordersCount)}টি`,
+                delta: summaryStrip.deltas?.ordersCount,
+                accent: 'text-slate-900 dark:text-white',
+              },
+              {
+                label: 'গড় অর্ডার মূল্য',
+                value: formatReportTaka(summaryStrip.averageOrderValue),
+                delta: summaryStrip.deltas?.averageOrderValue,
+                accent: 'text-slate-900 dark:text-white',
+              },
+            ].map((cell) => (
+              <div
+                key={cell.label}
+                className="p-3 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700/80 min-w-0"
+              >
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300 leading-snug">
+                  {cell.label}
+                </p>
+                <p className={`text-base sm:text-lg font-extrabold mt-1 ${cell.accent}`}>
+                  {cell.value}
+                </p>
+                {cell.delta && (
+                  <p
+                    className={`text-[11px] font-bold mt-0.5 ${
+                      cell.delta.direction === 'up'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : cell.delta.direction === 'down'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {cell.delta.direction === 'up' ? '▲ ' : cell.delta.direction === 'down' ? '▼ ' : ''}
+                    {cell.delta.textBn}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * SECTION 2: বিক্রয় রিপোর্ট
+       * ===================================================================== */}
+      <section id="rpt-sales" className="scroll-mt-4 space-y-4">
+        <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+          ২. বিক্রয় রিপোর্ট
+        </h2>
+
+        {/* Dual-axis Daily Trend + Category Breakdown */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-7">
+            <ReportDailyRevenueChart data={salesReport.dailyTrend} />
+          </div>
+          <div className="lg:col-span-5">
+            <ReportCategoryShareCard categories={salesReport.categoryBreakdown} />
+          </div>
+        </div>
+
+        {/* F2: TWO SEPARATE Split Cards + F7 Payment Gateway + Order Source */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          <ReportSplitCard
+            title="আদায় বনাম বাকি"
+            icon="payment"
+            items={collectionSplitItems}
+            totalAmount={salesReport.collectionSplit.totalAmount}
+          />
+          <ReportSplitCard
+            title="ঢাকার ভিতরে বনাম বাইরে"
+            icon="region"
+            items={regionalSplitItems}
+            totalAmount={salesReport.regionalSplit.totalAmount}
+          />
+          <ReportPaymentGatewayCard
+            gateways={salesReport.paymentGateways}
+            totalOrders={summaryStrip.ordersCount}
+          />
+
+          {/* Order Source Breakdown Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between min-w-0 h-full">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShoppingBag className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                  অর্ডারের উৎস অনুযায়ী
+                </h3>
+              </div>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                {formatReportCount(summaryStrip.ordersCount)}টি অর্ডার
+              </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Official report downloads include this verified seal, Sadik's executive signature, and high-resolution branding
+
+            {salesReport.orderSourceBreakdown.length === 0 ? (
+              <div className="py-8 px-4 text-center rounded-xl bg-[#FFF9EC] dark:bg-slate-800/40 border border-dashed border-[#E6DAC0] dark:border-slate-700 my-auto">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  এই সময়ে কোনো ডেটা নেই
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2 flex-1 flex flex-col justify-center tabular-nums">
+                {salesReport.orderSourceBreakdown.map((src) => (
+                  <div
+                    key={src.key}
+                    className="p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                      <span className="text-slate-800 dark:text-slate-100 truncate">{src.labelBn}</span>
+                      <span className="text-slate-900 dark:text-white shrink-0">
+                        {formatReportCount(src.ordersCount)}টি ({toBanglaDigits(src.sharePct)}%)
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      <div className="flex-1 h-1.5 rounded-full bg-[#EAE0C8] dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#0F766E]"
+                          style={{ width: `${Math.max(4, src.sharePct)}%` }}
+                        />
+                      </div>
+                      <span className="shrink-0 text-[#0F766E] dark:text-teal-400 font-bold">
+                        {formatReportTaka(src.revenue)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sortable Product Breakdown Table (Top 5 + Lowest in same table) */}
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              পণ্য অনুযায়ী বিক্রয় ও লাভ (শীর্ষ থেকে সর্বনিম্ন)
+            </h3>
+            <div className="flex items-center gap-2">
+              {/* Mobile sort dropdown */}
+              <select
+                value={productSortKey}
+                onChange={(e) => handleSortProductColumn(e.target.value as ProductSortKey)}
+                aria-label="পণ্য সাজানোর ক্রম"
+                className="sm:hidden h-8 px-2 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-100"
+              >
+                <option value="revenue">আয় অনুযায়ী</option>
+                <option value="unitsSold">বিক্রির সংখ্যা</option>
+                <option value="profit">লাভ অনুযায়ী</option>
+                <option value="marginPct">মার্জিন %</option>
+                <option value="name">নাম অনুযায়ী</option>
+              </select>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                মোট {formatReportCount(sortedProducts.length)}টি পণ্য
+              </span>
+            </div>
+          </div>
+
+          {sortedProducts.length === 0 ? (
+            <div className="py-8 px-4 text-center rounded-xl bg-[#FFF9EC] dark:bg-slate-800/40 border border-dashed border-[#E6DAC0] dark:border-slate-700">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                এই সময়ে কোনো পণ্য বিক্রির ডেটা নেই
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Mobile Card View */}
+              <div className="sm:hidden space-y-2.5 tabular-nums">
+                {sortedProducts.map((row) => (
+                  <div
+                    key={row.productId}
+                    className={`p-3 rounded-lg border ${
+                      row.tier === 'lowest'
+                        ? 'bg-slate-50/70 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800'
+                        : 'bg-[#FFF9EC]/70 dark:bg-slate-800/50 border-[#EAE0C8] dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-slate-900 dark:text-white leading-snug">
+                          {toBanglaDigits(row.rank)}. {row.name}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {row.category} · SKU: {row.sku}
+                        </p>
+                      </div>
+                      {row.tier === 'top5' && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-[#E6F4F1] text-[#0F766E] shrink-0">
+                          শীর্ষ ৫
+                        </span>
+                      )}
+                      {row.tier === 'lowest' && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-600 shrink-0">
+                          সর্বনিম্ন
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 mt-2.5 pt-2 border-t border-[#EAE0C8]/70 dark:border-slate-700 text-[11px]">
+                      <div>
+                        <span className="text-slate-500 block">বিক্রি</span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {formatReportCount(row.unitsSold)} পিস
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">আয়</span>
+                        <span className="font-bold text-[#0F766E] dark:text-teal-400">
+                          {formatReportTaka(row.revenue)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">লাভ / মার্জিন</span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {row.hasCostData
+                            ? `${formatReportTaka(row.profit)} (${formatReportPercent(row.marginPct || 0)})`
+                            : 'ক্রয়মূল্য নেই'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Sortable Table */}
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                      <th className="py-2.5 px-3">
+                        <button
+                          type="button"
+                          onClick={() => handleSortProductColumn('name')}
+                          className="inline-flex items-center hover:text-[#0F766E]"
+                        >
+                          {renderSortIcon('name')}
+                          <span>পণ্যের নাম</span>
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleSortProductColumn('unitsSold')}
+                          className="inline-flex items-center justify-end hover:text-[#0F766E]"
+                        >
+                          {renderSortIcon('unitsSold')}
+                          <span>বিক্রির সংখ্যা</span>
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleSortProductColumn('revenue')}
+                          className="inline-flex items-center justify-end hover:text-[#0F766E]"
+                        >
+                          {renderSortIcon('revenue')}
+                          <span>আয়</span>
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleSortProductColumn('cost')}
+                          className="inline-flex items-center justify-end hover:text-[#0F766E]"
+                        >
+                          {renderSortIcon('cost')}
+                          <span>ক্রয়মূল্য</span>
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleSortProductColumn('profit')}
+                          className="inline-flex items-center justify-end hover:text-[#0F766E]"
+                        >
+                          {renderSortIcon('profit')}
+                          <span>লাভ</span>
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleSortProductColumn('marginPct')}
+                          className="inline-flex items-center justify-end hover:text-[#0F766E]"
+                        >
+                          {renderSortIcon('marginPct')}
+                          <span>মার্জিন %</span>
+                        </button>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                    {sortedProducts.map((row) => (
+                      <tr
+                        key={row.productId}
+                        className={
+                          row.tier === 'lowest'
+                            ? 'bg-slate-50/70 dark:bg-slate-800/20 text-slate-600 dark:text-slate-300'
+                            : 'hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/40'
+                        }
+                      >
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {toBanglaDigits(row.rank)}. {row.name}
+                            </span>
+                            {row.tier === 'top5' && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-[#E6F4F1] text-[#0F766E] shrink-0">
+                                শীর্ষ ৫
+                              </span>
+                            )}
+                            {row.tier === 'lowest' && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                                সর্বনিম্ন
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {row.category} · {row.sku}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-slate-800 dark:text-slate-200">
+                          {formatReportCount(row.unitsSold)} পিস
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-extrabold text-[#0F766E] dark:text-teal-400">
+                          {formatReportTaka(row.revenue)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-slate-700 dark:text-slate-300">
+                          {row.hasCostData ? formatReportTaka(row.cost) : 'ক্রয়মূল্য নেই'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white">
+                          {row.hasCostData ? formatReportTaka(row.profit) : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-extrabold">
+                          {row.marginPct !== null ? (
+                            <span
+                              className={
+                                row.marginPct >= 25
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : row.marginPct >= 10
+                                  ? 'text-[#B46900] dark:text-[#F2A007]'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }
+                            >
+                              {formatReportPercent(row.marginPct)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * SECTION 3: লাভ-ক্ষতি রিপোর্ট (Interactive P&L + Statement Preview)
+       * ===================================================================== */}
+      <section id="rpt-pnl" className="scroll-mt-4 space-y-4">
+        <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+          ৩. লাভ-ক্ষতি বিবরণী ও অফিসিয়াল স্টেটমেন্ট
+        </h2>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Interactive P&L Step Breakdown */}
+          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                ধাপে ধাপে লাভ-ক্ষতি হিসাব
+              </h3>
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                সারিতে ক্লিক করে বিস্তারিত তালিকা দেখুন
+              </span>
+            </div>
+
+            {pnlReport.missingCostItemsCount > 0 && (
+              <div className="mb-3 px-3 py-2 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 text-[11px] font-semibold text-[#B46900] dark:text-[#F2A007]">
+                সতর্কতা: {formatReportCount(pnlReport.missingCostItemsCount)}টি অর্ডার আইটেমে ক্রয়মূল্য সেট করা নেই — প্রকৃত ক্রয়মূল্য হিসেবে শুধু সংরক্ষিত মূল্য গণনা হয়েছে।
+              </div>
+            )}
+
+            <div className="divide-y divide-[#EAE0C8]/70 dark:divide-slate-800 text-xs tabular-nums">
+              {pnlReport.rows.map((row) => {
+                const isSubtotal = row.operator === 'subtotal';
+                const isTotal = row.operator === 'total';
+                const canExpand = row.contributors.length > 0;
+                const isExpanded = expandedPnlRowId === row.id;
+                const opBadge =
+                  row.operator === 'minus'
+                    ? '(−)'
+                    : row.operator === 'plus'
+                    ? '(+)'
+                    : isSubtotal || isTotal
+                    ? '(=)'
+                    : '';
+
+                return (
+                  <div key={row.id} className="py-1">
+                    <button
+                      type="button"
+                      disabled={!canExpand}
+                      onClick={() =>
+                        canExpand && setExpandedPnlRowId(isExpanded ? null : row.id)
+                      }
+                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-left transition-colors ${
+                        isTotal
+                          ? 'bg-[#0F766E]/10 dark:bg-teal-900/30 border border-[#0F766E]/30 font-extrabold'
+                          : isSubtotal
+                          ? 'bg-[#FFF9EC] dark:bg-slate-800/70 font-extrabold'
+                          : canExpand
+                          ? 'hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer'
+                          : 'cursor-default'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {canExpand ? (
+                          isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )
+                        ) : (
+                          <span className="w-3.5 inline-block shrink-0" />
+                        )}
+                        {opBadge && (
+                          <span
+                            className={`font-extrabold shrink-0 ${
+                              row.operator === 'minus'
+                                ? 'text-[#B46900] dark:text-[#F2A007]'
+                                : 'text-[#0F766E] dark:text-teal-400'
+                            }`}
+                          >
+                            {opBadge}
+                          </span>
+                        )}
+                        <span className="text-slate-900 dark:text-white truncate">
+                          {row.labelBn}
+                        </span>
+                        {canExpand && (
+                          <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                            ({formatReportCount(row.contributors.length)}টি)
+                          </span>
+                        )}
+                      </span>
+
+                      <span
+                        className={`font-extrabold shrink-0 ${
+                          isTotal
+                            ? row.amount >= 0
+                              ? 'text-[#0F766E] dark:text-teal-400 text-sm'
+                              : 'text-rose-600 dark:text-rose-400 text-sm'
+                            : row.operator === 'minus'
+                            ? 'text-[#B46900] dark:text-[#F2A007]'
+                            : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {formatReportTaka(row.amount)}
+                        {row.marginPct !== undefined && (
+                          <span className="ml-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                            ({formatReportPercent(row.marginPct)})
+                          </span>
+                        )}
+                      </span>
+                    </button>
+
+                    {isExpanded && row.contributors.length > 0 && (
+                      <div className="mt-1 mb-2 mx-3 p-2.5 rounded-lg bg-[#FFF9EC]/70 dark:bg-slate-800/50 border border-[#EAE0C8] dark:border-slate-700 space-y-1.5 max-h-56 overflow-y-auto">
+                        {row.contributors.map((c) => (
+                          <div
+                            key={c.id}
+                            className="flex items-center justify-between gap-2 text-[11px] py-1 border-b last:border-b-0 border-[#EAE0C8]/60 dark:border-slate-700/60"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {c.label}
+                              </p>
+                              <p className="text-slate-500 dark:text-slate-400 truncate">
+                                {[c.sublabel, c.date].filter(Boolean).join(' · ')}
+                              </p>
+                            </div>
+                            <span className="font-extrabold text-slate-900 dark:text-white shrink-0">
+                              {formatReportTaka(c.amount)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Official Statement Preview Card (Strict TEST vs Official Seal Rule) */}
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between gap-4">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  অফিসিয়াল স্টেটমেন্ট প্রিভিউ
+                </h3>
+                {statementMeta.hasTestOrdersIncluded ? (
+                  <span className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-rose-50 dark:bg-rose-900/30 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300">
+                    TEST — অফিসিয়াল সিল প্রযোজ্য নয়
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-[#E6F4F1] dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>প্রত্যয়িত স্টেটমেন্ট</span>
+                  </span>
+                )}
+              </div>
+
+              {/* Paper-like Statement Preview */}
+              <div className="relative overflow-hidden rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800/70 p-4 space-y-3 tabular-nums">
+                {statementMeta.hasTestOrdersIncluded && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute inset-0 flex items-center justify-center -rotate-12 opacity-10 text-4xl font-black tracking-widest text-rose-700"
+                  >
+                    TEST DATA
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pb-3 border-b border-[#EAE0C8] dark:border-slate-700">
+                  {statementMeta.storeLogo ? (
+                    <img
+                      src={statementMeta.storeLogo}
+                      alt={statementMeta.storeName}
+                      className="w-11 h-11 rounded-lg object-contain bg-white border border-[#EAE0C8] p-1 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-lg bg-[#0F766E] text-white flex items-center justify-center font-extrabold text-sm shrink-0">
+                      {statementMeta.storeName.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                      {statementMeta.storeName}
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                      {[statementMeta.storePhone, statementMeta.storeAddress]
+                        .filter(Boolean)
+                        .join(' · ') || 'লাভ-ক্ষতি ও বিক্রয় স্টেটমেন্ট'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block">সময়কাল</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {statementMeta.periodLabelBn}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block">তৈরির তারিখ</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {formatReportBnDateTime(new Date(statementMeta.generatedAtIso))}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block">
+                      টেস্ট ডেটা অন্তর্ভুক্ত
+                    </span>
+                    <span
+                      className={`font-extrabold ${
+                        statementMeta.hasTestOrdersIncluded
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-[#0F766E] dark:text-teal-400'
+                      }`}
+                    >
+                      {statementMeta.hasTestOrdersIncluded ? 'হ্যাঁ' : 'না'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block">রেফারেন্স</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-200">
+                      {statementMeta.refCode}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[#EAE0C8] dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                      নিট লাভ (সকল খরচ বাদে)
+                    </span>
+                    <span
+                      className={`text-lg font-extrabold ${
+                        pnlReport.netProfitAmount >= 0
+                          ? 'text-[#0F766E] dark:text-teal-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {formatReportTaka(pnlReport.netProfitAmount)}
+                    </span>
+                  </div>
+
+                  {/* Seal Badge: Never marks official seal if test data included */}
+                  <div
+                    className={`w-20 h-20 rounded-full border-2 flex flex-col items-center justify-center text-center p-1 shrink-0 ${
+                      statementMeta.hasTestOrdersIncluded
+                        ? 'border-rose-500 text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30'
+                        : 'border-[#0F766E] text-[#0F766E] dark:text-teal-300 bg-white/80 dark:bg-slate-900/60'
+                    }`}
+                  >
+                    <span className="text-[9px] font-extrabold leading-tight">
+                      {statementMeta.hasTestOrdersIncluded ? 'TEST' : 'অনুমোদিত'}
+                    </span>
+                    <span className="text-[10px] font-black leading-tight mt-0.5">
+                      {statementMeta.hasTestOrdersIncluded ? 'পরীক্ষাধীন' : 'প্রত্যয়িত'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDownloadStatementPng}
+              disabled={isDownloadingPng}
+              className="w-full py-2.5 px-4 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 transition-colors print:hidden disabled:opacity-60"
+            >
+              <Download className="w-4 h-4" />
+              <span>
+                {isDownloadingPng ? 'স্টেটমেন্ট তৈরি হচ্ছে...' : 'অফিসিয়াল স্টেটমেন্ট ডাউনলোড (PNG)'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * SECTION 4: কুরিয়ার রিপোর্ট
+       * ===================================================================== */}
+      <section id="rpt-courier" className="scroll-mt-4">
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Truck className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                ৪. কুরিয়ার রিপোর্ট
+              </h2>
+            </div>
+            {onSelectTab && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('courier-khata')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] dark:text-teal-400 hover:underline print:hidden"
+              >
+                <span>কুরিয়ার খাতা খুলুন</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {courierReport.rows.length === 0 ? (
+            <div className="py-8 px-4 text-center rounded-xl bg-[#FFF9EC] dark:bg-slate-800/40 border border-dashed border-[#E6DAC0] dark:border-slate-700">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                এই সময়ে কোনো কুরিয়ার পার্সেলের ডেটা নেই
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Mobile Cards */}
+              <div className="sm:hidden space-y-2.5 tabular-nums">
+                {courierReport.rows.map((row) => (
+                  <div
+                    key={row.courierId}
+                    className="p-3 rounded-lg bg-[#FFF9EC]/70 dark:bg-slate-800/50 border border-[#EAE0C8] dark:border-slate-700 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                        {row.courierName}
+                        {row.isBest && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#E6F4F1] text-[#0F766E] text-[10px] font-extrabold inline-flex items-center gap-0.5">
+                            <Award className="w-3 h-3" /> সেরা
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-xs font-extrabold text-[#0F766E] dark:text-teal-400">
+                        {row.successRatePct !== null
+                          ? `${formatReportPercent(row.successRatePct)} সফল`
+                          : 'অপেক্ষমাণ'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[11px]">
+                      <div>
+                        <span className="text-slate-500 block">পার্সেল / ডেলিভার্ড</span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {formatReportCount(row.totalParcels)} / {formatReportCount(row.deliveredCount)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">ফেরত / ব্যর্থ</span>
+                        <span className="font-bold text-rose-600 dark:text-rose-400">
+                          {formatReportCount(row.returnedCount)} / {formatReportCount(row.failedCount)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">গড় সময়</span>
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          {row.avgDeliveryDays !== null
+                            ? `${toBanglaDigits(row.avgDeliveryDays)} দিন`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">COD আদায়</span>
+                        <span className="font-bold text-[#0F766E] dark:text-teal-400">
+                          {formatReportTaka(row.codCollected)}
+                        </span>
+                      </div>
+                      <div className="col-span-2">
+                        <span className="text-slate-500 block">COD বাকি</span>
+                        <span className="font-bold text-[#B46900] dark:text-[#F2A007]">
+                          {formatReportTaka(row.codPending)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                      <th className="py-2.5 px-3">কুরিয়ার</th>
+                      <th className="py-2.5 px-3 text-right">মোট পার্সেল</th>
+                      <th className="py-2.5 px-3 text-right">ডেলিভার্ড</th>
+                      <th className="py-2.5 px-3 text-right">ফেরত</th>
+                      <th className="py-2.5 px-3 text-right">ব্যর্থ</th>
+                      <th className="py-2.5 px-3 text-right">সফল %</th>
+                      <th className="py-2.5 px-3 text-right">COD আদায় হয়েছে</th>
+                      <th className="py-2.5 px-3 text-right">COD বাকি</th>
+                      <th className="py-2.5 px-3 text-right">গড় ডেলিভারি সময়</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                    {courierReport.rows.map((row) => (
+                      <tr key={row.courierId} className="hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3 font-extrabold text-slate-900 dark:text-white">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{row.courierName}</span>
+                            {row.isBest && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#E6F4F1] text-[#0F766E] text-[10px] font-extrabold inline-flex items-center gap-0.5">
+                                <Award className="w-3 h-3" /> সেরা
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold">
+                          {formatReportCount(row.totalParcels)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-emerald-700 dark:text-emerald-400">
+                          {formatReportCount(row.deliveredCount)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-rose-600 dark:text-rose-400">
+                          {formatReportCount(row.returnedCount)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-slate-600 dark:text-slate-300">
+                          {formatReportCount(row.failedCount)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-extrabold text-[#0F766E] dark:text-teal-400">
+                          {row.successRatePct !== null
+                            ? formatReportPercent(row.successRatePct)
+                            : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white">
+                          {formatReportTaka(row.codCollected)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-extrabold text-[#B46900] dark:text-[#F2A007]">
+                          {formatReportTaka(row.codPending)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-slate-600 dark:text-slate-300">
+                          {row.avgDeliveryDays !== null
+                            ? `${toBanglaDigits(row.avgDeliveryDays)} দিন`
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800/60 font-extrabold text-slate-900 dark:text-white">
+                      <td className="py-2.5 px-3">মোট</td>
+                      <td className="py-2.5 px-3 text-right">
+                        {formatReportCount(courierReport.totalParcels)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-emerald-700 dark:text-emerald-400">
+                        {formatReportCount(courierReport.totalDelivered)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-rose-600 dark:text-rose-400">
+                        {formatReportCount(courierReport.totalReturned)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">—</td>
+                      <td className="py-2.5 px-3 text-right">—</td>
+                      <td className="py-2.5 px-3 text-right">
+                        {formatReportTaka(courierReport.totalCodCollected)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-[#B46900] dark:text-[#F2A007]">
+                        {formatReportTaka(courierReport.totalCodPending)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">—</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * SECTION 5: কাস্টমার রিপোর্ট (New vs Repeat + Top Customers + Top 5 Areas)
+       * ===================================================================== */}
+      <section id="rpt-customers" className="scroll-mt-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+              ৫. কাস্টমার রিপোর্ট
+            </h2>
+          </div>
+          {onSelectTab && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('customers')}
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] dark:text-teal-400 hover:underline print:hidden"
+            >
+              <span>কাস্টমার তালিকা খুলুন</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Top Customers Table + New/Repeat Bar */}
+          <div className="lg:col-span-8 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-4">
+            {/* New vs Repeat 3-Cell Summary */}
+            <div className="grid grid-cols-3 gap-2.5 tabular-nums">
+              <div className="p-3 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700">
+                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
+                  নতুন কাস্টমার
+                </span>
+                <span className="text-lg font-extrabold text-[#0F766E] dark:text-teal-400">
+                  {formatReportCount(customerReport.newCustomersCount)}জন
+                </span>
+              </div>
+              <div className="p-3 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700">
+                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
+                  পুরনো (রিপিট) কাস্টমার
+                </span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white">
+                  {formatReportCount(customerReport.repeatCustomersCount)}জন
+                </span>
+              </div>
+              <div className="p-3 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700">
+                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
+                  রিপিট রেট %
+                </span>
+                <span className="text-lg font-extrabold text-[#B46900] dark:text-[#F2A007]">
+                  {formatReportPercent(customerReport.repeatRatePct)}
+                </span>
+              </div>
+            </div>
+
+            {customerReport.topCustomers.length === 0 ? (
+              <div className="py-8 px-4 text-center rounded-xl bg-[#FFF9EC] dark:bg-slate-800/40 border border-dashed border-[#E6DAC0] dark:border-slate-700">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  এই সময়ে কোনো কাস্টমার অর্ডার নেই
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                      <th className="py-2 px-3">নাম</th>
+                      <th className="py-2 px-3">ফোন</th>
+                      <th className="py-2 px-3 text-right">অর্ডার সংখ্যা</th>
+                      <th className="py-2 px-3 text-right">মোট কেনাকাটা</th>
+                      <th className="py-2 px-3 text-right">শেষ অর্ডারের তারিখ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                    {customerReport.topCustomers.map((c) => (
+                      <tr key={c.identityKey} className="hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/40">
+                        <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                          {c.name}
+                        </td>
+                        <td className="py-2 px-3 font-semibold text-slate-600 dark:text-slate-300">
+                          {toBanglaDigits(c.phone)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-bold">
+                          {formatReportCount(c.ordersCount)}টি
+                        </td>
+                        <td className="py-2 px-3 text-right font-extrabold text-[#0F766E] dark:text-teal-400">
+                          {formatReportTaka(c.totalSpend)}
+                        </td>
+                        <td className="py-2 px-3 text-right text-slate-500 dark:text-slate-400">
+                          {c.lastOrderDate ? formatReportBnDate(new Date(c.lastOrderDate), false) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Top 5 Areas */}
+          <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white mb-3">
+                শীর্ষ ৫ এলাকা অনুযায়ী অর্ডার
+              </h3>
+              {customerReport.topAreas.length === 0 ? (
+                <div className="py-8 px-4 text-center rounded-xl bg-[#FFF9EC] dark:bg-slate-800/40 border border-dashed border-[#E6DAC0] dark:border-slate-700">
+                  <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    এই সময়ে কোনো এলাকার ডেটা নেই
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 tabular-nums">
+                  {customerReport.topAreas.map((area, idx) => (
+                    <div
+                      key={area.areaName}
+                      className="p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                        <span className="text-slate-900 dark:text-white truncate">
+                          {toBanglaDigits(idx + 1)}. {area.areaName}
+                        </span>
+                        <span className="text-[#0F766E] dark:text-teal-400 shrink-0">
+                          {formatReportCount(area.ordersCount)}টি · {formatReportTaka(area.revenue)}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-[#EAE0C8] dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#0F766E]"
+                          style={{ width: `${Math.max(4, area.sharePct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * SECTION 6: স্টক রিপোর্ট (Valuation + Low Stock + Dead Stock 30/60/90d + Fast Depleting)
+       * ===================================================================== */}
+      <section id="rpt-stock" className="scroll-mt-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Package className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+              ৬. স্টক রিপোর্ট
+            </h2>
+          </div>
+          {onSelectTab && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('inventory')}
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] dark:text-teal-400 hover:underline print:hidden"
+            >
+              <span>ইনভেন্টরি খুলুন</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Valuation Row */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+              বর্তমান স্টক মূল্য (ক্রয়মূল্য অনুযায়ী)
+            </span>
+            <span className="text-lg font-extrabold text-[#0F766E] dark:text-teal-400 mt-1 block">
+              {formatReportTaka(stockReport.totalCostValue)}
+            </span>
+          </div>
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+              মোট SKU / যাচাইকৃত
+            </span>
+            <span className="text-lg font-extrabold text-slate-900 dark:text-white mt-1 block">
+              {formatReportCount(stockReport.totalSkuCount)}টি ({formatReportCount(stockReport.verifiedSkuCount)} যাচাইকৃত)
+            </span>
+          </div>
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+              কম স্টক (≤ {formatReportCount(stockReport.lowStockThreshold)} পিস)
+            </span>
+            <span className="text-lg font-extrabold text-[#B46900] dark:text-[#F2A007] mt-1 block">
+              {formatReportCount(stockReport.lowStockItems.length)}টি পণ্য
+            </span>
+          </div>
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+              অচল স্টক ({toBanglaDigits(deadStockDays)} দিন+) পুঁজি
+            </span>
+            <span className="text-lg font-extrabold text-rose-600 dark:text-rose-400 mt-1 block">
+              {formatReportTaka(stockReport.totalDeadStockCapital)}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Low Stock Table */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              কম স্টকের পণ্য তালিকা
+            </h3>
+            {stockReport.lowStockItems.length === 0 ? (
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-4 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                কোনো পণ্যে কম স্টক সতর্কতা নেই
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto tabular-nums">
+                {stockReport.lowStockItems.slice(0, 12).map((item) => (
+                  <div
+                    key={item.productId}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">{item.name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {item.category} · সীমা: {formatReportCount(item.threshold)}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded font-extrabold shrink-0 ${
+                        item.available <= 0
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      বাকি {formatReportCount(item.available)} পিস
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Dead Stock (with 30/60/90d selector) */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                বিক্রিহীন (অচল) স্টক
+              </h3>
+              <div className="inline-flex rounded-lg border border-[#EAE0C8] dark:border-slate-700 overflow-hidden print:hidden">
+                {([30, 60, 90] as DeadStockWindowDays[]).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setDeadStockDays(d)}
+                    className={`px-2 py-1 text-[11px] font-bold transition-colors ${
+                      deadStockDays === d
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-[#FFF9EC]'
+                    }`}
+                  >
+                    {toBanglaDigits(d)} দিন
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {stockReport.deadStockItems.length === 0 ? (
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-4 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                গত {toBanglaDigits(deadStockDays)} দিনে কোনো অচল স্টক নেই
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto tabular-nums">
+                {stockReport.deadStockItems.slice(0, 12).map((item) => (
+                  <div
+                    key={item.productId}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">{item.name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {formatReportCount(item.daysIdle)} দিন স্থির · মজুদ {formatReportCount(item.available)} পিস
+                      </p>
+                    </div>
+                    <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0">
+                      {item.unitCost !== null ? formatReportTaka(item.trappedCapital) : 'মূল্য নেই'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Fast-Depleting Products */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              দ্রুত ফুরিয়ে যাচ্ছে (গত ৩০ দিনের গতি)
+            </h3>
+            {stockReport.fastDepletingItems.length === 0 ? (
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-4 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                এই মুহূর্তে দ্রুত ফুরিয়ে যাওয়ার মতো পণ্য নেই
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto tabular-nums">
+                {stockReport.fastDepletingItems.slice(0, 12).map((item) => (
+                  <div
+                    key={item.productId}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">{item.name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        মজুদ {formatReportCount(item.available)} পিস · বিক্রি {formatReportCount(item.soldLast30Days)} পিস
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded font-extrabold shrink-0 ${
+                        item.daysLeft <= 7
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-[#E6F4F1] text-[#0F766E]'
+                      }`}
+                    >
+                      ~{formatReportCount(item.daysLeft)} দিন বাকি
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * SECTION 7: রিটার্ন ও ড্যামেজ রিপোর্ট (Returned vs Cancelled STRICTLY SEPARATE)
+       * ===================================================================== */}
+      <section id="rpt-returns" className="scroll-mt-4 space-y-4">
+        <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+          ৭. রিটার্ন, বাতিল ও ড্যামেজ রিপোর্ট
+        </h2>
+
+        {/* Summary KPI Strip for Returns, Cancelled, Damage (strictly separate!) */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+            <span className="text-xs font-extrabold text-rose-700 dark:text-rose-400 block">
+              ফেরত অর্ডার
+            </span>
+            <div className="flex items-baseline justify-between gap-2 mt-1">
+              <span className="text-xl font-extrabold text-slate-900 dark:text-white">
+                {formatReportCount(returnsAndDamageReport.returnedOrders.length)}টি (
+                {formatReportPercent(returnsAndDamageReport.returnRatePct, 1)})
+              </span>
+              <span className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                {formatReportTaka(returnsAndDamageReport.totalReturnedAmount)}
+              </span>
+            </div>
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
+              রিটার্ন ডেলিভারি ক্ষতি: {formatReportTaka(returnsAndDamageReport.totalReturnDeliveryLoss)}
             </p>
           </div>
 
-          <button
-            onClick={handleDownloadReport}
-            className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-xs flex items-center gap-2 transition-all cursor-pointer shrink-0"
-          >
-            <Download className="w-4 h-4" />
-            <span>Download High-Res Report (PNG)</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center bg-slate-50/80 dark:bg-slate-800/60 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-700/80">
-          {/* Left: Top Header Card Preview */}
-          <div className="lg:col-span-7 space-y-3">
-            <span className="text-[11px] font-extrabold text-slate-400 dark:text-slate-400 uppercase tracking-wider block">
-              1. Header Branding &amp; Layout Preview
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+            <span className="text-xs font-extrabold text-[#B46900] dark:text-[#F2A007] block">
+              বাতিল অর্ডার
             </span>
-            <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 text-white border border-slate-800 shadow-md">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-3">
-                <div className="p-2 rounded-xl bg-slate-800/80 border border-slate-700 shadow-inner flex items-center justify-center">
-                  <img
-                    src="/kenax-logo.svg"
-                    alt="KenaX BD"
-                    className="h-12 w-auto object-contain"
-                  />
-                </div>
-
-                <div className="text-right">
-                  <span className="inline-block px-2.5 py-1 rounded-md bg-sky-600 text-white text-[11px] font-bold">
-                    OFFICIAL REPORT
-                  </span>
-                  <p className="text-[11px] font-bold text-sky-400 mt-1 uppercase">
-                    {currentPeriodMeta.title}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <h4 className="text-base sm:text-lg font-black tracking-tight text-white">
-                  FINANCIAL &amp; SALES ANALYTICS REPORT
-                </h4>
-                <p className="text-xs text-slate-400">
-                  Total Orders Processed: <span className="font-bold text-white">{filteredOrders.length}</span> • Gross Sales: <span className="font-bold text-emerald-400">৳{grossSales.toLocaleString()}</span>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-              <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 font-bold text-[11px] border dark:border-emerald-800">
-                ✓ VERIFIED &amp; CONFIRMED
+            <div className="flex items-baseline justify-between gap-2 mt-1">
+              <span className="text-xl font-extrabold text-slate-900 dark:text-white">
+                {formatReportCount(returnsAndDamageReport.cancelledOrders.length)}টি (
+                {formatReportPercent(returnsAndDamageReport.cancelledRatePct, 1)})
               </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Official E-Commerce Financial Document of KenaX BD Platform
+              <span className="text-xs font-bold text-[#B46900] dark:text-[#F2A007]">
+                {formatReportTaka(returnsAndDamageReport.totalCancelledAmount)}
               </span>
             </div>
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
+              বাতিল অর্ডার বিক্রয় ও সিওডি হিসাব থেকে সম্পূর্ণ বাদ রাখা হয়েছে
+            </p>
           </div>
 
-          {/* Right: Official Seal with Small KenaX BD Logo + Cursive Sadik Signature */}
-          <div className="lg:col-span-5 flex flex-col items-center justify-center p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs text-center">
-            <span className="text-[11px] font-extrabold text-slate-400 dark:text-slate-400 uppercase tracking-wider block mb-2">
-              2. Executive Seal &amp; Authorized Signature
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+            <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+              ড্যামেজ ও লস্ট স্টক
             </span>
-
-            {/* Seal Vector Stamp */}
-            <div className="relative w-44 h-44 sm:w-48 sm:h-48 flex items-center justify-center p-1 rounded-full transition-transform hover:scale-105 duration-200 bg-white dark:bg-slate-800/80 rounded-full border dark:border-slate-700">
-              <img
-                src="/kenax-seal.svg"
-                alt="KenaX BD Official Seal with Sadik Signature"
-                className="w-full h-full object-contain filter drop-shadow-sm select-none"
-              />
+            <div className="flex items-baseline justify-between gap-2 mt-1">
+              <span className="text-xl font-extrabold text-slate-900 dark:text-white">
+                {formatReportCount(returnsAndDamageReport.totalDamageQty)} পিস
+              </span>
+              <span className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                {formatReportTaka(returnsAndDamageReport.totalDamageValue)}
+              </span>
             </div>
-
-            {/* Signature Underline Baseline & Clean Authority Labels (without plain text Sadik) */}
-            <div className="mt-2 text-center w-full max-w-[220px]">
-              <div className="h-[1.5px] bg-slate-300 dark:bg-slate-700 w-full mb-1.5" />
-              <p className="text-xs font-black text-slate-900 dark:text-white tracking-tight">
-                Authorized Signature
-              </p>
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                KenaX BD Executive Authority
-              </p>
-            </div>
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
+              স্টক লগ এন্ট্রি: {formatReportCount(returnsAndDamageReport.damageLogs.length)}টি
+            </p>
           </div>
         </div>
+
+        {/* Returned Orders List + Most Returned Products */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-8 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              ফেরত অর্ডারের বিস্তারিত তালিকা
+            </h3>
+            {returnsAndDamageReport.returnedOrders.length === 0 ? (
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                এই সময়ে কোনো ফেরত অর্ডার নেই
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                      <th className="py-2 px-3">অর্ডার</th>
+                      <th className="py-2 px-3">পণ্য</th>
+                      <th className="py-2 px-3">কারণ</th>
+                      <th className="py-2 px-3 text-right">টাকা</th>
+                      <th className="py-2 px-3 text-right">তারিখ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                    {returnsAndDamageReport.returnedOrders.map((ro) => (
+                      <tr key={ro.orderId}>
+                        <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                          #{ro.orderId}
+                          <span className="block text-[11px] font-normal text-slate-500">
+                            {ro.customerName}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-slate-700 dark:text-slate-300">
+                          {ro.itemsSummary}
+                        </td>
+                        <td className="py-2 px-3 text-rose-700 dark:text-rose-400 font-semibold">
+                          {ro.reason}
+                        </td>
+                        <td className="py-2 px-3 text-right font-extrabold text-slate-900 dark:text-white">
+                          {formatReportTaka(ro.amount)}
+                        </td>
+                        <td className="py-2 px-3 text-right text-slate-500 dark:text-slate-400">
+                          {ro.date ? formatReportBnDate(new Date(ro.date), true) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              সর্বাধিক ফেরত হওয়া পণ্য
+            </h3>
+            {returnsAndDamageReport.mostReturnedProducts.length === 0 ? (
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                কোনো ফেরত পণ্যের তথ্য নেই
+              </p>
+            ) : (
+              <div className="space-y-2 tabular-nums">
+                {returnsAndDamageReport.mostReturnedProducts.slice(0, 8).map((mp) => (
+                  <div
+                    key={mp.productId}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">{mp.name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {formatReportCount(mp.returnedOrdersCount)}টি অর্ডারে ফেরত
+                      </p>
+                    </div>
+                    <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0">
+                      {formatReportCount(mp.returnedUnits)} পিস ({formatReportTaka(mp.returnedAmount)})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Cancelled Orders List & Damage Stock Logs (strictly separate from Returned!) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              বাতিল অর্ডারের তালিকা
+            </h3>
+            {returnsAndDamageReport.cancelledOrders.length === 0 ? (
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                এই সময়ে কোনো বাতিল অর্ডার নেই
+              </p>
+            ) : (
+              <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                      <th className="py-2 px-3">অর্ডার</th>
+                      <th className="py-2 px-3">কারণ</th>
+                      <th className="py-2 px-3 text-right">টাকা</th>
+                      <th className="py-2 px-3 text-right">তারিখ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                    {returnsAndDamageReport.cancelledOrders.map((co) => (
+                      <tr key={co.orderId}>
+                        <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                          #{co.orderId}
+                          <span className="block text-[11px] font-normal text-slate-500">
+                            {co.customerName} · {co.itemsSummary}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-[#B46900] dark:text-[#F2A007] font-semibold">
+                          {co.reason}
+                        </td>
+                        <td className="py-2 px-3 text-right font-bold">
+                          {formatReportTaka(co.amount)}
+                        </td>
+                        <td className="py-2 px-3 text-right text-slate-500 dark:text-slate-400">
+                          {co.date ? formatReportBnDate(new Date(co.date), true) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              ড্যামেজ ও হারানো স্টকের তালিকা
+            </h3>
+            {returnsAndDamageReport.damageLogs.length === 0 ? (
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                এই সময়ে কোনো ড্যামেজ বা লস্ট স্টক রেকর্ড নেই
+              </p>
+            ) : (
+              <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                      <th className="py-2 px-3">পণ্য</th>
+                      <th className="py-2 px-3">ধরন ও কারণ</th>
+                      <th className="py-2 px-3 text-right">সংখ্যা</th>
+                      <th className="py-2 px-3 text-right">ক্ষতির মূল্য</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                    {returnsAndDamageReport.damageLogs.map((dl) => (
+                      <tr key={dl.logId}>
+                        <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                          {dl.productName}
+                          <span className="block text-[11px] font-normal text-slate-500">
+                            {formatReportBnDate(new Date(dl.date), true)}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-slate-600 dark:text-slate-300">
+                          <span className="font-bold text-rose-600 dark:text-rose-400">
+                            {dl.typeLabelBn}
+                          </span>
+                          <span className="block text-[11px]">{dl.reason}</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-bold">
+                          {formatReportCount(dl.qty)} পিস
+                        </td>
+                        <td className="py-2 px-3 text-right font-extrabold text-rose-600 dark:text-rose-400">
+                          {dl.unitCost !== null ? formatReportTaka(dl.lossValue) : 'ক্রয়মূল্য নেই'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * SECTION 8: খরচের সারসংক্ষেপ & SECTION 9: স্টাফ সারসংক্ষেপ
+       * ===================================================================== */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Section 8: Expenses Summary (1:1 parity with Section 3 P&L) */}
+        <section
+          id="rpt-expenses"
+          className="scroll-mt-4 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                ৮. খরচের সারসংক্ষেপ
+              </h2>
+            </div>
+            {onSelectTab && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('accounting')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] dark:text-teal-400 hover:underline print:hidden"
+              >
+                <span>হিসাবখাতা খুলুন</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {expensesSummary.rows.length === 0 ? (
+            <div className="py-8 px-4 text-center rounded-xl bg-[#FFF9EC] dark:bg-slate-800/40 border border-dashed border-[#E6DAC0] dark:border-slate-700">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                এই সময়ে কোনো খরচের এন্ট্রি নেই
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5 tabular-nums">
+              {expensesSummary.rows.map((exp) => (
+                <div
+                  key={exp.category}
+                  className="p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2 font-bold">
+                    <span className="text-slate-900 dark:text-white">
+                      {exp.labelBn} ({formatReportCount(exp.count)}টি)
+                    </span>
+                    <span className="text-[#B46900] dark:text-[#F2A007] font-extrabold">
+                      {formatReportTaka(exp.amount)} ({toBanglaDigits(exp.sharePct)}%)
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-[#EAE0C8] dark:bg-slate-700 overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${Math.max(4, exp.sharePct)}%`, backgroundColor: exp.color }}
+                    />
+                  </div>
+                </div>
+              ))}
+              <div className="pt-2 border-t border-[#EAE0C8] dark:border-slate-800 flex items-center justify-between text-xs font-extrabold text-slate-900 dark:text-white">
+                <span>মোট খরচ ({formatReportCount(expensesSummary.entriesCount)}টি এন্ট্রি)</span>
+                <span className="text-[#B46900] dark:text-[#F2A007]">
+                  {formatReportTaka(expensesSummary.totalAmount)}
+                </span>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Section 9: Staff Summary */}
+        <section
+          id="rpt-staff"
+          className="scroll-mt-4 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                ৯. স্টাফ সারসংক্ষেপ
+              </h2>
+            </div>
+            {onSelectTab && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('performance')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] dark:text-teal-400 hover:underline print:hidden"
+              >
+                <span>টিম পারফরম্যান্স খুলুন</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {staffSummary.rows.length === 0 ? (
+            <div className="py-8 px-4 text-center rounded-xl bg-[#FFF9EC] dark:bg-slate-800/40 border border-dashed border-[#E6DAC0] dark:border-slate-700">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                এই সময়ে স্টাফ-ভিত্তিক কোনো অর্ডার রেকর্ড নেই
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs tabular-nums">
+                <thead>
+                  <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                    <th className="py-2 px-3">স্টাফ</th>
+                    <th className="py-2 px-3 text-right">হ্যান্ডল অর্ডার</th>
+                    <th className="py-2 px-3 text-right">ডেলিভার্ড</th>
+                    <th className="py-2 px-3 text-right">বিক্রয়</th>
+                    <th className="py-2 px-3 text-right">অংশ %</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                  {staffSummary.rows.map((st) => (
+                    <tr key={st.staffId} className="hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/40">
+                      <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                        {st.name}
+                        <span className="block text-[11px] font-normal text-slate-500">
+                          {st.roleLabelBn}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-bold">
+                        {formatReportCount(st.handledOrdersCount)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-bold text-emerald-700 dark:text-emerald-400">
+                        {formatReportCount(st.deliveredOrdersCount)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-extrabold text-[#0F766E] dark:text-teal-400">
+                        {formatReportTaka(st.totalSales)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-bold text-slate-700 dark:text-slate-300">
+                        {formatReportPercent(st.sharePct)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );
 };
-

@@ -72,7 +72,6 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Sync recent searches & products across tabs/components
   useEffect(() => {
     const syncRecents = () => {
       setRecentSearches(getRecentSearches());
@@ -94,13 +93,11 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     }
   }, [autoFocus]);
 
-  // Reset category filter and highlighted index when query changes
   useEffect(() => {
     setActiveCatFilter('All');
     setHighlightedIndex(-1);
   }, [searchQuery]);
 
-  // Global click-outside & Ctrl+K / "/" keyboard shortcut for desktop
   useEffect(() => {
     if (variant === 'mobile-sheet') return;
 
@@ -141,7 +138,6 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     };
   }, [variant]);
 
-  // Compute smart live search results
   const searchResult = useMemo(() => {
     return searchProductsSmart(searchQuery, products, categories, {
       categoryFilter: activeCatFilter,
@@ -150,7 +146,6 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     });
   }, [searchQuery, products, categories, activeCatFilter, sortBy]);
 
-  // Available categories within all matching products (ignoring activeCatFilter so tabs stay visible)
   const availableResultCategories = useMemo(() => {
     if (!searchQuery.trim()) return [];
     const baseResult = searchProductsSmart(searchQuery, products, categories, {
@@ -169,7 +164,6 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
       .map(([name, count]) => ({ name, count }));
   }, [searchQuery, products, categories]);
 
-  // Recently viewed product objects
   const recentProducts = useMemo(() => {
     if (!recentProductIds.length || !products.length) return [];
     return recentProductIds
@@ -178,17 +172,17 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
       .slice(0, 4);
   }, [recentProductIds, products]);
 
-  // Popular / smart suggestion keywords
+  // Fashion & home suggestion keywords matching KenaX BD catalog
   const popularSuggestions = useMemo(() => {
     return [
-      'Smart Watch',
-      'Wireless Earbuds',
-      'Panjabi',
-      'Sneakers',
-      'Under 1000',
-      'Fast Charger',
-      'Backpack',
       'Three Piece',
+      'Gown',
+      'Panjabi',
+      'Bedsheet',
+      'Kurti',
+      'Cotton',
+      'Under 1500',
+      'Dupatta',
     ];
   }, []);
 
@@ -197,19 +191,14 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     const trimmed = searchQuery.trim();
     const lower = trimmed.toLowerCase();
 
-    // Staff portal secret route support (/admin)
     if (lower === '/admin' || lower === '/admin-dashboard' || lower === '/admin-portal') {
       setSearchQuery('');
       setIsOpen(false);
       onCloseMobileSheet?.();
-      try {
-        window.history.pushState({}, '', '/admin');
-      } catch {}
       onNavigate('admin');
       return;
     }
 
-    // If a product row is keyboard-highlighted, open that product directly
     if (highlightedIndex >= 0 && highlightedIndex < searchResult.products.length) {
       handleSelectProduct(searchResult.products[highlightedIndex]);
       return;
@@ -291,7 +280,6 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     }
   };
 
-  // Highlight matched query text cleanly inside product name
   const renderHighlightedText = (text: string, query: string) => {
     const cleanQ = (searchResult.cleanedKeyword || query).trim();
     if (!cleanQ || cleanQ.length < 2) return text;
@@ -303,7 +291,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
           part.toLowerCase() === cleanQ.toLowerCase() ? (
             <span
               key={i}
-              className="text-sky-600 dark:text-sky-400 font-extrabold underline decoration-sky-400/50 underline-offset-2"
+              className="text-[#0E6B5C] font-bold underline decoration-[#0E6B5C]/40 underline-offset-2"
             >
               {part}
             </span>
@@ -317,24 +305,21 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
 
   const hasQuery = searchQuery.trim().length > 0 && !searchQuery.trim().startsWith('/');
 
-  // Render dropdown body (shared between desktop popover, mobile header popover, and mobile sheet)
   const renderSearchPanelContent = () => (
-    <div className="flex flex-col max-h-[76vh] md:max-h-[540px] overflow-hidden bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+    <div className="flex flex-col max-h-[76vh] md:max-h-[540px] overflow-hidden bg-white text-[#1B1B1B]">
       {!hasQuery ? (
-        /* ================= EMPTY QUERY STATE: RECENT SEARCHES, RECENTLY VIEWED & SUGGESTIONS ================= */
         <div className="p-4 sm:p-5 overflow-y-auto space-y-5 scrollbar-thin">
-          {/* 1. Recent Searches */}
           {recentSearches.length > 0 && (
             <div>
               <div className="flex items-center justify-between mb-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
-                  <Clock className="w-3.5 h-3.5 text-slate-400" />
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#5C5A57]">
+                  <Clock className="w-3.5 h-3.5 text-[#0E6B5C]" />
                   <span>{t('সাম্প্রতিক সার্চ', 'Recent Searches')}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setRecentSearches(clearRecentSearches())}
-                  className="text-[11px] font-semibold text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 transition-colors cursor-pointer"
+                  className="text-[11px] font-semibold text-[#9A968F] hover:text-[#0E6B5C] flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
                   <span>{t('সব মুছুন', 'Clear All')}</span>
@@ -344,14 +329,14 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                 {recentSearches.map((item) => (
                   <div
                     key={item}
-                    className="group inline-flex items-center bg-slate-100 dark:bg-slate-800/90 hover:bg-sky-50 dark:hover:bg-sky-950/50 border border-slate-200/80 dark:border-slate-700/80 hover:border-sky-300 dark:hover:border-sky-800 rounded-lg transition-all"
+                    className="group inline-flex items-center bg-[#FAF6F0] hover:bg-[#ECF5F3] border border-[#EDE7DD] hover:border-[#0E6B5C] rounded-xl transition-all"
                   >
                     <button
                       type="button"
                       onClick={() => handleApplySuggestion(item)}
-                      className="pl-2.5 pr-1.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 group-hover:text-sky-700 dark:group-hover:text-sky-300 flex items-center gap-1.5 cursor-pointer"
+                      className="pl-2.5 pr-1.5 py-1 text-xs font-medium text-[#1B1B1B] group-hover:text-[#0E6B5C] flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Clock className="w-3 h-3 text-slate-400 group-hover:text-sky-500 shrink-0" />
+                      <Clock className="w-3 h-3 text-[#9A968F] group-hover:text-[#0E6B5C] shrink-0" />
                       <span className="truncate max-w-[180px]">{item}</span>
                     </button>
                     <button
@@ -360,7 +345,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                         e.stopPropagation();
                         setRecentSearches(removeRecentSearch(item));
                       }}
-                      className="pr-2 pl-1 py-1 text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
+                      className="pr-2 pl-1 py-1 text-[#9A968F] hover:text-[#1B1B1B] transition-colors cursor-pointer"
                       title={t('মুছে ফেলুন', 'Remove')}
                     >
                       <X className="w-3 h-3" />
@@ -371,13 +356,12 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
             </div>
           )}
 
-          {/* 2. Recently Viewed Products from Search */}
           {recentProducts.length > 0 && (
             <div>
               <div className="flex items-center justify-between mb-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
-                  <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                  <span>{t('সম্প্রতি দেখা পণ্য', 'Recently Viewed Products')}</span>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#5C5A57]">
+                  <Package className="w-3.5 h-3.5 text-[#0E6B5C]" />
+                  <span>{t('সম্প্রতি দেখা পণ্য', 'Recently Viewed')}</span>
                 </div>
                 <button
                   type="button"
@@ -385,7 +369,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                     clearRecentSearchProducts();
                     setRecentProductIds([]);
                   }}
-                  className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                  className="text-[11px] font-semibold text-[#9A968F] hover:text-[#0E6B5C] transition-colors cursor-pointer"
                 >
                   {t('মুছুন', 'Clear')}
                 </button>
@@ -395,29 +379,29 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                   <div
                     key={`recent-${prod.id}`}
                     onClick={() => handleSelectProduct(prod)}
-                    className="flex items-center gap-2.5 p-2 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-700 bg-slate-50/60 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 transition-all cursor-pointer group"
+                    className="flex items-center gap-2.5 p-2 rounded-xl border border-[#EDE7DD] hover:border-[#0E6B5C] bg-[#FAF6F0]/60 hover:bg-white transition-all cursor-pointer group"
                   >
-                    <div className="w-11 h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-700 p-1 shrink-0 flex items-center justify-center overflow-hidden">
+                    <div className="w-11 h-11 rounded-lg bg-[#FAF6F0] border border-[#EDE7DD] shrink-0 overflow-hidden">
                       <img
                         src={getOptimizedImageUrl(prod.images?.[0], 120)}
                         alt={prod.name}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                       />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate group-hover:text-sky-600 dark:group-hover:text-sky-400">
+                      <p className="text-xs font-semibold text-[#1B1B1B] truncate group-hover:text-[#0E6B5C]">
                         {prod.name}
                       </p>
                       <div className="flex items-center gap-2 mt-0.5">
-                        <span className="text-xs font-bold text-sky-600 dark:text-sky-400 tabular-nums">
+                        <span className="text-xs font-bold text-[#0E6B5C] tabular-nums">
                           {formatBDT(prod.price)}
                         </span>
                         {prod.stock > 0 && onBuyNow && (
                           <button
                             type="button"
                             onClick={(e) => handleOrderProductNow(e, prod)}
-                            className="text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 underline underline-offset-2 cursor-pointer"
+                            className="text-[11px] font-semibold text-[#5C5A57] hover:text-[#0E6B5C] underline underline-offset-2 cursor-pointer"
                           >
                             {t('অর্ডার করুন', 'Order Now')}
                           </button>
@@ -430,19 +414,18 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
             </div>
           )}
 
-          {/* 3. Popular / Smart Searches */}
           <div>
-            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 mb-2.5">
-              <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#5C5A57] mb-2.5">
+              <TrendingUp className="w-3.5 h-3.5 text-[#0E6B5C]" />
               <span>{t('জনপ্রিয় সার্চ', 'Popular Searches')}</span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {popularSuggestions.map((kw) => (
                 <button
                   key={kw}
                   type="button"
                   onClick={() => handleApplySuggestion(kw)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-600 hover:text-white dark:hover:bg-sky-600 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl bg-white border border-[#0E6B5C]/40 hover:bg-[#0E6B5C] hover:text-white hover:border-[#0E6B5C] text-[#0E6B5C] text-xs font-semibold transition-colors cursor-pointer"
                 >
                   {kw}
                 </button>
@@ -450,13 +433,12 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
             </div>
           </div>
 
-          {/* 4. Quick Categories Browse */}
           {categories.length > 0 && (
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-              <p className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 mb-2">
+            <div className="pt-3 border-t border-[#EDE7DD]">
+              <p className="text-[11px] font-semibold text-[#9A968F] mb-2">
                 {t('ক্যাটাগরি অনুযায়ী খুঁজুন', 'Browse by Category')}
               </p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {categories.slice(0, 6).map((cat) => (
                   <button
                     key={cat.id}
@@ -466,10 +448,10 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                       onCloseMobileSheet?.();
                       onSelectCategory(cat.name, 'All', 'All');
                     }}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-sky-50 dark:hover:bg-slate-800 border border-slate-200/70 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer group"
+                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#FAF6F0] hover:bg-[#ECF5F3] border border-[#EDE7DD] hover:border-[#0E6B5C] text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer group"
                   >
                     <span className="truncate">{cat.name}</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 shrink-0" />
+                    <ChevronRight className="w-3.5 h-3.5 text-[#9A968F] group-hover:text-[#0E6B5C] shrink-0" />
                   </button>
                 ))}
               </div>
@@ -477,29 +459,26 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
           )}
         </div>
       ) : (
-        /* ================= ACTIVE QUERY STATE: INSTANT LIVE PRODUCT RESULTS ================= */
         <>
-          {/* Top Filter & Sort Control Bar */}
-          <div className="px-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-              <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+          <div className="px-4 py-2.5 bg-[#FAF6F0] border-b border-[#EDE7DD] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 text-xs text-[#5C5A57]">
+              <span className="font-bold text-[#1B1B1B] tabular-nums">
                 {searchResult.totalMatches}
               </span>
               <span>{t('টি পণ্য পাওয়া গেছে', 'products found')}</span>
               {searchResult.detectedMaxPrice !== null && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="font-semibold text-sky-600 dark:text-sky-400">
+                  <span className="font-semibold text-[#0E6B5C]">
                     {t(`সর্বোচ্চ ৳${searchResult.detectedMaxPrice}`, `Under ৳${searchResult.detectedMaxPrice}`)}
                   </span>
                 </>
               )}
             </div>
 
-            {/* Live Sort Selector */}
             <div className="flex items-center gap-1.5">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 hidden sm:inline" />
-              <div className="flex items-center bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#9A968F] hidden sm:inline" />
+              <div className="flex items-center bg-white p-0.5 rounded-xl border border-[#EDE7DD] text-[11px] font-semibold">
                 {(
                   [
                     { id: 'relevance', label: t('সেরা মিল', 'Best Match') },
@@ -512,10 +491,10 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setSortBy(opt.id)}
-                    className={`px-2 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                       sortBy === opt.id
-                        ? 'bg-sky-600 text-white shadow-2xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-[#0E6B5C] text-white'
+                        : 'text-[#5C5A57] hover:text-[#1B1B1B]'
                     }`}
                   >
                     {opt.label}
@@ -525,16 +504,15 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
             </div>
           </div>
 
-          {/* Category Filter Tabs (When results span multiple categories) */}
           {availableResultCategories.length > 1 && (
-            <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 bg-white dark:bg-slate-900">
+            <div className="px-4 py-2 border-b border-[#EDE7DD] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 bg-white">
               <button
                 type="button"
                 onClick={() => setActiveCatFilter('All')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
                   activeCatFilter === 'All'
-                    ? 'bg-slate-900 dark:bg-sky-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    ? 'bg-[#0E6B5C] text-white border-[#0E6B5C]'
+                    : 'bg-white text-[#0E6B5C] border-[#0E6B5C]/40 hover:bg-[#ECF5F3]'
                 }`}
               >
                 {t('সব ক্যাটাগরি', 'All')}
@@ -544,10 +522,10 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                   key={cat.name}
                   type="button"
                   onClick={() => setActiveCatFilter(cat.name)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
                     activeCatFilter === cat.name
-                      ? 'bg-slate-900 dark:bg-sky-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      ? 'bg-[#0E6B5C] text-white border-[#0E6B5C]'
+                      : 'bg-white text-[#0E6B5C] border-[#0E6B5C]/40 hover:bg-[#ECF5F3]'
                   }`}
                 >
                   {cat.name} ({cat.count})
@@ -556,21 +534,20 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
             </div>
           )}
 
-          {/* Product Results Scrollable List */}
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 scrollbar-thin">
+          <div className="flex-1 overflow-y-auto divide-y divide-[#EDE7DD] scrollbar-thin">
             {searchResult.products.length === 0 ? (
               <div className="py-12 px-4 text-center space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
+                <div className="w-12 h-12 rounded-xl bg-[#FAF6F0] text-[#0E6B5C] flex items-center justify-center mx-auto border border-[#EDE7DD]">
                   <Search className="w-5 h-5" />
                 </div>
                 <div>
-                  <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                  <p className="text-sm font-bold text-[#1B1B1B]">
                     {t(`"${searchQuery}" দিয়ে কোনো পণ্য পাওয়া যায়নি`, `No products found for "${searchQuery}"`)}
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  <p className="text-xs text-[#5C5A57] mt-1">
                     {t(
-                      'অন্য কোনো নাম, ব্র্যান্ড, ক্যাটাগরি বা SKU দিয়ে চেষ্টা করুন',
-                      'Try searching with a different product name, brand, or category'
+                      'অন্য কোনো নাম বা ক্যাটাগরি দিয়ে চেষ্টা করুন',
+                      'Try searching with a different product name or category'
                     )}
                   </p>
                 </div>
@@ -580,7 +557,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                       key={kw}
                       type="button"
                       onClick={() => handleApplySuggestion(kw)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-medium transition-colors cursor-pointer"
+                      className="px-2.5 py-1 rounded-xl bg-white border border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] text-xs font-semibold transition-colors cursor-pointer"
                     >
                       {kw}
                     </button>
@@ -603,93 +580,70 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                     onClick={() => handleSelectProduct(product)}
                     onMouseEnter={() => setHighlightedIndex(index)}
                     className={`p-3 sm:px-4 sm:py-3 flex items-center gap-3 sm:gap-3.5 transition-colors cursor-pointer group ${
-                      isHighlighted
-                        ? 'bg-sky-50/80 dark:bg-slate-800/90'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      isHighlighted ? 'bg-[#FAF6F0]' : 'hover:bg-[#FAF6F0]/70'
                     }`}
                   >
-                    {/* Product Thumbnail */}
-                    <div className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-1.5 shrink-0 flex items-center justify-center overflow-hidden">
+                    <div className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-[#FAF6F0] border border-[#EDE7DD] shrink-0 overflow-hidden">
                       <img
                         src={getOptimizedImageUrl(product.images?.[0], 160)}
                         alt={product.name}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-150"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150"
                       />
                       {discountPercent > 0 && (
-                        <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold leading-none tabular-nums">
+                        <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#E9A426] text-[#1B1B1B] text-[9px] font-bold leading-none tabular-nums">
                           -{discountPercent}%
                         </span>
                       )}
                     </div>
 
-                    {/* Product Info & Clean Unboxed Metadata */}
                     <div className="flex-1 min-w-0">
-                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 truncate transition-colors">
+                      <h4 className="sf-sans text-xs sm:text-sm font-bold text-[#1B1B1B] group-hover:text-[#0E6B5C] truncate transition-colors">
                         {renderHighlightedText(product.name, searchQuery)}
                       </h4>
 
-                      {/* Unboxed Metadata Line with · Separators */}
-                      <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-[#5C5A57] mt-0.5">
                         <span className="truncate max-w-[140px]">{product.category}</span>
-                        {product.brand && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate max-w-[100px]">{product.brand}</span>
-                          </>
-                        )}
                         {product.rating > 0 && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-semibold tabular-nums">
-                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                            <span className="inline-flex items-center gap-0.5 text-[#1B1B1B] font-semibold tabular-nums">
+                              <Star className="w-3 h-3 fill-[#E9A426] text-[#E9A426]" />
                               {product.rating.toFixed(1)}
                             </span>
                           </>
                         )}
                         <span aria-hidden="true">·</span>
-                        <span
-                          className={
-                            isOutOfStock
-                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                              : 'text-emerald-600 dark:text-emerald-400 font-medium'
-                          }
-                        >
+                        <span className={isOutOfStock ? 'text-[#9A968F] font-semibold' : 'text-[#1E7A46] font-semibold'}>
                           {isOutOfStock ? t('স্টক আউট', 'Out of Stock') : t('স্টকে আছে', 'In Stock')}
                         </span>
                       </div>
 
-                      {/* Price Row */}
                       <div className="flex items-baseline gap-2 mt-1">
-                        <span className="text-xs sm:text-sm font-extrabold text-sky-600 dark:text-sky-400 tabular-nums">
+                        <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] tabular-nums">
                           {formatBDT(product.price)}
                         </span>
                         {hasDiscount && (
-                          <span className="text-[11px] text-slate-400 line-through tabular-nums">
+                          <span className="text-[11px] text-[#9A968F] line-through tabular-nums">
                             {formatBDT(product.originalPrice!)}
                           </span>
                         )}
                       </div>
                     </div>
 
-                    {/* Direct Actions: Add to Cart & Order Now */}
                     <div className="flex items-center gap-1.5 shrink-0">
                       {onAddToCart && !isOutOfStock && (
                         <button
                           type="button"
                           onClick={(e) => handleQuickAddToCart(e, product)}
-                          className={`p-2 rounded-xl border transition-all cursor-pointer flex items-center justify-center ${
+                          className={`p-2 rounded-xl border-[1.5px] transition-all cursor-pointer flex items-center justify-center ${
                             isJustAdded
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-sky-500 hover:text-sky-600 dark:hover:text-sky-400'
+                              ? 'bg-[#0E6B5C] border-[#0E6B5C] text-white'
+                              : 'bg-white border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3]'
                           }`}
                           title={t('কার্টে যোগ করুন', 'Add to Cart')}
                         >
-                          {isJustAdded ? (
-                            <Check className="w-4 h-4" />
-                          ) : (
-                            <ShoppingCart className="w-4 h-4" />
-                          )}
+                          {isJustAdded ? <Check className="w-4 h-4" /> : <ShoppingCart className="w-4 h-4" />}
                         </button>
                       )}
 
@@ -697,7 +651,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                         type="button"
                         disabled={isOutOfStock}
                         onClick={(e) => handleOrderProductNow(e, product)}
-                        className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 active:bg-sky-800 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 text-white font-bold text-xs transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs whitespace-nowrap"
+                        className="px-3 py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] disabled:opacity-45 text-white font-semibold text-xs transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                         <span>{t('অর্ডার করুন', 'Order Now')}</span>
@@ -709,27 +663,26 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
             )}
           </div>
 
-          {/* Bottom Footer Bar: View All Results + Keyboard Hint */}
           {searchResult.products.length > 0 && (
-            <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <div className="px-4 py-2.5 bg-[#FAF6F0] border-t border-[#EDE7DD] flex items-center justify-between gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => handleSubmit()}
-                className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 flex items-center gap-1.5 cursor-pointer"
+                className="text-xs font-bold text-[#0E6B5C] hover:underline flex items-center gap-1.5 cursor-pointer"
               >
                 <span>
                   {t(
                     `সব ফলাফল দেখুন (${searchResult.totalMatches}টি পণ্য)`,
-                    `View all ${searchResult.totalMatches} results in Shop`
+                    `View all ${searchResult.totalMatches} results`
                   )}
                 </span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
 
-              <div className="hidden sm:flex items-center gap-2 text-[11px] text-slate-400">
+              <div className="hidden sm:flex items-center gap-2 text-[11px] text-[#9A968F]">
                 <span className="inline-flex items-center gap-1">
                   <CornerDownLeft className="w-3 h-3" />
-                  <span>{t('প্রবেশ করতে ক্লিক বা Enter চাপুন', 'Click product to view details')}</span>
+                  <span>{t('বিস্তারিত দেখতে ক্লিক করুন', 'Click product to view details')}</span>
                 </span>
               </div>
             </div>
@@ -739,25 +692,20 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     </div>
   );
 
-  // Mobile sheet mode renders inside MobileBottomNav's full-width top sheet
   if (variant === 'mobile-sheet') {
     return (
-      <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-white dark:bg-slate-900">
-        {/* Top Search Input Row */}
-        <div className="p-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0">
+      <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-white">
+        <div className="p-3 bg-white border-b border-[#EDE7DD] flex items-center gap-2 shrink-0">
           <form onSubmit={handleSubmit} className="flex-1 relative flex items-center">
-            <Search className="w-4 h-4 absolute left-3.5 text-slate-400 pointer-events-none" />
+            <Search className="w-4 h-4 absolute left-3.5 text-[#9A968F] pointer-events-none" />
             <input
               ref={inputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={handleInputKeyDown}
-              placeholder={t(
-                'পণ্য, ব্র্যান্ড বা মডেল লিখে খুঁজুন...',
-                'Search products, brands, or SKU...'
-              )}
-              className="w-full pl-9 pr-8 py-2.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:bg-white dark:focus:bg-slate-800 transition-all"
+              placeholder={t('থ্রি-পিস, গাউন, পাঞ্জাবি বা পণ্য খুঁজুন...', 'Search three-piece, gowns, panjabi...')}
+              className="w-full pl-9 pr-8 py-2.5 bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl text-xs sm:text-sm text-[#1B1B1B] placeholder-[#9A968F] transition-all"
             />
             {searchQuery && (
               <button
@@ -766,7 +714,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                   setSearchQuery('');
                   inputRef.current?.focus();
                 }}
-                className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
+                className="absolute right-2.5 text-[#9A968F] hover:text-[#1B1B1B] p-0.5 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -775,13 +723,12 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
           <button
             type="button"
             onClick={onCloseMobileSheet}
-            className="px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shrink-0 cursor-pointer"
+            className="px-3 py-2 text-xs font-semibold text-[#0E6B5C] shrink-0 cursor-pointer"
           >
             {t('বন্ধ করুন', 'Close')}
           </button>
         </div>
 
-        {/* Live Search Body */}
         <div className="flex-1 overflow-y-auto">{renderSearchPanelContent()}</div>
       </div>
     );
@@ -791,7 +738,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     <div ref={containerRef} className="relative w-full min-w-0">
       <form onSubmit={handleSubmit} className="relative w-full flex items-center min-w-0">
         <div className="relative flex-1 flex items-center min-w-0">
-          <Search className="w-4 h-4 absolute left-3.5 text-slate-400 pointer-events-none" />
+          <Search className="w-4 h-4 absolute left-3.5 text-[#9A968F] pointer-events-none" />
           <input
             ref={inputRef}
             type="text"
@@ -802,14 +749,10 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
               if (!isOpen) setIsOpen(true);
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder={t(
-              'পণ্য, ব্র্যান্ড বা মডেল খুঁজুন...',
-              'Search products, brands, or model...'
-            )}
-            className="w-full pl-9 lg:pl-10 pr-16 py-2 sm:py-2.5 rounded-l-xl border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/90 focus:bg-white dark:focus:bg-slate-800 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-sky-500 text-xs lg:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 transition-all min-w-0"
+            placeholder={t('পণ্য, ফ্যাশন বা ক্যাটাগরি খুঁজুন...', 'Search fashion, apparel, home essentials...')}
+            className="w-full pl-9 lg:pl-10 pr-12 py-2 sm:py-2.5 rounded-l-xl border border-r-0 border-[#EDE7DD] bg-[#FAF6F0] focus:bg-white text-xs lg:text-sm text-[#1B1B1B] placeholder-[#9A968F] transition-all min-w-0"
           />
 
-          {/* Clear input button or "/" keyboard badge */}
           {searchQuery ? (
             <button
               type="button"
@@ -818,14 +761,14 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
                 inputRef.current?.focus();
                 setIsOpen(true);
               }}
-              className="absolute right-2.5 p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              className="absolute right-2.5 p-1 rounded-lg text-[#9A968F] hover:text-[#1B1B1B] transition-colors cursor-pointer"
               title={t('মুছে ফেলুন', 'Clear search')}
             >
               <X className="w-4 h-4" />
             </button>
           ) : (
             variant === 'desktop' && (
-              <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700 rounded-md absolute right-2.5 pointer-events-none">
+              <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-[#9A968F] border border-[#EDE7DD] rounded-md absolute right-2.5 pointer-events-none bg-white">
                 /
               </span>
             )
@@ -834,16 +777,15 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
 
         <button
           type="submit"
-          className="bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white px-3.5 lg:px-5 py-2 sm:py-2.5 rounded-r-xl font-semibold text-xs lg:text-sm transition-colors flex items-center justify-center shrink-0 cursor-pointer border border-sky-600"
+          className="bg-[#0E6B5C] hover:bg-[#0B564A] text-white px-4 lg:px-5 py-2 sm:py-2.5 rounded-r-xl font-semibold text-xs lg:text-sm transition-colors flex items-center justify-center shrink-0 cursor-pointer border border-[#0E6B5C]"
         >
           <Search className="w-4 h-4 lg:mr-1.5" />
-          <span className="hidden lg:inline whitespace-nowrap">{t('সার্চ', 'Search')}</span>
+          <span className="hidden lg:inline whitespace-nowrap">{t('খুঁজুন', 'Search')}</span>
         </button>
       </form>
 
-      {/* Instant Live Search Dropdown Panel */}
       {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-2 w-full md:min-w-[540px] lg:min-w-[640px] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute left-0 right-0 top-full mt-2 w-full md:min-w-[540px] lg:min-w-[640px] bg-white rounded-xl shadow-[0_12px_36px_-6px_rgba(27,27,27,0.14)] border border-[#EDE7DD] z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
           {renderSearchPanelContent()}
         </div>
       )}

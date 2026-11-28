@@ -12,13 +12,12 @@ import {
   EyeOff,
   ArrowLeft,
   Truck,
-  Shield,
   HelpCircle,
   Send,
   X,
-  Sparkles,
+  RotateCcw,
 } from 'lucide-react';
-import { CustomerRecord, StaffUser, UserRole } from '../types';
+import { CustomerRecord, StaffUser } from '../types';
 import { KenaXLogo } from './KenaXLogo';
 import {
   saveCustomerToDB,
@@ -26,9 +25,7 @@ import {
   fetchCustomerRecordFromDB,
   fetchCustomerOrdersFromDB,
   normalizePhoneNumber,
-  mergeCustomersLists,
 } from '../lib/firebase';
-
 import { triggerUserRegistrationWorkflow } from '../lib/emailService';
 import { triggerTelegramUserRegistration } from '../lib/telegramBotService';
 import { triggerWhatsAppEvent } from '../lib/whatsappService';
@@ -37,8 +34,11 @@ import {
   isValidBDMobileNumber,
   getBDPhoneValidationError,
 } from '../utils/phoneUtils';
-import { getEmailValidationError, isSuperAdminEmail } from '../utils/emailValidator';
+import { getEmailValidationError } from '../utils/emailValidator';
 import { useLanguage } from '../context/LanguageContext';
+import { TurnstileWidget, verifyTurnstileToken } from './TurnstileWidget';
+import { useHistoryModal } from '../utils/navigationHistory';
+import heroEditorialImg from '../assets/images/hero_editorial_fashion_1795335559008.jpg';
 
 export interface AuthPageViewProps {
   initialTab?: 'login' | 'register';
@@ -53,8 +53,6 @@ export interface AuthPageViewProps {
 export const AuthPageView: React.FC<AuthPageViewProps> = ({
   initialTab = 'login',
   onCustomerLogin,
-  onStaffLogin,
-  staffList = [],
   onBack,
   onNavigate,
   customLogoUrl,
@@ -62,31 +60,31 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
   const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'login' | 'register'>(initialTab);
 
-  // Sync tab with props or URL
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
 
-  // Form states
   const [name, setName] = useState('');
   const [emailOrPhone, setEmailOrPhone] = useState('');
   const [email, setEmail] = useState('');
   const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
-  // Status & Feedback
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileRequired, setTurnstileRequired] = useState(false);
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
-  // Forgot Password inline modal
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
+  useHistoryModal(isForgotModalOpen, () => setIsForgotModalOpen(false), 'auth-forgot-modal');
   const [forgotIdentifier, setForgotIdentifier] = useState('');
   const [forgotStatus, setForgotStatus] = useState<'idle' | 'submitting' | 'sent'>('idle');
   const [forgotFeedback, setForgotFeedback] = useState<string | null>(null);
 
-  // Switch tab and sync with browser URL
   const handleTabSwitch = (tab: 'login' | 'register') => {
     setActiveTab(tab);
     setErrorMessage(null);
@@ -98,7 +96,6 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
     } catch {}
   };
 
-  // Handle Login
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -121,7 +118,21 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         return;
       }
 
-      // Regular Customer Check (Unified Email OR Mobile Number Login) — Cloud Firestore Single Source of Truth
+      if (turnstileRequired) {
+        if (!turnstileToken) {
+          setErrorMessage(t('দয়া করে নিরাপত্তা যাচাই (Turnstile) সম্পূর্ণ করুন।', 'Please complete the security check.'));
+          setIsLoading(false);
+          return;
+        }
+        const tv = await verifyTurnstileToken(turnstileToken);
+        if (!tv.ok) {
+          setErrorMessage(tv.error || t('নিরাপত্তা যাচাই ব্যর্থ হয়েছে।', 'Security verification failed.'));
+          setTurnstileReset((r) => r + 1);
+          setIsLoading(false);
+          return;
+        }
+      }
+
       let allCustomers: CustomerRecord[] = [];
       try {
         allCustomers = await getCustomersFromDB();
@@ -133,11 +144,10 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         const emailMatch = Boolean(c.email && c.email.trim().toLowerCase() === cleanInput);
         const custDigits = normalizePhoneNumber(c.mobile);
         const phoneMatch = Boolean(
-          cleanDigits.length >= 7 && (
-            custDigits === cleanDigits ||
-            (cleanDigits.length >= 10 && custDigits.endsWith(cleanDigits.slice(-10))) ||
-            (custDigits.length >= 10 && cleanDigits.endsWith(custDigits.slice(-10)))
-          )
+          cleanDigits.length >= 7 &&
+            (custDigits === cleanDigits ||
+              (cleanDigits.length >= 10 && custDigits.endsWith(cleanDigits.slice(-10))) ||
+              (custDigits.length >= 10 && cleanDigits.endsWith(custDigits.slice(-10))))
         );
         return emailMatch || phoneMatch;
       });
@@ -148,54 +158,53 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         } else if (cleanDigits.length >= 7) {
           setMobile(rawInput);
         }
-        setErrorMessage(t(
-          'আপনার তথ্যে কোনো সক্রিয় অ্যাকাউন্ট পাওয়া যায়নি। দয়া করে নতুন অ্যাকাউন্ট তৈরি করুন।',
-          'No active account found with these credentials. Please register a new account.'
-        ));
+        setErrorMessage(
+          t(
+            'আপনার তথ্যে কোনো সক্রিয় অ্যাকাউন্ট পাওয়া যায়নি। দয়া করে নতুন অ্যাকাউন্ট তৈরি করুন।',
+            'No active account found with these credentials. Please register a new account.'
+          )
+        );
         handleTabSwitch('register');
         setIsLoading(false);
         return;
       }
 
       if (existingCustomer.isBlocked) {
-        setErrorMessage(t(
-          `আপনার অ্যাকাউন্ট সাময়িকভাবে বন্ধ আছে। কারণ: ${existingCustomer.blockReason || 'নিয়ম লঙ্ঘন'}`,
-          `This account has been restricted. Reason: ${existingCustomer.blockReason || 'Manual restriction'}`
-        ));
+        setErrorMessage(
+          t(
+            `আপনার অ্যাকাউন্ট সাময়িকভাবে বন্ধ আছে। কারণ: ${existingCustomer.blockReason || 'নিয়ম লঙ্ঘন'}`,
+            `This account has been restricted. Reason: ${existingCustomer.blockReason || 'Manual restriction'}`
+          )
+        );
         setIsLoading(false);
         return;
       }
 
-      // Check Password
       if (existingCustomer.password && existingCustomer.password !== password) {
         setErrorMessage(t('পাসওয়ার্ডটি সঠিক নয়। দয়া করে আবার চেষ্টা করুন।', 'Incorrect password. Please try again.'));
         setIsLoading(false);
         return;
       }
 
-      // Restore saved addresses if available
       const custAddresses = existingCustomer.addresses || existingCustomer.savedAddresses;
       if (custAddresses && Array.isArray(custAddresses) && custAddresses.length > 0) {
         localStorage.setItem('kenax_saved_addresses', JSON.stringify(custAddresses));
       }
 
-      // Success: Save to local storage and login
       localStorage.setItem('kenax_current_customer', JSON.stringify(existingCustomer));
       setIsLoading(false);
       setSuccessMessage(t('স্বাগতম! সফলভাবে লগইন হয়েছে।', 'Welcome back! Signed in successfully.'));
       onCustomerLogin(existingCustomer);
 
-      // Async background sync
       fetchCustomerRecordFromDB(existingCustomer.id).catch(() => {});
       fetchCustomerOrdersFromDB(existingCustomer).catch(() => {});
-    } catch (err: any) {
+    } catch (err) {
       console.error('Sign in error:', err);
       setErrorMessage(t('লগইন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to sign in. Please try again.'));
       setIsLoading(false);
     }
   };
 
-  // Handle Register
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -214,20 +223,43 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
 
     const cleanMobileDigits = cleanBDPhoneNumber(mobile);
     if (!cleanMobileDigits || !isValidBDMobileNumber(cleanMobileDigits)) {
-      setErrorMessage(getBDPhoneValidationError(cleanMobileDigits) || t('অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩-০১৯)।', 'Please enter a valid 11-digit mobile number starting with 013 to 019.'));
+      setErrorMessage(
+        getBDPhoneValidationError(cleanMobileDigits) ||
+          t('অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩-০১৯)।', 'Please enter a valid 11-digit mobile number starting with 013 to 019.')
+      );
       return;
     }
 
-    if (!password || password.length < 4) {
-      setErrorMessage(t('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।', 'Password must be at least 4 characters long.'));
+    if (!password || password.length < 8) {
+      setErrorMessage(t('পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।', 'Password must be at least 8 characters.'));
+      return;
+    }
+
+    if (!acceptedTerms) {
+      setErrorMessage(
+        t('রেজিস্ট্রেশন করতে শর্তাবলী ও গোপনীয়তা নীতি মেনে নিন।', 'Please agree to the Terms of Service and Privacy Policy to register.')
+      );
+      return;
+    }
+
+    if (turnstileRequired && !turnstileToken) {
+      setErrorMessage(t('দয়া করে নিরাপত্তা যাচাই (Turnstile) সম্পূর্ণ করুন।', 'Please complete the security check.'));
       return;
     }
 
     setIsLoading(true);
+    if (turnstileRequired) {
+      const tv = await verifyTurnstileToken(turnstileToken);
+      if (!tv.ok) {
+        setErrorMessage(tv.error || t('নিরাপত্তা যাচাই ব্যর্থ হয়েছে।', 'Security verification failed.'));
+        setTurnstileReset((r) => r + 1);
+        setIsLoading(false);
+        return;
+      }
+    }
     try {
       const cleanEmail = email.trim().toLowerCase();
 
-      // Load customers strictly from Cloud Firestore
       let allCustomers: CustomerRecord[] = [];
       try {
         allCustomers = await getCustomersFromDB();
@@ -235,20 +267,17 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         console.warn('[AuthPageView] Customer DB fetch during registration failed:', err);
       }
 
-      // 1. Strict Check: Prevent Duplicate Email Registration
       const duplicateEmail = allCustomers.find(
         (c) => c.email && c.email.trim().toLowerCase() === cleanEmail
       );
       if (duplicateEmail) {
-        setErrorMessage(t(
-          'এই ইমেইল ঠিকানা দিয়ে ইতোমধ্যে একটি অ্যাকাউন্ট তৈরি করা হয়েছে।',
-          'An account with this email address already exists.'
-        ));
+        setErrorMessage(
+          t('এই ইমেইল ঠিকানা দিয়ে ইতোমধ্যে একটি অ্যাকাউন্ট তৈরি করা হয়েছে।', 'An account with this email address already exists.')
+        );
         setIsLoading(false);
         return;
       }
 
-      // 2. Strict Check: Prevent Duplicate Mobile Number Registration
       const duplicatePhone = allCustomers.find((c) => {
         const custDigits = (c.mobile || '').replace(/[^0-9]/g, '');
         if (!custDigits || !cleanMobileDigits) return false;
@@ -259,18 +288,37 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         );
       });
       if (duplicatePhone) {
-        setErrorMessage(t(
-          'এই মোবাইল নম্বর দিয়ে ইতোমধ্যে একটি অ্যাকাউন্ট তৈরি করা হয়েছে।',
-          'An account with this mobile number already exists.'
-        ));
+        setErrorMessage(
+          t('এই মোবাইল নম্বর দিয়ে ইতোমধ্যে একটি অ্যাকাউন্ট তৈরি করা হয়েছে।', 'An account with this mobile number already exists.')
+        );
         setIsLoading(false);
         return;
       }
 
-      // Inherit existing visitor cart, wishlist, and saved addresses
-      const localCart = (() => { try { const s = localStorage.getItem('kenax_cart'); return s ? JSON.parse(s) : []; } catch { return []; } })();
-      const localWishlist = (() => { try { const s = localStorage.getItem('kenax_wishlist'); return s ? JSON.parse(s) : []; } catch { return []; } })();
-      const localAddrs = (() => { try { const s = localStorage.getItem('kenax_saved_addresses'); return s ? JSON.parse(s) : []; } catch { return []; } })();
+      const localCart = (() => {
+        try {
+          const s = localStorage.getItem('kenax_cart');
+          return s ? JSON.parse(s) : [];
+        } catch {
+          return [];
+        }
+      })();
+      const localWishlist = (() => {
+        try {
+          const s = localStorage.getItem('kenax_wishlist');
+          return s ? JSON.parse(s) : [];
+        } catch {
+          return [];
+        }
+      })();
+      const localAddrs = (() => {
+        try {
+          const s = localStorage.getItem('kenax_saved_addresses');
+          return s ? JSON.parse(s) : [];
+        } catch {
+          return [];
+        }
+      })();
 
       const newCustomer: CustomerRecord = {
         id: `cust-${Date.now()}`,
@@ -290,21 +338,11 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         isV2Account: true,
       };
 
-      // Save new customer registration to Cloud Firestore & local session
       await saveCustomerToDB(newCustomer, { isNewRegistration: true });
       localStorage.setItem('kenax_current_customer', JSON.stringify(newCustomer));
 
-      // Dispatch Welcome Email to Customer & New User Alert to Staff
-      triggerUserRegistrationWorkflow(newCustomer).catch((emailErr) => {
-        console.error('[Welcome Email Error]:', emailErr);
-      });
-
-      // Dispatch Telegram Bot Alert for New User Registration
-      triggerTelegramUserRegistration(newCustomer).catch((tgErr) => {
-        console.warn('[Telegram User Registration Alert Warning]:', tgErr);
-      });
-
-      // Dispatch WhatsApp Automation
+      triggerUserRegistrationWorkflow(newCustomer).catch(() => {});
+      triggerTelegramUserRegistration(newCustomer).catch(() => {});
       triggerWhatsAppEvent({
         event: 'user_registered',
         user: {
@@ -314,21 +352,18 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
           id: newCustomer.id,
         },
         customerPhone: newCustomer.mobile,
-      }).catch((waErr) => {
-        console.warn('[WhatsApp User Registration Alert Warning]:', waErr);
-      });
+      }).catch(() => {});
 
       setIsLoading(false);
       setSuccessMessage(t('আপনার অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে!', 'Account created successfully!'));
       onCustomerLogin(newCustomer);
-    } catch (err: any) {
+    } catch (err) {
       console.error('Customer registration error:', err);
       setErrorMessage(t('অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to create account. Please try again.'));
       setIsLoading(false);
     }
   };
 
-  // Handle Forgot Password inline form
   const handleForgotPasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = forgotIdentifier.trim();
@@ -339,351 +374,364 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
     setForgotStatus('submitting');
     setTimeout(() => {
       setForgotStatus('sent');
-      setForgotFeedback(t(
-        `পাসওয়ার্ড রিসেট নির্দেশিকা (${clean}) এ পাঠানো হয়েছে। কোনো সমস্যায় সরাসরি আমাদের হেল্পলাইনে যোগাযোগ করুন।`,
-        `Password reset instructions sent to (${clean}). Contact support for immediate help.`
-      ));
-    }, 800);
+      setForgotFeedback(
+        t(
+          `পাসওয়ার্ড রিসেট নির্দেশিকা (${clean}) এ পাঠানো হয়েছে। যেকোনো সহায়তায় আমাদের হেল্পলাইনে যোগাযোগ করুন।`,
+          `Password reset instructions sent to (${clean}). Contact our helpline for immediate assistance.`
+        )
+      );
+    }, 600);
   };
 
   return (
-    <div className="min-h-[85vh] bg-gradient-to-b from-slate-50 via-sky-50/25 to-slate-100 py-8 sm:py-12 px-4 sm:px-6 flex flex-col justify-center animate-in fade-in duration-200">
-      <div className="max-w-md w-full mx-auto">
-        {/* Navigation & Back to Store Bar */}
-        <div className="flex items-center justify-between mb-4">
+    <div className="bg-[#FAF6F0] py-6 sm:py-12 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-5xl mx-auto space-y-5">
+        <div>
           <button
             type="button"
             onClick={onBack || (() => onNavigate('home'))}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 hover:text-slate-900 border border-slate-200 text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-[#EDE7DD] hover:border-[#0E6B5C] text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4 text-slate-500" />
+            <ArrowLeft className="w-4 h-4" />
             <span>{t('শপিংয়ে ফিরে যান', 'Back to Store')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('home')}
-            className="text-xs font-semibold text-slate-500 hover:text-sky-600 transition-colors cursor-pointer"
-          >
-            {t('হোম পেইজ', 'Home Page')}
           </button>
         </div>
 
-        {/* Main Auth Card */}
-        <div className="bg-white rounded-3xl shadow-xl border border-slate-200/90 overflow-hidden">
-          {/* Header Banner with KenaX Logo */}
-          <div className="bg-gradient-to-r from-sky-600 via-sky-700 to-blue-800 text-white p-6 relative flex flex-col items-center text-center">
-            {/* Logo */}
-            <div className="my-1 flex items-center justify-center cursor-pointer" onClick={() => onNavigate('home')}>
-              <KenaXLogo size="lg" theme="dark" customLogoUrl={customLogoUrl} className="h-12 sm:h-14" />
-            </div>
-
-            <h1 className="text-base sm:text-lg font-black text-white mt-2">
-              {activeTab === 'login'
-                ? t('স্বাগতম! অ্যাকাউন্টে প্রবেশ করুন', 'Welcome! Sign In to Account')
-                : t('নতুন অ্যাকাউন্ট তৈরি করুন', 'Create a Free Account')}
-            </h1>
-            <p className="text-[11px] text-sky-100/90 mt-0.5">
-              {activeTab === 'login'
-                ? t('সহজ ও দ্রুত শপিংয়ের জন্য আপনার অ্যাকাউন্টে লগইন করুন', 'Sign in to access your orders, wishlist, and fast checkout')
-                : t('ক্যাশ অন ডেলিভারি এবং বিশেষ অফার পেতে রেজিস্টার করুন', 'Sign up for fast checkout, order tracking, and exclusive discounts')}
-            </p>
-
-            {/* Tab Switcher */}
-            <div className="w-full flex rounded-xl bg-black/25 p-1 mt-4">
-              <button
-                type="button"
-                onClick={() => handleTabSwitch('login')}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  activeTab === 'login'
-                    ? 'bg-white text-sky-700 shadow-xs'
-                    : 'text-sky-100 hover:text-white'
-                }`}
-              >
-                <span>{t('লগইন', 'Sign In')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleTabSwitch('register')}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  activeTab === 'register'
-                    ? 'bg-white text-sky-700 shadow-xs'
-                    : 'text-sky-100 hover:text-white'
-                }`}
-              >
-                <span>{t('রেজিস্টার', 'Register')}</span>
-              </button>
+        {/* Desktop Split Layout (items-stretch) / Mobile Photo Banner Above Form */}
+        <div className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+          {/* Left Half: Editorial Fashion Photo + Warm Scrim */}
+          <div className="lg:col-span-5 relative min-h-[190px] sm:min-h-[240px] lg:min-h-[540px] overflow-hidden bg-[#FAF6F0]">
+            <img
+              src={heroEditorialImg}
+              alt={t('কেনাক্স বিডি', 'KenaX BD')}
+              className="absolute inset-0 w-full h-full object-cover object-center"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#1B1B1B]/75 via-[#1B1B1B]/25 to-transparent" />
+            <div className="relative z-10 h-full p-6 sm:p-8 flex flex-col justify-between">
+              <div className="inline-flex bg-white/95 px-3 py-1.5 rounded-xl w-fit border border-[#EDE7DD]">
+                <KenaXLogo size="sm" theme="auto" customLogoUrl={customLogoUrl} />
+              </div>
+              <div className="space-y-2 text-white">
+                <h2 className="sf-serif text-2xl sm:text-3xl font-bold leading-snug">
+                  {t('স্বাগতম কেনাক্স বিডিতে', 'Welcome to KenaX BD')}
+                </h2>
+                <p className="text-xs sm:text-sm text-white/90">
+                  {t('এক ক্লিকে অর্ডার ট্র্যাক করুন, ঠিকানা সংরক্ষণ করুন এবং দ্রুত চেকআউট করুন।', 'Track orders, save addresses, and check out faster across Bangladesh.')}
+                </p>
+              </div>
             </div>
           </div>
 
-          {/* Form Body */}
-          <div className="p-6 sm:p-7 space-y-4">
-            {/* Feedback Alerts */}
-            {errorMessage && (
-              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2.5 animate-in fade-in">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                <span className="leading-relaxed font-medium">{errorMessage}</span>
-              </div>
-            )}
+          {/* Right Half: White Form */}
+          <div className="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-between space-y-6">
+            <div className="space-y-6">
+              <h1 className="sf-serif text-2xl sm:text-3xl font-bold text-[#1B1B1B]">
+                {activeTab === 'login'
+                  ? t('অ্যাকাউন্টে লগইন করুন', 'Sign In')
+                  : t('নতুন অ্যাকাউন্ট তৈরি করুন', 'Create Account')}
+              </h1>
 
-            {successMessage && (
-              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-2.5 animate-in fade-in">
-                <CheckCircle className="w-4 h-4 shrink-0 text-emerald-600" />
-                <span className="font-semibold">{successMessage}</span>
+              {/* Clean Deep Teal Underline Toggle (NO dark box) */}
+              <div className="flex border-b border-[#EDE7DD]">
+                <button
+                  type="button"
+                  onClick={() => handleTabSwitch('login')}
+                  className={`flex-1 pb-3 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+                    activeTab === 'login'
+                      ? 'border-[#0E6B5C] text-[#0E6B5C]'
+                      : 'border-transparent text-[#9A968F] hover:text-[#1B1B1B]'
+                  }`}
+                >
+                  {t('লগইন', 'Sign In')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTabSwitch('register')}
+                  className={`flex-1 pb-3 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+                    activeTab === 'register'
+                      ? 'border-[#0E6B5C] text-[#0E6B5C]'
+                      : 'border-transparent text-[#9A968F] hover:text-[#1B1B1B]'
+                  }`}
+                >
+                  {t('রেজিস্টার', 'Register')}
+                </button>
               </div>
-            )}
 
-            {/* TAB: LOGIN */}
-            {activeTab === 'login' ? (
-              <form onSubmit={handleLogin} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    {t('ইমেইল বা মোবাইল নম্বর', 'Email or Mobile Number')}
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      required
-                      value={emailOrPhone}
-                      onChange={(e) => setEmailOrPhone(e.target.value)}
-                      placeholder={t('017XXXXXXXX বা yourname@gmail.com', '017XXXXXXXX or yourname@gmail.com')}
-                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-sky-500 transition-all"
-                    />
-                  </div>
+              {errorMessage && (
+                <div className="p-3.5 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/50 text-[#1B1B1B] text-xs flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9A6708]" />
+                  <span>{errorMessage}</span>
                 </div>
+              )}
 
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-bold text-slate-700">
-                      {t('পাসওয়ার্ড', 'Password')}
+              {successMessage && (
+                <div className="p-3.5 rounded-xl bg-[#ECF5F3] border border-[#0E6B5C]/30 text-[#1E7A46] text-xs flex items-center gap-2.5">
+                  <CheckCircle className="w-4 h-4 shrink-0" />
+                  <span className="font-semibold">{successMessage}</span>
+                </div>
+              )}
+
+              {activeTab === 'login' ? (
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B1B1B] mb-1.5">
+                      {t('ইমেইল বা মোবাইল নম্বর', 'Email or Mobile Number')}
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsForgotModalOpen(true);
-                        setForgotIdentifier(emailOrPhone);
-                        setForgotStatus('idle');
-                        setForgotFeedback(null);
-                      }}
-                      className="text-[11px] font-semibold text-sky-600 hover:text-sky-700 hover:underline cursor-pointer"
-                    >
-                      {t('পাসওয়ার্ড ভুলে গেছেন?', 'Forgot Password?')}
-                    </button>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                      <input
+                        type="text"
+                        required
+                        value={emailOrPhone}
+                        onChange={(e) => setEmailOrPhone(e.target.value)}
+                        placeholder={t('017XXXXXXXX বা yourname@gmail.com', '017XXXXXXXX or yourname@gmail.com')}
+                        className="w-full pl-10 pr-3 py-3 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                      />
+                    </div>
                   </div>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-semibold text-[#1B1B1B]">
+                        {t('পাসওয়ার্ড', 'Password')}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsForgotModalOpen(true);
+                          setForgotIdentifier(emailOrPhone);
+                          setForgotStatus('idle');
+                          setForgotFeedback(null);
+                        }}
+                        className="text-xs font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
+                      >
+                        {t('পাসওয়ার্ড ভুলে গেছেন?', 'Forgot password?')}
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full pl-10 pr-10 py-3 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9A968F] hover:text-[#1B1B1B] p-1 cursor-pointer"
+                        aria-label="Toggle password visibility"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <TurnstileWidget
+                    purpose="login"
+                    onTokenChange={setTurnstileToken}
+                    onRequiredChange={setTurnstileRequired}
+                    resetSignal={turnstileReset}
+                  />
+
+                  <TurnstileWidget
+                    purpose="register"
+                    onTokenChange={setTurnstileToken}
+                    onRequiredChange={setTurnstileRequired}
+                    resetSignal={turnstileReset}
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={isLoading}
+                    className="w-full py-3.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {isLoading ? (
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <>
+                        <span>{t('লগইন করুন', 'Sign In')}</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleRegister} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1B1B1B] mb-1.5">
+                        {t('আপনার নাম', 'Full Name')}
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                        <input
+                          type="text"
+                          required
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder={t('যেমন: তানভির হোসেন', 'e.g. Tanvir Hossain')}
+                          className="w-full pl-10 pr-3 py-3 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1B1B1B] mb-1.5">
+                        {t('মোবাইল নম্বর', 'Mobile Number')}
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          maxLength={11}
+                          required
+                          value={mobile}
+                          onChange={(e) => setMobile(cleanBDPhoneNumber(e.target.value))}
+                          placeholder="017XXXXXXXX"
+                          className="w-full pl-10 pr-3 py-3 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B1B1B] mb-1.5">
+                      {t('ইমেইল ঠিকানা', 'Email Address')}
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                      <input
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="yourname@gmail.com"
+                        className="w-full pl-10 pr-3 py-3 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B1B1B] mb-1.5">
+                      {t('নতুন পাসওয়ার্ড', 'Password')}
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={t('কমপক্ষে ৮ অক্ষর', 'Minimum 8 characters')}
+                        className="w-full pl-10 pr-10 py-3 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9A968F] hover:text-[#1B1B1B] p-1 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 text-xs text-[#5C5A57] cursor-pointer select-none">
                     <input
-                      type={showPassword ? 'text' : 'password'}
+                      type="checkbox"
                       required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-sky-500 transition-all"
+                      checked={acceptedTerms}
+                      onChange={(e) => setAcceptedTerms(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-[#EDE7DD] accent-[#0E6B5C] cursor-pointer"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer p-1"
-                      aria-label="Toggle password visibility"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-sky-600 via-sky-700 to-blue-700 hover:from-sky-700 hover:to-blue-800 text-white font-black text-xs shadow-md hover:shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 active:scale-[0.99]"
-                >
-                  {isLoading ? (
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <>
-                      <span>{t('লগইন করুন', 'Sign In')}</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-
-                <div className="pt-2 text-center">
-                  <p className="text-xs text-slate-600">
-                    {t('অ্যাকাউন্ট নেই?', "Don't have an account?")}{' '}
-                    <button
-                      type="button"
-                      onClick={() => handleTabSwitch('register')}
-                      className="font-bold text-sky-600 hover:text-sky-700 hover:underline cursor-pointer ml-1"
-                    >
-                      {t('নতুন অ্যাকাউন্ট খুলুন', 'Create Account')}
-                    </button>
-                  </p>
-                </div>
-              </form>
-            ) : (
-              /* TAB: REGISTER */
-              <form onSubmit={handleRegister} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {t('পুরো নাম', 'Full Name')} <span className="text-rose-500">*</span>
+                    <span>
+                      {t('আমি ', 'I agree to the ')}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('terms')}
+                        className="font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
+                      >
+                        {t('শর্তাবলী', 'Terms')}
+                      </button>
+                      {t(' এবং ', ' and ')}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('privacy')}
+                        className="font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
+                      >
+                        {t('গোপনীয়তা নীতি', 'Privacy Policy')}
+                      </button>
+                      {t(' মেনে নিচ্ছি।', '.')}
+                    </span>
                   </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder={t('যেমন: তানভির হোসেন', 'e.g. Tanvir Hossain')}
-                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all"
-                    />
-                  </div>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {t('মোবাইল নম্বর (১১ ডিজিট)', 'Mobile Phone (11-Digit)')} <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="tel"
-                      inputMode="numeric"
-                      maxLength={11}
-                      required
-                      value={mobile}
-                      onChange={(e) => setMobile(cleanBDPhoneNumber(e.target.value))}
-                      placeholder="017XXXXXXXX"
-                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 font-mono focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all"
-                    />
-                  </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">
-                    {t('০১ দিয়ে শুরু হওয়া ১১ ডিজিটের নম্বর দিন', 'Enter 11 digits starting with 013-019')}
-                  </span>
-                </div>
+                  <button
+                    type="submit"
+                    disabled={isLoading}
+                    className="w-full py-3.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {isLoading ? (
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <>
+                        <span>{t('অ্যাকাউন্ট তৈরি করুন', 'Create Account')}</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
+            </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {t('ইমেইল ঠিকানা', 'Email Address')} <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="yourname@gmail.com"
-                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {t('নতুন পাসওয়ার্ড', 'Create Password')} <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={t('কমপক্ষে ৪ বা ৬ অক্ষর', 'At least 4-6 characters')}
-                      className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer p-1"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-sky-600 via-sky-700 to-blue-700 hover:from-sky-700 hover:to-blue-800 text-white font-black text-xs shadow-md hover:shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 active:scale-[0.99]"
-                >
-                  {isLoading ? (
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <>
-                      <span>{t('রেজিস্টার ও শুরু করুন', 'Complete Registration')}</span>
-                      <CheckCircle className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-
-                <div className="pt-2 text-center">
-                  <p className="text-xs text-slate-600">
-                    {t('ইতোমধ্যে অ্যাকাউন্ট আছে?', 'Already have an account?')}{' '}
-                    <button
-                      type="button"
-                      onClick={() => handleTabSwitch('login')}
-                      className="font-bold text-sky-600 hover:text-sky-700 hover:underline cursor-pointer ml-1"
-                    >
-                      {t('লগইন করুন', 'Sign In')}
-                    </button>
-                  </p>
-                </div>
-              </form>
-            )}
-
-            {/* Feature Highlights / Trust Badges */}
-            <div className="pt-4 border-t border-slate-100 grid grid-cols-3 gap-2 text-center">
-              <div className="flex flex-col items-center p-2 rounded-xl bg-slate-50 border border-slate-100">
-                <ShieldCheck className="w-4 h-4 text-emerald-600 mb-1" />
-                <span className="text-[10px] font-bold text-slate-700">{t('১০০% নিরাপদ', '100% Secure')}</span>
-                <span className="text-[9px] text-slate-400">{t('এনক্রিপ্টেড ডাটা', 'Encrypted')}</span>
+            {/* 3 Trust Points in One Horizontal Row */}
+            <div className="pt-5 border-t border-[#EDE7DD] grid grid-cols-3 gap-2 text-center">
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-1.5 text-[11px] font-medium text-[#5C5A57]">
+                <Truck className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                <span>{t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}</span>
               </div>
-              <div className="flex flex-col items-center p-2 rounded-xl bg-slate-50 border border-slate-100">
-                <Truck className="w-4 h-4 text-sky-600 mb-1" />
-                <span className="text-[10px] font-bold text-slate-700">{t('ক্যাশ অন ডেলিভারি', 'Cash On Delivery')}</span>
-                <span className="text-[9px] text-slate-400">{t('সারাদেশে', 'Nationwide')}</span>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-1.5 text-[11px] font-medium text-[#5C5A57]">
+                <RotateCcw className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                <span>{t('৭ দিনে রিটার্ন', '7-Day Return')}</span>
               </div>
-              <div className="flex flex-col items-center p-2 rounded-xl bg-slate-50 border border-slate-100">
-                <Sparkles className="w-4 h-4 text-amber-500 mb-1" />
-                <span className="text-[10px] font-bold text-slate-700">{t('জেনুইন প্রোডাক্ট', 'Genuine Products')}</span>
-                <span className="text-[9px] text-slate-400">{t('কোয়ালিটি টেস্টেড', 'Verified Quality')}</span>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-1.5 text-[11px] font-medium text-[#5C5A57]">
+                <ShieldCheck className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                <span>{t('নিরাপদ তথ্য', 'Private & Secure')}</span>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Inline Forgot Password Modal (No window.prompt/window.alert) */}
+      {/* Inline Forgot Password Modal */}
       {isForgotModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between mb-3">
+        <div className="fixed inset-0 z-50 bg-[#1B1B1B]/45 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl border border-[#EDE7DD] space-y-4">
+            <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <HelpCircle className="w-5 h-5 text-sky-600" />
-                <h3 className="text-sm font-bold text-slate-900">
+                <HelpCircle className="w-5 h-5 text-[#0E6B5C]" />
+                <h3 className="sf-serif text-base font-bold text-[#1B1B1B]">
                   {t('পাসওয়ার্ড রিসেট করুন', 'Reset Password')}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsForgotModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                className="p-1 text-[#9A968F] hover:text-[#1B1B1B] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-500 mb-4 leading-relaxed">
-              {t(
-                'আপনার নিবন্ধিত ইমেইল বা ফোন নম্বর দিন। আমরা রিসেট কোড পাঠাবো।',
-                'Enter your registered email or phone number to receive reset instructions.'
-              )}
+            <p className="text-xs text-[#5C5A57] leading-relaxed">
+              {t('আপনার নিবন্ধিত ইমেইল বা ফোন নম্বর দিন।', 'Enter your registered email or phone number to receive reset instructions.')}
             </p>
 
             {forgotFeedback && (
-              <div className="mb-4 p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-xs leading-relaxed">
+              <div className="p-3 rounded-xl bg-[#ECF5F3] border border-[#0E6B5C]/30 text-[#0E6B5C] text-xs leading-relaxed">
                 {forgotFeedback}
               </div>
             )}
@@ -696,22 +744,22 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                   value={forgotIdentifier}
                   onChange={(e) => setForgotIdentifier(e.target.value)}
                   placeholder={t('017XXXXXXXX বা ইমেইল', '017XXXXXXXX or Email')}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
                 />
                 <button
                   type="submit"
                   disabled={forgotStatus === 'submitting'}
-                  className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  className="w-full py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{forgotStatus === 'submitting' ? t('পাঠানো হচ্ছে...', 'Sending...') : t('রিসেট লিঙ্ক পাঠান', 'Send Reset Instructions')}</span>
+                  <span>{forgotStatus === 'submitting' ? t('পাঠানো হচ্ছে...', 'Sending...') : t('রিসেট লিঙ্ক পাঠান', 'Send Reset Link')}</span>
                 </button>
               </form>
             ) : (
               <button
                 type="button"
                 onClick={() => setIsForgotModalOpen(false)}
-                className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] font-semibold text-xs cursor-pointer"
               >
                 {t('ঠিক আছে', 'Close')}
               </button>

@@ -30,7 +30,24 @@ import {
   type DocumentSnapshot,
   type QueryConstraint,
 } from 'firebase/firestore';
-import { db, isQuotaExceededFlag, isQuotaExceededError, markQuotaExceeded, normalizeOrderRecord } from './firebase';
+import {
+  db,
+  isQuotaExceededFlag,
+  isQuotaExceededError,
+  markQuotaExceeded,
+  normalizeOrderRecord,
+  waitForFirebaseAuthUser,
+} from './firebase';
+
+const PUBLIC_READ_COLLECTIONS = new Set([
+  'products',
+  'categories',
+  'websiteSettings',
+  'deliveryZones',
+  'coupons',
+  'reviews',
+  'storefrontMedia',
+]);
 import { adminDataCache, type AdminDataCache } from './adminCache';
 import { getEnvCollectionName } from '../utils/envHelper';
 import type { ActivityLog, StockLog, CustomerRecord, Order, Product } from '../types';
@@ -104,6 +121,11 @@ export async function getCollectionTotalCount(
   ttlMs: number = 60_000
 ): Promise<number | null> {
   if (isQuotaExceededFlag) return null;
+
+  if (!PUBLIC_READ_COLLECTIONS.has(firestoreCollection)) {
+    const fbUser = await waitForFirebaseAuthUser();
+    if (!fbUser) return null;
+  }
 
   const countCacheKey = `${cacheCollectionKey}:count`;
   const existing = adminDataCache.get<number | null>(scopeKey, countCacheKey);
@@ -211,6 +233,13 @@ export async function fetchFirestoreCursorPage<T>(
     return buildFallbackResult();
   }
 
+  if (!PUBLIC_READ_COLLECTIONS.has(firestoreCollection)) {
+    const fbUser = await waitForFirebaseAuthUser();
+    if (!fbUser) {
+      return buildFallbackResult();
+    }
+  }
+
   const stackKey = makeCursorStackKey({
     scopeKey,
     collectionKey: cacheCollectionKey,
@@ -225,12 +254,15 @@ export async function fetchFirestoreCursorPage<T>(
 
   // Resolve effective page & starting cursor.
   // If user requested page > 1 without an existing cursor for page - 1 (e.g. after cache invalidation
-  // or deleted cursor), fall back safely to page 1 rather than throwing or returning empty results.
+  // or deleted cursor), serve from fallbackItems if available before falling back to page 1.
   let effectivePage = safePage;
   let startCursor: DocumentSnapshot | undefined;
   if (effectivePage > 1) {
     startCursor = pageCursors.get(effectivePage - 1);
     if (!startCursor) {
+      if (fallbackItems && fallbackItems.length > (effectivePage - 1) * safePageSize) {
+        return buildFallbackResult();
+      }
       effectivePage = 1;
     }
   }
@@ -283,8 +315,11 @@ export async function fetchFirestoreCursorPage<T>(
     let docs = snapshot.docs;
 
     // Edge case: if cursor was invalidated/deleted mid-pagination causing empty page > 1 while docs exist,
-    // clear stale cursors & cached pages and reset cleanly to page 1.
+    // serve from fallbackItems if available, otherwise clear stale cursors and reset cleanly to page 1.
     if (docs.length === 0 && effectivePage > 1 && (totalCount === null || totalCount > 0)) {
+      if (fallbackItems && fallbackItems.length > (effectivePage - 1) * safePageSize) {
+        return buildFallbackResult();
+      }
       pageCursors.clear();
       effectivePage = 1;
       const retrySnap = await runBoundedQuery(useDocIdMode, undefined);

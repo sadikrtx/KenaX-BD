@@ -283,6 +283,56 @@ export function captureUrlAttribution(): AttributionData {
       }
     }
 
+    // 3. Record unique session visit per campaign for Campaign Tracking table
+    try {
+      const activeCampRaw =
+        (utm_campaign && utm_campaign !== 'none' ? utm_campaign : undefined) ||
+        (lastTouch?.utm_campaign && lastTouch.utm_campaign !== 'none' ? lastTouch.utm_campaign : undefined) ||
+        '__unknown__';
+      const activeSourceRaw =
+        (utm_source && utm_source !== 'direct' ? utm_source : undefined) ||
+        (lastTouch?.utm_source && lastTouch.utm_source !== 'direct' ? lastTouch.utm_source : undefined) ||
+        '';
+      const activeMediumRaw =
+        (utm_medium && utm_medium !== 'none' ? utm_medium : undefined) ||
+        (lastTouch?.utm_medium && lastTouch.utm_medium !== 'none' ? lastTouch.utm_medium : undefined) ||
+        '';
+
+      const isAdminView =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('view') === 'admin';
+
+      if (!isAdminView && sessionId) {
+        const VISITS_KEY = 'kenax_utm_campaign_visits';
+        const rawVisits = localStorage.getItem(VISITS_KEY);
+        const parsedVisits: Array<{
+          sessionId: string;
+          campaign: string;
+          source?: string;
+          medium?: string;
+          timestamp: string;
+        }> = rawVisits ? JSON.parse(rawVisits) : [];
+
+        const dedupKey = `${sessionId}::${activeCampRaw}`;
+        const alreadyLogged = parsedVisits.some(
+          (v) => `${v.sessionId}::${v.campaign}` === dedupKey
+        );
+        if (!alreadyLogged) {
+          const nextVisits = [
+            {
+              sessionId,
+              campaign: activeCampRaw,
+              source: activeSourceRaw || undefined,
+              medium: activeMediumRaw || undefined,
+              timestamp: new Date().toISOString(),
+            },
+            ...parsedVisits,
+          ].slice(0, 500);
+          localStorage.setItem(VISITS_KEY, JSON.stringify(nextVisits));
+        }
+      }
+    } catch {}
+
     return {
       firstTouch,
       lastTouch,
@@ -303,6 +353,26 @@ export function captureUrlAttribution(): AttributionData {
       fbp: getMetaFbp(),
       fbc: getMetaFbc(),
     };
+  }
+}
+
+export interface RecordedCampaignVisit {
+  sessionId: string;
+  campaign: string;
+  source?: string;
+  medium?: string;
+  timestamp: string;
+}
+
+export function getRecordedCampaignVisits(): RecordedCampaignVisit[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem('kenax_utm_campaign_visits');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 

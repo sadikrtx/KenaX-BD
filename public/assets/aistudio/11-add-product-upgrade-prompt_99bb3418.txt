@@ -1,0 +1,43 @@
+# KenaX BD — Add Product page UPGRADE prompt (READY — HELD, DO NOT SEND YET)
+
+Status: Prepared 2026-11-23 from Sadik's field-by-field walk-through of the built Add Product page (16:29–16:33). Sadik: "এটা লিখে রেডি করে রাখো." SERIAL SET by Sadik 16:34: this is chain item (11) — after (10) Variants, before the tab queue resumes. Do NOT send until its turn comes in the serial.
+Scope note: this upgrades the Add Product page built earlier today (chain item 1). Everything Sadik approved as-is STAYS EXACTLY AS BUILT — Live Preview; বাংলা/ইংরেজি names; brand; tags; বিক্রয়মূল্য / পূর্বের মূল্য / ক্রয়মূল্য / SKU / stock / unit price; সংক্ষিপ্ত বর্ণনা; বিস্তারিত বর্ণনা incl. its rows/columns table; weight (kg); free delivery. Only the items below change. (The variant-section upgrade is a SEPARATE prompt: kenax-variants-page-prompt-2026-11-23.md.)
+Decisions recorded: (1) Video — Sadik 16:29. (2) Description media — Sadik 16:30 (the option does not exist today). (3) Price Calculator — FINAL decision Sadik 16:33: NO inline calculator inside Add Product; a button that opens the Price Calculator tab. This supersedes Muse's inline-mini-calculator recommendation, which Sadik rejected. (4) Draft save, sticky save bar + field-level errors, duplicate warning, Live Preview variants, after-save shortcuts — Muse's proposals, approved by Sadik 16:33 ("এটা লিখে রেডি করে রাখো").
+
+## PROMPT TEXT (paste-ready for AI Studio)
+
+Upgrade the KenaX BD admin Add Product page (and the matching Edit Product page, which shares the form) with the changes below. Everything else on the page stays exactly as it is — do not redesign or rename any other section. Design language unchanged: neat and clean, NO subtitles, Bangla-first, fully responsive on desktop and mobile, soft eye-catchy colours (Deep Teal / Marigold / Warm Ivory).
+
+1. VIDEO — REBUILD THE VIDEO AREA LIKE THE IMAGE BOX
+- Move/rebuild the product video area so it sits directly UNDER the image upload area and looks like the image box (same card style, a clear video placeholder tile).
+- Two ways to add a video, owner's choice: (a) UPLOAD a video file from his device, or (b) paste a LINK (YouTube or any video URL). Show which one is set, with a remove option.
+- On the storefront product page, the video appears UNDER the product image gallery in the same box style, with a clear play affordance; a linked YouTube video plays embedded, an uploaded file plays in the page's player.
+
+2. DESCRIPTION MEDIA — INSERT IMAGE AND VIDEO INSIDE THE DETAILED DESCRIPTION
+- Today the detailed-description editor has NO way to use a picture or a video. Add two editor controls: "ছবি যোগ করুন" (upload an image, or by link if the app's media handling supports it) and "ভিডিও যোগ করুন" (upload or link, same handling as item 1).
+- Inserted media sits where the cursor is in the description and renders cleanly on the storefront product page (responsive width, no overflow on mobile).
+- Existing products' descriptions are untouched by this change.
+
+3. PRICE CALCULATOR — A BUTTON THAT OPENS THE CALCULATOR TAB (owner's final decision)
+- Do NOT embed any calculator inside this page. In the price section, add one clear button "প্রাইস ক্যালকুলেটর" that takes the user to the existing প্রাইস ক্যালকুলেটর tab/page of this admin (normal in-admin navigation, state of the half-filled product form preserved if the app already preserves it — if it cannot, say so in your report).
+- Nothing else about the price fields changes.
+
+4. DRAFT SAVE
+- Add a "খসড়া সংরক্ষণ করুন" (Save draft) action: it saves the half-filled product as a DRAFT that is NOT visible in the storefront. Drafts are clearly marked in the Products list and reopen into this same form to finish. Publishing keeps today's required-field rules.
+
+5. MOBILE ENTRY COMFORT
+- On mobile, the Save / Publish actions sit in a sticky bottom bar so they are reachable without scrolling the whole form.
+- If Save is pressed with required fields missing, each missing field is highlighted at the field itself with a short Bangla note, and the page scrolls to the first missing field.
+
+6. DUPLICATE WARNING
+- Before a product is saved, if another existing product has the same name (বাংলা or English) or the same SKU, show a confirmation naming that existing product ("একই নামের পণ্য আগেই আছে: …"). The owner can still proceed or cancel — never block silently, never create the duplicate without showing this.
+
+7. LIVE PREVIEW SHOWS VARIANTS
+- The existing Live Preview also reflects the variants chosen in the form: it shows the variant selector as the customer will see it, and the price of the currently selected variant (the variant's own price if set, otherwise the base price).
+
+8. AFTER-SAVE SHORTCUTS
+- After a successful save, show three clear next actions: "আরেকটা পণ্য যোগ করুন" (add another — fresh form), "পণ্যটি দেখুন" (the storefront product page), "Performance দেখুন" (this product's Performance page).
+
+DATA & HONESTY RULES
+- This upgrade changes no existing product's stored data; drafts are new records in whatever draft state the app supports — if the product model has no draft state, add it in the least invasive way and say exactly what you did in the report.
+- Report at the end: files changed, how the video is stored for upload vs link, how description media is stored, whether the half-filled form survives the trip to the Price Calculator tab and back, and anything above that could not be wired (say so plainly instead of faking it).

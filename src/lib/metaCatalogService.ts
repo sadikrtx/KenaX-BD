@@ -18,11 +18,14 @@ function sanitizeXml(text?: string): string {
 export async function getEligibleCatalogProducts(isEnvPreview: boolean = false): Promise<Product[]> {
   const allProducts = await getAllProductsFromSQL(isEnvPreview);
   return allProducts.filter((p) => {
-    if (!p || !p.id || !p.name) return false;
+    if (!p || !p.id || !p.name || p.isDeleted || p.isHidden) return false;
     // Check if product has valid price and at least one image
     const price = Number(p.price) || 0;
     if (price <= 0) return false;
-    const hasImage = Boolean(p.images && p.images.length > 0 && p.images[0]);
+    const hasImage = Boolean(
+      (p.images && p.images.length > 0 && p.images.some((img) => img && String(img).trim())) ||
+        (p.image && String(p.image).trim())
+    );
     return hasImage;
   });
 }

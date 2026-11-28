@@ -1,0 +1,42 @@
+# KenaX BD — Variants PAGE + Add Product variant upgrade prompt (READY — HELD, DO NOT SEND YET)
+
+Status: Prepared 2026-11-23 on Sadik's voice dictation (16:26–16:33). Sadik: "এটা লিখে রেডি করে রাখো" — write it and keep it ready; he also said the variant part needs a bit MORE improvement and he will direct more later ("তারপরে আমি তোমারে বলবো"), so this is v1 — expect an addendum from him before it is ever sent. SERIAL SET by Sadik 16:34 ("সিরিয়ালে রেখে দাও, সিরিয়াল অনুযায়ী"): this is chain item (10) — after (9) Customers REVISED, before (11) Add Product upgrade and the tab queue. Do NOT send until its turn comes in the serial.
+Background: the Add Product page (already built) has a variation section the owner likes, but it contains ONLY Size + Colour. This prompt adds the missing system around it: a Variations library page + the Add Product variant upgrade + the storefront selector. KEEP IT SIMPLE — the owner rejected an earlier complicated scheme (combination matrix, per-combination SKU, +/− offset pricing, default-variant settings, per-colour images): none of those are in this prompt.
+
+## Sadik's requirements (dictated 2026-11-23)
+- A dedicated Variation page where new variations can be created and kept ready in advance ("আগে থেকেই add করে রাখতে পারবে") and used when wanted.
+- More types than Size/Colour: WEIGHT variation (price varies by weight), LITRE/quantity variation, storage-style values, and any custom type he invents.
+- From this page he switches types ON and decides which variations get used.
+- Inside Add Product he can also add a new variation on the spot (inline), not only via the page.
+- Per-variant price settable.
+
+## PROMPT TEXT (paste-ready for AI Studio)
+
+Build a simple VARIATIONS system for the KenaX BD admin in three connected parts: (1) a new "ভ্যারিয়েন্ট" (Variants) library page, (2) an upgrade of the Add Product / Edit Product variation section to use that library, and (3) the storefront product-page variant selector. Keep the whole thing SIMPLE — a small shop owner must understand it in one look. Design: neat and clean, NO subtitles, NO extra explanatory text, Bangla-first, FULLY RESPONSIVE on desktop and mobile, colours eye-catchy but SOFT (the admin's Deep Teal / Marigold / Warm Ivory family).
+
+PART 1 — THE VARIANTS LIBRARY PAGE (new admin page "ভ্যারিয়েন্ট", in the sidebar near Products)
+- The page is a plain list of variation TYPES. Each type is one clean card showing: the type name, its values as chips in a row, a small line "Nটি পণ্যে ব্যবহৃত" (how many products use this type — computed from real product data), and ONE ON/OFF switch.
+- Pre-seed these ready-made types with sensible starter values (the owner can edit/delete them like any other): সাইজ (S, M, L, XL), রং (colour values, each shown with a small colour swatch dot), ওজন (a measurement type whose unit — গ্রাম or কেজি — is chosen once when the type is set up; values like 500, 1, 2 with that unit), পরিমাণ (unit মিলি or লিটার), স্টোরেজ (values like 8GB/128GB, 8GB/256GB).
+- Add a new type: one "নতুন টাইপ" button → name field, plus a unit field shown only when he marks it as a measurement type. Add a value: type in the card's add box + Enter. Values can be reordered (simple drag or up/down) — the storefront shows them in that order. For measurement types, values sort/display with their unit attached.
+- Guards: adding a value that already exists in that type shows a gentle "আগেই আছে" notice and does NOT create a duplicate; empty values cannot be saved. Deleting a value or a type asks for confirmation. A type that is used by any product cannot be deleted — it can only be switched OFF. Switching a type OFF never deletes or changes any product's existing data; it only stops that type being offered for new picks.
+- Inside each type card, show its values as storefront-style chips (buttons / colour swatches) so the owner sees exactly how the selector will look in the shop.
+
+PART 2 — ADD PRODUCT / EDIT PRODUCT VARIANT UPGRADE
+- Replace the current Size/Colour-only variation section with this: the section lists every type that is switched ON in the library. The owner ticks the types this product uses and picks the values.
+- For each picked value combination the page builds a SIMPLE LIST of variant rows (no matrix UI, no extra machinery): each row shows the combination name (e.g. "XL · লাল · 1 কেজি"), ONE optional price field (if filled, that is this variant's selling price; if left blank, the product's base selling price applies) and a stock field.
+- A row he does not want can be deleted from the list. Adding a type/value updates the list.
+- Inline creation: a "+ নতুন" control inside this section lets him create a new value — or a whole new type — on the spot while adding a product; whatever he creates here is saved into the library too, so it is ready for the next product.
+- Editing an existing product shows its current variants in the same list; adding/removing variants there never loses the product's other data, and removing a variant that already has orders keeps those past orders untouched (report how you handle this).
+
+PART 3 — STOREFRONT SELECTOR + ORDER LINK
+- On the storefront product page, each used type appears as a labelled row of choices: buttons for text/measurement types, colour swatches for রং. Selecting updates the displayed price (the variant's price if one was set, otherwise the base price) and shows that variant's stock state; a variant with no stock is visible but disabled with "স্টক নেই".
+- The chosen variant is carried into the cart and the order, so the order records exactly which variant was bought (size/colour/weight etc.). This is the same variant the admin order views already display.
+
+ONE MODEL — CONSISTENCY (important)
+- There must be exactly ONE variant model in the app. The variant data created here is the same data the Inventory tab's variant-wise stock uses and the same data the Product Performance page's Variants tab reads. Do NOT build a second, parallel variant system.
+- Products that already have Size/Colour variants from the current Add Product build must be carried into this model with nothing lost — in your report, state how existing variants were migrated.
+
+DATA & HONESTY RULES
+- Do not change any existing product, order or stock figure except the variant migration described above.
+- Counts on the Variants page ("Nটি পণ্যে ব্যবহৃত") come from real product data.
+- Report at the end: files changed/added, how existing Size/Colour variants were migrated, how an ordered variant is stored on the order, and anything in this prompt that could not be wired with the app's current data (say so plainly instead of faking it).

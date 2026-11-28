@@ -1,702 +1,852 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  Sparkles,
-  ShieldCheck,
-  CreditCard,
-  Truck,
-  CheckCircle,
-  Tag,
   ArrowRight,
-  Star,
-  Zap,
+  Crosshair,
+  ShieldCheck,
+  Sparkles,
+  Truck,
+  Wallet,
 } from 'lucide-react';
-import { Category, HeroBannerItem, HeroFeatureTag, HeroSideBannerSettings } from '../types';
-import { DEFAULT_HERO_FEATURES } from '../data/initialSettings';
-import { resolveOriginalImageMedia } from '../lib/firebase';
-import { getOptimizedImageUrl, handleImageError } from '../utils/imageOptimizer';
+import {
+  CategoryItem,
+  DEFAULT_HERO_BANNERS,
+  HeroBannerItem,
+  HeroFeatureTag,
+  HeroSideBannerSettings,
+  HeroTextPosition,
+  Product,
+} from '../types';
+import {
+  filterActiveHeroSlides,
+  getSlideBadgeText,
+  getSlideButtonDestination,
+  getSlideButtonText,
+  getSlideOneLineText,
+  inferHeroSlideType,
+  resolveMobileTextPosition,
+} from '../utils/heroAndNavHelpers';
 
-interface HeroBannerProps {
-  categories: Category[];
-  onSelectCategory: (categoryName: string) => void;
-  onNavigate: (view: string) => void;
-  heroBanners?: HeroBannerItem[];
-  heroFeatures?: HeroFeatureTag[];
-  heroSideBanner?: HeroSideBannerSettings;
-  codBannerImage?: string;
-  siteName?: string;
+export interface HeroSlideFrameProps {
+  slide: HeroBannerItem;
+  previewMode?: 'desktop' | 'mobile' | 'responsive';
+  isFirstSlide?: boolean;
+  interactiveFocalPicker?: boolean;
+  onPickFocalPoint?: (focalPoint: { x: number; y: number }) => void;
+  onCtaClick?: (destination: string, slide: HeroBannerItem) => void;
 }
 
-const DEFAULT_SLIDES: HeroBannerItem[] = [
-  {
-    id: 'slide-1',
-    badge: 'Welcome to KenaX BD',
-    title: 'Smart Shopping',
-    subtitle: 'Better Living',
-    description: 'Your Need, Our Promise. Genuine Products Delivered Nationwide.',
-    buttonText: 'Shop Now',
-    theme: 'from-blue-900 via-sky-900 to-slate-950',
-    image: 'https://images.unsplash.com/photo-1550009158-9ebf69173e03?w=1600&auto=format&fit=crop&q=85',
-  },
-  {
-    id: 'slide-2',
-    badge: 'Special Eid & Festival Deals',
-    title: 'Mega Gadget Fest',
-    subtitle: 'Up to 40% Off',
-    description: 'Authentic gadgets delivered nationwide at best prices.',
-    buttonText: 'Explore Gadgets',
-    theme: 'from-indigo-900 via-slate-900 to-sky-950',
-    image: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1600&auto=format&fit=crop&q=85',
-  },
-];
-
-export function extractYouTubeId(urlOrId?: string): string | null {
-  if (!urlOrId) return null;
-  const trimmed = urlOrId.trim();
-  if (!trimmed) return null;
-  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
-    return trimmed;
+function getGridPlacementClasses(position: HeroTextPosition): string {
+  switch (position) {
+    case 'top-left':
+      return 'items-start justify-start';
+    case 'top-center':
+      return 'items-start justify-center';
+    case 'top-right':
+      return 'items-start justify-end';
+    case 'center-left':
+      return 'items-center justify-start';
+    case 'center-center':
+      return 'items-center justify-center';
+    case 'center-right':
+      return 'items-center justify-end';
+    case 'bottom-left':
+      return 'items-end justify-start';
+    case 'bottom-center':
+      return 'items-end justify-center';
+    case 'bottom-right':
+      return 'items-end justify-end';
+    default:
+      return 'items-center justify-start';
   }
-  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|shorts\/|watch\?v=|\&v=)([^#\&\?]*).*/;
-  const match = trimmed.match(regExp);
-  return match && match[2].length === 11 ? match[2] : null;
 }
 
-export const HeroBanner: React.FC<HeroBannerProps> = ({
-  categories = [],
-  onNavigate,
-  onSelectCategory,
-  heroBanners,
-  heroFeatures,
-  heroSideBanner,
-  codBannerImage,
-  siteName,
-}) => {
-  const [activeSlide, setActiveSlide] = useState(0);
-  const slides = heroBanners && heroBanners.length > 0 ? heroBanners : DEFAULT_SLIDES;
-  const currentSlide = slides[activeSlide] || slides[0];
-
-  const [resolvedSlideImage, setResolvedSlideImage] = useState<string>('');
-  const [resolvedMobileSlideImage, setResolvedMobileSlideImage] = useState<string>('');
-
-  useEffect(() => {
-    let isMounted = true;
-    const rawImg = currentSlide?.image || '';
-    const rawMobImg = currentSlide?.mobileImage || '';
-
-    if (rawImg.startsWith('media://')) {
-      resolveOriginalImageMedia(rawImg).then((url) => {
-        if (isMounted) setResolvedSlideImage(url ? getOptimizedImageUrl(url, 1600) : '');
-      });
-    } else if (rawImg) {
-      setResolvedSlideImage(getOptimizedImageUrl(rawImg, 1600));
-    } else {
-      setResolvedSlideImage('');
-    }
-
-    if (rawMobImg.startsWith('media://')) {
-      resolveOriginalImageMedia(rawMobImg).then((url) => {
-        if (isMounted) setResolvedMobileSlideImage(url ? getOptimizedImageUrl(url, 800) : '');
-      });
-    } else if (rawMobImg) {
-      setResolvedMobileSlideImage(getOptimizedImageUrl(rawMobImg, 800));
-    } else {
-      setResolvedMobileSlideImage('');
-    }
-
-    return () => {
-      isMounted = false;
+function getTextAlignClasses(align: 'left' | 'center' | 'right' | undefined): {
+  containerAlign: string;
+  badgeAlign: string;
+} {
+  if (align === 'center') {
+    return {
+      containerAlign: 'text-center items-center',
+      badgeAlign: 'mx-auto',
     };
-  }, [currentSlide?.image, currentSlide?.mobileImage]);
-
-  const isSideBannerEnabled = heroSideBanner ? heroSideBanner.enabled !== false : true;
-
-  // Touch & Mouse Swipe / Drag Gesture Support
-  const [touchStart, setTouchStart] = useState<number | null>(null);
-  const [touchEnd, setTouchEnd] = useState<number | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStartX, setDragStartX] = useState<number | null>(null);
-
-  const minSwipeDistance = 35;
-
-  const handleTouchStart = (e: React.TouchEvent) => {
-    setTouchEnd(null);
-    setTouchStart(e.targetTouches[0].clientX);
+  }
+  if (align === 'right') {
+    return {
+      containerAlign: 'text-right items-end',
+      badgeAlign: 'ml-auto',
+    };
+  }
+  return {
+    containerAlign: 'text-left items-start',
+    badgeAlign: '',
   };
+}
 
-  const handleTouchMove = (e: React.TouchEvent) => {
-    setTouchEnd(e.targetTouches[0].clientX);
-  };
-
-  const handleTouchEnd = () => {
-    if (!touchStart || !touchEnd) return;
-    const distance = touchStart - touchEnd;
-    if (distance > minSwipeDistance) {
-      handleNextSlide();
-    } else if (distance < -minSwipeDistance) {
-      handlePrevSlide();
-    }
-    setTouchStart(null);
-    setTouchEnd(null);
-  };
-
-  // Mouse drag support for desktop/trackpads
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    setIsDragging(true);
-    setDragStartX(e.clientX);
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging || dragStartX === null) return;
-    const distance = dragStartX - e.clientX;
-    if (Math.abs(distance) > minSwipeDistance) {
-      if (distance > 0) {
-        handleNextSlide();
-      } else {
-        handlePrevSlide();
-      }
-      setIsDragging(false);
-      setDragStartX(null);
-    }
-  };
-
-  const handleMouseUp = () => {
-    setIsDragging(false);
-    setDragStartX(null);
-  };
+/**
+ * Shared pixel-faithful Hero Slide renderer used by BOTH the live storefront slider (`HeroBanner`)
+ * and the Admin Live Preview (`AdminHeroSlidesManager`).
+ */
+export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
+  slide,
+  previewMode = 'responsive',
+  isFirstSlide = false,
+  interactiveFocalPicker = false,
+  onPickFocalPoint,
+  onCtaClick,
+}) => {
+  const [desktopImgFailed, setDesktopImgFailed] = useState(false);
+  const [mobileImgFailed, setMobileImgFailed] = useState(false);
 
   useEffect(() => {
-    if (activeSlide >= slides.length && slides.length > 0) {
-      setActiveSlide(0);
-    }
-  }, [slides.length, activeSlide]);
+    setDesktopImgFailed(false);
+    setMobileImgFailed(false);
+  }, [slide.image, slide.mobileImage]);
 
-  const hasBadges = currentSlide?.badges !== undefined
-    ? currentSlide.badges.some((b) => b.text && b.text.trim().length > 0)
-    : !!(currentSlide?.badge && currentSlide.badge.trim().length > 0);
+  const slideType = inferHeroSlideType(slide);
+  const focalPoint = slide.focalPoint || { x: 50, y: 50 };
+  const objectPositionStyle = `${focalPoint.x}% ${focalPoint.y}%`;
 
-  const hasValidButtons = currentSlide?.buttons !== undefined
-    ? currentSlide.buttons.some((b) => b.text && b.text.trim().length > 0)
-    : !!(currentSlide?.buttonText && currentSlide.buttonText.trim().length > 0);
+  const desktopTextPos: HeroTextPosition = slide.textPosition || 'center-left';
+  const mobileResolved = resolveMobileTextPosition(desktopTextPos, focalPoint);
+  const mobileTextPos = mobileResolved.position;
 
-  const hasTextContent = !!(
-    (currentSlide?.title && currentSlide.title.trim().length > 0) ||
-    (currentSlide?.subtitle && currentSlide.subtitle.trim().length > 0) ||
-    (currentSlide?.description && currentSlide.description.trim().length > 0) ||
-    (currentSlide?.bengali && currentSlide.bengali.trim().length > 0)
-  );
+  const badgeText = getSlideBadgeText(slide).trim();
+  const headline = (slide.title || '').trim();
+  const oneLine = getSlideOneLineText(slide).trim();
+  const buttonText = getSlideButtonText(slide).trim();
+  const buttonDestination = getSlideButtonDestination(slide);
 
-  const hasContent = hasBadges || hasTextContent || hasValidButtons;
+  const overlayOpacity =
+    typeof slide.overlayOpacity === 'number'
+      ? Math.max(0, Math.min(100, slide.overlayOpacity))
+      : 45;
 
-  // Sound logic: Sound plays ONLY ONCE on the first view. Subsequent loops are muted.
-  const [soundPlayedSlideIds, setSoundPlayedSlideIds] = useState<string[]>([]);
-  const prevSlideIdRef = useRef<string>(currentSlide?.id);
+  // U1: Text colour per slide ('light' = সাদা, 'dark' = গাঢ়)
+  const textColorMode: 'light' | 'dark' =
+    slide.textColorMode ||
+    (slideType === 'text_beside_image'
+      ? slide.panelColor === '#0E6B5C' || slide.panelColor === '#1B1B1B'
+        ? 'light'
+        : 'dark'
+      : 'light');
 
-  useEffect(() => {
-    if (prevSlideIdRef.current && prevSlideIdRef.current !== currentSlide?.id) {
-      const prevId = prevSlideIdRef.current;
-      setSoundPlayedSlideIds((prev) => (prev.includes(prevId) ? prev : [...prev, prevId]));
-    }
-    prevSlideIdRef.current = currentSlide?.id;
-  }, [currentSlide?.id]);
+  const isLightText = textColorMode === 'light';
 
-  const isMuted = !currentSlide?.soundEnabled || soundPlayedSlideIds.includes(currentSlide?.id || '');
+  // U2: Button style per slide ('filled' = ভরা, 'outline' = আউটলাইন, 'link' = সাধারণ লিংক)
+  const buttonStyle = slide.buttonStyle || 'filled';
 
-  // Admin configurable trust feature pills
-  const activeFeatures = (heroFeatures && heroFeatures.length > 0 ? heroFeatures : DEFAULT_HERO_FEATURES).filter(
-    (f) => f.enabled !== false && f.text && f.text.trim().length > 0
-  );
+  // U4: Ken Burns effect (disabled on image_only if non-centered focal point would be cropped)
+  const allowKenBurns =
+    Boolean(slide.kenBurns) &&
+    !(
+      slideType === 'image_only' &&
+      (Math.abs(focalPoint.x - 50) > 25 || Math.abs(focalPoint.y - 50) > 25)
+    );
 
-  // Handle slide transition after video duration or default timer
-  useEffect(() => {
-    const isVideo = currentSlide?.mediaType === 'video' || currentSlide?.mediaType === 'youtube' || !!currentSlide?.videoUrl || !!currentSlide?.youtubeUrl;
-    
-    // Custom slide duration in ms (if admin defined) or 15s for video, 6s for image
-    const durationMs = currentSlide?.videoDurationSeconds
-      ? currentSlide.videoDurationSeconds * 1000
-      : isVideo ? 15000 : 6000;
-
-    const timer = setTimeout(() => {
-      setActiveSlide((prev) => (prev + 1) % slides.length);
-    }, durationMs);
-
-    return () => clearTimeout(timer);
-  }, [activeSlide, slides.length, currentSlide]);
-
-  const handlePrevSlide = () => {
-    setActiveSlide((prev) => (prev - 1 + slides.length) % slides.length);
+  const handleImageClickForFocal = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!interactiveFocalPicker || !onPickFocalPoint) return;
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
+    const y = Math.max(0, Math.min(100, Math.round(((e.clientY - rect.top) / rect.height) * 100)));
+    onPickFocalPoint({ x, y });
   };
 
-  const handleNextSlide = () => {
-    setActiveSlide((prev) => (prev + 1) % slides.length);
-  };
-
-  const handleButtonClick = (link?: string) => {
-    if (!link) {
-      onSelectCategory('All');
-      onNavigate('shop');
-      return;
-    }
-
-    const cleanLink = link.trim().toLowerCase();
-
-    if (cleanLink === 'home' || cleanLink === 'view:home') {
-      onNavigate('home');
-    } else if (cleanLink === 'shop' || cleanLink === 'view:shop' || cleanLink === 'all' || cleanLink === 'products') {
-      onSelectCategory('All');
-      onNavigate('shop');
-    } else if (cleanLink === 'electronics' || cleanLink === 'gadgets' || cleanLink.includes('electronic')) {
-      const elecCat = categories.find((c) => c.name.toLowerCase().includes('electronic') || c.name.toLowerCase().includes('gadget'));
-      onSelectCategory(elecCat ? elecCat.name : 'Electronics & Gadgets');
-      onNavigate('shop');
-    } else if (cleanLink === 'fashion' || cleanLink === 'clothing' || cleanLink.includes('fashion')) {
-      const fashCat = categories.find((c) => c.name.toLowerCase().includes('fashion') || c.name.toLowerCase().includes('clothing'));
-      onSelectCategory(fashCat ? fashCat.name : 'Fashion & Clothing');
-      onNavigate('shop');
-    } else if (cleanLink === 'home' || cleanLink === 'kitchen' || cleanLink.includes('living') || cleanLink.includes('home')) {
-      const homeCat = categories.find((c) => c.name.toLowerCase().includes('home') || c.name.toLowerCase().includes('living'));
-      onSelectCategory(homeCat ? homeCat.name : 'Home & Living');
-      onNavigate('shop');
-    } else if (cleanLink === 'flash_sale' || cleanLink === 'flash-sale' || cleanLink === 'flash' || cleanLink === 'view:flash_sale') {
-      onSelectCategory('All');
-      onNavigate('flash_sale');
-    } else if (cleanLink === 'new_arrivals' || cleanLink === 'new-arrivals' || cleanLink === 'new' || cleanLink === 'view:new_arrivals') {
-      onSelectCategory('All');
-      onNavigate('new_arrivals');
-    } else if (cleanLink === 'top_rated' || cleanLink === 'top-rated' || cleanLink === 'best' || cleanLink === 'bestsellers' || cleanLink === 'view:top_rated') {
-      onSelectCategory('All');
-      onNavigate('top_rated');
-    } else if (cleanLink === 'trending' || cleanLink === 'view:trending') {
-      onSelectCategory('All');
-      onNavigate('trending');
-    } else if (cleanLink === 'categories' || cleanLink === 'view:categories') {
-      onSelectCategory('All');
-      onNavigate('shop');
-    } else if (link.startsWith('category:')) {
-      const catName = link.replace('category:', '').trim();
-      onSelectCategory(catName);
-      onNavigate('shop');
-    } else if (cleanLink === 'cart' || cleanLink === 'view:cart') {
-      onNavigate('cart');
-    } else if (cleanLink === 'checkout' || cleanLink === 'view:checkout') {
-      onNavigate('checkout');
-    } else if (cleanLink === 'contact' || cleanLink === 'view:contact') {
-      onNavigate('contact');
-    } else if (cleanLink === 'about' || cleanLink === 'view:about') {
-      onNavigate('about');
-    } else if (cleanLink === 'whatsapp') {
-      window.open('https://wa.me/8801700123456', '_blank');
-    } else if (link.startsWith('http://') || link.startsWith('https://')) {
-      window.open(link, '_blank');
-    } else {
-      // Fallback: check if matches any category name directly
-      const matchedCategory = categories.find((c) => c.name.toLowerCase() === cleanLink);
-      if (matchedCategory) {
-        onSelectCategory(matchedCategory.name);
-        onNavigate('shop');
-      } else {
-        onNavigate(link);
-      }
+  const handleCtaTrigger = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (interactiveFocalPicker) return;
+    if (onCtaClick) {
+      onCtaClick(buttonDestination, slide);
     }
   };
 
-  const renderBadgeIcon = (iconName?: string) => {
-    switch (iconName) {
-      case 'sparkles':
-        return <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />;
-      case 'card':
-        return <CreditCard className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
-      case 'check':
-        return <CheckCircle className="w-3.5 h-3.5 text-sky-400 shrink-0" />;
-      case 'truck':
-        return <Truck className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
-      case 'star':
-        return <Star className="w-3.5 h-3.5 text-yellow-400 shrink-0" />;
-      case 'tag':
-        return <Tag className="w-3.5 h-3.5 text-purple-400 shrink-0" />;
-      case 'zap':
-        return <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
-      case 'shield':
-      default:
-        return <ShieldCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />;
+  const desktopSrc = (slide.image || '').trim();
+  const mobileSrc = (slide.mobileImage || slide.image || '').trim();
+
+  const renderMediaLayer = (forMobileSlot: boolean) => {
+    const src = forMobileSlot ? mobileSrc : desktopSrc;
+    const failed = forMobileSlot ? mobileImgFailed : desktopImgFailed;
+
+    if (!src || failed) {
+      // §5 Fallback: Branded Deep Teal (#0E6B5C) placeholder — never a broken image icon or layout jump
+      return (
+        <div
+          className="w-full h-full bg-[#0E6B5C] flex flex-col items-center justify-center text-white/90 select-none p-6"
+          onClick={handleImageClickForFocal}
+        >
+          <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center mb-2.5">
+            <Sparkles className="w-6 h-6 text-[#E9A426]" />
+          </div>
+          <span className="text-xs font-medium tracking-wider uppercase text-white/80">
+            KenaX BD
+          </span>
+        </div>
+      );
     }
+
+    return (
+      <img
+        src={src}
+        alt={slideType === 'image_only' ? 'KenaX BD Hero Banner' : headline || 'KenaX BD Hero Slide'}
+        loading={isFirstSlide ? 'eager' : 'lazy'}
+        fetchPriority={isFirstSlide ? 'high' : 'auto'}
+        draggable={false}
+        onError={() => {
+          if (forMobileSlot) setMobileImgFailed(true);
+          else setDesktopImgFailed(true);
+        }}
+        style={{ objectPosition: objectPositionStyle }}
+        className={`w-full h-full object-cover select-none ${
+          allowKenBurns
+            ? 'motion-safe:scale-105 motion-safe:transition-transform motion-safe:duration-[7000ms] motion-safe:ease-out'
+            : ''
+        }`}
+      />
+    );
   };
 
-  const getBadgeStyle = (color?: string) => {
-    switch (color) {
-      case 'emerald':
-        return 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300';
-      case 'amber':
-        return 'bg-amber-500/20 border-amber-400/40 text-amber-300';
-      case 'rose':
-        return 'bg-rose-500/20 border-rose-400/40 text-rose-300';
-      case 'purple':
-        return 'bg-purple-500/20 border-purple-400/40 text-purple-300';
-      case 'sky':
-      default:
-        return 'bg-sky-500/20 border-sky-400/40 text-sky-300';
-    }
+  const renderFocalMarker = () => {
+    if (!interactiveFocalPicker) return null;
+    return (
+      <div
+        style={{ left: `${focalPoint.x}%`, top: `${focalPoint.y}%` }}
+        className="absolute -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none"
+      >
+        <div className="w-8 h-8 rounded-full bg-[#F2A007] text-slate-950 border-2 border-white shadow-lg flex items-center justify-center">
+          <Crosshair className="w-4 h-4" />
+        </div>
+      </div>
+    );
   };
 
-  // Alignment helper (left, center, right)
-  const align = currentSlide?.contentAlignment || 'left';
-  const alignClasses =
-    align === 'center'
-      ? 'text-center items-center mx-auto'
-      : align === 'right'
-      ? 'text-right items-end ml-auto'
-      : 'text-left items-start mr-auto';
+  const renderCtaButton = () => {
+    if (!buttonText) return null;
 
-  // Calculate overlay opacity (0 to 1)
-  const rawOverlayOpacity = currentSlide?.overlayOpacity;
-  const overlayOpacityDecimal =
-    rawOverlayOpacity !== undefined && rawOverlayOpacity !== null
-      ? Math.min(100, Math.max(0, rawOverlayOpacity)) / 100
-      : hasContent
-      ? 0.85
-      : 0.0;
+    if (buttonStyle === 'link') {
+      return (
+        <button
+          type="button"
+          onClick={handleCtaTrigger}
+          className={`inline-flex items-center gap-2 text-sm sm:text-base font-semibold underline underline-offset-4 transition-colors cursor-pointer ${
+            isLightText
+              ? 'text-white hover:text-[#E9A426]'
+              : 'text-[#0E6B5C] hover:text-[#0B564A]'
+          }`}
+        >
+          <span>{buttonText}</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
+      );
+    }
+
+    if (buttonStyle === 'outline') {
+      return (
+        <button
+          type="button"
+          onClick={handleCtaTrigger}
+          className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 sm:px-6 sm:py-3 rounded-xl text-sm font-semibold border-2 transition-all cursor-pointer ${
+            isLightText
+              ? 'border-white text-white hover:bg-white hover:text-[#1B1B1B]'
+              : 'border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#0E6B5C] hover:text-white'
+          }`}
+        >
+          <span>{buttonText}</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
+      );
+    }
+
+    // Default: 'filled' (ভরা) using Storefront Primary Deep Teal (#0E6B5C) or Warm Gold (#E9A426) on dark panels
+    return (
+      <button
+        type="button"
+        onClick={handleCtaTrigger}
+        className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 sm:px-6 sm:py-3 rounded-xl text-sm font-semibold shadow-sm transition-all cursor-pointer ${
+          isLightText
+            ? 'bg-[#0E6B5C] hover:bg-[#0B564A] text-white border border-white/15'
+            : 'bg-[#0E6B5C] hover:bg-[#0B564A] text-white'
+        }`}
+      >
+        <span>{buttonText}</span>
+        <ArrowRight className="w-4 h-4" />
+      </button>
+    );
+  };
+
+  const renderTextBlock = (isMobileLayout: boolean) => {
+    if (slideType === 'image_only') return null;
+
+    const effectiveAlign: 'left' | 'center' | 'right' =
+      isMobileLayout && mobileResolved.didFallbackToBottomCenter
+        ? 'center'
+        : slide.contentAlignment || 'left';
+    const { containerAlign, badgeAlign } = getTextAlignClasses(effectiveAlign);
+
+    return (
+      <div
+        key={`${slide.id}-${isMobileLayout ? 'm' : 'd'}`}
+        className={`flex flex-col ${containerAlign} max-w-xl w-full motion-safe:animate-[fadeIn_220ms_ease-out]`}
+      >
+        {badgeText && (
+          <div
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold mb-2.5 border ${badgeAlign} ${
+              isLightText
+                ? 'bg-black/35 text-[#FDF5E4] border-[#E9A426]/50 backdrop-blur-xs'
+                : 'bg-[#FDF5E4] text-[#9A6708] border-[#E9A426]/40'
+            }`}
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-[#E9A426]" />
+            <span className="truncate max-w-[240px]">{badgeText}</span>
+          </div>
+        )}
+
+        {headline && (
+          <h2
+            className={`sf-serif font-semibold tracking-tight leading-[1.18] line-clamp-2 break-words ${
+              isMobileLayout
+                ? 'text-xl sm:text-2xl mb-1.5'
+                : 'text-2xl sm:text-3xl lg:text-4xl mb-2.5'
+            } ${isLightText ? 'text-white drop-shadow-xs' : 'text-[#1B1B1B]'}`}
+          >
+            {headline}
+          </h2>
+        )}
+
+        {oneLine && (
+          <p
+            className={`line-clamp-2 break-words leading-relaxed ${
+              isMobileLayout ? 'text-xs sm:text-sm mb-3.5' : 'text-sm sm:text-base mb-5'
+            } ${isLightText ? 'text-white/90' : 'text-[#5C5A57]'}`}
+          >
+            {oneLine}
+          </p>
+        )}
+
+        {buttonText && <div className="mt-0.5">{renderCtaButton()}</div>}
+      </div>
+    );
+  };
+
+  // Fixed height classes per previewMode to guarantee zero layout jump & 360px mobile sanity
+  const frameHeightClass =
+    previewMode === 'mobile'
+      ? 'h-[360px] w-full max-w-[360px] mx-auto'
+      : previewMode === 'desktop'
+      ? 'h-[380px] w-full'
+      : 'h-[340px] sm:h-[400px] lg:h-[480px] w-full';
+
+  // Case (গ): পাশে লেখা ('text_beside_image')
+  if (slideType === 'text_beside_image') {
+    const panelSide = slide.panelSide || 'left';
+    const panelBg = slide.panelColor || '#FAF6F0';
+    const isForcedMobile = previewMode === 'mobile';
+    const isForcedDesktop = previewMode === 'desktop';
+
+    return (
+      <div
+        className={`relative rounded-2xl overflow-hidden border border-[#EDE7DD] bg-[#FAF6F0] ${frameHeightClass}`}
+      >
+        {/* Mobile stacked view (shown when previewMode === 'mobile' or on <md screen in responsive mode) */}
+        {!isForcedDesktop && (
+          <div
+            className={`${
+              isForcedMobile ? 'flex' : 'flex md:hidden'
+            } flex-col w-full h-full`}
+          >
+            <div
+              onClick={handleImageClickForFocal}
+              className={`relative w-full h-[52%] overflow-hidden ${
+                interactiveFocalPicker ? 'cursor-crosshair' : ''
+              }`}
+            >
+              {renderMediaLayer(true)}
+              {renderFocalMarker()}
+            </div>
+            <div
+              style={{ backgroundColor: panelBg }}
+              className="w-full h-[48%] px-4 py-3.5 flex items-center justify-center overflow-hidden"
+            >
+              {renderTextBlock(true)}
+            </div>
+          </div>
+        )}
+
+        {/* Desktop side-by-side view */}
+        {!isForcedMobile && (
+          <div
+            className={`${
+              isForcedDesktop ? 'grid' : 'hidden md:grid'
+            } grid-cols-12 w-full h-full`}
+          >
+            {panelSide === 'left' ? (
+              <>
+                <div
+                  style={{ backgroundColor: panelBg }}
+                  className="col-span-6 lg:col-span-5 h-full px-7 lg:px-10 py-6 flex items-center overflow-hidden border-r border-[#EDE7DD]/60"
+                >
+                  {renderTextBlock(false)}
+                </div>
+                <div
+                  onClick={handleImageClickForFocal}
+                  className={`relative col-span-6 lg:col-span-7 h-full overflow-hidden ${
+                    interactiveFocalPicker ? 'cursor-crosshair' : ''
+                  }`}
+                >
+                  {renderMediaLayer(false)}
+                  {renderFocalMarker()}
+                </div>
+              </>
+            ) : (
+              <>
+                <div
+                  onClick={handleImageClickForFocal}
+                  className={`relative col-span-6 lg:col-span-7 h-full overflow-hidden ${
+                    interactiveFocalPicker ? 'cursor-crosshair' : ''
+                  }`}
+                >
+                  {renderMediaLayer(false)}
+                  {renderFocalMarker()}
+                </div>
+                <div
+                  style={{ backgroundColor: panelBg }}
+                  className="col-span-6 lg:col-span-5 h-full px-7 lg:px-10 py-6 flex items-center overflow-hidden border-l border-[#EDE7DD]/60"
+                >
+                  {renderTextBlock(false)}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Case (ক) শুধু ছবি ('image_only') OR Case (খ) ছবির উপর লেখা ('text_over_image')
+  const isForcedMobile = previewMode === 'mobile';
+  const isForcedDesktop = previewMode === 'desktop';
 
   return (
-    <section className="max-w-[1536px] mx-auto px-3 sm:px-6 lg:px-8 pt-3 pb-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* 1. Large High-Impact Hero Carousel Banner */}
-        <div
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          className={`${
-            isSideBannerEnabled ? 'lg:col-span-8 xl:col-span-9' : 'lg:col-span-12 xl:col-span-12'
-          } relative rounded-3xl overflow-hidden bg-slate-950 text-white min-h-[460px] sm:min-h-[520px] lg:min-h-[550px] p-6 sm:p-10 lg:p-12 flex flex-col justify-between shadow-xl border border-slate-800/80 group select-none cursor-grab active:cursor-grabbing touch-pan-y transition-all duration-300`}
-        >
-          {/* Active Slide Media Background */}
-          {(() => {
-            if (!currentSlide) return null;
+    <div
+      onClick={
+        interactiveFocalPicker
+          ? handleImageClickForFocal
+          : slideType === 'image_only' && buttonDestination
+          ? handleCtaTrigger
+          : undefined
+      }
+      className={`relative rounded-2xl overflow-hidden border border-[#EDE7DD] bg-[#0E6B5C] select-none ${frameHeightClass} ${
+        interactiveFocalPicker
+          ? 'cursor-crosshair'
+          : slideType === 'image_only'
+          ? 'cursor-pointer'
+          : ''
+      }`}
+    >
+      {/* Background Image Layer (Desktop vs Mobile slot) */}
+      {isForcedMobile ? (
+        <div className="w-full h-full">{renderMediaLayer(true)}</div>
+      ) : isForcedDesktop ? (
+        <div className="w-full h-full">{renderMediaLayer(false)}</div>
+      ) : (
+        <>
+          <div className="hidden sm:block w-full h-full">{renderMediaLayer(false)}</div>
+          <div className="block sm:hidden w-full h-full">{renderMediaLayer(true)}</div>
+        </>
+      )}
 
-            const ytId = extractYouTubeId(currentSlide.youtubeUrl);
-            const isYouTube = (currentSlide.mediaType === 'youtube' || (ytId && currentSlide.mediaType !== 'image')) && ytId;
-            const isDirectVideo = (currentSlide.mediaType === 'video' || (currentSlide.videoUrl && currentSlide.mediaType !== 'image')) && currentSlide.videoUrl && !isYouTube;
+      {renderFocalMarker()}
 
-            const renderOverlay = () => {
-              if (overlayOpacityDecimal <= 0) return null;
-              return (
-                <>
-                  <div
-                    className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-300 ${
-                      align === 'center'
-                        ? 'bg-gradient-to-b from-slate-950/90 via-slate-950/70 to-slate-950/90'
-                        : align === 'right'
-                        ? 'bg-gradient-to-l from-slate-950/95 via-slate-950/80 to-slate-950/35'
-                        : 'bg-gradient-to-r from-slate-950/95 via-slate-950/80 to-slate-950/35'
-                    }`}
-                    style={{ opacity: overlayOpacityDecimal }}
-                  />
-                  <div
-                    className="absolute inset-0 z-10 bg-sky-950/20 mix-blend-overlay pointer-events-none transition-opacity duration-300"
-                    style={{ opacity: overlayOpacityDecimal }}
-                  />
-                </>
-              );
-            };
+      {/* Dark Overlay Scrim + 3x3 Text Placement for 'text_over_image' */}
+      {slideType === 'text_over_image' && (
+        <>
+          <div
+            style={{ backgroundColor: `rgba(17, 24, 39, ${overlayOpacity / 100})` }}
+            className="absolute inset-0 pointer-events-none transition-colors duration-150"
+          />
 
-            if (isYouTube) {
-              return (
-                <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none bg-slate-950">
-                  <iframe
-                    src={`https://www.youtube.com/embed/${ytId}?autoplay=1&mute=${isMuted ? 1 : 0}&controls=0&loop=1&playlist=${ytId}&modestbranding=1&rel=0&showinfo=0&iv_load_policy=3&disablekb=1&playsinline=1&enablejsapi=1&fs=0&autohide=1`}
-                    title={currentSlide.title || 'Hero Background Video'}
-                    className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[180%] h-[180%] min-w-full min-h-full object-cover pointer-events-none border-0"
-                    allow="autoplay; encrypted-media; picture-in-picture"
-                  />
-                  {/* Transparent overlay capturing all hover events so YouTube never shows pause/share icons */}
-                  <div className="absolute inset-0 z-10 pointer-events-auto bg-transparent"></div>
-                  {renderOverlay()}
-                </div>
-              );
-            }
-
-            if (isDirectVideo) {
-              return (
-                <div className="absolute inset-0 z-0 overflow-hidden bg-slate-950">
-                  <video
-                    key={currentSlide.id + (currentSlide.videoUrl || '')}
-                    src={currentSlide.videoUrl}
-                    autoPlay
-                    muted={isMuted}
-                    playsInline
-                    poster={currentSlide.image}
-                    onEnded={handleNextSlide}
-                    className="w-full h-full object-cover object-center transform scale-100 group-hover:scale-105 transition-transform duration-1000"
-                  />
-                  {renderOverlay()}
-                </div>
-              );
-            }
-
-            {/* Default to Image */}
-            if (currentSlide.image || currentSlide.mobileImage) {
-              const rawDisplayImg = resolvedSlideImage || currentSlide.image || currentSlide.mobileImage;
-              const rawDisplayMobImg = resolvedMobileSlideImage || currentSlide.mobileImage || rawDisplayImg;
-              const displayImg = getOptimizedImageUrl(rawDisplayImg, 1600);
-              const displayMobImg = getOptimizedImageUrl(rawDisplayMobImg, 800);
-              return (
-                <div className="absolute inset-0 z-0">
-                  <picture className="w-full h-full block">
-                    {displayMobImg && (
-                      <source media="(max-width: 767px)" srcSet={displayMobImg} />
-                    )}
-                    <img
-                      src={displayImg}
-                      alt={currentSlide.title || 'Hero Slide'}
-                      referrerPolicy="no-referrer"
-                      decoding="async"
-                      fetchPriority={activeSlide === 0 ? 'high' : 'auto'}
-                      onError={(e) => handleImageError(e, rawDisplayImg)}
-                      className="w-full h-full object-cover object-center transform scale-100 group-hover:scale-105 transition-transform duration-1000"
-                    />
-                  </picture>
-                  {renderOverlay()}
-                </div>
-              );
-            }
-
-            return null;
-          })()}
-
-          {/* Ambient Glow Lights */}
-          <div className="absolute -top-32 -right-32 w-96 h-96 rounded-full bg-sky-500/20 blur-3xl pointer-events-none z-1"></div>
-          <div className="absolute -bottom-32 -left-32 w-96 h-96 rounded-full bg-blue-600/25 blur-3xl pointer-events-none z-1"></div>
-
-          {/* Top Row: Slide Badges */}
-          <div className="relative z-10 flex items-center justify-between gap-3">
-            {/* Render slide badges if available */}
-            {(() => {
-              const slide = slides[activeSlide];
-              if (!slide) return <div />;
-
-              let activeBadgesList: { id: string; text: string; icon?: string; color?: string }[] = [];
-
-              if (slide.badges !== undefined) {
-                // If explicitly configured, only use the badges in slide.badges
-                activeBadgesList = (slide.badges || []).filter((b) => b.text && b.text.trim());
-              } else if (slide.badge && slide.badge.trim()) {
-                // Fallback for legacy single badge string
-                activeBadgesList = [{ id: 'main-badge', text: slide.badge.trim(), icon: 'sparkles', color: 'sky' }];
-              }
-
-              if (activeBadgesList.length === 0) return <div />;
-
-              return (
-                <div className="flex flex-wrap items-center gap-2 max-w-full">
-                  {activeBadgesList.map((badgeItem, bIdx) => (
-                    <span
-                      key={badgeItem.id || `badge-${bIdx}`}
-                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs sm:text-sm font-black tracking-wide backdrop-blur-md shadow-sm transition-all ${getBadgeStyle(
-                        badgeItem.color
-                      )}`}
-                    >
-                      {renderBadgeIcon(badgeItem.icon)}
-                      <span>{badgeItem.text}</span>
-                    </span>
-                  ))}
-                </div>
-              );
-            })()}
-          </div>
-
-          {/* Middle Content: Big Title, Subtitle, Bengali Tagline & Trust Tags */}
-          {hasContent && (
-            <div className={`relative z-10 my-auto py-6 max-w-2xl space-y-4 flex flex-col ${alignClasses}`}>
-              {(slides[activeSlide]?.title || slides[activeSlide]?.subtitle) && (
-                <div className="space-y-1 sm:space-y-2">
-                  {slides[activeSlide]?.title && (
-                    <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-tight text-white drop-shadow-sm">
-                      {slides[activeSlide]?.title}
-                    </h1>
-                  )}
-                  {slides[activeSlide]?.subtitle && (
-                    <h2 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight text-transparent bg-clip-text bg-gradient-to-r from-sky-400 via-sky-300 to-blue-200">
-                      {slides[activeSlide]?.subtitle}
-                    </h2>
-                  )}
-                </div>
-              )}
-
-              {(slides[activeSlide]?.description || slides[activeSlide]?.bengali) && (
-                <p className="text-sm sm:text-base lg:text-lg font-medium text-slate-200 max-w-xl">
-                  {slides[activeSlide]?.description || slides[activeSlide]?.bengali}
-                </p>
-              )}
-
-              {/* CTA Buttons (Per-Slide Customizable) */}
-              {currentSlide?.buttons !== undefined ? (
-                currentSlide.buttons.filter((b) => b.text && b.text.trim().length > 0).length > 0 && (
-                  <div className={`pt-4 flex flex-wrap items-center gap-3 ${
-                    align === 'center' ? 'justify-center' : align === 'right' ? 'justify-end' : 'justify-start'
-                  }`}>
-                    {currentSlide.buttons.filter((b) => b.text && b.text.trim().length > 0).map((btn, bIdx) => {
-                      const isFirst = bIdx === 0;
-                      let styleClasses = 'inline-flex items-center gap-2 px-6 py-3 rounded-xl font-black text-sm tracking-wide transition-all transform active:scale-95 shadow-lg cursor-pointer ';
-                      
-                      switch (btn.variant) {
-                        case 'emerald':
-                          styleClasses += 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/25';
-                          break;
-                        case 'secondary':
-                          styleClasses += 'bg-white hover:bg-slate-100 text-slate-950 shadow-white/10';
-                          break;
-                        case 'dark':
-                          styleClasses += 'bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-md';
-                          break;
-                        case 'whatsapp':
-                          styleClasses += 'bg-green-600 hover:bg-green-500 text-white shadow-green-600/30';
-                          break;
-                        case 'primary':
-                        default:
-                          styleClasses += 'bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-sky-500/30';
-                          break;
-                      }
-
-                      return (
-                        <button
-                          key={btn.id}
-                          onClick={() => handleButtonClick(btn.link)}
-                          className={styleClasses}
-                        >
-                          <span>{btn.text}</span>
-                          {isFirst && <ArrowRight className="w-4 h-4 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )
-              ) : (
-                slides[activeSlide]?.buttonText && slides[activeSlide].buttonText.trim().length > 0 ? (
-                  <div className={`pt-4 flex items-center gap-4 ${
-                    align === 'center' ? 'justify-center' : align === 'right' ? 'justify-end' : 'justify-start'
-                  }`}>
-                    <button
-                      onClick={() => onNavigate('shop')}
-                      className="inline-flex items-center gap-2.5 px-8 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-sm sm:text-base tracking-wide transition-all transform active:scale-95 shadow-xl shadow-sky-500/30 cursor-pointer"
-                    >
-                      <span>{slides[activeSlide].buttonText}</span>
-                      <ArrowRight className="w-5 h-5" />
-                    </button>
-                  </div>
-                ) : null
-              )}
+          {/* Mobile 360px text overlay (uses T3 mobile sanity fallback when needed) */}
+          {!isForcedDesktop && (
+            <div
+              className={`absolute inset-0 p-4 sm:p-6 ${
+                isForcedMobile ? 'flex' : 'flex sm:hidden'
+              } ${getGridPlacementClasses(mobileTextPos)}`}
+            >
+              {renderTextBlock(true)}
             </div>
           )}
 
-        </div>
+          {/* Desktop 3x3 text overlay */}
+          {!isForcedMobile && (
+            <div
+              className={`absolute inset-0 p-6 sm:p-8 lg:p-12 ${
+                isForcedDesktop ? 'flex' : 'hidden sm:flex'
+              } ${getGridPlacementClasses(desktopTextPos)}`}
+            >
+              {renderTextBlock(false)}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+};
 
-        {/* 2. Right Column: High-Value Promo Cards (Cash on Delivery & Quick Guarantees) */}
-        {isSideBannerEnabled && (
-          <div className="hidden lg:flex lg:col-span-4 xl:col-span-3 flex-col gap-4">
-            {/* Top Cash On Delivery / Custom Promo Banner */}
-            {(() => {
-              const bgImg = heroSideBanner?.bgImage || codBannerImage;
-              const bgType = heroSideBanner?.bgType || (bgImg ? 'image' : 'gradient');
-              const bgColor = heroSideBanner?.bgColor || 'from-sky-700 via-blue-800 to-slate-900';
-              const isHexOrRgb = bgColor.startsWith('#') || bgColor.startsWith('rgb');
+interface HeroBannerProps {
+  onSelectCategory: (category: string) => void;
+  onNavigate?: (view: string) => void;
+  onOpenProductDetail?: (product: Product) => void;
+  heroBanners?: HeroBannerItem[];
+  heroTransition?: 'fade' | 'slide' | 'zoom';
+  heroRotationSeconds?: number;
+  heroFeatures?: HeroFeatureTag[];
+  heroSideBanner?: HeroSideBannerSettings;
+  codBannerImage?: string;
+  categories?: CategoryItem[];
+  products?: Product[];
+  siteName?: string;
+  showTrustBadgesStrip?: boolean;
+  onRecordSlideMetric?: (slideId: string, metric: 'view' | 'click') => void;
+}
 
-              const tagText = heroSideBanner?.tagText !== undefined ? heroSideBanner.tagText : 'Nationwide Delivery';
-              const title = heroSideBanner?.title !== undefined ? heroSideBanner.title : 'Cash on Delivery Nationwide';
-              const description = heroSideBanner?.description !== undefined ? heroSideBanner.description : 'Order directly to your doorstep, inspect your package, and pay safely upon delivery anywhere in Bangladesh.';
-              const footerText = heroSideBanner?.footerText !== undefined ? heroSideBanner.footerText : '100% Guaranteed';
-              const buttonText = heroSideBanner?.buttonText !== undefined ? heroSideBanner.buttonText : 'Order Now';
-              const buttonLink = heroSideBanner?.buttonLink || 'shop';
-              const showButton = heroSideBanner?.showButton !== false && !!buttonText?.trim();
-              const buttonVariant = heroSideBanner?.buttonVariant || 'secondary';
+const DEFAULT_TRUST_ITEMS = [
+  { id: 't-1', text: 'সারা দেশে ক্যাশ অন ডেলিভারি', icon: Wallet },
+  { id: 't-2', text: '১০০% অরিজিনাল পণ্যের নিশ্চয়তা', icon: ShieldCheck },
+  { id: 't-3', text: 'দ্রুত ডেলিভারি (২৪–৭২ ঘণ্টা)', icon: Truck },
+  { id: 't-4', text: 'সহজ রিটার্ন ও এক্সচেঞ্জ সুবিধা', icon: Sparkles },
+];
 
-              let btnClass = 'bg-white text-slate-950 hover:bg-sky-50';
-              if (buttonVariant === 'primary') btnClass = 'bg-sky-500 text-slate-950 hover:bg-sky-400';
-              else if (buttonVariant === 'emerald') btnClass = 'bg-emerald-500 text-white hover:bg-emerald-400';
-              else if (buttonVariant === 'dark') btnClass = 'bg-slate-900 text-white hover:bg-slate-800 border border-slate-700';
-              else if (buttonVariant === 'outline') btnClass = 'bg-transparent text-white border border-white/40 hover:bg-white/10';
-              else if (buttonVariant === 'whatsapp') btnClass = 'bg-emerald-600 text-white hover:bg-emerald-500';
+export const HeroBanner: React.FC<HeroBannerProps> = ({
+  onSelectCategory,
+  onNavigate,
+  onOpenProductDetail,
+  heroBanners,
+  heroTransition = 'fade',
+  heroRotationSeconds = 5,
+  categories = [],
+  products = [],
+  showTrustBadgesStrip = true,
+  onRecordSlideMetric,
+}) => {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const mouseDragStartXRef = useRef<number | null>(null);
+  const mouseDragStartYRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const viewedSlideIdsRef = useRef<Set<string>>(new Set());
 
+  // Re-evaluate scheduled/expired slides every 15s so scheduled slides start & expired slides stop automatically
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Addendum S2: Single Source of Truth — render directly from siteSettings.heroBanners (or DEFAULT_HERO_BANNERS if unset)
+  const sourceSlides = useMemo(() => {
+    if (Array.isArray(heroBanners) && heroBanners.length > 0) {
+      return heroBanners;
+    }
+    return DEFAULT_HERO_BANNERS;
+  }, [heroBanners]);
+
+  // Filter to only active (`চলছে`) slides
+  const activeSlides = useMemo(
+    () => filterActiveHeroSlides(sourceSlides, nowMs),
+    [sourceSlides, nowMs]
+  );
+
+  // Keep activeIndex in bounds when slides change
+  useEffect(() => {
+    if (activeIndex >= activeSlides.length) {
+      setActiveIndex(0);
+    }
+  }, [activeIndex, activeSlides.length]);
+
+  const currentSlide = activeSlides[activeIndex] || activeSlides[0];
+
+  // U7: Record honest slide view once per slide per session
+  useEffect(() => {
+    if (!currentSlide?.id || !onRecordSlideMetric) return;
+    if (!viewedSlideIdsRef.current.has(currentSlide.id)) {
+      viewedSlideIdsRef.current.add(currentSlide.id);
+      onRecordSlideMetric(currentSlide.id, 'view');
+    }
+  }, [currentSlide?.id, onRecordSlideMetric]);
+
+  const goToNext = useCallback(() => {
+    if (activeSlides.length <= 1) return;
+    setActiveIndex((prev) => (prev + 1) % activeSlides.length);
+  }, [activeSlides.length]);
+
+  const goToPrev = useCallback(() => {
+    if (activeSlides.length <= 1) return;
+    setActiveIndex((prev) => (prev - 1 + activeSlides.length) % activeSlides.length);
+  }, [activeSlides.length]);
+
+  // Per-slide rotation timer (pauses on desktop hover & mobile touch)
+  useEffect(() => {
+    if (activeSlides.length <= 1 || isPaused || !currentSlide) return;
+    const durationSec =
+      typeof currentSlide.durationSeconds === 'number' && currentSlide.durationSeconds >= 2
+        ? currentSlide.durationSeconds
+        : heroRotationSeconds >= 2
+        ? heroRotationSeconds
+        : 5;
+
+    const timer = window.setTimeout(() => {
+      goToNext();
+    }, durationSec * 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [activeSlides.length, isPaused, currentSlide, heroRotationSeconds, goToNext]);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    setIsPaused(true);
+    touchStartXRef.current = e.touches[0]?.clientX ?? null;
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const startX = touchStartXRef.current;
+    const startY = touchStartYRef.current;
+    const endX = e.changedTouches[0]?.clientX ?? null;
+    const endY = e.changedTouches[0]?.clientY ?? null;
+    if (startX !== null && startY !== null && endX !== null && endY !== null) {
+      const deltaX = endX - startX;
+      const deltaY = endY - startY;
+      if (Math.abs(deltaX) >= 40 && Math.abs(deltaX) > Math.abs(deltaY)) {
+        if (deltaX < 0) goToNext();
+        else goToPrev();
+      }
+    }
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+    setIsPaused(false);
+  };
+
+  const handleTouchCancel = () => {
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+    setIsPaused(false);
+  };
+
+  const finishMouseDrag = (endX: number, endY: number) => {
+    if (mouseDragStartXRef.current === null || mouseDragStartYRef.current === null) return;
+    const deltaX = endX - mouseDragStartXRef.current;
+    const deltaY = endY - mouseDragStartYRef.current;
+    mouseDragStartXRef.current = null;
+    mouseDragStartYRef.current = null;
+
+    if (activeSlides.length > 1 && Math.abs(deltaX) >= 40 && Math.abs(deltaX) > Math.abs(deltaY)) {
+      suppressNextClickRef.current = true;
+      if (deltaX < 0) goToNext();
+      else goToPrev();
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      goToPrev();
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      goToNext();
+    }
+  };
+
+  const handleSlideDestinationNavigate = useCallback(
+    (rawDestination: string, slide: HeroBannerItem) => {
+      if (onRecordSlideMetric && slide?.id) {
+        onRecordSlideMetric(slide.id, 'click');
+      }
+
+      const target = (rawDestination || 'shop').trim();
+
+      if (target === 'home' || target === '/') {
+        onNavigate?.('home');
+        return;
+      }
+      if (target === 'shop' || target === 'all') {
+        onSelectCategory('All');
+        onNavigate?.('shop');
+        return;
+      }
+      if (target.startsWith('category:')) {
+        const catName = target.replace('category:', '').trim();
+        const matched = categories.find(
+          (c) =>
+            c.name.toLowerCase() === catName.toLowerCase() ||
+            c.id.toLowerCase() === catName.toLowerCase()
+        );
+        onSelectCategory(matched ? matched.name : catName);
+        onNavigate?.('shop');
+        return;
+      }
+      if (target.startsWith('product:')) {
+        const prodId = target.replace('product:', '').trim();
+        const matchedProd = products.find((p) => p.id === prodId || p.sku === prodId);
+        if (matchedProd && onOpenProductDetail) {
+          onOpenProductDetail(matchedProd);
+          return;
+        }
+        onNavigate?.('shop');
+        return;
+      }
+      if (target.startsWith('tag:')) {
+        onNavigate?.(target);
+        return;
+      }
+      if (
+        target === 'trending' ||
+        target === 'new-arrivals' ||
+        target === 'deals' ||
+        target === 'flash-sale'
+      ) {
+        const tagMap: Record<string, string> = {
+          trending: 'tag:Trending',
+          'new-arrivals': 'tag:New Arrivals',
+          deals: 'tag:Deals',
+          'flash-sale': 'tag:Flash Sale',
+        };
+        onNavigate?.(tagMap[target] || 'shop');
+        return;
+      }
+
+      const cleanCustom = target.startsWith('custom:')
+        ? target.replace('custom:', '').trim()
+        : target;
+      if (
+        cleanCustom === 'track' ||
+        cleanCustom === 'about' ||
+        cleanCustom === 'contact'
+      ) {
+        onNavigate?.(cleanCustom);
+        return;
+      }
+      if (cleanCustom.startsWith('http://') || cleanCustom.startsWith('https://')) {
+        window.location.href = cleanCustom;
+        return;
+      }
+      onNavigate?.(cleanCustom || 'shop');
+    },
+    [categories, products, onNavigate, onOpenProductDetail, onRecordSlideMetric, onSelectCategory]
+  );
+
+  // U3 transition classes
+  const transitionWrapperClass =
+    heroTransition === 'zoom'
+      ? 'motion-safe:transition-all motion-safe:duration-500 motion-safe:ease-out'
+      : heroTransition === 'slide'
+      ? 'motion-safe:transition-transform motion-safe:duration-500 motion-safe:ease-out'
+      : 'motion-safe:transition-opacity motion-safe:duration-500 motion-safe:ease-out';
+
+  return (
+    <section
+      aria-label="হোমপেজ হিরো ব্যানার"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      className="w-full bg-[#FAF6F0] border-b border-[#EDE7DD] focus:outline-none"
+    >
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-6 sm:pt-6 sm:pb-8">
+        {activeSlides.length > 0 && currentSlide ? (
+          <div
+            onMouseEnter={() => setIsPaused(true)}
+            onMouseLeave={(e) => {
+              finishMouseDrag(e.clientX, e.clientY);
+              suppressNextClickRef.current = false;
+              setIsPaused(false);
+            }}
+            onMouseDown={(e) => {
+              suppressNextClickRef.current = false;
+              if (e.button !== 0 || activeSlides.length <= 1) return;
+              if ((e.target as HTMLElement | null)?.closest('button')) return;
+              mouseDragStartXRef.current = e.clientX;
+              mouseDragStartYRef.current = e.clientY;
+            }}
+            onMouseMove={(e) => {
+              if (mouseDragStartXRef.current === null) return;
+              if (Math.abs(e.clientX - mouseDragStartXRef.current) > 10) {
+                suppressNextClickRef.current = true;
+              }
+            }}
+            onMouseUp={(e) => {
+              finishMouseDrag(e.clientX, e.clientY);
+            }}
+            onClickCapture={(e) => {
+              if (suppressNextClickRef.current) {
+                suppressNextClickRef.current = false;
+                e.stopPropagation();
+                e.preventDefault();
+              }
+            }}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchCancel}
+            className="relative group"
+          >
+            <div key={currentSlide.id} className={transitionWrapperClass}>
+              <HeroSlideFrame
+                slide={currentSlide}
+                previewMode="responsive"
+                isFirstSlide={activeIndex === 0}
+                onCtaClick={handleSlideDestinationNavigate}
+              />
+            </div>
+          </div>
+        ) : (
+          /* Safe Branded Empty State if owner disabled all slides */
+          <div className="h-[340px] sm:h-[400px] lg:h-[440px] rounded-2xl bg-[#0E6B5C] border border-[#EDE7DD] flex flex-col items-center justify-center text-center p-6 text-white">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/15 text-[#FDF5E4] mb-3">
+              <Sparkles className="w-3.5 h-3.5 text-[#E9A426]" />
+              KenaX BD
+            </span>
+            <h2 className="sf-serif text-2xl sm:text-3xl font-semibold mb-2">
+              স্বাগতম KenaX BD স্টোরে
+            </h2>
+            <p className="text-sm text-white/85 max-w-md mb-5">
+              সারা দেশে ক্যাশ অন ডেলিভারিতে আপনার পছন্দের পণ্য অর্ডার করুন।
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectCategory('All');
+                onNavigate?.('shop');
+              }}
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#E9A426] hover:bg-[#d8941c] text-[#1B1B1B] text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <span>শপ দেখুন</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Storefront Reassurance Strip (Admin-toggleable ON/OFF) */}
+        {showTrustBadgesStrip !== false && (
+          <div
+            data-testid="homepage-trust-badges-strip"
+            className="mt-5 pt-4 border-t border-[#EDE7DD] grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+          >
+            {DEFAULT_TRUST_ITEMS.map((item) => {
+              const IconComp = item.icon;
               return (
                 <div
-                  style={isHexOrRgb ? { backgroundColor: bgColor } : undefined}
-                  className={`flex-1 ${
-                    !isHexOrRgb && bgType !== 'image' ? (bgColor.startsWith('bg-') ? bgColor : `bg-gradient-to-br ${bgColor}`) : 'bg-slate-900'
-                  } rounded-3xl p-6 text-white flex flex-col justify-between shadow-lg relative overflow-hidden group border border-sky-600/30 min-h-[220px]`}
+                  key={item.id}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white/75 border border-[#EDE7DD]/80"
                 >
-                  {bgType === 'image' && bgImg && (
-                    <div className="absolute inset-0 z-0">
-                      <img
-                        src={getOptimizedImageUrl(bgImg, 800)}
-                        alt="Promo Banner"
-                        referrerPolicy="no-referrer"
-                        onError={(e) => handleImageError(e, bgImg)}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 opacity-40"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/75 to-transparent"></div>
-                    </div>
-                  )}
-
-                  <div className="absolute -right-8 -bottom-8 w-36 h-36 bg-sky-400/20 rounded-full blur-2xl pointer-events-none z-1"></div>
-
-                  <div className="relative z-10 space-y-2">
-                    {tagText && tagText.trim() ? (
-                      <span className="text-[10px] font-black uppercase tracking-wider bg-white/20 text-sky-100 px-2.5 py-1 rounded-md backdrop-blur-md inline-block">
-                        {tagText}
-                      </span>
-                    ) : null}
-                    {title && title.trim() ? (
-                      <h3 className="text-xl sm:text-2xl font-black leading-tight text-white">
-                        {title}
-                      </h3>
-                    ) : null}
-                    {description && description.trim() ? (
-                      <p className="text-xs text-sky-100/90 leading-relaxed">
-                        {description}
-                      </p>
-                    ) : null}
+                  <div className="w-8 h-8 rounded-lg bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center shrink-0">
+                    <IconComp className="w-4 h-4" />
                   </div>
-
-                  {(footerText || showButton) ? (
-                    <div className="mt-6 pt-4 border-t border-white/15 flex items-center justify-between relative z-10 gap-2">
-                      {footerText && footerText.trim() ? (
-                        <div className="flex items-center gap-1.5 text-xs font-black text-emerald-300">
-                          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                          <span>{footerText}</span>
-                        </div>
-                      ) : <div />}
-                      {showButton ? (
-                        <button
-                          onClick={() => handleButtonClick(buttonLink)}
-                          className={`text-xs font-black px-3.5 py-1.5 rounded-xl transition-all shadow-sm cursor-pointer shrink-0 ${btnClass}`}
-                        >
-                          {buttonText}
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
+                  <span className="text-xs sm:text-[13px] font-medium text-[#1B1B1B] leading-snug">
+                    {item.text}
+                  </span>
                 </div>
               );
-            })()}
-
-            {/* Quick Guarantees & Courier Badges */}
-            {activeFeatures.length > 0 && (
-              <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs flex flex-col justify-between gap-3">
-                {activeFeatures.map((feat) => (
-                  <div key={feat.id} className="flex items-center gap-3.5 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors">
-                    <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-sky-950/80 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
-                      {renderBadgeIcon(feat.icon)}
-                    </div>
-                    <div className="min-w-0">
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">{feat.text}</h4>
-                      {feat.subtitle && <p className="text-[11px] text-slate-500 dark:text-slate-400">{feat.subtitle}</p>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            })}
           </div>
         )}
       </div>

@@ -55,7 +55,6 @@ export function safeSetLocalStorage(key: string, value: string): void {
         const parsed = JSON.parse(value);
         const sanitized = sanitizeForCache(parsed, 30);
         localStorage.setItem(key, JSON.stringify(sanitized));
-        console.log(`[Storage] Saved sanitized version for "${key}" successfully.`);
         return;
       } catch (e3) {
         // 3. If still failing, also clear older caches

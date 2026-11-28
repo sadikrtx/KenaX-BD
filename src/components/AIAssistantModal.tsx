@@ -8,9 +8,7 @@ import {
   Zap,
   Brain,
   ShoppingBag,
-  ArrowRight,
   Loader2,
-  HelpCircle,
 } from 'lucide-react';
 import { Product } from '../types';
 

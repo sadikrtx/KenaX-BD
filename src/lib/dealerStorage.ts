@@ -306,6 +306,16 @@ export function updateDealerTransaction(
   const amountPaid = updates.amountPaid !== undefined ? Number(updates.amountPaid) : current.amountPaid;
   const remainingAmount = Math.max(0, totalAmount - amountPaid);
 
+  let status = updates.status || current.status;
+  if (remainingAmount === 0 && totalAmount > 0) {
+    status = 'completed';
+  } else if (amountPaid > 0 && remainingAmount > 0) {
+    status = 'partially_paid';
+  } else if (remainingAmount > 0) {
+    status = 'pending';
+  }
+
+  const now = new Date().toISOString();
   const updatedTxn: DealerTransaction = {
     ...current,
     ...updates,
@@ -317,7 +327,10 @@ export function updateDealerTransaction(
     totalAmount,
     amountPaid,
     remainingAmount,
-    updatedAt: new Date().toISOString(),
+    status,
+    isEdited: true,
+    editedAt: now,
+    updatedAt: now,
   };
 
   all[index] = updatedTxn;
@@ -333,6 +346,26 @@ export function updateDealerTransaction(
   });
 
   return updatedTxn;
+}
+
+export function deleteDealerTransaction(id: string, userName = 'Admin'): boolean {
+  const all = getDealerTransactions();
+  const target = all.find((t) => t.id === id);
+  if (!target) return false;
+
+  const filtered = all.filter((t) => t.id !== id);
+  saveDealerTransactions(filtered);
+
+  addDealerActivityLog({
+    dealerId: target.dealerId,
+    dealerName: target.dealerShopName || target.dealerName,
+    category: 'transaction',
+    action: 'Deleted Transaction Record',
+    details: `Deleted transaction #${id} (৳${target.totalAmount.toLocaleString('en-IN')}).`,
+    userName,
+  });
+
+  return true;
 }
 
 // ----------------------------------------------------
@@ -409,6 +442,104 @@ export function recordDealerPayment(
   });
 
   return newPayment;
+}
+
+export function updateDealerPayment(
+  paymentId: string,
+  updates: Partial<DealerPayment>,
+  userName = 'Admin'
+): DealerPayment | null {
+  const all = getDealerPayments();
+  const index = all.findIndex((p) => p.id === paymentId);
+  if (index === -1) return null;
+
+  const current = all[index];
+  const now = new Date().toISOString();
+  const oldAmount = Number(current.amount) || 0;
+  const newAmount = updates.amount !== undefined ? Number(updates.amount) : oldAmount;
+
+  const updatedPayment: DealerPayment = {
+    ...current,
+    ...updates,
+    id: paymentId,
+    amount: newAmount,
+    isEdited: true,
+    editedAt: now,
+  };
+
+  all[index] = updatedPayment;
+  saveDealerPayments(all);
+
+  // Sync linked transaction if amount changed
+  if (current.relatedTransactionId && current.verificationStatus !== 'reversed') {
+    const txns = getDealerTransactions();
+    const txnIndex = txns.findIndex((t) => t.id === current.relatedTransactionId);
+    if (txnIndex !== -1) {
+      const target = txns[txnIndex];
+      const adjustedPaid = Math.max(0, target.amountPaid - oldAmount + newAmount);
+      const adjustedRemaining = Math.max(0, target.totalAmount - adjustedPaid);
+      const newStatus =
+        adjustedRemaining === 0 ? 'completed' : adjustedPaid > 0 ? 'partially_paid' : 'pending';
+      txns[txnIndex] = {
+        ...target,
+        amountPaid: adjustedPaid,
+        remainingAmount: adjustedRemaining,
+        status: newStatus,
+        updatedAt: now,
+      };
+      saveDealerTransactions(txns);
+    }
+  }
+
+  addDealerActivityLog({
+    dealerId: updatedPayment.dealerId,
+    dealerName: updatedPayment.dealerShopName || updatedPayment.dealerName,
+    category: 'payment',
+    action: 'Updated Payment Record',
+    details: `Updated payment #${paymentId} to ৳${newAmount.toLocaleString('en-IN')}.`,
+    userName,
+  });
+
+  return updatedPayment;
+}
+
+export function deleteDealerPayment(paymentId: string, userName = 'Admin'): boolean {
+  const all = getDealerPayments();
+  const current = all.find((p) => p.id === paymentId);
+  if (!current) return false;
+
+  const filtered = all.filter((p) => p.id !== paymentId);
+  saveDealerPayments(filtered);
+
+  if (current.relatedTransactionId && current.verificationStatus !== 'reversed') {
+    const txns = getDealerTransactions();
+    const txnIndex = txns.findIndex((t) => t.id === current.relatedTransactionId);
+    if (txnIndex !== -1) {
+      const target = txns[txnIndex];
+      const newPaid = Math.max(0, target.amountPaid - Number(current.amount));
+      const newRemaining = Math.max(0, target.totalAmount - newPaid);
+      const newStatus = newRemaining === target.totalAmount ? 'pending' : newPaid > 0 ? 'partially_paid' : 'pending';
+      txns[txnIndex] = {
+        ...target,
+        amountPaid: newPaid,
+        remainingAmount: newRemaining,
+        status: newStatus,
+        updatedAt: new Date().toISOString(),
+      };
+      saveDealerTransactions(txns);
+    }
+  }
+
+  addDealerActivityLog({
+    dealerId: current.dealerId,
+    dealerName: current.dealerShopName || current.dealerName,
+    category: 'payment',
+    action: 'Deleted Payment Record',
+    details: `Deleted payment #${paymentId} for ৳${current.amount.toLocaleString('en-IN')}.`,
+    userName,
+  });
+
+  return true;
 }
 
 export function reverseDealerPayment(
@@ -646,29 +777,81 @@ export interface DealerAccountBalance {
   lastPaymentDate?: string;
 }
 
+export type StatementPeriod = 'this_month' | 'last_month' | 'all';
+
+export function filterRecordsByPeriod<T>(
+  records: T[],
+  getDate: (item: T) => string | undefined,
+  period: StatementPeriod = 'all'
+): T[] {
+  if (period === 'all') return records;
+  const now = new Date();
+  const curMonth = now.getMonth();
+  const curYear = now.getFullYear();
+
+  const targetMonth = period === 'this_month' ? curMonth : curMonth === 0 ? 11 : curMonth - 1;
+  const targetYear = period === 'this_month' ? curYear : curMonth === 0 ? curYear - 1 : curYear;
+
+  return records.filter((item) => {
+    const raw = getDate(item);
+    if (!raw) return false;
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return false;
+    return d.getMonth() === targetMonth && d.getFullYear() === targetYear;
+  });
+}
+
 export function calculateDealerBalance(dealerId: string): DealerAccountBalance {
   const dealer = getDealerById(dealerId);
   const txns = getTransactionsByDealer(dealerId);
   const payments = getPaymentsByDealer(dealerId).filter((p) => p.verificationStatus !== 'reversed');
   const returns = getReturnsByDealer(dealerId).filter((r) => r.approvalStatus === 'approved');
 
+  // Map how much of each transaction's amountPaid came from linked DealerPayment records
+  const linkedPaymentsByTxnId = new Map<string, number>();
+  payments.forEach((p) => {
+    if (p.relatedTransactionId && p.paymentDirection === 'paid_to_dealer') {
+      linkedPaymentsByTxnId.set(
+        p.relatedTransactionId,
+        (linkedPaymentsByTxnId.get(p.relatedTransactionId) || 0) + (Number(p.amount) || 0)
+      );
+    }
+  });
+
   let totalPurchases = 0;
   let totalSalesToDealer = 0;
   let overduePayableAmount = 0;
+  let inlineAdvancePaidOnTxns = 0;
+  let txnReturnOutward = 0;
+  let txnReturnInward = 0;
+  let txnCreditAdjustments = 0;
+  let txnDebitAdjustments = 0;
   const now = new Date();
 
   txns.forEach((t) => {
+    const amt = Number(t.totalAmount) || 0;
     if (t.transactionType === 'purchase') {
-      totalPurchases += Number(t.totalAmount) || 0;
+      totalPurchases += amt;
+      const linkedPaid = linkedPaymentsByTxnId.get(t.id) || 0;
+      const directInitialPaid = Math.max(0, (Number(t.amountPaid) || 0) - linkedPaid);
+      inlineAdvancePaidOnTxns += directInitialPaid;
       if (t.remainingAmount > 0 && t.paymentDueDate && new Date(t.paymentDueDate) < now) {
         overduePayableAmount += Number(t.remainingAmount);
       }
     } else if (t.transactionType === 'sale_to_dealer') {
-      totalSalesToDealer += Number(t.totalAmount) || 0;
+      totalSalesToDealer += amt;
+    } else if (t.transactionType === 'return_outward') {
+      txnReturnOutward += amt;
+    } else if (t.transactionType === 'return_inward') {
+      txnReturnInward += amt;
+    } else if (t.transactionType === 'adjustment_credit') {
+      txnCreditAdjustments += amt;
+    } else if (t.transactionType === 'adjustment_debit') {
+      txnDebitAdjustments += amt;
     }
   });
 
-  let totalPaidToDealer = 0;
+  let totalPaidToDealer = inlineAdvancePaidOnTxns;
   let totalReceivedFromDealer = 0;
 
   payments.forEach((p) => {
@@ -679,10 +862,10 @@ export function calculateDealerBalance(dealerId: string): DealerAccountBalance {
     }
   });
 
-  let totalReturnOutward = 0;
-  let totalReturnInward = 0;
-  let creditAdjustments = 0;
-  let debitAdjustments = 0;
+  let totalReturnOutward = txnReturnOutward;
+  let totalReturnInward = txnReturnInward;
+  let creditAdjustments = txnCreditAdjustments;
+  let debitAdjustments = txnDebitAdjustments;
 
   returns.forEach((r) => {
     if (r.adjustmentType === 'return' || r.adjustmentType === 'damage' || r.adjustmentType === 'short_delivery') {
@@ -804,10 +987,31 @@ export function calculateDealerOverviewStats(): DealerOverviewStats {
 // 8. PRINT & EXPORT GENERATOR UTILITIES
 // ----------------------------------------------------
 
-export function generateDealerStatementHtml(dealer: Dealer): string {
+function formatTermsForStatement(terms: string): string {
+  if (terms === 'cod') return 'নগদ (COD)';
+  if (terms === 'advance') return 'অগ্রিম পেমেন্ট (Advance)';
+  const m = terms.match(/^credit_(\d+)$/);
+  if (m) return `ক্রেডিট ${m[1]} দিন (Credit ${m[1]} Days)`;
+  return terms.replace('_', ' ');
+}
+
+export function generateDealerStatementHtml(
+  dealer: Dealer,
+  period: StatementPeriod = 'all'
+): string {
   const balance = calculateDealerBalance(dealer.id);
-  const txns = getTransactionsByDealer(dealer.id);
-  const payments = getPaymentsByDealer(dealer.id);
+  const allTxns = getTransactionsByDealer(dealer.id);
+  const allPayments = getPaymentsByDealer(dealer.id).filter((p) => p.verificationStatus !== 'reversed');
+  const txns = filterRecordsByPeriod(allTxns, (t) => t.transactionDate, period);
+  const payments = filterRecordsByPeriod(allPayments, (p) => p.paymentDate, period);
+
+  const periodLabel =
+    period === 'this_month'
+      ? 'এই মাস (This Month)'
+      : period === 'last_month'
+      ? 'গত মাস (Last Month)'
+      : 'সর্বমোট (All Time)';
+
   const now = new Date().toLocaleDateString('en-GB', {
     day: 'numeric',
     month: 'short',
@@ -819,24 +1023,24 @@ export function generateDealerStatementHtml(dealer: Dealer): string {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Dealer Statement - ${dealer.shopName || dealer.name}</title>
+  <title>ডিলার স্টেটমেন্ট - ${dealer.shopName || dealer.name}</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1e293b; margin: 0; padding: 24px; font-size: 13px; line-height: 1.5; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 16px; margin-bottom: 20px; }
-    .title { font-size: 22px; font-weight: 800; color: #0f172a; }
-    .sub { font-size: 12px; color: #64748b; margin-top: 4px; }
-    .badge { display: inline-block; padding: 4px 10px; border-radius: 9999px; font-size: 11px; font-weight: bold; background: #e0f2fe; color: #0369a1; }
-    .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; background: #f8fafc; padding: 16px; border-radius: 8px; border: 1px solid #e2e8f0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 24px; font-size: 13px; line-height: 1.5; background: #ffffff; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0F766E; padding-bottom: 16px; margin-bottom: 20px; }
+    .brand { font-size: 22px; font-weight: 800; color: #0F766E; }
+    .shop-meta { font-size: 12px; color: #334155; margin-top: 3px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 9999px; font-size: 11px; font-weight: bold; background: #f0fdf4; color: #0F766E; border: 1px solid #99f6e4; }
+    .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; background: #FFF9EC; padding: 16px; border-radius: 10px; border: 1px solid #e2e8f0; }
     .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
     .card { background: #ffffff; border: 1px solid #cbd5e1; padding: 12px; border-radius: 8px; }
-    .card-label { font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 600; }
+    .card-label { font-size: 11px; color: #64748b; font-weight: 600; }
     .card-val { font-size: 18px; font-weight: 800; color: #0f172a; margin-top: 4px; }
     table { width: 100%; border-collapse: collapse; margin-bottom: 24px; }
-    th { background: #f1f5f9; text-align: left; padding: 8px 10px; font-size: 11px; text-transform: uppercase; color: #475569; border-bottom: 1px solid #cbd5e1; }
+    th { background: #f1f5f9; text-align: left; padding: 8px 10px; font-size: 11px; color: #334155; border-bottom: 1px solid #cbd5e1; }
     td { padding: 9px 10px; border-bottom: 1px solid #f1f5f9; font-size: 12px; }
     .text-right { text-align: right; }
     .font-bold { font-weight: 700; }
-    .footer { font-size: 11px; color: #94a3b8; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 30px; }
+    .footer { font-size: 11px; color: #64748b; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 30px; }
     @media print {
       body { padding: 0; }
       .no-print { display: none; }
@@ -846,81 +1050,82 @@ export function generateDealerStatementHtml(dealer: Dealer): string {
 <body>
   <div class="header">
     <div>
-      <div class="title">KenaX BD — Internal Dealer Ledger</div>
-      <div class="sub">Official Confidential Bookkeeping & Account Statement</div>
+      <div class="brand">KenaX BD</div>
+      <div class="shop-meta">Tangail, Bangladesh</div>
+      <div class="shop-meta">ফোন: +880 1887-713212 &bull; ইমেইল: kenaxbd@gmail.com</div>
+      <div class="shop-meta" style="margin-top: 4px; font-weight: 700; color: #0f172a;">ডিলার হিসাব ও লেনদেন স্টেটমেন্ট (${periodLabel})</div>
     </div>
     <div style="text-align: right;">
-      <span class="badge">${dealer.id}</span>
-      <div class="sub" style="margin-top: 6px;">Generated: <strong>${now}</strong></div>
+      <span class="badge">${dealer.id} &bull; অভ্যন্তরীণ</span>
+      <div class="shop-meta" style="margin-top: 6px;">তারিখ: <strong>${now}</strong></div>
     </div>
   </div>
 
   <div class="info-grid">
     <div>
-      <div style="font-size: 11px; color: #64748b; font-weight: bold; text-transform: uppercase;">Dealer / Business Account</div>
+      <div style="font-size: 11px; color: #64748b; font-weight: bold;">ডিলার / প্রতিষ্ঠান</div>
       <div style="font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 2px;">${dealer.shopName || dealer.name}</div>
-      <div>Contact Person: <strong>${dealer.name}</strong></div>
-      <div>Primary Phone: <strong>${dealer.primaryPhone}</strong> ${dealer.alternativePhone ? `| Alt: ${dealer.alternativePhone}` : ''}</div>
-      <div>Address: ${dealer.businessAddress || 'N/A'}, ${dealer.district || ''}</div>
+      <div>যোগাযোগের ব্যক্তি: <strong>${dealer.contactPerson || dealer.name}</strong></div>
+      <div>ফোন: <strong>${dealer.primaryPhone}</strong> ${dealer.alternativePhone ? `| বিকল্প: ${dealer.alternativePhone}` : ''}</div>
+      ${dealer.email ? `<div>ইমেইল: ${dealer.email}</div>` : ''}
+      <div>ঠিকানা: ${dealer.businessAddress || '—'}${dealer.area ? `, ${dealer.area}` : ''}${dealer.district ? `, ${dealer.district}` : ''}</div>
     </div>
     <div>
-      <div style="font-size: 11px; color: #64748b; font-weight: bold; text-transform: uppercase;">Payment Terms & Profile</div>
-      <div>Terms: <strong style="text-transform: uppercase;">${dealer.paymentTerms.replace('_', ' ')}</strong></div>
-      <div>Category: <strong>${dealer.category}</strong> | Type: <strong style="text-transform: capitalize;">${dealer.businessType}</strong></div>
-      <div>Credit Limit: <strong>৳${(dealer.creditLimit || 0).toLocaleString('en-IN')}</strong></div>
-      ${dealer.bankAccountDetails?.bankName ? `<div>Bank: ${dealer.bankAccountDetails.bankName} (${dealer.bankAccountDetails.accountNumber})</div>` : ''}
+      <div style="font-size: 11px; color: #64748b; font-weight: bold;">শর্ত ও প্রোফাইল</div>
+      <div>মেয়াদ: <strong>${formatTermsForStatement(dealer.paymentTerms)}</strong></div>
+      <div>ক্যাটাগরি: <strong>${dealer.category || '—'}</strong> | ধরন: <strong style="text-transform: capitalize;">${dealer.businessType.replace('_', ' ')}</strong></div>
+      <div>ক্রেডিট সীমা: <strong>৳${(dealer.creditLimit || 0).toLocaleString('en-IN')}</strong></div>
+      ${dealer.bankAccountDetails?.bankName ? `<div>ব্যাংক: ${dealer.bankAccountDetails.bankName} (${dealer.bankAccountDetails.accountNumber || ''})</div>` : ''}
     </div>
   </div>
 
   <div class="cards">
     <div class="card">
-      <div class="card-label">Total Purchases</div>
+      <div class="card-label">মোট ক্রয়</div>
       <div class="card-val">৳${balance.totalPurchases.toLocaleString('en-IN')}</div>
     </div>
     <div class="card">
-      <div class="card-label">Total Paid</div>
-      <div class="card-val" style="color: #059669;">৳${balance.totalPaidToDealer.toLocaleString('en-IN')}</div>
+      <div class="card-label">মোট পরিশোধিত</div>
+      <div class="card-val" style="color: #0F766E;">৳${balance.totalPaidToDealer.toLocaleString('en-IN')}</div>
     </div>
     <div class="card">
-      <div class="card-label">Net Payable (We Owe)</div>
-      <div class="card-val" style="color: ${balance.netOutstandingPayable > 0 ? '#dc2626' : '#0f172a'};">৳${balance.netOutstandingPayable.toLocaleString('en-IN')}</div>
+      <div class="card-label">বর্তমান বকেয়া</div>
+      <div class="card-val" style="color: ${balance.netOutstandingPayable > 0 ? '#b45309' : '#0f172a'};">৳${balance.netOutstandingPayable.toLocaleString('en-IN')}</div>
     </div>
     <div class="card">
-      <div class="card-label">Overdue Balance</div>
+      <div class="card-label">মেয়াদোত্তীর্ণ বকেয়া</div>
       <div class="card-val" style="color: ${balance.overduePayableAmount > 0 ? '#b91c1c' : '#64748b'};">৳${balance.overduePayableAmount.toLocaleString('en-IN')}</div>
     </div>
   </div>
 
-  <h3 style="font-size: 14px; font-weight: bold; color: #0f172a; margin-bottom: 10px;">Transactions History</h3>
+  <h3 style="font-size: 14px; font-weight: bold; color: #0f172a; margin-bottom: 10px;">লেনদেন তালিকা (${periodLabel})</h3>
   <table>
     <thead>
       <tr>
-        <th>Date</th>
-        <th>Txn ID</th>
-        <th>Type</th>
-        <th>Items</th>
-        <th class="text-right">Total (৳)</th>
-        <th class="text-right">Paid (৳)</th>
-        <th class="text-right">Due (৳)</th>
-        <th>Status</th>
+        <th>তারিখ</th>
+        <th>আইডি</th>
+        <th>ধরন</th>
+        <th>পণ্য ও বিবরণ</th>
+        <th class="text-right">মোট (৳)</th>
+        <th class="text-right">পরিশোধ (৳)</th>
+        <th class="text-right">বকেয়া (৳)</th>
       </tr>
     </thead>
     <tbody>
       ${
         txns.length === 0
-          ? '<tr><td colspan="8" style="text-align: center; color: #94a3b8; padding: 20px;">No transactions recorded.</td></tr>'
+          ? '<tr><td colspan="7" style="text-align: center; color: #64748b; padding: 20px;">নির্বাচিত সময়ে কোনো ক্রয় বা লেনদেন নেই।</td></tr>'
           : txns
               .map(
                 (t) => `
         <tr>
           <td>${new Date(t.transactionDate).toLocaleDateString('en-GB')}</td>
-          <td class="font-bold">${t.id}</td>
-          <td style="text-transform: capitalize;">${t.transactionType.replace('_', ' ')}</td>
-          <td>${t.items.map((i) => `${i.productName} (${i.quantity} ${i.unit})`).join(', ') || 'N/A'}</td>
+          <td class="font-bold">${t.id}${t.isEdited ? ' (সংশোধিত)' : ''}</td>
+          <td>${t.transactionType.replace('_', ' ')}</td>
+          <td>${t.items.map((i) => `${i.productName} (${i.quantity} ${i.unit})`).join(', ') || '—'}</td>
           <td class="text-right font-bold">৳${t.totalAmount.toLocaleString('en-IN')}</td>
-          <td class="text-right" style="color: #059669;">৳${t.amountPaid.toLocaleString('en-IN')}</td>
-          <td class="text-right" style="color: ${t.remainingAmount > 0 ? '#dc2626' : '#64748b'};">৳${t.remainingAmount.toLocaleString('en-IN')}</td>
-          <td><span style="font-size: 10px; font-weight: bold; text-transform: uppercase;">${t.status}</span></td>
+          <td class="text-right" style="color: #0F766E;">৳${t.amountPaid.toLocaleString('en-IN')}</td>
+          <td class="text-right" style="color: ${t.remainingAmount > 0 ? '#b45309' : '#64748b'};">৳${t.remainingAmount.toLocaleString('en-IN')}</td>
         </tr>`
               )
               .join('')
@@ -928,34 +1133,32 @@ export function generateDealerStatementHtml(dealer: Dealer): string {
     </tbody>
   </table>
 
-  <h3 style="font-size: 14px; font-weight: bold; color: #0f172a; margin-bottom: 10px;">Payments History</h3>
+  <h3 style="font-size: 14px; font-weight: bold; color: #0f172a; margin-bottom: 10px;">পেমেন্ট তালিকা (${periodLabel})</h3>
   <table>
     <thead>
       <tr>
-        <th>Date</th>
-        <th>Payment ID</th>
-        <th>Direction</th>
-        <th>Method</th>
-        <th>Reference #</th>
-        <th class="text-right">Amount (৳)</th>
-        <th>Status</th>
+        <th>তারিখ</th>
+        <th>পেমেন্ট আইডি</th>
+        <th>ধরন</th>
+        <th>মাধ্যম</th>
+        <th>রেফারেন্স</th>
+        <th class="text-right">টাকার পরিমাণ (৳)</th>
       </tr>
     </thead>
     <tbody>
       ${
         payments.length === 0
-          ? '<tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 20px;">No payments recorded.</td></tr>'
+          ? '<tr><td colspan="6" style="text-align: center; color: #64748b; padding: 20px;">নির্বাচিত সময়ে কোনো পেমেন্ট নেই।</td></tr>'
           : payments
               .map(
                 (p) => `
         <tr>
           <td>${new Date(p.paymentDate).toLocaleDateString('en-GB')}</td>
-          <td class="font-bold">${p.id}</td>
-          <td>${p.paymentDirection === 'paid_to_dealer' ? 'Paid to Dealer' : 'Received from Dealer'}</td>
+          <td class="font-bold">${p.id}${p.isEdited ? ' (সংশোধিত)' : ''}</td>
+          <td>${p.paymentDirection === 'paid_to_dealer' ? 'ডিলারকে পরিশোধ' : 'ডিলার থেকে প্রাপ্ত'}</td>
           <td>${p.paymentMethod}</td>
-          <td>${p.transactionReference || 'N/A'}</td>
-          <td class="text-right font-bold" style="color: #059669;">৳${p.amount.toLocaleString('en-IN')}</td>
-          <td><span style="font-size: 10px; font-weight: bold; text-transform: uppercase;">${p.verificationStatus}</span></td>
+          <td>${p.transactionReference || '—'}</td>
+          <td class="text-right font-bold" style="color: #0F766E;">৳${p.amount.toLocaleString('en-IN')}</td>
         </tr>`
               )
               .join('')
@@ -964,25 +1167,55 @@ export function generateDealerStatementHtml(dealer: Dealer): string {
   </table>
 
   <div class="footer">
-    KenaX BD Internal Accounting &amp; Dealer Management System &bull; Confidential &bull; Generated by Authorized Staff
-  </div>
-
-  <div class="no-print" style="margin-top: 24px; text-align: center;">
-    <button onclick="window.print()" style="padding: 10px 24px; font-weight: bold; background: #0284c7; color: white; border: none; border-radius: 6px; cursor: pointer;">
-      Print or Save PDF
-    </button>
+    KenaX BD &bull; Tangail, Bangladesh &bull; +880 1887-713212 &bull; kenaxbd@gmail.com &bull; অভ্যন্তরীণ ডিলার ব্যবস্থাপনা
   </div>
 </body>
 </html>
   `;
 }
 
-export function exportDealerTransactionsCsv(dealerId?: string): void {
-  const txns = dealerId ? getTransactionsByDealer(dealerId) : getDealerTransactions();
-  if (txns.length === 0) {
-    alert('No transactions found to export.');
-    return;
+export function printDealerStatementHtml(
+  dealer: Dealer,
+  period: StatementPeriod = 'all'
+): void {
+  const html = generateDealerStatementHtml(dealer, period);
+  if (typeof document === 'undefined') return;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (doc) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        }, 1500);
+      }
+    }, 250);
   }
+}
+
+export function exportDealerTransactionsCsv(
+  dealerId?: string,
+  period: StatementPeriod = 'all'
+): void {
+  const rawTxns = dealerId ? getTransactionsByDealer(dealerId) : getDealerTransactions();
+  const txns = filterRecordsByPeriod(rawTxns, (t) => t.transactionDate, period);
 
   const headers = [
     'Transaction ID',
@@ -1023,8 +1256,12 @@ export function exportDealerTransactionsCsv(dealerId?: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', `Dealer_Transactions_${Date.now()}.csv`);
+  const suffix = dealerId ? `_${dealerId}` : '';
+  const periodSuffix = period !== 'all' ? `_${period}` : '';
+  link.setAttribute('download', `KenaX_Dealer_Transactions${suffix}${periodSuffix}_${Date.now()}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
+

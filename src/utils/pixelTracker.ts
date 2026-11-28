@@ -1,4 +1,4 @@
-import type { AdvertiserSettings, Order, Product, SiteSettings } from '../types/index.ts';
+import type { Order, Product, SiteSettings } from '../types/index.ts';
 import { captureUrlAttribution, getMetaFbp, getMetaFbc } from './attribution.ts';
 
 // Declare global window interfaces for Meta fbq, TikTok ttq, Google gtag, dataLayer
@@ -68,7 +68,29 @@ export function getRecentEventLogs(): TrackedEventLog[] {
 }
 
 function addEventLog(log: TrackedEventLog) {
-  eventLogs = [log, ...eventLogs.slice(0, 119)];
+  let enrichedPayload = log.payload || {};
+  try {
+    if (typeof window !== 'undefined' && !enrichedPayload.utm_campaign) {
+      const storedLast = localStorage.getItem('kenax_attribution_last_touch');
+      if (storedLast) {
+        const parsed = JSON.parse(storedLast);
+        if (parsed && typeof parsed === 'object') {
+          const nextPayload = { ...enrichedPayload };
+          if (parsed.utm_campaign && parsed.utm_campaign !== 'none') {
+            nextPayload.utm_campaign = parsed.utm_campaign;
+          }
+          if (parsed.utm_source && parsed.utm_source !== 'direct' && !nextPayload.utm_source) {
+            nextPayload.utm_source = parsed.utm_source;
+          }
+          if (parsed.utm_medium && parsed.utm_medium !== 'none' && !nextPayload.utm_medium) {
+            nextPayload.utm_medium = parsed.utm_medium;
+          }
+          enrichedPayload = nextPayload;
+        }
+      }
+    }
+  } catch {}
+  eventLogs = [{ ...log, payload: enrichedPayload }, ...eventLogs.slice(0, 119)];
   notifyListeners();
 }
 
@@ -467,11 +489,18 @@ export async function trackPixelPageView(
 /**
  * 2. TRACK VIEW CONTENT (Product Detail View)
  */
-export async function trackPixelViewContent(product: Product, settings?: SiteSettings | null) {
+export async function trackPixelViewContent(
+  product: Product,
+  settings?: SiteSettings | null,
+  platformFilter?: { facebook?: boolean; tiktok?: boolean; google?: boolean }
+) {
   if (!product) return;
   const eventId = generateMetaEventId(`vc-${product.id}`);
   const adv = settings?.advertiserSettings;
   const price = product.price || 0;
+  const allowMeta = platformFilter?.facebook !== false;
+  const allowTikTok = platformFilter?.tiktok !== false;
+  const allowGoogle = platformFilter?.google !== false;
 
   const metaPayload = {
     content_name: product.name,
@@ -483,7 +512,7 @@ export async function trackPixelViewContent(product: Product, settings?: SiteSet
   };
 
   // Meta Pixel (Browser)
-  if (adv?.meta?.enabled && adv.meta.events?.viewContent !== false) {
+  if (allowMeta && adv?.meta?.enabled && adv.meta.events?.viewContent !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'ViewContent', metaPayload, { eventID: eventId });
@@ -495,7 +524,7 @@ export async function trackPixelViewContent(product: Product, settings?: SiteSet
   }
 
   // TikTok Pixel
-  if (adv?.tiktok?.enabled && adv.tiktok.events?.viewContent !== false) {
+  if (allowTikTok && adv?.tiktok?.enabled && adv.tiktok.events?.viewContent !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('ViewContent', {
@@ -512,7 +541,7 @@ export async function trackPixelViewContent(product: Product, settings?: SiteSet
   }
 
   // Google Analytics / GA4 Enhanced Ecommerce
-  if (adv?.google?.enabled && adv.google.enableEnhancedEcommerce !== false) {
+  if (allowGoogle && adv?.google?.enabled && adv.google.enableEnhancedEcommerce !== false) {
     try {
       if (window.gtag) {
         window.gtag('event', 'view_item', {
@@ -724,10 +753,17 @@ export async function trackPixelInitiateCheckout(
 /**
  * 5. TRACK PURCHASE (Real Client Pixel + Server-Side CAPI with same Deduplication Event ID)
  */
-export async function trackPixelPurchase(order: Order, settings?: SiteSettings | null) {
+export async function trackPixelPurchase(
+  order: Order,
+  settings?: SiteSettings | null,
+  platformFilter?: { facebook?: boolean; tiktok?: boolean; google?: boolean }
+) {
   if (!order || !order.id) return;
   const eventId = `purchase-${order.id}`;
   const adv = settings?.advertiserSettings;
+  const allowMeta = platformFilter?.facebook !== false;
+  const allowTikTok = platformFilter?.tiktok !== false;
+  const allowGoogle = platformFilter?.google !== false;
   const totalAmount = order.totalAmount || order.subtotal || 0;
   const contentIds = (order.items || []).map((i) => i.productId || i.id);
   const numItems = (order.items || []).reduce((acc, curr) => acc + (curr.quantity || 1), 0);
@@ -750,7 +786,7 @@ export async function trackPixelPurchase(order: Order, settings?: SiteSettings |
   };
 
   // Meta Pixel (Browser)
-  if (adv?.meta?.enabled && adv.meta.events?.purchase !== false) {
+  if (allowMeta && adv?.meta?.enabled && adv.meta.events?.purchase !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'Purchase', metaPayload, { eventID: eventId });
@@ -758,10 +794,11 @@ export async function trackPixelPurchase(order: Order, settings?: SiteSettings |
     } catch (e) {
       console.warn('[Meta Pixel Purchase Error]', e);
     }
+    dispatchServerCAPI('Purchase', eventId, metaPayload, userData).catch(() => {});
   }
 
   // TikTok Pixel
-  if (adv?.tiktok?.enabled && adv.tiktok.events?.purchase !== false) {
+  if (allowTikTok && adv?.tiktok?.enabled && adv.tiktok.events?.purchase !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('CompletePayment', {
@@ -773,10 +810,11 @@ export async function trackPixelPurchase(order: Order, settings?: SiteSettings |
         });
       }
     } catch {}
+    dispatchServerTikTokEvents('CompletePayment', eventId, metaPayload, userData).catch(() => {});
   }
 
   // Google Ads Conversion & GA4 Enhanced Ecommerce
-  if (adv?.google?.enabled) {
+  if (allowGoogle && adv?.google?.enabled) {
     try {
       if (window.gtag) {
         window.gtag('event', 'purchase', {
@@ -1165,79 +1203,100 @@ export async function sendManualGoogleTestEvent(
   settings?: SiteSettings | null
 ): Promise<{ success: boolean; message: string }> {
   const transactionId = `G-TEST-${Date.now().toString(36).toUpperCase()}`;
-  const adv = settings?.advertiserSettings;
+  const gSettings = settings?.advertiserSettings?.google;
+  const hasAnyId = Boolean(
+    gSettings?.ga4MeasurementId?.trim() ||
+    gSettings?.googleAdsConversionId?.trim() ||
+    gSettings?.gtmContainerId?.trim()
+  );
 
-  // Browser gtag / dataLayer
-  if (window.gtag) {
+  if (!hasAnyId || gSettings?.enabled === false) {
+    const reason = !hasAnyId
+      ? 'কোনো GA4, Ads বা GTM আইডি সেভ করা নেই'
+      : 'গুগল ট্র্যাকিং বর্তমানে বন্ধ আছে';
+    addEventLog({
+      id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: `Test: ${eventName}`,
+      platform: 'google',
+      channel: 'Browser gtag / dataLayer (Test)',
+      timestamp: new Date().toISOString(),
+      payload: { ...customPayload, transactionId, isTest: true },
+      status: 'failed',
+      eventId: transactionId,
+      errorMessage: reason,
+    });
+    return { success: false, message: reason };
+  }
+
+  let dispatchedViaGtag = false;
+  let dispatchedViaDataLayer = false;
+
+  if (typeof window !== 'undefined' && typeof window.gtag === 'function') {
     try {
       window.gtag('event', eventName, {
         ...customPayload,
         transaction_id: transactionId,
+        debug_mode: true,
       });
+      dispatchedViaGtag = true;
 
-      if (eventName === 'purchase' && adv?.google?.googleAdsConversionId && adv.google.googleAdsPurchaseLabel) {
+      if (
+        eventName === 'purchase' &&
+        gSettings?.googleAdsConversionId?.trim() &&
+        gSettings?.googleAdsPurchaseLabel?.trim()
+      ) {
         window.gtag('event', 'conversion', {
-          send_to: `${adv.google.googleAdsConversionId}/${adv.google.googleAdsPurchaseLabel}`,
+          send_to: `${gSettings.googleAdsConversionId.trim()}/${gSettings.googleAdsPurchaseLabel.trim()}`,
           value: customPayload.value || 1500,
           currency: 'BDT',
           transaction_id: transactionId,
         });
       }
-    } catch (e) {}
+    } catch {}
   }
 
-  if (window.dataLayer) {
+  if (typeof window !== 'undefined') {
     try {
+      window.dataLayer = window.dataLayer || [];
       window.dataLayer.push({
         event: eventName,
+        debug_mode: true,
         ecommerce: {
           transaction_id: transactionId,
           ...customPayload,
         },
       });
-    } catch (e) {}
+      dispatchedViaDataLayer = true;
+    } catch {}
   }
 
-  try {
-    const response = await fetch('/api/google/test-event', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        eventName,
-        transactionId,
-        customData: customPayload,
-      }),
-    });
+  const isSuccess = dispatchedViaGtag || dispatchedViaDataLayer;
+  const channelLabel = dispatchedViaGtag && dispatchedViaDataLayer
+    ? 'gtag.js + dataLayer (Test)'
+    : dispatchedViaGtag
+      ? 'gtag.js (Test)'
+      : dispatchedViaDataLayer
+        ? 'dataLayer (Test)'
+        : 'Browser Tag (Test)';
 
-    const resJson = await response.json();
-    const isSuccess = response.ok && resJson.success;
+  addEventLog({
+    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    eventName: `Test: ${eventName}`,
+    platform: 'google',
+    channel: channelLabel,
+    timestamp: new Date().toISOString(),
+    payload: { ...customPayload, transactionId, isTest: true },
+    status: isSuccess ? 'sent' : 'failed',
+    eventId: transactionId,
+    errorMessage: isSuccess ? undefined : 'ব্রাউজার ট্যাগ বা dataLayer প্রস্তুত নয়',
+  });
 
-    addEventLog({
-      id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: `Test: ${eventName}`,
-      platform: 'google',
-      channel: 'Google Tag + GA4 + Ads Conversion (Test Mode)',
-      timestamp: new Date().toLocaleTimeString(),
-      payload: { ...customPayload, transactionId },
-      status: isSuccess ? 'sent' : 'failed',
-      eventId: transactionId,
-      capiStatus: isSuccess ? 'sent' : 'failed',
-      deduplicated: true,
-      errorMessage: isSuccess ? undefined : resJson.message,
-    });
-
-    return {
-      success: isSuccess,
-      message: resJson.message || (isSuccess ? 'Delivered to Google Tag / GA4' : 'Google Conversion Test Failed'),
-    };
-  } catch (err: any) {
-    return {
-      success: false,
-      message: err.message || 'Server request error',
-    };
-  }
+  return {
+    success: isSuccess,
+    message: isSuccess
+      ? `${eventName} টেস্ট ইভেন্ট ব্রাউজার ট্যাগ দিয়ে পাঠানো হয়েছে (${channelLabel})`
+      : 'ব্রাউজার ট্যাগ প্রস্তুত নয় — আগে আইডি সেভ করুন',
+  };
 }
 
 /**

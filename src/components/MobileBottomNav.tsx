@@ -6,20 +6,16 @@ import {
   ShoppingCart,
   LogIn,
   User,
-  ShieldCheck,
   X,
   ChevronRight,
   ChevronDown,
   ArrowRight,
-  Sparkles,
-  Tag,
 } from 'lucide-react';
 import { Category, Product, CustomerRecord, StaffUser } from '../types';
 import { useLanguage } from '../context/LanguageContext';
-import { getOptimizedImageUrl } from '../utils/imageOptimizer';
 import { SmartSearchBar } from './SmartSearchBar';
-
-const formatBDT = (amount: number) => `৳ ${amount.toLocaleString('en-BD')}`;
+import { countProductsForCategory } from '../utils/storefrontHelpers';
+import { useHistoryModal } from '../utils/navigationHistory';
 
 interface MobileBottomNavProps {
   currentView: string;
@@ -44,7 +40,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   currentView,
   cartCount,
   currentCustomer,
-  currentStaff,
   isCartOpen = false,
   onNavigate,
   onOpenCart,
@@ -61,8 +56,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const { t } = useLanguage();
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
+
+  useHistoryModal(isSearchOpen, () => setIsSearchOpen(false), 'mobile-bottom-search');
+  useHistoryModal(isCategoriesOpen, () => setIsCategoriesOpen(false), 'mobile-bottom-categories');
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
-  const [localSearchInput, setLocalSearchInput] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -74,17 +71,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     }));
   };
 
-  // Sync search input when opened
   useEffect(() => {
     if (isSearchOpen) {
-      setLocalSearchInput(searchQuery || '');
       setTimeout(() => {
         searchInputRef.current?.focus();
       }, 150);
     }
-  }, [isSearchOpen, searchQuery]);
+  }, [isSearchOpen]);
 
-  // Lock body scroll when search or categories overlay is active
   useEffect(() => {
     if (isSearchOpen || isCategoriesOpen) {
       document.body.style.overflow = 'hidden';
@@ -96,112 +90,65 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     };
   }, [isSearchOpen, isCategoriesOpen]);
 
-  // Filtered products for quick mobile search including SKU / serial number
-  const liveSearchResults = React.useMemo(() => {
-    const q = localSearchInput.trim().toLowerCase();
-    if (!q) return [];
-    return products
-      .filter((p) => {
-        const nameMatch = p.name.toLowerCase().includes(q);
-        const banglaMatch = p.banglaName && p.banglaName.toLowerCase().includes(q);
-        const skuMatch = p.sku && p.sku.toLowerCase().includes(q);
-        const catMatch = p.category?.toLowerCase().includes(q);
-        const subCatMatch = p.subcategory?.toLowerCase().includes(q);
-        const brandMatch = p.brand?.toLowerCase().includes(q);
-        const tagMatch = p.tags && p.tags.some((t) => t.toLowerCase().includes(q));
-        return nameMatch || banglaMatch || skuMatch || catMatch || subCatMatch || brandMatch || tagMatch;
-      })
-      .slice(0, 10);
-  }, [localSearchInput, products]);
-
-  // Filtered categories
   const filteredCategories = React.useMemo(() => {
     const q = categoryFilter.trim().toLowerCase();
-    const sorted = [...categories].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
-    if (!q) return sorted;
-    return sorted.filter(
+    const sorted = [...categories]
+      .filter((c) => !c.hidden)
+      .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
+      .map((c) => ({
+        ...c,
+        subcategories: (c.subcategories || []).filter((s) => typeof s === 'string' || !s.hidden),
+      }));
+    const nonEmpty =
+      products && products.length > 0
+        ? sorted.filter((c) => countProductsForCategory(products, c.name) > 0)
+        : sorted;
+    if (!q) return nonEmpty;
+    return nonEmpty.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         (c.banglaName && c.banglaName.toLowerCase().includes(q))
     );
-  }, [categoryFilter, categories]);
-
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = localSearchInput.trim();
-    if (trimmed) {
-      const lower = trimmed.toLowerCase();
-      if (lower === '/admin' || lower === '/admin-dashboard' || lower === '/admin-portal') {
-        setLocalSearchInput('');
-        setSearchQuery('');
-        setIsSearchOpen(false);
-        try {
-          window.history.pushState({}, '', '/admin');
-        } catch {}
-        onNavigate('admin');
-        return;
-      }
-      setSearchQuery(trimmed);
-      onNavigate('shop');
-      setIsSearchOpen(false);
-    }
-  };
-
-  const handleQuickKeyword = (kw: string) => {
-    setLocalSearchInput(kw);
-    setSearchQuery(kw);
-    onNavigate('shop');
-    setIsSearchOpen(false);
-  };
+  }, [categoryFilter, categories, products]);
 
   const isHomeActive = currentView === 'home';
+  const isShopActive = currentView === 'shop';
   const isAccountActive =
     currentView === 'customer-dashboard' ||
-    currentView === 'admin-dashboard' ||
     currentView === 'auth' ||
     currentView === 'login' ||
     currentView === 'register';
-  const isLoggedIn = !!currentCustomer || !!currentStaff;
 
   return (
     <>
-      {/* 
-        ========================================================================
-        1. SLEEK MOBILE BOTTOM NAVIGATION BAR (md:hidden)
-        Ordered exactly:
-        1. Categories (Far Left)
-        2. Search (Left of Home)
-        3. Home (Center - where Search was)
-        4. Cart (Right Side)
-        5. Dashboard (Far Right Corner - Role-based access)
-        ========================================================================
-      */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed bottom-0 left-0 right-0 z-50 md:hidden bg-slate-900/95 backdrop-blur-md border-t border-slate-800/80 shadow-[0_-4px_20px_rgba(0,0,0,0.25)] select-none pb-[env(safe-area-inset-bottom,0px)]"
+        className="fixed bottom-0 left-0 right-0 z-40 md:hidden bg-white/95 backdrop-blur-md border-t border-[#EDE7DD] shadow-[0_-4px_20px_-4px_rgba(27,27,27,0.08)] select-none pb-[env(safe-area-inset-bottom,0px)]"
       >
         <div className="flex items-center justify-around h-15 px-1.5">
-          {/* 1. Categories Tab (Far Left Corner) */}
+          {/* 1. Shop */}
           <button
             type="button"
             onClick={() => {
               setIsSearchOpen(false);
-              setIsCategoriesOpen((prev) => !prev);
+              setIsCategoriesOpen(false);
+              onNavigate('all-products');
+              window.scrollTo({ top: 0, behavior: 'instant' });
             }}
             className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
-              isCategoriesOpen
-                ? 'text-sky-400 font-bold'
-                : 'text-slate-400 hover:text-slate-200'
+              isShopActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen
+                ? 'text-[#0E6B5C] font-bold'
+                : 'text-[#5C5A57]'
             }`}
           >
-            {isCategoriesOpen && (
-              <span className="absolute -top-1 w-7 h-0.5 bg-sky-400 rounded-full shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
+            {isShopActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen && (
+              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
             )}
-            <LayoutGrid className="w-5 h-5 mb-0.5 transition-transform active:scale-90" />
-            <span className="text-[10px] tracking-tight leading-none">{t('ক্যাটাগরি', 'Categories')}</span>
+            <LayoutGrid className="w-5 h-5 mb-0.5" />
+            <span className="text-[10px] tracking-tight leading-none">{t('শপ', 'Shop')}</span>
           </button>
 
-          {/* 2. Search Tab (Left of Home) */}
+          {/* 2. Search */}
           <button
             type="button"
             onClick={() => {
@@ -209,19 +156,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               setIsSearchOpen((prev) => !prev);
             }}
             className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
-              isSearchOpen
-                ? 'text-sky-400 font-bold'
-                : 'text-slate-400 hover:text-slate-200'
+              isSearchOpen ? 'text-[#0E6B5C] font-bold' : 'text-[#5C5A57]'
             }`}
           >
             {isSearchOpen && (
-              <span className="absolute -top-1 w-7 h-0.5 bg-sky-400 rounded-full shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
+              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
             )}
-            <Search className="w-5 h-5 mb-0.5 transition-transform active:scale-90" />
+            <Search className="w-5 h-5 mb-0.5" />
             <span className="text-[10px] tracking-tight leading-none">{t('সার্চ', 'Search')}</span>
           </button>
 
-          {/* 3. Home Tab (Center - where Search used to be) */}
+          {/* 3. Home */}
           <button
             type="button"
             onClick={() => {
@@ -232,18 +177,18 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             }}
             className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
               isHomeActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen
-                ? 'text-sky-400 font-bold'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'text-[#0E6B5C] font-bold'
+                : 'text-[#5C5A57]'
             }`}
           >
             {isHomeActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen && (
-              <span className="absolute -top-1 w-7 h-0.5 bg-sky-400 rounded-full shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
+              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
             )}
-            <Home className="w-5 h-5 mb-0.5 transition-transform active:scale-90" />
+            <Home className="w-5 h-5 mb-0.5" />
             <span className="text-[10px] tracking-tight leading-none">{t('হোম', 'Home')}</span>
           </button>
 
-          {/* 4. Cart Tab with Live Counter Badge (Right Side) */}
+          {/* 4. Cart */}
           <button
             type="button"
             onClick={() => {
@@ -253,17 +198,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             }}
             className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
               isCartOpen && !isSearchOpen && !isCategoriesOpen
-                ? 'text-sky-400 font-bold'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'text-[#0E6B5C] font-bold'
+                : 'text-[#5C5A57]'
             }`}
           >
             {isCartOpen && !isSearchOpen && !isCategoriesOpen && (
-              <span className="absolute -top-1 w-7 h-0.5 bg-sky-400 rounded-full shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
+              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
             )}
             <div className="relative">
-              <ShoppingCart className="w-5 h-5 mb-0.5 transition-transform active:scale-90" />
+              <ShoppingCart className="w-5 h-5 mb-0.5" />
               {cartCount > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 bg-sky-500 text-white text-[9px] font-black w-4 h-4 rounded-full flex items-center justify-center border-2 border-slate-900 animate-pulse">
+                <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
                   {cartCount > 99 ? '99+' : cartCount}
                 </span>
               )}
@@ -271,7 +216,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             <span className="text-[10px] tracking-tight leading-none">{t('কার্ট', 'Cart')}</span>
           </button>
 
-          {/* 5. Dashboard / Login Tab (Far Right Corner - Customer Account Routing) */}
+          {/* 5. Account */}
           <button
             type="button"
             onClick={() => {
@@ -285,42 +230,35 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             }}
             className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
               isAccountActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen
-                ? 'text-sky-400 font-bold'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'text-[#0E6B5C] font-bold'
+                : 'text-[#5C5A57]'
             }`}
           >
             {isAccountActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen && (
-              <span className="absolute -top-1 w-7 h-0.5 bg-sky-400 rounded-full shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
+              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
             )}
             {currentCustomer ? (
-              <div className="w-5 h-5 rounded-full bg-sky-600/30 border border-sky-400/60 flex items-center justify-center mb-0.5 text-[10px] font-bold text-sky-300">
+              <div className="w-5 h-5 rounded-full bg-[#0E6B5C] text-white flex items-center justify-center mb-0.5 text-[10px] font-bold">
                 {currentCustomer.name ? currentCustomer.name.charAt(0).toUpperCase() : <User className="w-3.5 h-3.5" />}
               </div>
             ) : (
-              <LogIn className="w-5 h-5 mb-0.5 transition-transform active:scale-90" />
+              <LogIn className="w-5 h-5 mb-0.5" />
             )}
             <span className="text-[10px] tracking-tight leading-none truncate max-w-[60px]">
-              {currentCustomer ? t('প্রোফাইল', 'Dashboard') : t('লগইন', 'Login')}
+              {currentCustomer ? t('প্রোফাইল', 'Account') : t('লগইন', 'Login')}
             </span>
           </button>
         </div>
       </nav>
 
-      {/* 
-        ========================================================================
-        2. MOBILE SEARCH DRAWER (Slides in from top, keeping bottom bar visible)
-        ========================================================================
-      */}
+      {/* Mobile Search Sheet */}
       {isSearchOpen && (
         <div className="fixed top-0 left-0 right-0 bottom-15 sm:bottom-16 z-40 md:hidden flex flex-col justify-start animate-in fade-in duration-200">
-          {/* Backdrop behind search sheet */}
           <div
-            className="absolute inset-0 bg-slate-900/60 backdrop-blur-xs"
+            className="absolute inset-0 bg-[#1B1B1B]/45 backdrop-blur-xs"
             onClick={() => setIsSearchOpen(false)}
           />
-
-          {/* Search Sheet Container from top */}
-          <div className="relative bg-white dark:bg-slate-900 rounded-b-3xl max-h-[84vh] flex flex-col shadow-2xl z-10 animate-in slide-in-from-top duration-300 border-b border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="relative bg-white rounded-b-2xl max-h-[84vh] flex flex-col shadow-xl z-10 animate-in slide-in-from-top duration-300 border-b border-[#EDE7DD] overflow-hidden">
             <SmartSearchBar
               searchQuery={searchQuery}
               setSearchQuery={setSearchQuery}
@@ -344,123 +282,94 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               onCloseMobileSheet={() => setIsSearchOpen(false)}
               autoFocus={true}
             />
-
-            {/* Mobile Handle at bottom */}
-            <div className="py-1.5 flex justify-center shrink-0 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-              <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full" />
+            <div className="py-1.5 flex justify-center shrink-0 border-t border-[#EDE7DD] bg-[#FAF6F0]">
+              <div className="w-10 h-1 bg-[#EDE7DD] rounded-full" />
             </div>
           </div>
         </div>
       )}
 
-      {/* 
-        ========================================================================
-        3. MOBILE CATEGORIES SIDE PANEL DRAWER (Slides in from the side)
-        ========================================================================
-      */}
+      {/* Mobile Categories Drawer */}
       {isCategoriesOpen && (
         <div className="fixed inset-0 z-[100] md:hidden flex animate-in fade-in duration-200">
-          {/* Backdrop overlay */}
           <div
-            className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs transition-opacity"
+            className="fixed inset-0 bg-[#1B1B1B]/45 backdrop-blur-xs transition-opacity"
             onClick={() => setIsCategoriesOpen(false)}
           />
 
-          {/* Side Panel Drawer sliding from the left side */}
-          <div className="relative w-[85%] max-w-[320px] h-full bg-white dark:bg-slate-900 shadow-2xl z-10 flex flex-col animate-in slide-in-from-left duration-300 border-r border-slate-200 dark:border-slate-800">
-            {/* Drawer Header */}
-            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-900 text-white shrink-0">
+          <div className="relative w-[85%] max-w-[320px] h-full bg-white shadow-2xl z-10 flex flex-col animate-in slide-in-from-left duration-300 border-r border-[#EDE7DD]">
+            <div className="p-4 border-b border-[#EDE7DD] flex items-center justify-between bg-[#FAF6F0] shrink-0">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center font-bold">
+                <div className="w-8 h-8 rounded-xl bg-[#0E6B5C] text-white flex items-center justify-center">
                   <LayoutGrid className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="font-black text-sm text-white leading-tight">
-                    {t('ক্যাটাগরি ব্রাউজ করুন', 'Browse Categories')}
-                  </h3>
-                  <p className="text-[10px] text-slate-400">
-                    {filteredCategories.length} {t('টি ক্যাটাগরি রয়েছে', 'categories available')}
-                  </p>
-                </div>
+                <h3 className="sf-serif font-bold text-base text-[#1B1B1B] leading-tight">
+                  {t('ক্যাটাগরি', 'Categories')}
+                </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCategoriesOpen(false)}
-                className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer"
+                className="w-8 h-8 rounded-xl bg-white border border-[#EDE7DD] flex items-center justify-center text-[#5C5A57] hover:text-[#1B1B1B] transition-colors cursor-pointer"
                 title="Close Categories"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Quick Filter Search */}
-            <div className="p-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 shrink-0">
+            <div className="p-3 border-b border-[#EDE7DD] bg-white shrink-0">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#9A968F]" />
                 <input
                   type="text"
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
                   placeholder={t('ক্যাটাগরি খুঁজুন...', 'Filter categories...')}
-                  className="w-full pl-8 pr-3 py-2 bg-white dark:bg-slate-900 rounded-xl text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 border border-slate-200 dark:border-slate-700 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+                  className="w-full pl-8 pr-3 py-2 bg-[#FAF6F0] rounded-xl text-xs text-[#1B1B1B] placeholder-[#9A968F] border border-[#EDE7DD]"
                 />
               </div>
             </div>
 
-            {/* Categories Scrollable List with Accordion */}
-            <div className="flex-1 overflow-y-auto p-3 space-y-1.5 scrollbar-thin">
-              {/* All Products Option */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2 scrollbar-thin">
               <button
                 type="button"
                 onClick={() => {
                   onSelectCategory('All', 'All', 'All');
                   setIsCategoriesOpen(false);
                 }}
-                className="w-full flex items-center justify-between p-2.5 rounded-xl hover:bg-sky-50 dark:hover:bg-slate-800 border border-slate-100 dark:border-slate-800 text-left transition-all cursor-pointer group"
+                className="w-full flex items-center justify-between p-3 rounded-xl bg-[#FAF6F0] hover:bg-[#ECF5F3] border border-[#EDE7DD] text-left transition-colors cursor-pointer group"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-sky-100 dark:bg-sky-900/60 text-sky-600 dark:text-sky-300 flex items-center justify-center font-black text-xs shrink-0">
-                    ALL
-                  </div>
-                  <div className="min-w-0">
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-sky-600 truncate">
-                      {t('সকল পণ্য', 'All Products')}
-                    </h4>
-                    <p className="text-[10px] text-slate-400 truncate">
-                      {t('সব প্রোডাক্ট একসাথে দেখুন', 'Explore entire catalog')}
-                    </p>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-sky-600 shrink-0" />
+                <span className="text-xs font-bold text-[#1B1B1B] group-hover:text-[#0E6B5C]">
+                  {t('সকল পণ্য দেখুন', 'All Products')}
+                </span>
+                <ChevronRight className="w-4 h-4 text-[#0E6B5C] shrink-0" />
               </button>
 
-              {/* Individual Categories */}
               {filteredCategories.map((cat) => {
                 const isExpanded = !!expandedCategories[cat.id];
                 const hasSubcategories = !!cat.subcategories && cat.subcategories.length > 0;
+                const prodCount = countProductsForCategory(products, cat.name);
 
                 return (
-                  <div key={cat.id} className="rounded-xl border border-slate-100 dark:border-slate-800/80 overflow-hidden bg-white dark:bg-slate-900/60">
-                    <div className="flex items-center justify-between p-2 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors">
+                  <div key={cat.id} className="rounded-xl border border-[#EDE7DD] overflow-hidden bg-white">
+                    <div className="flex items-center justify-between p-2.5 hover:bg-[#FAF6F0] transition-colors">
                       <button
                         type="button"
                         onClick={() => {
                           onSelectCategory(cat.name, 'All', 'All');
                           setIsCategoriesOpen(false);
                         }}
-                        className="flex-1 flex items-center gap-2.5 text-left group cursor-pointer min-w-0"
+                        className="flex-1 flex items-center justify-between text-left group cursor-pointer min-w-0 pr-2"
                       >
-                        <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 group-hover:bg-sky-100 dark:group-hover:bg-sky-950 flex items-center justify-center text-slate-700 dark:text-slate-300 group-hover:text-sky-600 transition-colors shrink-0">
-                          <LayoutGrid className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 group-hover:text-sky-600 truncate">
+                        <div className="min-w-0">
+                          <h4 className="sf-sans text-xs font-bold text-[#1B1B1B] group-hover:text-[#0E6B5C] truncate">
                             {cat.name}
                           </h4>
-                          <p className="text-[10px] text-slate-400 truncate">
-                            {cat.banglaName ? `${cat.banglaName} • ` : ''}
-                            {cat.itemCount ? `${cat.itemCount}+ ${t('টি পণ্য', 'items')}` : t('দেখুন', 'Explore')}
-                          </p>
+                          {prodCount > 0 && (
+                            <span className="text-[10px] text-[#9A968F]">
+                              {prodCount} {t('টি পণ্য', 'items')}
+                            </span>
+                          )}
                         </div>
                       </button>
 
@@ -468,21 +377,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                         <button
                           type="button"
                           onClick={(e) => toggleCategoryExpand(cat.id, e)}
-                          className="p-1.5 text-slate-400 hover:text-sky-600 hover:bg-sky-50 dark:hover:bg-slate-800 rounded-lg transition-all cursor-pointer shrink-0 ml-1"
+                          className="p-1.5 text-[#5C5A57] hover:text-[#0E6B5C] rounded-lg transition-all cursor-pointer shrink-0"
                           title="Toggle Subcategories"
                         >
                           {isExpanded ? (
-                            <ChevronDown className="w-4 h-4 text-sky-600" />
+                            <ChevronDown className="w-4 h-4 text-[#0E6B5C]" />
                           ) : (
-                            <ChevronRight className="w-4 h-4 text-slate-400" />
+                            <ChevronRight className="w-4 h-4 text-[#9A968F]" />
                           )}
                         </button>
                       )}
                     </div>
 
-                    {/* Subcategories */}
                     {hasSubcategories && isExpanded && (
-                      <div className="pl-4 pr-2 py-2 space-y-1 bg-slate-50/80 dark:bg-slate-850/80 border-t border-slate-100 dark:border-slate-800 animate-in slide-in-from-top-1 duration-150">
+                      <div className="pl-4 pr-2 py-2 space-y-1 bg-[#FAF6F0] border-t border-[#EDE7DD]">
                         {cat.subcategories!.map((subItem, sIdx) => {
                           const subName = typeof subItem === 'string' ? subItem : subItem.name;
                           const subSubs = typeof subItem === 'object' && subItem.subSubcategories ? subItem.subSubcategories : [];
@@ -494,10 +402,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                                   onSelectCategory(cat.name, subName, 'All');
                                   setIsCategoriesOpen(false);
                                 }}
-                                className="w-full text-left text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-sky-600 py-1 px-2 rounded-lg hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-between"
+                                className="w-full text-left text-xs font-semibold text-[#5C5A57] hover:text-[#0E6B5C] py-1 px-2 rounded-lg hover:bg-white transition-colors cursor-pointer flex items-center justify-between"
                               >
                                 <span>{subName}</span>
-                                <ChevronRight className="w-3 h-3 text-slate-400" />
+                                <ChevronRight className="w-3 h-3 text-[#9A968F]" />
                               </button>
                               {subSubs.length > 0 && (
                                 <div className="flex flex-wrap gap-1 pl-2 pr-1 pt-1 pb-0.5">
@@ -509,7 +417,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                                         onSelectCategory(cat.name, subName, child);
                                         setIsCategoriesOpen(false);
                                       }}
-                                      className="text-[10px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/60 hover:text-sky-600 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-700 transition-colors cursor-pointer"
+                                      className="text-[10px] text-[#0E6B5C] bg-white hover:bg-[#ECF5F3] px-2 py-0.5 rounded-lg border border-[#0E6B5C]/40 transition-colors cursor-pointer"
                                     >
                                       {child}
                                     </button>
@@ -526,17 +434,16 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               })}
             </div>
 
-            {/* Footer View All button */}
-            <div className="p-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 shrink-0">
+            <div className="p-3 border-t border-[#EDE7DD] bg-[#FAF6F0] shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   onSelectCategory('All', 'All', 'All');
                   setIsCategoriesOpen(false);
                 }}
-                className="w-full py-2.5 bg-sky-600 hover:bg-sky-700 active:scale-98 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
+                className="w-full py-2.5 bg-[#0E6B5C] hover:bg-[#0B564A] text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
-                <span>{t('সব পণ্য শপে দেখুন', 'View All Products in Shop')}</span>
+                <span>{t('সব পণ্য দেখুন', 'Browse All Products')}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>

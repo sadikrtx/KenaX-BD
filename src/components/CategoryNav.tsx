@@ -1,108 +1,254 @@
-import React, { useRef, useEffect, useState, useMemo } from 'react';
-import {
-  Smartphone,
-  Shirt,
-  Armchair,
-  Sparkles,
-  Dumbbell,
-  Baby,
-  Car,
-  HeartPulse,
-  Headphones,
-  Grid,
-  ChevronRight,
-  ChevronLeft,
-} from 'lucide-react';
-import { Category } from '../types';
+import React, { useRef, useMemo, useState, useEffect } from 'react';
+import { ChevronRight, ChevronLeft } from 'lucide-react';
+import { Category, CategoryDisplayStyle, Product } from '../types';
 import { useLanguage } from '../context/LanguageContext';
+import { countProductsForCategory } from '../utils/storefrontHelpers';
+import { getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { getSynchronouslyResolvedMedia, resolveOriginalImageMedia } from '../lib/firebase';
+import { getVisibleStorefrontCategories } from '../utils/categoryTaxonomy';
+import { CategoryIconRenderer } from './admin/categories/CategoryIconBadge';
+import heroEditorialImg from '../assets/images/hero_editorial_fashion_1795335559008.jpg';
+import emptyFlatlayImg from '../assets/images/empty_cart_flatlay_1795335560566.jpg';
+import deliveryParcelImg from '../assets/images/delivery_parcel_cod_1795335564061.jpg';
+import showroomImg from '../assets/images/contact_dhaka_showroom_1795335564305.jpg';
 
 interface CategoryNavProps {
   categories: Category[];
+  products?: Product[];
   selectedCategory: string;
   onSelectCategory: (categoryName: string) => void;
   onNavigate: (view: string) => void;
+  displayStyle?: CategoryDisplayStyle;
 }
 
-export const CategoryNav: React.FC<CategoryNavProps> = ({
+const FALLBACK_TILE_PHOTOS = [heroEditorialImg, emptyFlatlayImg, deliveryParcelImg, showroomImg];
+
+const CategoryPhotoTile: React.FC<{
+  category: Category & { liveCount?: number };
+  sampleImage?: string;
+  fallbackIndex: number;
+  displayName: string;
+  displayStyle: CategoryDisplayStyle;
+  isSelected: boolean;
+  onClick: () => void;
+}> = ({ category, sampleImage, fallbackIndex, displayName, displayStyle, isSelected, onClick }) => {
+  const { t } = useLanguage();
+  const fallbackSrc = FALLBACK_TILE_PHOTOS[fallbackIndex % FALLBACK_TILE_PHOTOS.length];
+  const [imgSrc, setImgSrc] = useState<string>(() => {
+    if (!sampleImage) return fallbackSrc;
+    if (sampleImage.startsWith('media://')) {
+      return getSynchronouslyResolvedMedia(sampleImage) || fallbackSrc;
+    }
+    return getOptimizedImageUrl(sampleImage, 500);
+  });
+
+  useEffect(() => {
+    let mounted = true;
+    if (!sampleImage) {
+      setImgSrc(fallbackSrc);
+      return;
+    }
+    if (sampleImage.startsWith('media://')) {
+      const cached = getSynchronouslyResolvedMedia(sampleImage);
+      if (cached) {
+        setImgSrc(cached);
+      } else {
+        resolveOriginalImageMedia(sampleImage).then((url) => {
+          if (mounted) setImgSrc(url && !url.startsWith('media://') ? url : fallbackSrc);
+        });
+      }
+    } else {
+      setImgSrc(getOptimizedImageUrl(sampleImage, 500));
+    }
+    return () => {
+      mounted = false;
+    };
+  }, [sampleImage, fallbackSrc]);
+
+  if (displayStyle === 'circle') {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`group flex flex-col items-center text-center shrink-0 w-[124px] sm:w-[144px] p-3 rounded-2xl bg-white border transition-all cursor-pointer shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] ${
+          isSelected
+            ? 'border-[#0E6B5C] ring-2 ring-[#0E6B5C]/25'
+            : 'border-[#EDE7DD] hover:border-[#0E6B5C]'
+        }`}
+      >
+        <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden bg-[#FAF6F0] border-2 border-[#EDE7DD] group-hover:border-[#0E6B5C] transition-colors">
+          <img
+            src={imgSrc}
+            alt={displayName}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={(e) => {
+              if (e.currentTarget.src !== fallbackSrc) {
+                e.currentTarget.src = fallbackSrc;
+              }
+            }}
+            className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+          />
+        </div>
+        <h3 className="sf-serif text-xs sm:text-sm font-bold text-[#1B1B1B] group-hover:text-[#0E6B5C] transition-colors line-clamp-1 mt-2.5">
+          {displayName}
+        </h3>
+        {typeof category.liveCount === 'number' && (
+          <p className="text-[11px] text-[#9A968F] mt-0.5 tabular-nums">
+            {category.liveCount} {t('টি পণ্য', category.liveCount === 1 ? 'item' : 'items')}
+          </p>
+        )}
+      </button>
+    );
+  }
+
+  if (displayStyle === 'icon') {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`group flex flex-col items-center justify-center text-center shrink-0 w-[136px] sm:w-[160px] p-4 rounded-2xl bg-white border transition-all cursor-pointer shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] ${
+          isSelected
+            ? 'border-[#0E6B5C] ring-2 ring-[#0E6B5C]/25'
+            : 'border-[#EDE7DD] hover:border-[#0E6B5C]'
+        }`}
+      >
+        <div className="w-14 h-14 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] group-hover:bg-[#0F766E] group-hover:text-white transition-colors flex items-center justify-center">
+          <CategoryIconRenderer iconName={category.icon} className="w-7 h-7" />
+        </div>
+        <h3 className="sf-serif text-xs sm:text-sm font-bold text-[#1B1B1B] group-hover:text-[#0E6B5C] transition-colors line-clamp-1 mt-3">
+          {displayName}
+        </h3>
+        {typeof category.liveCount === 'number' && (
+          <p className="text-[11px] text-[#9A968F] mt-0.5 tabular-nums">
+            {category.liveCount} {t('টি পণ্য', category.liveCount === 1 ? 'item' : 'items')}
+          </p>
+        )}
+      </button>
+    );
+  }
+
+  // Default: 'box' square card
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`group relative rounded-xl overflow-hidden bg-white border transition-all cursor-pointer text-left shrink-0 w-[148px] sm:w-[176px] md:w-[196px] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] ${
+        isSelected
+          ? 'border-[#0E6B5C] ring-2 ring-[#0E6B5C]/25'
+          : 'border-[#EDE7DD] hover:border-[#0E6B5C]'
+      }`}
+    >
+      <div className="aspect-[4/3] w-full overflow-hidden bg-[#FAF6F0]">
+        <img
+          src={imgSrc}
+          alt={displayName}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            if (e.currentTarget.src !== fallbackSrc) {
+              e.currentTarget.src = fallbackSrc;
+            }
+          }}
+          className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+        />
+      </div>
+
+      <div className="p-3 bg-white border-t border-[#EDE7DD]">
+        <h3 className="sf-serif text-sm font-bold text-[#1B1B1B] group-hover:text-[#0E6B5C] transition-colors line-clamp-1">
+          {displayName}
+        </h3>
+        {typeof category.liveCount === 'number' && (
+          <p className="text-[11px] text-[#9A968F] mt-0.5 tabular-nums">
+            {category.liveCount} {t('টি পণ্য', category.liveCount === 1 ? 'item' : 'items')}
+          </p>
+        )}
+      </div>
+    </button>
+  );
+};
+
+export const CategoryNav: React.FC<CategoryNavProps> = React.memo(({
   categories,
+  products = [],
   selectedCategory,
   onSelectCategory,
   onNavigate,
+  displayStyle = 'box',
 }) => {
   const { t } = useLanguage();
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const getCategoryDisplayName = (name: string) => {
+  const getCategoryDisplayName = (cat: Category) => {
+    if (cat.banglaName) return t(cat.banglaName, cat.name);
     const map: Record<string, string> = {
       'Electronics & Gadgets': 'ইলেকট্রনিক্স ও গ্যাজেট',
-      'Fashion & Clothing': 'ফ্যাশন ও ক্লথিং',
+      'Fashion & Clothing': 'ফ্যাশন ও পোশাক',
       'Fashion & Lifestyle': 'ফ্যাশন ও লাইফস্টাইল',
       'Home & Living': 'হোম ও লিভিং',
-      'Beauty & Personal Care': 'বিউটি ও পার্সোনাল কেয়ার',
+      'Beauty & Personal Care': 'বিউটি ও কেয়ার',
       'Sports & Fitness': 'স্পোর্টস ও ফিটনেস',
-      'Toys & Kids': 'টয় ও বেবি কেয়ার',
+      'Toys & Kids': 'বেবি ও কিডস',
       'Automotive': 'অটোমোটিভ',
-      'Health & Wellness': 'হেলথ ও ওয়েলনেস',
+      'Health & Wellness': 'হেলথ ও ওয়েলনেস',
       'Accessories': 'অ্যাক্সেসরিজ',
     };
-    return t(map[name] || name, name);
-  };
-  const getIcon = (slug: string) => {
-    switch (slug) {
-      case 'electronics-gadgets':
-        return <Smartphone className="w-6 h-6 text-sky-600" />;
-      case 'fashion-clothing':
-        return <Shirt className="w-6 h-6 text-rose-500" />;
-      case 'home-living':
-        return <Armchair className="w-6 h-6 text-emerald-600" />;
-      case 'beauty-personal-care':
-        return <Sparkles className="w-6 h-6 text-purple-500" />;
-      case 'sports-fitness':
-        return <Dumbbell className="w-6 h-6 text-blue-600" />;
-      case 'toys-kids':
-        return <Baby className="w-6 h-6 text-amber-500" />;
-      case 'automotive':
-        return <Car className="w-6 h-6 text-sky-700" />;
-      case 'health-wellness':
-        return <HeartPulse className="w-6 h-6 text-red-500" />;
-      case 'accessories':
-        return <Headphones className="w-6 h-6 text-indigo-600" />;
-      default:
-        return <Grid className="w-6 h-6 text-slate-600" />;
-    }
+    return t(map[cat.name] || cat.name, cat.name);
   };
 
   const sortedCategories = useMemo(() => {
-    return [...categories].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
-  }, [categories]);
-
-  const hasMoreThanNine = sortedCategories.length > 9;
-
-  // Manual smooth scroll helpers
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const visibleBase = getVisibleStorefrontCategories(categories);
+    if (!products || products.length === 0) return visibleBase;
+    return visibleBase
+      .map((cat) => {
+        const lower = cat.name.trim().toLowerCase();
+        const matchingProduct = products.find(
+          (p) =>
+            p.status !== 'draft' &&
+            p.status !== 'archived' &&
+            ((p.category || '').trim().toLowerCase() === lower ||
+              (p.categories || []).some((c) => c.trim().toLowerCase() === lower)) &&
+            p.images &&
+            p.images[0]
+        );
+        return {
+          ...cat,
+          liveCount: countProductsForCategory(products, cat.name),
+          sampleImage:
+            cat.featuredImage ||
+            (cat as { image?: string; imageUrl?: string }).image ||
+            (cat as { imageUrl?: string }).imageUrl ||
+            matchingProduct?.images?.[0],
+        };
+      })
+      .filter((cat) => cat.liveCount > 0);
+  }, [categories, products]);
 
   const handleManualScroll = (direction: 'left' | 'right') => {
     const container = scrollContainerRef.current;
     if (!container) return;
-    const delta = direction === 'left' ? -280 : 280;
-    container.scrollBy({ left: delta, behavior: 'smooth' });
+    container.scrollBy({ left: direction === 'left' ? -300 : 300, behavior: 'smooth' });
   };
 
+  if (sortedCategories.length === 0) {
+    return null;
+  }
+
   return (
-    <section className="max-w-[1536px] mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-5">
-      {/* Header section with title, subtitle & View All */}
-      <div className="flex items-center justify-between mb-3">
-        <div>
-          <h2 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white">{t('ক্যাটাগরি অনুযায়ী শপ করুন', 'Shop by Category')}</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{t('সেরা কালেকশন থেকে আপনার পছন্দের ক্যাটাগরি বেছে নিন', 'Explore our wide collection of categories')}</p>
-        </div>
+    <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="flex items-center justify-between mb-4 sm:mb-6">
+        <h2 className="sf-serif text-xl sm:text-2xl lg:text-3xl font-bold text-[#1B1B1B]">
+          {t('ক্যাটাগরি অনুযায়ী শপ করুন', 'Shop by Category')}
+        </h2>
+
         <div className="flex items-center gap-2">
-          {/* Manual arrow controls visible on desktop and tablet */}
-          <div className="hidden sm:flex items-center gap-1.5 mr-2">
+          <div className="hidden sm:flex items-center gap-1.5 mr-1">
             <button
               type="button"
               onClick={() => handleManualScroll('left')}
-              className="w-7 h-7 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors cursor-pointer"
-              title="Scroll Left"
+              className="w-8 h-8 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#5C5A57] hover:text-[#0E6B5C] flex items-center justify-center transition-colors cursor-pointer"
               aria-label="Scroll Left"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -110,19 +256,20 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({
             <button
               type="button"
               onClick={() => handleManualScroll('right')}
-              className="w-7 h-7 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors cursor-pointer"
-              title="Scroll Right"
+              className="w-8 h-8 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#5C5A57] hover:text-[#0E6B5C] flex items-center justify-center transition-colors cursor-pointer"
               aria-label="Scroll Right"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
+
           <button
+            type="button"
             onClick={() => {
               onSelectCategory('All');
               onNavigate('shop');
             }}
-            className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 flex items-center gap-1 cursor-pointer py-1"
+            className="text-xs sm:text-sm font-semibold text-[#0E6B5C] hover:underline inline-flex items-center gap-1 cursor-pointer"
           >
             <span>{t('সব দেখুন', 'View All')}</span>
             <ChevronRight className="w-4 h-4" />
@@ -130,44 +277,27 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({
         </div>
       </div>
 
-      {/* High performance native momentum touch scroll */}
-      <div className="relative">
-        <div
-          ref={scrollContainerRef}
-          className="flex items-center gap-2.5 sm:gap-3.5 overflow-x-auto scrollbar-none py-1 px-0.5 overscroll-x-contain touch-pan-x"
-          style={{ WebkitOverflowScrolling: 'touch' }}
-        >
-          {sortedCategories.map((cat) => {
-            const isSelected = selectedCategory === cat.name;
-            return (
-              <button
-                key={cat.id || cat.slug}
-                type="button"
-                onClick={() => {
-                  onSelectCategory(cat.name);
-                  onNavigate('shop');
-                }}
-                className={`flex flex-col items-center justify-center p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer text-center shrink-0 select-none group active:scale-95 ${
-                  isSelected
-                    ? 'bg-sky-50 dark:bg-sky-950/80 border-sky-500 dark:border-sky-500 shadow-xs ring-2 ring-sky-500/30'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-500 hover:shadow-xs'
-                } w-[112px] sm:w-[136px] md:w-[150px]`}
-              >
-                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 group-hover:bg-sky-50 dark:group-hover:bg-sky-950/50 flex items-center justify-center mb-1.5 sm:mb-2 transition-colors">
-                  {getIcon(cat.slug)}
-                </div>
-                <span className="text-[11px] sm:text-xs font-black text-slate-900 dark:text-white line-clamp-1 leading-tight group-hover:text-sky-600 dark:group-hover:text-sky-400 w-full px-1">
-                  {getCategoryDisplayName(cat.name)}
-                </span>
-                <span className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {cat.itemCount ?? 10}+ {t('টি পণ্য', 'items')}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+      <div
+        ref={scrollContainerRef}
+        className="flex items-stretch gap-3 sm:gap-5 overflow-x-auto scrollbar-none pb-2 overscroll-x-contain touch-pan-x"
+        style={{ WebkitOverflowScrolling: 'touch' }}
+      >
+        {sortedCategories.map((cat, idx) => (
+          <CategoryPhotoTile
+            key={cat.id || cat.slug || idx}
+            category={cat}
+            sampleImage={(cat as Category & { sampleImage?: string }).sampleImage}
+            fallbackIndex={idx}
+            displayName={getCategoryDisplayName(cat)}
+            displayStyle={displayStyle}
+            isSelected={selectedCategory === cat.name}
+            onClick={() => {
+              onSelectCategory(cat.name);
+              onNavigate('shop');
+            }}
+          />
+        ))}
       </div>
     </section>
   );
-};
-
+});

@@ -12,8 +12,8 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({
   variant = 'compact',
   className = '',
 }) => {
-  const { theme, toggleTheme, isDark } = useTheme();
-  const { t, language } = useLanguage();
+  const { toggleTheme, isDark } = useTheme();
+  const { language } = useLanguage();
 
   const isBn = language === 'bn';
 
@@ -31,9 +31,9 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({
         title={isDark ? (isBn ? 'ডে মোড চালু করুন' : 'Switch to Day Mode') : (isBn ? 'নাইট মোড চালু করুন' : 'Switch to Night Mode')}
       >
         {isDark ? (
-          <Sun className="w-4 h-4 text-amber-400 fill-amber-400/20" />
+          <Sun className="w-[18px] h-[18px] text-amber-400" strokeWidth={1.9} />
         ) : (
-          <Moon className="w-4 h-4 text-indigo-600 fill-indigo-600/20" />
+          <Moon className="w-[18px] h-[18px] text-indigo-600" strokeWidth={1.9} />
         )}
       </button>
     );
@@ -53,9 +53,9 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({
         title={isDark ? (isBn ? 'ডে মোডে পরিবর্তন করুন' : 'Switch to Day Mode') : (isBn ? 'নাইট মোডে পরিবর্তন করুন' : 'Switch to Night Mode')}
       >
         {isDark ? (
-          <Sun className="w-4 h-4 text-amber-400 fill-amber-400/20 transition-transform hover:rotate-45" />
+          <Sun className="w-[18px] h-[18px] text-amber-400 transition-transform hover:rotate-45" strokeWidth={1.9} />
         ) : (
-          <Moon className="w-4 h-4 text-indigo-600 fill-indigo-600/20 transition-transform hover:-rotate-12" />
+          <Moon className="w-[18px] h-[18px] text-indigo-600 transition-transform hover:-rotate-12" strokeWidth={1.9} />
         )}
       </button>
     );
@@ -68,16 +68,16 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({
       onClick={toggleTheme}
       className={`group p-2 rounded-xl border transition-all duration-200 cursor-pointer flex items-center justify-center select-none active:scale-95 ${
         isDark
-          ? 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-slate-700/80 shadow-xs'
-          : 'bg-slate-100 hover:bg-slate-200 text-indigo-600 border-slate-200 shadow-2xs'
+          ? 'bg-slate-800/90 hover:bg-slate-700 text-amber-300 border-slate-700/80 shadow-xs'
+          : 'bg-slate-100/90 hover:bg-slate-200 text-slate-700 border-slate-200/70 shadow-2xs'
       } ${className}`}
       aria-label={isDark ? (isBn ? 'ডে মোডে পরিবর্তন করুন' : 'Switch to Day Mode') : (isBn ? 'নাইট মোডে পরিবর্তন করুন' : 'Switch to Night Mode')}
       title={isDark ? (isBn ? 'ডে মোডে পরিবর্তন করুন' : 'Switch to Day Mode') : (isBn ? 'নাইট মোডে পরিবর্তন করুন' : 'Switch to Night Mode')}
     >
       {isDark ? (
-        <Sun className="w-4 h-4 text-amber-400 fill-amber-400/20 transition-transform group-hover:rotate-45" />
+        <Sun className="w-[18px] h-[18px] text-amber-400 transition-transform group-hover:rotate-45" strokeWidth={1.9} />
       ) : (
-        <Moon className="w-4 h-4 text-indigo-600 fill-indigo-600/20 transition-transform group-hover:-rotate-12" />
+        <Moon className="w-[18px] h-[18px] text-slate-700 transition-transform group-hover:-rotate-12" strokeWidth={1.9} />
       )}
     </button>
   );

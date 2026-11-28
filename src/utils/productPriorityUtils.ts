@@ -53,8 +53,8 @@ export function sortProductsByPagePriority(products: Product[], pageKey?: string
  */
 export function getAvailablePageOptions(categories: Category[] = [], products: Product[] = []): PageOption[] {
   const options: PageOption[] = [
-    { key: 'home', label: 'Home Page (হোম পেজ)', type: 'system' },
-    { key: 'shop', label: 'Shop / All Products Page (সব প্রোডাক্ট পেজ)', type: 'system' },
+    { key: 'home', label: 'হোম পেজ', type: 'system' },
+    { key: 'shop', label: 'সব প্রোডাক্ট পেজ', type: 'system' },
   ];
 
   // Collect Category Pages

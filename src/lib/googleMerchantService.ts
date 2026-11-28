@@ -18,10 +18,14 @@ function sanitizeXml(text?: string): string {
 export async function getEligibleGoogleMerchantProducts(isEnvPreview: boolean = false): Promise<Product[]> {
   const allProducts = await getAllProductsFromSQL(isEnvPreview);
   return allProducts.filter((p) => {
-    if (!p || !p.id || !p.name) return false;
+    if (!p || !p.id || !p.name || !String(p.name).trim()) return false;
+    if ((p as any).isDeleted || (p as any).isHidden) return false;
     const price = Number(p.price) || 0;
     if (price <= 0) return false;
-    const hasImage = Boolean(p.images && p.images.length > 0 && p.images[0]);
+    const hasImage = Boolean(
+      (Array.isArray(p.images) && p.images.some((img) => img && String(img).trim())) ||
+      ((p as any).image && String((p as any).image).trim())
+    );
     return hasImage;
   });
 }
@@ -54,7 +58,9 @@ export async function generateGoogleMerchantXml(
     );
     const slug = product.slug || product.id;
     const link = `${baseUrl.replace(/\/$/, '')}/?product=${encodeURIComponent(slug)}&utm_source=google&utm_medium=shopping`;
-    const primaryImage = product.images && product.images[0] ? product.images[0] : '';
+    const primaryImage =
+      (Array.isArray(product.images) && product.images.find((img) => img && String(img).trim())) ||
+      ((product as any).image ? String((product as any).image).trim() : '');
     const additionalImages = (product.images || []).slice(1, 10);
 
     // Availability
@@ -62,9 +68,11 @@ export async function generateGoogleMerchantXml(
       product.stockStatus === 'out_of_stock' || (typeof product.stock === 'number' && product.stock <= 0);
     const availability = isOutOfStock ? 'out_of_stock' : 'in_stock';
 
-    const price = `${(product.price || 0).toFixed(2)} BDT`;
+    const hasDiscount = Boolean(product.originalPrice && product.originalPrice > product.price);
+    const regularPrice = `${(hasDiscount ? product.originalPrice! : product.price || 0).toFixed(2)} BDT`;
+    const salePrice = hasDiscount ? `${(product.price || 0).toFixed(2)} BDT` : '';
     const brand = sanitizeXml(product.brand || 'KenaX BD');
-    const category = sanitizeXml(product.category || 'Apparel &amp; Accessories');
+    const category = sanitizeXml(product.category || 'Apparel & Accessories');
     const sku = sanitizeXml(product.sku || product.id);
 
     xml += `    <item>
@@ -82,13 +90,11 @@ export async function generateGoogleMerchantXml(
     }
 
     xml += `      <g:availability>${availability}</g:availability>
-      <g:price>${price}</g:price>
+      <g:price>${regularPrice}</g:price>
 `;
 
-    if (product.originalPrice && product.originalPrice > product.price) {
-      const origPrice = `${product.originalPrice.toFixed(2)} BDT`;
-      xml += `      <g:sale_price>${price}</g:sale_price>\n`;
-      xml += `      <g:price>${origPrice}</g:price>\n`;
+    if (salePrice) {
+      xml += `      <g:sale_price>${salePrice}</g:sale_price>\n`;
     }
 
     xml += `      <g:brand>${brand}</g:brand>

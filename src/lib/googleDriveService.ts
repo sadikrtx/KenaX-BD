@@ -1,11 +1,11 @@
-import { auth, db, isQuotaExceededError, markQuotaExceeded, isQuotaExceededFlag } from './firebase.ts';
+import { auth, db } from './firebase.ts';
 import {
   GoogleAuthProvider,
   signInWithPopup,
   onAuthStateChanged,
   User,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, setDoc } from 'firebase/firestore';
 
 // Scopes required for Google Drive integration (disabled)
 export const SCOPES: string[] = [];
@@ -17,142 +17,76 @@ provider.setCustomParameters({
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
-let cachedPermanentKey: string | null = null;
 let cachedUser: any = null;
 let cachedFolderId: string | null = null;
+let serverHasDriveToken = false;
 
-// Initial local storage hydration for instant offline & reload permanence
+// Clean up any legacy raw tokens from browser localStorage
 if (typeof window !== 'undefined') {
   try {
-    const localToken = localStorage.getItem('kenax_google_drive_token');
-    const localPermKey = localStorage.getItem('kenax_google_drive_permanent_key');
+    localStorage.removeItem('kenax_google_drive_token');
+    localStorage.removeItem('kenax_google_drive_permanent_key');
+    localStorage.removeItem('kenax_google_drive_webhook');
     const localUser = localStorage.getItem('kenax_google_drive_user');
     const localFolderId = localStorage.getItem('kenax_google_drive_folder_id');
-    if (localToken) cachedAccessToken = localToken;
-    if (localPermKey) cachedPermanentKey = localPermKey;
     if (localUser) cachedUser = JSON.parse(localUser);
     if (localFolderId) cachedFolderId = localFolderId;
   } catch {}
 }
 
-// Background sync from Server and Firestore on load
-export const hydrateGoogleDriveState = async (): Promise<{ token: string | null; user: any; permanentKey: string | null }> => {
-  // 1. Try local memory
-  if ((cachedPermanentKey || cachedAccessToken) && cachedUser) {
-    return { token: cachedPermanentKey || cachedAccessToken, user: cachedUser, permanentKey: cachedPermanentKey };
-  }
-
-  // 2. Try LocalStorage
-  if (typeof window !== 'undefined') {
-    try {
-      const localToken = localStorage.getItem('kenax_google_drive_token');
-      const localPermKey = localStorage.getItem('kenax_google_drive_permanent_key');
-      const localUser = localStorage.getItem('kenax_google_drive_user');
-      if (localPermKey) cachedPermanentKey = localPermKey;
-      if (localToken) cachedAccessToken = localToken;
-      if (localUser) cachedUser = JSON.parse(localUser);
-    } catch {}
-  }
-
-  // 3. Try Server Store
+// Background sync from Server (returns connection metadata & masked status only — never raw tokens)
+export const hydrateGoogleDriveState = async (): Promise<{ token: string | null; hasToken: boolean; user: any; permanentKey: string | null }> => {
   try {
     const res = await fetch('/api/drive/token');
     if (res.ok) {
       const data = await res.json();
-      if (data.token || data.permanentKey) {
-        if (data.permanentKey) cachedPermanentKey = data.permanentKey;
-        if (data.token) cachedAccessToken = data.token;
-        cachedUser = data.user || cachedUser;
-        if (data.folderId) cachedFolderId = data.folderId;
-        if (typeof window !== 'undefined') {
-          try {
-            if (data.token) localStorage.setItem('kenax_google_drive_token', data.token);
-            if (data.permanentKey) localStorage.setItem('kenax_google_drive_permanent_key', data.permanentKey);
-            if (data.user) localStorage.setItem('kenax_google_drive_user', JSON.stringify(data.user));
-            if (data.folderId) localStorage.setItem('kenax_google_drive_folder_id', data.folderId);
-          } catch {}
-        }
-        return { token: cachedPermanentKey || cachedAccessToken, user: cachedUser, permanentKey: cachedPermanentKey };
+      serverHasDriveToken = Boolean(data.hasToken || data.hasPermanentKey);
+      if (data.user) cachedUser = data.user;
+      if (data.folderId) cachedFolderId = data.folderId;
+      if (typeof window !== 'undefined' && data.user) {
+        try {
+          localStorage.setItem('kenax_google_drive_user', JSON.stringify(data.user));
+          if (data.folderId) localStorage.setItem('kenax_google_drive_folder_id', data.folderId);
+        } catch {}
       }
+      return { token: cachedAccessToken, hasToken: serverHasDriveToken, user: cachedUser, permanentKey: null };
     }
   } catch {}
 
-  // 4. Try Firestore doc settings/google_drive
-  if (!isQuotaExceededFlag) {
-    try {
-      const snap = await getDoc(doc(db, 'settings', 'google_drive'));
-      if (snap.exists()) {
-        const data = snap.data();
-        if (data?.permanentKey) cachedPermanentKey = data.permanentKey;
-        if (data?.token) cachedAccessToken = data.token;
-        cachedUser = data.user || cachedUser;
-        if (data.folderId) cachedFolderId = data.folderId;
-        if (typeof window !== 'undefined') {
-          try {
-            if (data.permanentKey) localStorage.setItem('kenax_google_drive_permanent_key', data.permanentKey);
-            if (data.token) localStorage.setItem('kenax_google_drive_token', data.token);
-            if (data.user) localStorage.setItem('kenax_google_drive_user', JSON.stringify(data.user));
-            if (data.folderId) localStorage.setItem('kenax_google_drive_folder_id', data.folderId);
-          } catch {}
-        }
-      }
-    } catch (err) {
-      if (isQuotaExceededError(err)) markQuotaExceeded(err);
-    }
-  }
-
-  return { token: cachedPermanentKey || cachedAccessToken, user: cachedUser, permanentKey: cachedPermanentKey };
+  return { token: cachedAccessToken, hasToken: serverHasDriveToken || Boolean(cachedAccessToken), user: cachedUser, permanentKey: null };
 };
 
-// Save Permanent Google Drive App Key (never expires, persists across reloads and offline/online transitions)
+// Save Permanent Google Drive App Key to server vault only (never in localStorage or Firestore)
 export const saveGoogleDrivePermanentKey = async (
   key: string,
   userEmail: string = 'sadikrtx3060@gmail.com'
 ): Promise<boolean> => {
   const cleanKey = key.trim();
-  cachedPermanentKey = cleanKey;
+  if (!cleanKey) return false;
   if (!cachedUser) {
-    cachedUser = { email: userEmail, displayName: 'KenaX Admin (Permanent Key)' };
+    cachedUser = { email: userEmail, displayName: 'KenaX Admin' };
   }
+  serverHasDriveToken = true;
 
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem('kenax_google_drive_permanent_key', cleanKey);
       localStorage.setItem('kenax_google_drive_user', JSON.stringify(cachedUser));
     } catch {}
   }
 
-  // Sync with Server
-  fetch('/api/drive/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      token: cleanKey,
-      permanentKey: cleanKey,
-      userEmail,
-      userName: 'KenaX Admin (Permanent Key)',
-    }),
-  }).catch(() => {});
+  try {
+    await fetch('/api/drive/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: cleanKey,
+        permanentKey: cleanKey,
+        userEmail,
+        userName: cachedUser.displayName || 'KenaX Admin',
+      }),
+    });
+  } catch {}
 
-  // Persist to Firestore
-  if (!isQuotaExceededFlag) {
-    try {
-      await setDoc(
-        doc(db, 'settings', 'google_drive'),
-        {
-          permanentKey: cleanKey,
-          token: cleanKey,
-          user: cachedUser,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-      return true;
-    } catch (err) {
-      if (isQuotaExceededError(err)) markQuotaExceeded(err);
-      return true;
-    }
-  }
   return true;
 };
 
@@ -164,21 +98,20 @@ export const initGoogleDriveAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
-  hydrateGoogleDriveState().then(({ token, user }) => {
-    if (token && user && onAuthSuccess) {
-      onAuthSuccess(user as User, token);
+  hydrateGoogleDriveState().then(({ token, hasToken, user }) => {
+    if ((token || hasToken) && user && onAuthSuccess) {
+      onAuthSuccess(user as User, token || 'server_vault_configured');
     }
   });
 
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
       cachedUser = user;
-      if (cachedAccessToken && onAuthSuccess) {
-        onAuthSuccess(user, cachedAccessToken);
+      if ((cachedAccessToken || serverHasDriveToken) && onAuthSuccess) {
+        onAuthSuccess(user, cachedAccessToken || 'server_vault_configured');
       }
     } else {
-      // Retain persistent token even if standard Firebase auth changes, unless explicitly disconnected
-      if (!isSigningIn && !cachedAccessToken) {
+      if (!isSigningIn && !cachedAccessToken && !serverHasDriveToken) {
         if (onAuthFailure) onAuthFailure();
       }
     }
@@ -188,13 +121,12 @@ export const initGoogleDriveAuth = (
 export const getGoogleUser = (): User | null => cachedUser;
 
 export const getGoogleAccessToken = async (): Promise<string | null> => {
-  if (cachedPermanentKey) return cachedPermanentKey;
   if (cachedAccessToken) return cachedAccessToken;
-  const hydrated = await hydrateGoogleDriveState();
-  return hydrated.permanentKey || hydrated.token;
+  await hydrateGoogleDriveState();
+  return cachedAccessToken;
 };
 
-// Sign in with Google to get Drive access token
+// Sign in with Google to get Drive access token and store it strictly in server vault
 export const signInWithGoogleDrive = async (): Promise<{
   user: User;
   accessToken: string;
@@ -208,11 +140,10 @@ export const signInWithGoogleDrive = async (): Promise<{
     }
     cachedAccessToken = credential.accessToken;
     cachedUser = result.user;
+    serverHasDriveToken = true;
 
-    // 1. Save to LocalStorage for instant offline recovery
     if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('kenax_google_drive_token', cachedAccessToken);
         localStorage.setItem(
           'kenax_google_drive_user',
           JSON.stringify({
@@ -224,8 +155,7 @@ export const signInWithGoogleDrive = async (): Promise<{
       } catch {}
     }
 
-    // 2. Sync token with server so customer reviews upload seamlessly to this Admin Google Drive
-    fetch('/api/drive/token', {
+    await fetch('/api/drive/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -234,23 +164,6 @@ export const signInWithGoogleDrive = async (): Promise<{
         userName: result.user.displayName,
       }),
     }).catch(() => {});
-
-    // 3. Persist to Firestore for permanent cross-device & cloud sync
-    try {
-      setDoc(
-        doc(db, 'settings', 'google_drive'),
-        {
-          token: cachedAccessToken,
-          user: {
-            email: result.user.email,
-            displayName: result.user.displayName,
-            photoURL: result.user.photoURL,
-          },
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      ).catch(() => {});
-    } catch {}
 
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err: any) {
@@ -265,16 +178,18 @@ export const logoutGoogleDrive = async () => {
   cachedAccessToken = null;
   cachedFolderId = null;
   cachedUser = null;
+  serverHasDriveToken = false;
   if (typeof window !== 'undefined') {
     try {
       localStorage.removeItem('kenax_google_drive_token');
+      localStorage.removeItem('kenax_google_drive_permanent_key');
       localStorage.removeItem('kenax_google_drive_user');
       localStorage.removeItem('kenax_google_drive_folder_id');
     } catch {}
   }
-  fetch('/api/drive/token', { method: 'DELETE' }).catch(() => {});
+  await fetch('/api/drive/token', { method: 'DELETE' }).catch(() => {});
   try {
-    setDoc(doc(db, 'settings', 'google_drive'), { token: null, user: null, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+    setDoc(doc(db, 'settings', 'google_drive'), { token: null, permanentKey: null, user: null, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
   } catch {}
 };
 
@@ -474,49 +389,18 @@ export const listReviewFolderFiles = async (
     driveLink?: string;
   }>
 > => {
-  // 1. Try Google Apps Script Webhook (no OAuth required)
+  // 1. Fetch via server-side customer-reviews endpoint (never reads webhook URLs from localStorage)
   try {
-    let webhookUrl = '';
-    if (typeof window !== 'undefined') {
-      webhookUrl = localStorage.getItem('kenax_google_drive_webhook') || '';
-      if (!webhookUrl) {
-        const rawSettings = localStorage.getItem('kenax_gmail_alert_settings');
-        if (rawSettings) {
-          try {
-            const parsed = JSON.parse(rawSettings);
-            webhookUrl = parsed.webhookUrl || '';
-          } catch {}
-        }
+    const serverRes = await fetch('/api/drive/customer-reviews').catch(() => null);
+    if (serverRes && serverRes.ok) {
+      const data = await serverRes.json().catch(() => null);
+      if (data && Array.isArray(data.files) && data.files.length > 0) {
+        return data.files;
       }
     }
+  } catch {}
 
-    if (webhookUrl && webhookUrl.includes('script.google.com')) {
-      const gasRes = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'listReviewFiles' }),
-      }).catch(() => null);
-
-      if (gasRes && gasRes.ok) {
-        const data = await gasRes.json().catch(() => null);
-        if (data && Array.isArray(data.files) && data.files.length > 0) {
-          return data.files.map((f: any) => ({
-            id: f.id,
-            name: f.name || 'Review Photo',
-            url: f.url || getDrivePermanentUrl(f.id),
-            driveLink: f.driveLink || `https://drive.google.com/uc?export=view&id=${f.id}`,
-            mimeType: f.mimeType || 'image/jpeg',
-            createdTime: f.createdTime,
-            size: f.size,
-          }));
-        }
-      }
-    }
-  } catch (gasErr) {
-    console.warn('[Apps Script List Files Notice]:', gasErr);
-  }
-
-  // 2. Try Direct Google Drive API if token is available
+  // 2. Try Direct Google Drive API if session token is in memory
   if (token) {
     try {
       const folderId = await getOrCreateReviewFolder(token);
@@ -764,57 +648,7 @@ export const uploadCustomerReviewPhoto = async (
 
   if (onProgress) onProgress(45);
 
-  // 2. Upload via Google Apps Script Webhook to Google Drive "Customer Reviews" folder
-  try {
-    let webhookUrl = '';
-    if (typeof window !== 'undefined') {
-      webhookUrl = localStorage.getItem('kenax_google_drive_webhook') || '';
-      if (!webhookUrl) {
-        const rawSettings = localStorage.getItem('kenax_gmail_alert_settings');
-        if (rawSettings) {
-          try {
-            const parsed = JSON.parse(rawSettings);
-            webhookUrl = parsed.webhookUrl || '';
-          } catch {}
-        }
-      }
-    }
-    if (!webhookUrl) {
-      webhookUrl = 'https://script.google.com/macros/s/AKfycbz-561X29AU3IfkMxvjh__Wi6F9U0NteYNFIg7B2RpD8V5pbAvNoSVFP2Nu35NdP5HjXA/exec';
-    }
-
-    if (webhookUrl && webhookUrl.includes('script.google.com') && base64Data) {
-      const gasRes = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'uploadReviewPhoto',
-          filename: customFilename,
-          productTitle: pTitleClean,
-          customerName: cNameClean,
-          mimeType: file.type || 'image/jpeg',
-          base64Data,
-        }),
-      }).catch(() => null);
-
-      if (gasRes && gasRes.ok) {
-        const data = await gasRes.json().catch(() => null);
-        if (data && data.url) {
-          if (onProgress) onProgress(100);
-          return {
-            url: data.url,
-            fileId: data.fileId,
-            isGoogleDrive: true,
-            name: customFilename,
-          };
-        }
-      }
-    }
-  } catch (gasErr) {
-    console.warn('[Google Apps Script Photo Upload]:', gasErr);
-  }
-
-  // 3. Upload through Server Relay with linked Admin Google Drive
+  // 2. Upload through Server Relay with linked Admin Google Drive (server vault holds OAuth/Apps Script credentials)
   try {
     if (base64Data) {
       if (onProgress) onProgress(65);

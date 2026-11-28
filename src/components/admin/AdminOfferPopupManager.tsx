@@ -1,43 +1,29 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  SaasDonutChart,
-  SaasBarChart,
-  CollapsibleAnalyticsPanel,
-  SAAS_CHART_COLORS,
-} from './charts/AdminCharts';
-import {
   Gift,
-  Sparkles,
   Save,
   CheckCircle,
   Eye,
-  Image as ImageIcon,
   Upload,
-  Link as LinkIcon,
   Tag,
-  Flame,
   Clock,
   Smartphone,
   Monitor,
-  ArrowRight,
-  ExternalLink,
-  Layers,
-  X,
-  Check,
   RotateCcw,
-  Zap,
   Plus,
   Trash2,
-  ChevronLeft,
-  ChevronRight,
-  Percent,
   Truck,
-  Phone,
-  MessageCircle,
   MoveUp,
   MoveDown,
-  ToggleLeft,
-  ToggleRight,
+  AlertTriangle,
+  BarChart3,
+  Image as ImageIcon,
+  Calendar,
+  ArrowLeft,
+  Pencil,
+  Check,
+  Loader2,
+  X,
 } from 'lucide-react';
 import {
   OfferPopupSettings,
@@ -45,77 +31,210 @@ import {
   DEFAULT_OFFER_SLIDES,
   OfferSlideItem,
   OfferHighlightType,
+  OfferPopupTriggerType,
+  OfferPopupFrequencyType,
   SiteSettings,
   Category,
   Product,
+  Coupon,
 } from '../../types';
-import { useLanguage } from '../../context/LanguageContext';
 import { getOptimizedImageUrl } from '../../utils/imageOptimizer';
-import { saveOfferPopupSettingsToDB } from '../../lib/firebase';
+import {
+  saveOfferPopupSettingsToDB,
+  saveOriginalImageMedia,
+  getSynchronouslyResolvedMedia,
+  resolveOriginalImageMedia,
+} from '../../lib/firebase';
+import { OfferPopupSlideCard } from '../OfferPopupModal';
+import {
+  getSlideLifecycleStatus,
+  getNormalizedHighlightType,
+  computeMaxStoreDiscountPercent,
+  extractClaimedDiscountPercent,
+  isCouponRegisteredInStore,
+  isExternalImageUrl,
+  getEffectivePopupFrequency,
+  getEffectivePopupTrigger,
+  isCouponSelectableForPopup,
+  getCouponPickerStatusMeta,
+  formatCouponAutoDiscountNoteBn,
+  validateOfferSlideBeforeSave,
+  createBlankOfferSlide,
+  toBanglaDigits,
+} from '../../utils/offerPopupHelpers';
+import { compressMidPromoImageFile } from '../../utils/midPromoBannerEngine';
+import { INITIAL_COUPONS } from '../../data/initialSettings';
+import { CouponFormModal } from './coupons/CouponFormModal';
+import { useHistoryModal } from '../../utils/navigationHistory';
 
 interface AdminOfferPopupManagerProps {
   settings: SiteSettings;
   onUpdateSettings: (newSettings: Partial<SiteSettings>) => Promise<void> | void;
   categories?: Category[];
   products?: Product[];
+  coupons?: Coupon[];
+  onAddCoupon?: (coupon: Coupon) => void;
+  canCreateCoupon?: boolean;
+  embeddedInHub?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-const PRESET_SAMPLE_IMAGES = [
+const PRESET_DESIGNS = [
   {
-    name: 'Smart Gadgets & Audio',
+    name: 'গ্যাজেট ও অডিও',
     url: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800&auto=format&fit=crop&q=80',
   },
   {
-    name: 'Smart Watch Flash Sale',
+    name: 'স্মার্ট ওয়াচ ডিল',
     url: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=80',
   },
   {
-    name: 'Wireless Tech & Gaming',
+    name: 'ওয়্যারলেস টেক',
     url: 'https://images.unsplash.com/photo-1546868871-7041f2a55e12?w=800&auto=format&fit=crop&q=80',
   },
   {
-    name: 'Mega E-commerce Deals',
+    name: 'মেগা ক্যাম্পেইন',
     url: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=800&auto=format&fit=crop&q=80',
   },
 ];
+
+interface ResolvedSlideThumbProps {
+  imageUrl?: string;
+  title?: string;
+}
+
+const ResolvedSlideThumb: React.FC<ResolvedSlideThumbProps> = ({ imageUrl, title }) => {
+  const [failed, setFailed] = useState(false);
+  const [resolvedSrc, setResolvedSrc] = useState<string>(() => {
+    const raw = (imageUrl || '').trim();
+    if (!raw) return '';
+    if (raw.startsWith('media://')) {
+      return getSynchronouslyResolvedMedia(raw) || '';
+    }
+    return raw;
+  });
+
+  useEffect(() => {
+    setFailed(false);
+    const raw = (imageUrl || '').trim();
+    if (!raw) {
+      setResolvedSrc('');
+      return;
+    }
+    if (!raw.startsWith('media://')) {
+      setResolvedSrc(raw);
+      return;
+    }
+    const syncUrl = getSynchronouslyResolvedMedia(raw);
+    if (syncUrl) {
+      setResolvedSrc(syncUrl);
+      return;
+    }
+    let mounted = true;
+    resolveOriginalImageMedia(raw)
+      .then((url) => {
+        if (mounted) setResolvedSrc(url || '');
+      })
+      .catch(() => {
+        if (mounted) setResolvedSrc('');
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [imageUrl]);
+
+  return (
+    <div className="w-14 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-[#0F766E]">
+      {resolvedSrc && !failed ? (
+        <img
+          src={getOptimizedImageUrl(resolvedSrc, 200)}
+          alt={title || 'স্লাইড'}
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <div className="w-full h-full bg-gradient-to-br from-[#0F766E] to-slate-900 flex items-center justify-center">
+          <Gift className="w-5 h-5 text-[#F2A007]" />
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'primary';
+  onConfirm: () => void;
+}
 
 export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
   settings,
   onUpdateSettings,
   categories = [],
   products = [],
+  coupons = INITIAL_COUPONS,
+  onAddCoupon,
+  canCreateCoupon = true,
+  embeddedInHub = false,
+  onDirtyChange,
 }) => {
-  const { language } = useLanguage();
-  const isBn = language === 'bn';
+  const initialConfig: OfferPopupSettings = useMemo(
+    () => ({
+      ...DEFAULT_OFFER_POPUP_SETTINGS,
+      ...(settings?.offerPopup || {}),
+    }),
+    [settings?.offerPopup]
+  );
 
-  const initialConfig: OfferPopupSettings = {
-    ...DEFAULT_OFFER_POPUP_SETTINGS,
-    ...(settings?.offerPopup || {}),
-  };
-
-  const initialSlides: OfferSlideItem[] =
-    settings?.offerPopup?.slides && settings.offerPopup.slides.length > 0
-      ? settings.offerPopup.slides
-      : DEFAULT_OFFER_SLIDES;
+  const initialSlides: OfferSlideItem[] = useMemo(
+    () =>
+      settings?.offerPopup?.slides && settings.offerPopup.slides.length > 0
+        ? settings.offerPopup.slides
+        : DEFAULT_OFFER_SLIDES,
+    [settings?.offerPopup?.slides]
+  );
 
   const [popupState, setPopupState] = useState<OfferPopupSettings>({
     ...initialConfig,
     slides: initialSlides,
   });
-
   const [slides, setSlides] = useState<OfferSlideItem[]>(initialSlides);
-  const [selectedSlideIndex, setSelectedSlideIndex] = useState(0);
+  const [isOverviewDirty, setIsOverviewDirty] = useState(false);
+
+  // Focused Slide Editor state — CLOSED by default (no slide selected)
+  const [editingSlideIndex, setEditingSlideIndex] = useState<number | null>(null);
+  const [editorDraft, setEditorDraft] = useState<OfferSlideItem | null>(null);
+  const [isEditorDirty, setIsEditorDirty] = useState(false);
+  const [editorSaveError, setEditorSaveError] = useState<string | null>(null);
+  const [showMobilePreview, setShowMobilePreview] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
-  const [isSavingSingleSlide, setIsSavingSingleSlide] = useState(false);
-  const [singleSlideSaveToast, setSingleSlideSaveToast] = useState<string | null>(null);
+  const [saveToast, setSaveToast] = useState<string | null>(null);
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
-  const [activeLangTab, setActiveLangTab] = useState<'bn' | 'en'>('bn');
-  const [copiedPreviewCoupon, setCopiedPreviewCoupon] = useState(false);
 
+  // Upload status state
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // Shortcut "+ নতুন কুপন" modal inside Coupon Picker
+  const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
+  const [couponModalInitialCode, setCouponModalInitialCode] = useState<string | undefined>(
+    undefined
+  );
+
+  // In-app confirm modal state
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  useHistoryModal(Boolean(confirmDialog), () => setConfirmDialog(null), 'offer-popup-confirm');
+
+  // Sync incoming external settings ONLY when neither overview nor editor is dirty
   useEffect(() => {
-    if (settings?.offerPopup) {
+    if (!isOverviewDirty && editorDraft === null && settings?.offerPopup) {
       const sList =
         settings.offerPopup.slides && settings.offerPopup.slides.length > 0
           ? settings.offerPopup.slides
@@ -128,70 +247,143 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
       });
       setSlides(sList);
     }
-  }, [settings?.offerPopup]);
+  }, [settings?.offerPopup, isOverviewDirty, editorDraft]);
 
-  const currentSlide = slides[selectedSlideIndex] || slides[0] || DEFAULT_OFFER_SLIDES[0];
+  useEffect(() => {
+    onDirtyChange?.(isOverviewDirty || isEditorDirty);
+  }, [isOverviewDirty, isEditorDirty, onDirtyChange]);
 
-  const offerChartData = useMemo(() => {
-    const enabledCount = slides.filter((s) => s.enabled).length;
-    const pausedCount = Math.max(0, slides.length - enabledCount);
-
-    const statusSlices = [
-      {
-        id: 'enabled',
-        label: isBn ? 'সক্রিয় স্লাইড' : 'Active Slides',
-        value: enabledCount,
-        color: '#059669',
-      },
-      {
-        id: 'paused',
-        label: isBn ? 'বন্ধ স্লাইড' : 'Paused Slides',
-        value: pausedCount,
-        color: '#64748B',
-      },
-    ];
-
-    const actionLabels: Record<string, string> = {
-      shop: isBn ? 'শপ পেজ' : 'Shop All',
-      product: isBn ? 'পণ্য লিংক' : 'Product',
-      category: isBn ? 'ক্যাটাগরি' : 'Category',
-      coupon: isBn ? 'কুপন কপি' : 'Coupon',
-      external: isBn ? 'বাহ্যিক লিংক' : 'External',
-    };
-
-    const actionCounts: Record<string, number> = {};
-    slides.forEach((s) => {
-      const key = s.actionType || 'shop';
-      actionCounts[key] = (actionCounts[key] || 0) + 1;
-    });
-
-    const actionBars = Object.entries(actionCounts).map(([key, count], idx) => ({
-      id: key,
-      label: actionLabels[key] || key,
-      value: count,
-      color: SAAS_CHART_COLORS[idx % SAAS_CHART_COLORS.length],
-    }));
-
-    return { statusSlices, actionBars };
-  }, [slides, isBn]);
-
-  const handleUpdateCurrentSlide = (updates: Partial<OfferSlideItem>) => {
-    setSlides((prev) => {
-      const copy = [...prev];
-      if (copy[selectedSlideIndex]) {
-        copy[selectedSlideIndex] = { ...copy[selectedSlideIndex], ...updates };
-      }
-      return copy;
-    });
+  const showToastMessage = (msg: string) => {
+    setSaveToast(msg);
+    window.setTimeout(() => setSaveToast(null), 3500);
   };
 
-  const handleFastSaveSingleSlide = async () => {
-    setIsSavingSingleSlide(true);
+  // Escape closes confirm dialog cleanly
+  useEffect(() => {
+    if (!confirmDialog) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setConfirmDialog(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmDialog]);
+
+  // Store-wide maximum actual discount percentage across products
+  const maxStoreDiscountPct = useMemo(
+    () => computeMaxStoreDiscountPercent(products),
+    [products]
+  );
+
+  // Claimed discount-% warning for the active editorDraft
+  const claimedDiscountWarning = useMemo(() => {
+    if (!editorDraft) return null;
+    const combinedText = [
+      editorDraft.title,
+      editorDraft.subtitle,
+      editorDraft.couponDiscountText,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const claimedPct = extractClaimedDiscountPercent(combinedText);
+    if (claimedPct !== null && claimedPct > maxStoreDiscountPct) {
+      return {
+        claimedPct,
+        maxStoreDiscountPct,
+      };
+    }
+    return null;
+  }, [
+    editorDraft?.title,
+    editorDraft?.subtitle,
+    editorDraft?.couponDiscountText,
+    maxStoreDiscountPct,
+  ]);
+
+  const editorHighlightType = editorDraft ? getNormalizedHighlightType(editorDraft) : 'none';
+
+  const isEditorCouponRegistered = useMemo(
+    () =>
+      editorDraft
+        ? isCouponRegisteredInStore(editorDraft.couponCode, coupons)
+        : false,
+    [editorDraft?.couponCode, coupons]
+  );
+
+  const matchedEditorCoupon = useMemo(() => {
+    if (!editorDraft?.couponCode) return null;
+    const target = editorDraft.couponCode.trim().toUpperCase();
+    return coupons.find((c) => c.code && c.code.trim().toUpperCase() === target) || null;
+  }, [editorDraft?.couponCode, coupons]);
+
+  // Analytics & lifecycle summary
+  const analyticsSummary = useMemo(() => {
+    const nowMs = Date.now();
+    let activeCount = 0;
+    let scheduledCount = 0;
+    let expiredCount = 0;
+    let disabledCount = 0;
+
+    slides.forEach((s) => {
+      const st = getSlideLifecycleStatus(s, nowMs).status;
+      if (st === 'active') activeCount++;
+      else if (st === 'scheduled') scheduledCount++;
+      else if (st === 'expired') expiredCount++;
+      else disabledCount++;
+    });
+
+    const targetLabels: Record<string, string> = {
+      shop: 'শপ পেজ',
+      flash_sale: 'শপ পেজ',
+      product: 'নির্দিষ্ট প্রোডাক্ট',
+      category: 'নির্দিষ্ট ক্যাটাগরি',
+      whatsapp: 'WhatsApp-এ মেসেজ',
+      custom_url: 'কাস্টম লিংক',
+    };
+
+    const targetCounts: Record<string, number> = {};
+    slides.forEach((s) => {
+      const rawType = s.actionType || 'shop';
+      const normalizedKey = rawType === 'flash_sale' ? 'shop' : rawType;
+      const label = targetLabels[normalizedKey] || 'শপ পেজ';
+      targetCounts[label] = (targetCounts[label] || 0) + 1;
+    });
+
+    const targetBars = Object.entries(targetCounts).map(([label, count], idx) => ({
+      label,
+      count,
+      color: idx % 2 === 0 ? '#0F766E' : '#F2A007',
+    }));
+
+    const maxBarValue = Math.max(1, ...targetBars.map((b) => b.count));
+
+    return {
+      activeCount,
+      scheduledCount,
+      expiredCount,
+      disabledCount,
+      totalCount: slides.length,
+      targetBars,
+      maxBarValue,
+    };
+  }, [slides]);
+
+  const persistPopupPayload = async (
+    nextConfig: OfferPopupSettings,
+    nextSlides: OfferSlideItem[],
+    toastMsg: string
+  ) => {
+    setIsSaving(true);
     try {
-      const firstActive = slides.find((s) => s.enabled) || slides[0];
+      const firstActive = nextSlides.find((s) => s.enabled !== false) || nextSlides[0];
+      const effectiveFreq = getEffectivePopupFrequency(nextConfig);
       const updatedPayload: OfferPopupSettings = {
-        ...popupState,
-        slides,
+        ...nextConfig,
+        frequency: effectiveFreq,
+        showOncePerSession: effectiveFreq === 'once_per_session',
+        triggerType: getEffectivePopupTrigger(nextConfig),
+        slides: nextSlides,
         badgeText: firstActive?.badgeText,
         badgeTextEn: firstActive?.badgeTextEn,
         title: firstActive?.title,
@@ -209,9 +401,11 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
-      // 1. Optimistic instant save into localStorage & cache
       try {
-        const cached = localStorage.getItem('kenax_settings_cache') || localStorage.getItem('kenax_site_settings') || '{}';
+        const cached =
+          localStorage.getItem('kenax_settings_cache') ||
+          localStorage.getItem('kenax_site_settings') ||
+          '{}';
         const parsed = JSON.parse(cached);
         parsed.offerPopup = updatedPayload;
         localStorage.setItem('kenax_settings_cache', JSON.stringify(parsed));
@@ -219,71 +413,160 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
         window.dispatchEvent(new CustomEvent('kenax_settings_updated', { detail: parsed }));
       } catch {}
 
-      // 2. Trigger parent update & background Firebase save
-      if (onUpdateSettings) {
-        onUpdateSettings({ offerPopup: updatedPayload });
-      }
-      saveOfferPopupSettingsToDB(updatedPayload).catch(() => {});
+      await onUpdateSettings({
+        offerPopup: updatedPayload,
+      });
+      await saveOfferPopupSettingsToDB(updatedPayload).catch(() => {});
 
-      setSingleSlideSaveToast(
-        isBn
-          ? `স্লাইড #${selectedSlideIndex + 1} সফলভাবে সেভ হয়েছে!`
-          : `Slide #${selectedSlideIndex + 1} saved successfully!`
-      );
-      setTimeout(() => setSingleSlideSaveToast(null), 3000);
+      setPopupState(updatedPayload);
+      setSlides(nextSlides);
+      setIsOverviewDirty(false);
+      showToastMessage(toastMsg);
     } catch (err) {
-      console.error('Failed to quick save slide:', err);
+      console.error('Failed to save Offer Popup settings:', err);
     } finally {
-      setIsSavingSingleSlide(false);
+      setIsSaving(false);
     }
   };
 
-  const handleAddSlide = () => {
-    const newSlideNum = slides.length + 1;
-    const newSlide: OfferSlideItem = {
-      id: `slide_${Date.now()}`,
-      enabled: true,
-      badgeText: `🔥 স্পেশাল অফার ${newSlideNum}`,
-      badgeTextEn: `🔥 SPECIAL OFFER ${newSlideNum}`,
-      title: `নতুন আকর্ষণীয় অফার ও ক্যাম্পেইন #${newSlideNum}`,
-      titleEn: `Exclusive Special Deal #${newSlideNum}`,
-      subtitle: 'আমাদের যেকোনো ট্রেন্ডি স্মার্ট গ্যাজেট অর্ডারে পান আকর্ষণীয় ডিসকাউন্ট।',
-      subtitleEn: 'Enjoy massive instant discounts on our curated collection of electronics.',
-      imageUrl: PRESET_SAMPLE_IMAGES[(newSlideNum - 1) % PRESET_SAMPLE_IMAGES.length].url,
-      highlightType: 'coupon',
-      couponCode: `DEAL${newSlideNum * 10}`,
-      couponDiscountText: `${newSlideNum * 10}% পর্যন্ত ছাড়`,
-      couponDiscountTextEn: `Up to ${newSlideNum * 10}% OFF`,
-      buttonText: '🛍️ এখনই অফারটি নিন',
-      buttonTextEn: '🛍️ Claim Offer Now',
-      actionType: 'shop',
-      actionTarget: '',
-    };
-
-    setSlides((prev) => [...prev, newSlide]);
-    setSelectedSlideIndex(slides.length);
+  const updatePopupSetting = (updates: Partial<OfferPopupSettings>) => {
+    setPopupState((prev) => ({ ...prev, ...updates }));
+    setIsOverviewDirty(true);
   };
 
-  const handleDeleteSlide = (indexToDelete: number, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (slides.length <= 1) {
-      alert(isBn ? 'কমপক্ষে একটি অফার স্লাইড থাকতে হবে।' : 'At least one offer slide must be present.');
+  // Open focused editor for an existing slide
+  const handleOpenEditSlide = (index: number) => {
+    const target = slides[index];
+    if (!target) return;
+    setEditingSlideIndex(index);
+    setEditorDraft({ ...target });
+    setIsEditorDirty(false);
+    setEditorSaveError(null);
+    setUploadStatus(null);
+    setShowMobilePreview(false);
+  };
+
+  // Open focused editor for a brand-new BLANK slide (nothing pre-loaded from Slide #1)
+  const handleOpenNewSlide = () => {
+    setEditingSlideIndex(null);
+    setEditorDraft(createBlankOfferSlide());
+    setIsEditorDirty(false);
+    setEditorSaveError(null);
+    setUploadStatus(null);
+    setShowMobilePreview(false);
+  };
+
+  const handleUpdateDraft = (updates: Partial<OfferSlideItem>) => {
+    setEditorDraft((prev) => (prev ? { ...prev, ...updates } : prev));
+    setIsEditorDirty(true);
+    if (editorSaveError) {
+      setEditorSaveError(null);
+    }
+  };
+
+  const closeEditorToOverview = () => {
+    setEditorDraft(null);
+    setEditingSlideIndex(null);
+    setIsEditorDirty(false);
+    setEditorSaveError(null);
+    setUploadStatus(null);
+    setShowMobilePreview(false);
+  };
+
+  const handleRequestCloseEditor = () => {
+    if (isEditorDirty) {
+      setConfirmDialog({
+        title: 'পরিবর্তন বাতিল করবেন?',
+        message: 'আপনার অসংরক্ষিত পরিবর্তনগুলো মুছে যাবে এবং তালিকায় ফিরে যাবেন।',
+        confirmLabel: 'হ্যাঁ, বাতিল করুন',
+        cancelLabel: 'এখানেই থাকুন',
+        tone: 'danger',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          closeEditorToOverview();
+        },
+      });
       return;
     }
-    const updated = slides.filter((_, idx) => idx !== indexToDelete);
-    setSlides(updated);
-    setSelectedSlideIndex(Math.max(0, indexToDelete - 1));
+    closeEditorToOverview();
   };
 
-  const handleToggleSlideEnabled = (indexToToggle: number, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    setSlides((prev) =>
-      prev.map((s, idx) => (idx === indexToToggle ? { ...s, enabled: !s.enabled } : s))
+  // Save THIS slide and return to overview with NO slide selected
+  const handleSaveSlideEditor = async () => {
+    if (!editorDraft) return;
+    const validation = validateOfferSlideBeforeSave(editorDraft, coupons);
+    if (!validation.valid) {
+      setEditorSaveError(validation.errorBn || 'কুপনটি তালিকায় নেই');
+      return;
+    }
+
+    const nextSlides =
+      editingSlideIndex === null
+        ? [...slides, editorDraft]
+        : slides.map((s, idx) => (idx === editingSlideIndex ? editorDraft : s));
+
+    await persistPopupPayload(
+      popupState,
+      nextSlides,
+      'স্লাইড সফলভাবে সংরক্ষণ ও প্রকাশ করা হয়েছে।'
     );
+    closeEditorToOverview();
   };
 
-  const handleMoveSlide = (index: number, direction: 'up' | 'down', e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleDeleteCurrentSlide = () => {
+    if (editingSlideIndex === null) return;
+    if (slides.length <= 1) {
+      setEditorSaveError('কমপক্ষে একটি অফার স্লাইড থাকতে হবে।');
+      return;
+    }
+    const targetTitle =
+      editorDraft?.title || `স্লাইড #${toBanglaDigits(editingSlideIndex + 1)}`;
+    setConfirmDialog({
+      title: 'স্লাইড মুছে ফেলবেন?',
+      message: `আপনি কি নিশ্চিতভাবে "${targetTitle}" মুছে ফেলতে চান?`,
+      confirmLabel: 'মুছে ফেলুন',
+      cancelLabel: 'বাতিল',
+      tone: 'danger',
+      onConfirm: async () => {
+        setConfirmDialog(null);
+        const nextSlides = slides.filter((_, idx) => idx !== editingSlideIndex);
+        await persistPopupPayload(popupState, nextSlides, 'স্লাইড মুছে ফেলা হয়েছে।');
+        closeEditorToOverview();
+      },
+    });
+  };
+
+  const handleToggleSlideEnabled = (indexToToggle: number) => {
+    const targetSlide = slides[indexToToggle];
+    if (!targetSlide) return;
+
+    const applyToggle = () => {
+      setSlides((prev) =>
+        prev.map((s, idx) =>
+          idx === indexToToggle ? { ...s, enabled: s.enabled === false } : s
+        )
+      );
+      setIsOverviewDirty(true);
+    };
+
+    if (targetSlide.enabled !== false) {
+      setConfirmDialog({
+        title: 'স্লাইড বন্ধ করবেন?',
+        message: `আপনি কি "${targetSlide.title || `স্লাইড #${toBanglaDigits(indexToToggle + 1)}`}" নিষ্ক্রিয় (বন্ধ) করতে চান?`,
+        confirmLabel: 'বন্ধ করুন',
+        cancelLabel: 'বাতিল',
+        tone: 'danger',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          applyToggle();
+        },
+      });
+      return;
+    }
+    applyToggle();
+  };
+
+  const handleMoveSlide = (index: number, direction: 'up' | 'down') => {
     if (direction === 'up' && index === 0) return;
     if (direction === 'down' && index === slides.length - 1) return;
 
@@ -294,393 +577,459 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
     copy[targetIndex] = temp;
 
     setSlides(copy);
-    setSelectedSlideIndex(targetIndex);
+    setIsOverviewDirty(true);
   };
 
-  const handleImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
-      if (dataUrl) {
-        handleUpdateCurrentSlide({ imageUrl: dataUrl });
+    if (!file.type.startsWith('image/')) {
+      setUploadStatus({
+        type: 'error',
+        message: 'শুধুমাত্র ছবির ফাইল (JPG, PNG, WebP) আপলোড করুন।',
+      });
+      return;
+    }
+
+    setIsUploadingImage(true);
+    setUploadStatus(null);
+    try {
+      const compressed = await compressMidPromoImageFile(file, 'desktop', 1200, 0.84);
+      let finalUrl = compressed.dataUrl;
+      try {
+        const mediaId = `offer_popup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const storedMediaRef = await saveOriginalImageMedia(mediaId, compressed.dataUrl);
+        if (storedMediaRef) {
+          finalUrl = storedMediaRef;
+        }
+      } catch {
+        // Fallback cleanly to compressed dataUrl
       }
-    };
-    reader.readAsDataURL(file);
+      handleUpdateDraft({ imageUrl: finalUrl });
+      setUploadStatus({
+        type: 'success',
+        message: 'ছবি সফলভাবে আপলোড হয়েছে।',
+      });
+    } catch {
+      setUploadStatus({
+        type: 'error',
+        message: 'ছবি আপলোড করা যায়নি — আবার চেষ্টা করুন।',
+      });
+    } finally {
+      setIsUploadingImage(false);
+    }
   };
 
-  const handleSave = async () => {
-    setIsSaving(true);
-    try {
-      const firstActive = slides.find((s) => s.enabled) || slides[0];
-      const updatedPayload: OfferPopupSettings = {
-        ...popupState,
-        slides,
-        // Sync top level legacy fields with first slide for backward compatibility
-        badgeText: firstActive.badgeText,
-        badgeTextEn: firstActive.badgeTextEn,
-        title: firstActive.title,
-        titleEn: firstActive.titleEn,
-        subtitle: firstActive.subtitle,
-        subtitleEn: firstActive.subtitleEn,
-        imageUrl: firstActive.imageUrl,
-        couponCode: firstActive.couponCode,
-        couponDiscountText: firstActive.couponDiscountText,
-        couponDiscountTextEn: firstActive.couponDiscountTextEn,
-        buttonText: firstActive.buttonText,
-        buttonTextEn: firstActive.buttonTextEn,
-        actionType: firstActive.actionType,
-        actionTarget: firstActive.actionTarget,
-        updatedAt: new Date().toISOString(),
-      };
-
-      await onUpdateSettings({
-        offerPopup: updatedPayload,
-      });
-
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 3500);
-    } catch (err) {
-      console.error('Failed to save Offer Popup settings:', err);
-    } finally {
-      setIsSaving(false);
+  const handlePickProductImage = (productId: string) => {
+    if (!productId) return;
+    const prod = products.find((p) => p.id === productId);
+    if (!prod) return;
+    const img =
+      (prod.images && prod.images.find((u) => u && u.trim() !== '')) ||
+      (prod.colors && prod.colors.find((c) => c.imageUrl)?.imageUrl) ||
+      '';
+    if (img) {
+      handleUpdateDraft({ imageUrl: img });
+      setUploadStatus(null);
     }
+  };
+
+  const handleSaveAndPublishOverview = async () => {
+    await persistPopupPayload(
+      popupState,
+      slides,
+      'অফার ও কুপন পপআপ সেটিংস সফলভাবে সেভ ও প্রকাশ করা হয়েছে।'
+    );
   };
 
   const handleResetToDefault = () => {
-    if (
-      window.confirm(
-        isBn
-          ? 'আপনি কি ডিফল্ট অফার পপআপ সেটিংসে ফিরে যেতে চান?'
-          : 'Reset to default multi-slide offer popup settings?'
-      )
-    ) {
-      setPopupState(DEFAULT_OFFER_POPUP_SETTINGS);
-      setSlides(DEFAULT_OFFER_SLIDES);
-      setSelectedSlideIndex(0);
-    }
+    setConfirmDialog({
+      title: 'ডিফল্ট সেটিংসে ফিরবেন?',
+      message:
+        'আপনি কি নিশ্চিতভাবে ডিফল্ট স্লাইড ও পপআপ সেটিংসে ফিরে যেতে চান? অসংরক্ষিত পরিবর্তন মুছে যাবে।',
+      confirmLabel: 'রিসেট করুন',
+      cancelLabel: 'বাতিল',
+      tone: 'danger',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        setPopupState(DEFAULT_OFFER_POPUP_SETTINGS);
+        setSlides(DEFAULT_OFFER_SLIDES);
+        setIsOverviewDirty(true);
+      },
+    });
   };
 
-  const activeBadge =
-    activeLangTab === 'bn'
-      ? currentSlide.badgeText || currentSlide.badgeTextEn
-      : currentSlide.badgeTextEn || currentSlide.badgeText;
-  const activeTitle =
-    activeLangTab === 'bn'
-      ? currentSlide.title || currentSlide.titleEn
-      : currentSlide.titleEn || currentSlide.title;
-  const activeSubtitle =
-    activeLangTab === 'bn'
-      ? currentSlide.subtitle || currentSlide.subtitleEn
-      : currentSlide.subtitleEn || currentSlide.subtitle;
-  const activeButtonText =
-    activeLangTab === 'bn'
-      ? currentSlide.buttonText || currentSlide.buttonTextEn
-      : currentSlide.buttonTextEn || currentSlide.buttonText;
-  const activeDiscountText =
-    activeLangTab === 'bn'
-      ? currentSlide.couponDiscountText || currentSlide.couponDiscountTextEn
-      : currentSlide.couponDiscountTextEn || currentSlide.couponDiscountText;
-  const activeHighlightTitle =
-    activeLangTab === 'bn'
-      ? currentSlide.customHighlightTitle || currentSlide.customHighlightTitleEn
-      : currentSlide.customHighlightTitleEn || currentSlide.customHighlightTitle;
-  const activeHighlightSubtitle =
-    activeLangTab === 'bn'
-      ? currentSlide.customHighlightSubtitle || currentSlide.customHighlightSubtitleEn
-      : currentSlide.customHighlightSubtitleEn || currentSlide.customHighlightSubtitle;
+  const handleSelectCouponInPicker = (coupon: Coupon) => {
+    if (!isCouponSelectableForPopup(coupon)) return;
+    handleUpdateDraft({
+      couponCode: coupon.code,
+      couponDiscountText: formatCouponAutoDiscountNoteBn(coupon),
+    });
+  };
+
+  const handleSaveCouponFromShortcut = (newCoupon: Coupon) => {
+    onAddCoupon?.(newCoupon);
+    setIsCouponModalOpen(false);
+    setCouponModalInitialCode(undefined);
+    handleUpdateDraft({
+      couponCode: newCoupon.code,
+      couponDiscountText: formatCouponAutoDiscountNoteBn(newCoupon),
+    });
+  };
+
+  const effectiveFrequency = getEffectivePopupFrequency(popupState);
+  const effectiveTrigger = getEffectivePopupTrigger(popupState);
+  const draftActionType =
+    editorDraft?.actionType === 'flash_sale' ? 'shop' : editorDraft?.actionType || 'shop';
+
+  const badgeLen = (editorDraft?.badgeText || '').length;
+  const titleLen = (editorDraft?.title || '').length;
+  const subtitleLen = (editorDraft?.subtitle || '').length;
 
   return (
     <div className="space-y-6">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
-        <div>
-          <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-            <Gift className="w-5 h-5 text-amber-500" />
-            <span>{isBn ? 'গেট অফারস ও মাল্টি-স্লাইড পপআপ ম্যানেজার' : 'Get Offers & Multi-Slide Popup'}</span>
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {isBn
-              ? 'একাধিক আকর্ষণীয় অফার স্লাইড, লাইভ কাউন্টডাউন, ডিসকাউন্ট ভাউচার ও ক্যাম্পেইন যুক্ত করুন।'
-              : 'Manage multiple rotating offer slides, live flash countdowns, coupon codes, and direct checkout routes.'}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
+      {/* Save Toast Banner */}
+      {saveToast && (
+        <div
+          role="status"
+          className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center justify-between gap-2 shadow-2xs"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">{saveToast}</span>
+          </div>
           <button
             type="button"
-            onClick={handleResetToDefault}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+            onClick={() => setSaveToast(null)}
+            className="p-1 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer shrink-0"
+            aria-label="বন্ধ করুন"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>{isBn ? 'ডিফল্ট রিসেট' : 'Reset Default'}</span>
+            <X className="w-3.5 h-3.5" />
           </button>
-
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={handleSave}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs shadow-md flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
-          >
-            {isSaving ? (
-              <span>{isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...'}</span>
-            ) : (
-              <>
-                <Save className="w-4 h-4" />
-                <span>{isBn ? 'সেভ ও প্রকাশ করুন' : 'Save & Publish'}</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Success Notification */}
-      {saveSuccess && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center gap-2 animate-in fade-in shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>{isBn ? 'সকল অফার স্লাইড ও সেটিংস সফলভাবে আপডেট করা হয়েছে!' : 'Offer slides & settings successfully updated across the live store!'}</span>
         </div>
       )}
 
-      {/* Offer Popup Analytics */}
-      <CollapsibleAnalyticsPanel
-        title={isBn ? 'অফার স্লাইড অ্যানালিটিক্স' : 'Offer Slides Analytics'}
-        defaultOpen={true}
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SaasDonutChart
-            title={isBn ? 'স্লাইড অ্যাক্টিভেশন অবস্থা' : 'Offer Slides Status'}
-            subtitle={isBn ? 'সক্রিয় বনাম বন্ধ অফার স্লাইড' : 'Enabled vs paused popup slides'}
-            data={offerChartData.statusSlices}
-            centerLabel={isBn ? 'মোট স্লাইড' : 'Total Slides'}
-            onSelectSlice={(slice) => {
-              const targetIdx = slides.findIndex((s) =>
-                slice.id === 'enabled' ? s.enabled : !s.enabled
-              );
-              if (targetIdx >= 0) setSelectedSlideIndex(targetIdx);
-            }}
-          />
-          <SaasBarChart
-            title={isBn ? 'টার্গেট অ্যাকশন অনুযায়ী স্লাইড' : 'Slides by Target Action'}
-            subtitle={isBn ? 'সিটিএ অ্যাকশন অনুসারে স্লাইড বিন্যাস' : 'Click a bar to jump to matching slide'}
-            data={offerChartData.actionBars}
-            primaryLabel={isBn ? 'স্লাইড সংখ্যা' : 'Slides'}
-            onSelectBar={(bar) => {
-              const targetIdx = slides.findIndex((s) => (s.actionType || 'shop') === bar.id);
-              if (targetIdx >= 0) setSelectedSlideIndex(targetIdx);
-            }}
-          />
-        </div>
-      </CollapsibleAnalyticsPanel>
+      {/* ===================================================================== */}
+      {/* VIEW 1: OVERVIEW (Default when opened — Editor CLOSED, nothing selected) */}
+      {/* ===================================================================== */}
+      {editorDraft === null ? (
+        <>
+          {/* HEADER & "কখন দেখাবে" CARD */}
+          <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 sm:p-5 shadow-2xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-700/70">
+              <div className="flex items-center gap-3 flex-wrap">
+                <div className="w-10 h-10 rounded-xl bg-[#0F766E]/10 dark:bg-teal-950/70 text-[#0F766E] dark:text-teal-300 flex items-center justify-center shrink-0">
+                  <Gift className="w-5 h-5" />
+                </div>
+                {embeddedInHub ? (
+                  <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                    পপআপ স্লাইড ও সময়
+                  </h2>
+                ) : (
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                    অফার ও কুপন
+                  </h1>
+                )}
 
-      {/* Main 2-Column Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Slides List & Form Controls (7 Cols) */}
-        <div className="lg:col-span-7 space-y-5">
-          {/* 1. Global Timing & Auto-Slide Controls */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-700/60">
-              <div className="flex items-center gap-2.5">
-                <div
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold ${
-                    popupState.enabled
-                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300'
-                      : 'bg-slate-100 text-slate-500 dark:bg-slate-700'
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {isBn ? 'পপআপ স্ট্যাটাস ও স্লাইড টাইমিং' : 'Popup Status & Slide Timing'}
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {isBn ? 'পপআপ অন/অফ এবং একাধিক স্লাইড ঘোরার সময় নির্ধারণ করুন' : 'Master toggle & carousel auto-rotation delay'}
-                  </p>
-                </div>
+                {/* Master Switch: "পপআপ চালু" */}
+                <label className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer ml-0 sm:ml-2">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(popupState.enabled)}
+                    onChange={(e) => updatePopupSetting({ enabled: e.target.checked })}
+                    className="sr-only peer"
+                  />
+                  <div className="relative w-10 h-5 bg-slate-300 peer-focus:outline-hidden rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#0F766E]" />
+                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                    পপআপ চালু
+                  </span>
+                </label>
+
+                {isOverviewDirty && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#F2A007]" />
+                    অপ্রকাশিত পরিবর্তন আছে
+                  </span>
+                )}
               </div>
 
-              {/* Master Toggle */}
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={popupState.enabled}
-                  onChange={(e) => setPopupState((prev) => ({ ...prev, enabled: e.target.checked }))}
-                  className="sr-only peer"
-                />
-                <div className="w-11 h-6 bg-slate-200 peer-focus:outline-hidden rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
-                <span className="ml-2.5 text-xs font-bold text-slate-700 dark:text-slate-200">
-                  {popupState.enabled ? (isBn ? 'সক্রিয়' : 'Active') : (isBn ? 'বন্ধ' : 'Disabled')}
-                </span>
-              </label>
+              {/* Actions: Reset + ONE "সেভ ও প্রকাশ করুন" */}
+              <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={handleResetToDefault}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>ডিফল্ট রিসেট</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={handleSaveAndPublishOverview}
+                  className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0d655e] text-white font-extrabold text-xs sm:text-sm shadow-sm flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSaving ? 'সংরক্ষণ হচ্ছে...' : 'সেভ ও প্রকাশ করুন'}</span>
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              {/* Delay Selector */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-sky-500" />
-                  <span>{isBn ? 'পপআপ আসার সময়' : 'Popup Delay'}</span>
-                </label>
-                <select
-                  value={popupState.delaySeconds || 2.5}
-                  onChange={(e) => setPopupState((prev) => ({ ...prev, delaySeconds: Number(e.target.value) }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value={1}>১ সেকেন্ড পর (1s)</option>
-                  <option value={2}>২ সেকেন্ড পর (2s)</option>
-                  <option value={2.5}>২.৫ সেকেন্ড পর (2.5s)</option>
-                  <option value={3}>৩ সেকেন্ড পর (3s)</option>
-                  <option value={5}>৫ সেকেন্ড পর (5s)</option>
-                </select>
+            {/* Compact "কখন দেখাবে" settings row */}
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                  কখন দেখাবে
+                </h3>
               </div>
 
-              {/* Auto Slide Interval */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
-                  <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
-                  <span>{isBn ? 'স্লাইড ঘোরার সময়' : 'Slide Interval'}</span>
-                </label>
-                <select
-                  value={popupState.autoSlideInterval || 4.5}
-                  onChange={(e) => setPopupState((prev) => ({ ...prev, autoSlideInterval: Number(e.target.value) }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value={3}>৩ সেকেন্ড পর পর</option>
-                  <option value={4}>৪ সেকেন্ড পর পর</option>
-                  <option value={4.5}>৪.৫ সেকেন্ড পর পর</option>
-                  <option value={6}>৬ সেকেন্ড পর পর</option>
-                  <option value={8}>৮ সেকেন্ড পর পর</option>
-                </select>
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    দেরি
+                  </label>
+                  <select
+                    value={popupState.delaySeconds ?? 2.5}
+                    onChange={(e) =>
+                      updatePopupSetting({ delaySeconds: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                  >
+                    <option value={1}>১ সেকেন্ড</option>
+                    <option value={2}>২ সেকেন্ড</option>
+                    <option value={2.5}>২.৫ সেকেন্ড</option>
+                    <option value={3}>৩ সেকেন্ড</option>
+                    <option value={5}>৫ সেকেন্ড</option>
+                    <option value={8}>৮ সেকেন্ড</option>
+                  </select>
+                </div>
 
-              {/* Show Once Per Session */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>{isBn ? 'ভিজিট ফ্রিকোয়েন্সি' : 'Frequency'}</span>
-                </label>
-                <select
-                  value={popupState.showOncePerSession ? 'session' : 'always'}
-                  onChange={(e) => setPopupState((prev) => ({ ...prev, showOncePerSession: e.target.value === 'session' }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value="session">এক সেশনে ১ বার</option>
-                  <option value="always">প্রতিবার পেজ লোডে</option>
-                </select>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    কীভাবে দেখাবে
+                  </label>
+                  <select
+                    value={effectiveTrigger}
+                    onChange={(e) =>
+                      updatePopupSetting({
+                        triggerType: e.target.value as OfferPopupTriggerType,
+                      })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                  >
+                    <option value="delay">সময় পরে</option>
+                    <option value="scroll_50">পেজের অর্ধেক স্ক্রল করলে</option>
+                    <option value="exit_intent">পেজ ছাড়ার সময়</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    স্লাইড বদল
+                  </label>
+                  <select
+                    value={popupState.autoSlideInterval ?? 4.5}
+                    onChange={(e) =>
+                      updatePopupSetting({ autoSlideInterval: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                  >
+                    <option value={3}>প্রতি ৩ সেকেন্ডে</option>
+                    <option value={4}>প্রতি ৪ সেকেন্ডে</option>
+                    <option value={4.5}>প্রতি ৪.৫ সেকেন্ডে</option>
+                    <option value={6}>প্রতি ৬ সেকেন্ডে</option>
+                    <option value={8}>প্রতি ৮ সেকেন্ডে</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    কতবার দেখাবে
+                  </label>
+                  <select
+                    value={effectiveFrequency}
+                    onChange={(e) => {
+                      const freq = e.target.value as OfferPopupFrequencyType;
+                      updatePopupSetting({
+                        frequency: freq,
+                        showOncePerSession: freq === 'once_per_session',
+                      });
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                  >
+                    <option value="once_per_session">প্রতি ভিজিটে ১ বার</option>
+                    <option value="once_per_day">দিনে ১ বার</option>
+                    <option value="once_per_week">সপ্তাহে ১ বার</option>
+                    <option value="always">সবসময়</option>
+                  </select>
+                </div>
               </div>
             </div>
           </div>
 
-          {/* 2. Slide Carousel Manager (Add, Reorder, Select Slides) */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-amber-500" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {isBn ? `সক্রিয় অফার স্লাইডস (${slides.length}টি)` : `Active Offer Slides (${slides.length})`}
-                </h3>
-              </div>
+          {/* SLIDE LIST (No slide selected by default, clicking row does NOT open inline editor) */}
+          <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                অফার স্লাইড তালিকা ({toBanglaDigits(slides.length)}টি)
+              </h3>
 
               <button
                 type="button"
-                onClick={handleAddSlide}
-                className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                data-testid="add-new-slide-btn"
+                onClick={handleOpenNewSlide}
+                className="px-4 py-2 rounded-xl bg-[#F2A007] hover:bg-[#d98e06] text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer active:scale-95"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isBn ? '+ নতুন অফার স্লাইড যোগ করুন' : '+ Add Slide'}</span>
+                <Plus className="w-4 h-4" />
+                <span>+ নতুন স্লাইড</span>
               </button>
             </div>
 
-            {/* Slide Selection Strip */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 pt-1">
+            <div className="space-y-2.5">
               {slides.map((slide, idx) => {
-                const isSelected = selectedSlideIndex === idx;
+                const statusMeta = getSlideLifecycleStatus(slide);
+                const normHighlight = getNormalizedHighlightType(slide);
+                const hasUnregisteredCoupon =
+                  normHighlight === 'coupon' &&
+                  !isCouponRegisteredInStore(slide.couponCode, coupons);
+
                 return (
                   <div
                     key={slide.id || idx}
-                    onClick={() => setSelectedSlideIndex(idx)}
-                    className={`p-3 rounded-2xl border-2 transition-all cursor-pointer relative overflow-hidden flex flex-col justify-between gap-2 ${
-                      isSelected
-                        ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/30 shadow-xs ring-1 ring-amber-300 dark:ring-amber-800'
-                        : 'border-slate-200 dark:border-slate-700 hover:border-amber-300 bg-slate-50/60 dark:bg-slate-800/60'
-                    }`}
+                    data-testid={`offer-slide-row-${idx}`}
+                    className="p-3 sm:p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-black text-slate-900 dark:text-white truncate">
-                        #{idx + 1} {slide.badgeText ? slide.badgeText.replace(/^[^\w\s\u0980-\u09FF]+/, '') : `Slide ${idx + 1}`}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={(e) => handleToggleSlideEnabled(idx, e)}
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          slide.enabled
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
-                            : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {slide.enabled ? (isBn ? 'সক্রিয়' : 'Active') : (isBn ? 'বন্ধ' : 'Off')}
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <img
-                        src={getOptimizedImageUrl(slide.imageUrl || PRESET_SAMPLE_IMAGES[0].url, 200)}
-                        alt="thumb"
-                        className="w-12 h-10 object-cover rounded-lg shrink-0 border border-slate-200 dark:border-slate-700"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[11px] font-bold text-slate-800 dark:text-slate-200 truncate">
-                          {slide.title || 'Untitled Slide'}
-                        </p>
-                        <span className="text-[10px] text-amber-700 dark:text-amber-400 font-medium block truncate">
-                          {slide.highlightType === 'coupon' && `🎟️ কুপন: ${slide.couponCode || 'N/A'}`}
-                          {slide.highlightType === 'countdown' && `⚡ লাইভ কাউন্টডাউন`}
-                          {slide.highlightType === 'free_delivery' && `🚚 ফ্রি ডেলিভারি`}
-                          {slide.highlightType === 'discount_badge' && `🏷️ ডিসকাউন্ট ব্যাজ`}
-                          {slide.highlightType === 'hotline' && `📞 হোয়াটসঅ্যাপ অর্ডার`}
-                          {slide.highlightType === 'custom_text' && `✨ কাস্টম নোটিশ`}
-                          {slide.highlightType === 'none' && `🛍️ ডিরেক্ট বাটন`}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Reorder and Delete Toolbar */}
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                      <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {/* Reorder Controls */}
+                      <div className="flex flex-col items-center gap-0.5 shrink-0">
                         <button
                           type="button"
                           disabled={idx === 0}
-                          onClick={(e) => handleMoveSlide(idx, 'up', e)}
-                          className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 cursor-pointer"
-                          title="Move Left/Up"
+                          onClick={() => handleMoveSlide(idx, 'up')}
+                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-25 cursor-pointer"
+                          title="উপরে নিন"
+                          aria-label="উপরে নিন"
                         >
-                          <MoveUp className="w-3 h-3" />
+                          <MoveUp className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           disabled={idx === slides.length - 1}
-                          onClick={(e) => handleMoveSlide(idx, 'down', e)}
-                          className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 cursor-pointer"
-                          title="Move Right/Down"
+                          onClick={() => handleMoveSlide(idx, 'down')}
+                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-25 cursor-pointer"
+                          title="নিচে নিন"
+                          aria-label="নিচে নিন"
                         >
-                          <MoveDown className="w-3 h-3" />
+                          <MoveDown className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
-                      {slides.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => handleDeleteSlide(idx, e)}
-                          className="p-1 rounded-md text-rose-500 hover:text-rose-700 hover:bg-rose-100 dark:hover:bg-rose-950/60 transition-colors cursor-pointer"
-                          title="Delete Slide"
+                      {/* Real Thumbnail with media:// + Deep Teal fallback */}
+                      <ResolvedSlideThumb imageUrl={slide.imageUrl} title={slide.title} />
+
+                      {/* Headline, status chip, coupon warning & highlight indicator */}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-black text-slate-900 dark:text-white truncate max-w-[210px] sm:max-w-[320px]">
+                            {slide.title || `স্লাইড #${toBanglaDigits(idx + 1)}`}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusMeta.chipClass}`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`}
+                            />
+                            {statusMeta.labelBn}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap">
+                          <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300">
+                            {normHighlight === 'coupon' && (
+                              <>
+                                <Tag className="w-3 h-3 text-[#0F766E]" />
+                                <span>কুপন ({slide.couponCode || '—'})</span>
+                              </>
+                            )}
+                            {normHighlight === 'countdown' && (
+                              <>
+                                <Clock className="w-3 h-3 text-[#F2A007]" />
+                                <span>কাউন্টডাউন</span>
+                              </>
+                            )}
+                            {normHighlight === 'free_delivery' && (
+                              <>
+                                <Truck className="w-3 h-3 text-[#0F766E]" />
+                                <span>ফ্রি ডেলিভারি</span>
+                              </>
+                            )}
+                            {normHighlight === 'none' && <span>সাধারণ স্লাইড</span>}
+                          </span>
+
+                          {hasUnregisteredCoupon && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-300 text-[10px] font-bold">
+                              <AlertTriangle className="w-3 h-3 text-[#F2A007] shrink-0" />
+                              <span>কুপনটি তালিকায় নেই</span>
+                            </span>
+                          )}
+
+                          {(slide.startDate || slide.endDate) && (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-slate-500">
+                              <Calendar className="w-3 h-3" />
+                              {slide.startDate
+                                ? new Date(slide.startDate).toLocaleDateString('bn-BD')
+                                : 'এখন'}{' '}
+                              →{' '}
+                              {slide.endDate
+                                ? new Date(slide.endDate).toLocaleDateString('bn-BD')
+                                : 'চলমান'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right Actions: Explicit "সম্পাদনা" button + Per-slide active toggle */}
+                    <div className="flex items-center gap-2.5 shrink-0 ml-auto">
+                      <button
+                        type="button"
+                        data-testid={`edit-slide-${idx}`}
+                        onClick={() => handleOpenEditSlide(idx)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0F766E] hover:text-[#0F766E] text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>সম্পাদনা</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={slide.enabled !== false}
+                        aria-label={
+                          slide.enabled !== false ? 'স্লাইড বন্ধ করুন' : 'স্লাইড চালু করুন'
+                        }
+                        title={slide.enabled !== false ? 'স্লাইড বন্ধ করুন' : 'স্লাইড চালু করুন'}
+                        onClick={() => handleToggleSlideEnabled(idx)}
+                        className="p-1 cursor-pointer shrink-0"
+                      >
+                        <span
+                          className={`block relative w-9 h-5 rounded-full transition-colors ${
+                            slide.enabled !== false
+                              ? 'bg-[#0F766E]'
+                              : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                          <span
+                            className={`absolute top-[2px] left-[2px] w-4 h-4 rounded-full bg-white transition-transform ${
+                              slide.enabled !== false ? 'translate-x-4' : 'translate-x-0'
+                            }`}
+                          />
+                        </span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -688,687 +1037,990 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
             </div>
           </div>
 
-          {/* 3. Current Slide Details Editor */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-700">
+          {/* POPUP ANALYTICS (Overview only) */}
+          <div className="p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-700">
               <div className="flex items-center gap-2">
-                <Tag className="w-4 h-4 text-amber-500" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {isBn ? `স্লাইড #${selectedSlideIndex + 1} কনটেন্ট এডিটর` : `Slide #${selectedSlideIndex + 1} Details`}
+                <BarChart3 className="w-5 h-5 text-[#0F766E]" />
+                <h3 className="text-base font-black text-slate-900 dark:text-white">
+                  পপআপ অ্যানালিটিক্স
                 </h3>
               </div>
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                নতুন ট্র্যাকিং — রিবিল্ডের পর থেকে গণনা শুরু
+              </span>
+            </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
-                {/* Fast Save Button in Header */}
-                <button
-                  type="button"
-                  disabled={isSavingSingleSlide}
-                  onClick={handleFastSaveSingleSlide}
-                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-                  title="Fast Save This Slide"
-                >
-                  <Zap className={`w-3.5 h-3.5 ${isSavingSingleSlide ? 'animate-spin' : 'fill-current'}`} />
-                  <span>
-                    {isSavingSingleSlide
-                      ? (isBn ? 'সেভ হচ্ছে...' : 'Saving...')
-                      : (isBn ? '⚡ স্লাইড সেভ' : '⚡ Save Slide')}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+              <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60">
+                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 block">
+                  সক্রিয়
+                </span>
+                <span className="text-2xl font-black text-emerald-900 dark:text-emerald-200 mt-1 block">
+                  {toBanglaDigits(analyticsSummary.activeCount)}
+                </span>
+              </div>
+
+              <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60">
+                <span className="text-xs font-bold text-amber-800 dark:text-amber-300 block">
+                  নির্ধারিত
+                </span>
+                <span className="text-2xl font-black text-amber-900 dark:text-amber-200 mt-1 block">
+                  {toBanglaDigits(analyticsSummary.scheduledCount)}
+                </span>
+              </div>
+
+              <div className="p-4 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/60">
+                <span className="text-xs font-bold text-rose-800 dark:text-rose-300 block">
+                  মেয়াদোত্তীর্ণ
+                </span>
+                <span className="text-2xl font-black text-rose-900 dark:text-rose-200 mt-1 block">
+                  {toBanglaDigits(analyticsSummary.expiredCount)}
+                </span>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+                  মোট
+                </span>
+                <span className="text-2xl font-black text-slate-900 dark:text-white mt-1 block">
+                  {toBanglaDigits(analyticsSummary.totalCount)}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Per-Slide Performance Table — clicking a row opens that slide in focused editor */}
+              <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700">
+                  <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                    স্লাইডভিত্তিক পারফরম্যান্স
+                  </h4>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-900/40">
+                        <th className="py-2.5 px-3.5 font-bold">স্লাইড</th>
+                        <th className="py-2.5 px-3 text-right font-bold">দেখা হয়েছে</th>
+                        <th className="py-2.5 px-3 text-right font-bold">ক্লিক</th>
+                        <th className="py-2.5 px-3.5 text-right font-bold">ক্লিক হার (%)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {slides.map((s, idx) => {
+                        const views = Number(s.viewsCount || 0);
+                        const clicks = Number(s.clicksCount || 0);
+                        const ctr = views > 0 ? ((clicks / views) * 100).toFixed(1) : '0.0';
+                        return (
+                          <tr
+                            key={s.id || idx}
+                            onClick={() => handleOpenEditSlide(idx)}
+                            className="hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+                          >
+                            <td className="py-2.5 px-3.5 font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
+                              #{toBanglaDigits(idx + 1)} {s.title || `স্লাইড #${toBanglaDigits(idx + 1)}`}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-700 dark:text-slate-300">
+                              {toBanglaDigits(views)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-[#0F766E] dark:text-teal-400">
+                              {toBanglaDigits(clicks)}
+                            </td>
+                            <td className="py-2.5 px-3.5 text-right font-mono font-extrabold text-slate-900 dark:text-white">
+                              {toBanglaDigits(ctr)}%
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Target Bar Chart */}
+              <div className="lg:col-span-5 p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                    বাটনের গন্তব্য অনুযায়ী স্লাইড
+                  </h4>
+                  <span className="text-[11px] font-bold text-slate-500">
+                    মোট: {toBanglaDigits(analyticsSummary.totalCount)}টি
                   </span>
-                </button>
+                </div>
 
-                {/* Language Switch Tabs */}
-                <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setActiveLangTab('bn')}
-                    className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                      activeLangTab === 'bn'
-                        ? 'bg-amber-500 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    বাংলা (BN)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveLangTab('en')}
-                    className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                      activeLangTab === 'en'
-                        ? 'bg-amber-500 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    English (EN)
-                  </button>
+                <div className="flex items-end gap-3 pt-4 pb-2 px-2 h-44 border-b border-l border-slate-300 dark:border-slate-700 relative">
+                  <div className="absolute -left-1 top-0 bottom-2 flex flex-col justify-between text-[10px] font-mono text-slate-400 pr-1">
+                    <span>{toBanglaDigits(analyticsSummary.maxBarValue)}</span>
+                    <span>{toBanglaDigits(Math.ceil(analyticsSummary.maxBarValue / 2))}</span>
+                    <span>০</span>
+                  </div>
+
+                  <div className="flex-1 flex items-end justify-around gap-3 h-full pl-5">
+                    {analyticsSummary.targetBars.map((bar) => {
+                      const heightPct = Math.max(
+                        12,
+                        Math.round((bar.count / analyticsSummary.maxBarValue) * 100)
+                      );
+                      return (
+                        <div
+                          key={bar.label}
+                          className="flex flex-col items-center justify-end h-full flex-1 max-w-[90px]"
+                        >
+                          <span className="text-xs font-black text-slate-800 dark:text-slate-200 mb-1">
+                            {toBanglaDigits(bar.count)}
+                          </span>
+                          <div
+                            className="w-full rounded-t-lg transition-all"
+                            style={{
+                              height: `${heightPct}%`,
+                              backgroundColor: bar.color,
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-around gap-2 pl-5">
+                  {analyticsSummary.targetBars.map((bar) => (
+                    <div
+                      key={bar.label}
+                      className="text-[11px] font-bold text-slate-700 dark:text-slate-300 text-center truncate flex-1"
+                    >
+                      {bar.label}
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
+          </div>
+        </>
+      ) : (
+        /* ===================================================================== */
+        /* VIEW 2: FOCUSED SLIDE EDITOR VIEW                                     */
+        /* ===================================================================== */
+        <div data-testid="focused-slide-editor" className="space-y-5">
+          {/* Top Bar: Back + Slide Title + Mobile Preview Toggle */}
+          <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+            <div className="flex items-center gap-3 flex-wrap min-w-0">
+              <button
+                type="button"
+                data-testid="slide-editor-back"
+                onClick={handleRequestCloseEditor}
+                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-[#0F766E] hover:text-[#0F766E] text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>← তালিকায় ফিরুন</span>
+              </button>
 
-            {/* Banner Image */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                {isBn ? 'ব্যানার ইমেজ (URL বা আপলোড)' : 'Banner Image (URL or Upload)'}
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={currentSlide.imageUrl || ''}
-                  onChange={(e) => handleUpdateCurrentSlide({ imageUrl: e.target.value })}
-                  placeholder="https://..."
-                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                />
-                <label className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{isBn ? 'আপলোড' : 'Upload'}</span>
-                  <input type="file" accept="image/*" onChange={handleImageFileUpload} className="hidden" />
-                </label>
-              </div>
+              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
+                {editingSlideIndex === null
+                  ? 'নতুন স্লাইড'
+                  : `স্লাইড #${toBanglaDigits(editingSlideIndex + 1)} সম্পাদনা`}
+              </h2>
 
-              {/* Sample Preset Thumbnails */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                {PRESET_SAMPLE_IMAGES.map((preset, pIdx) => (
-                  <button
-                    key={pIdx}
-                    type="button"
-                    onClick={() => handleUpdateCurrentSlide({ imageUrl: preset.url })}
-                    className={`relative rounded-xl overflow-hidden border-2 h-14 transition-all cursor-pointer group ${
-                      currentSlide.imageUrl === preset.url
-                        ? 'border-amber-500 ring-2 ring-amber-300'
-                        : 'border-slate-200 dark:border-slate-700 hover:border-amber-400'
-                    }`}
-                  >
-                    <img src={preset.url} alt={preset.name} className="w-full h-full object-cover" />
-                    <span className="absolute inset-x-0 bottom-0 bg-black/70 text-white text-[8px] font-bold px-1 truncate text-center">
-                      {preset.name}
+              {isEditorDirty && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#F2A007]" />
+                  অসংরক্ষিত
+                </span>
+              )}
+            </div>
+
+            {/* Mobile (< lg) Live Preview Toggle */}
+            <button
+              type="button"
+              data-testid="mobile-preview-toggle"
+              onClick={() => setShowMobilePreview((prev) => !prev)}
+              className={`lg:hidden px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                showMobilePreview
+                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                  : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>{showMobilePreview ? 'প্রিভিউ লুকান' : 'প্রিভিউ'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* LEFT COLUMN (7 Cols): 3 Tidy Editor Cards */}
+            <div className="lg:col-span-7 space-y-5 order-2 lg:order-1">
+              {/* Card (ক): "ছবি ও লেখা" */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
+                <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-700">
+                  <ImageIcon className="w-4 h-4 text-[#0F766E]" />
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    ছবি ও লেখা
+                  </h3>
+                </div>
+
+                {/* Image Upload OR Pick from Store Products */}
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    স্লাইডের ছবি
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <label
+                      className={`px-3.5 py-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                        isUploadingImage ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      {isUploadingImage ? (
+                        <Loader2 className="w-4 h-4 text-[#0F766E] animate-spin" />
+                      ) : (
+                        <Upload className="w-4 h-4 text-[#0F766E]" />
+                      )}
+                      <span>
+                        {isUploadingImage ? 'আপলোড হচ্ছে...' : 'ডিভাইস থেকে ছবি আপলোড'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleImageFileUpload}
+                        className="hidden"
+                      />
+                    </label>
+
+                    <select
+                      value=""
+                      onChange={(e) => handlePickProductImage(e.target.value)}
+                      className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    >
+                      <option value="">স্টোরের প্রোডাক্ট থেকে ছবি নিন...</option>
+                      {products.map((prod) => (
+                        <option key={prod.id} value={prod.id}>
+                          {prod.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {uploadStatus && (
+                    <div
+                      className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                        uploadStatus.type === 'success'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                          : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                      }`}
+                    >
+                      {uploadStatus.type === 'success' ? (
+                        <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{uploadStatus.message}</span>
+                    </div>
+                  )}
+
+                  <input
+                    type="text"
+                    value={editorDraft.imageUrl || ''}
+                    onChange={(e) => {
+                      setUploadStatus(null);
+                      handleUpdateDraft({ imageUrl: e.target.value });
+                    }}
+                    placeholder="ছবির লিংক (ঐচ্ছিক)"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                  />
+
+                  {/* External image hotlink warning — 1 compact line */}
+                  {isExternalImageUrl(editorDraft.imageUrl) && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/80 flex items-center gap-2 text-amber-900 dark:text-amber-300 text-xs font-semibold">
+                      <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0" />
+                      <span className="truncate">
+                        বাইরের ছবির লিংক — সাইট বন্ধ হলে পপআপে ছবি আসবে না
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                    <span className="text-[11px] font-bold text-slate-500 mr-1">প্রিসেট ছবি:</span>
+                    {PRESET_DESIGNS.map((preset, pIdx) => (
+                      <button
+                        key={pIdx}
+                        type="button"
+                        onClick={() => {
+                          setUploadStatus(null);
+                          handleUpdateDraft({ imageUrl: preset.url });
+                        }}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer ${
+                          editorDraft.imageUrl === preset.url
+                            ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                            : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#0F766E]'
+                        }`}
+                      >
+                        {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* ব্যাজ & শিরোনাম with live character counts */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        ব্যাজ
+                      </label>
+                      <span
+                        data-testid="badge-char-count"
+                        className={`text-[11px] font-semibold tabular-nums ${
+                          badgeLen > 28
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {toBanglaDigits(badgeLen)} অক্ষর
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={editorDraft.badgeText || ''}
+                      onChange={(e) => handleUpdateDraft({ badgeText: e.target.value })}
+                      placeholder="ফ্ল্যাশ সেল"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        শিরোনাম
+                      </label>
+                      <span
+                        data-testid="title-char-count"
+                        className={`text-[11px] font-semibold tabular-nums ${
+                          titleLen > 60
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {toBanglaDigits(titleLen)} অক্ষর
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={editorDraft.title || ''}
+                      onChange={(e) => handleUpdateDraft({ title: e.target.value })}
+                      placeholder="সীমিত সময়ের জন্য বিশেষ অফার!"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    />
+                  </div>
+                </div>
+
+                {/* এক লাইনের বিবরণ with live character count */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      এক লাইনের বিবরণ
+                    </label>
+                    <span
+                      data-testid="subtitle-char-count"
+                      className={`text-[11px] font-semibold tabular-nums ${
+                        subtitleLen > 95
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {toBanglaDigits(subtitleLen)} অক্ষর
                     </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Badge & Title */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {activeLangTab === 'bn' ? 'ফ্লোটিং ব্যাজ' : 'Badge Text'}
-                </label>
-                <input
-                  type="text"
-                  value={(activeLangTab === 'bn' ? currentSlide.badgeText : currentSlide.badgeTextEn) || ''}
-                  onChange={(e) =>
-                    handleUpdateCurrentSlide(
-                      activeLangTab === 'bn' ? { badgeText: e.target.value } : { badgeTextEn: e.target.value }
-                    )
-                  }
-                  placeholder="🔥 মেগা অফার"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {activeLangTab === 'bn' ? 'মূল অফার শিরোনাম' : 'Offer Headline'}
-                </label>
-                <input
-                  type="text"
-                  value={(activeLangTab === 'bn' ? currentSlide.title : currentSlide.titleEn) || ''}
-                  onChange={(e) =>
-                    handleUpdateCurrentSlide(
-                      activeLangTab === 'bn' ? { title: e.target.value } : { titleEn: e.target.value }
-                    )
-                  }
-                  placeholder="সীমিত সময়ের জন্য বিশেষ এক্সক্লুসিভ অফার!"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-            </div>
-
-            {/* Subtitle */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {activeLangTab === 'bn' ? 'অফার বিবরণ / সাবটাইটেল' : 'Subtitle / Description'}
-              </label>
-              <textarea
-                rows={2}
-                value={(activeLangTab === 'bn' ? currentSlide.subtitle : currentSlide.subtitleEn) || ''}
-                onChange={(e) =>
-                  handleUpdateCurrentSlide(
-                    activeLangTab === 'bn' ? { subtitle: e.target.value } : { subtitleEn: e.target.value }
-                  )
-                }
-                placeholder="যেকোনো ট্রেন্ডি স্মার্ট গ্যাজেট ও অ্যাক্সেসরিজ অর্ডারে পান আকর্ষণীয় ছাড়..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-              />
-            </div>
-
-            {/* 4. FLEXIBLE HIGHLIGHT BOX TYPE SELECTOR */}
-            <div className="p-4 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-amber-600" />
-                  <span>{isBn ? 'অফার ফিচার / হাইলাইট বক্স টাইপ' : 'Middle Highlight Box Feature'}</span>
-                </span>
-                <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                  {isBn ? 'প্রমো কোড ছাড়াও অন্যান্য ফাংশন' : 'More options beyond promo code'}
-                </span>
-              </div>
-
-              {/* Feature Selector Pills */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {[
-                  { type: 'coupon' as OfferHighlightType, label: isBn ? '🎟️ প্রমো কুপন কোড' : '🎟️ Promo Coupon' },
-                  { type: 'countdown' as OfferHighlightType, label: isBn ? '⚡ কাউন্টডাউন টাইমার' : '⚡ Live Countdown' },
-                  { type: 'free_delivery' as OfferHighlightType, label: isBn ? '🚚 ফ্রি হোম ডেলিভারি' : '🚚 Free Delivery' },
-                  { type: 'discount_badge' as OfferHighlightType, label: isBn ? '🏷️ ফ্ল্যাট মূল্যছাড়' : '🏷️ Discount Deal' },
-                  { type: 'hotline' as OfferHighlightType, label: isBn ? '📞 হোয়াটসঅ্যাপ/কল' : '📞 WhatsApp Hotline' },
-                  { type: 'custom_text' as OfferHighlightType, label: isBn ? '✨ কাস্টম হাইলাইটস' : '✨ Custom Notice' },
-                  { type: 'none' as OfferHighlightType, label: isBn ? '🚫 সাধারণ (কোনো বক্স নেই)' : '🚫 None (Clean)' },
-                ].map((item) => (
-                  <button
-                    key={item.type}
-                    type="button"
-                    onClick={() => handleUpdateCurrentSlide({ highlightType: item.type })}
-                    className={`px-2.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer text-left truncate ${
-                      currentSlide.highlightType === item.type
-                        ? 'bg-amber-500 text-white shadow-xs ring-2 ring-amber-300'
-                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-amber-400'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Dynamic Feature Sub-Fields */}
-              {currentSlide.highlightType === 'coupon' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      কুপন কোড (Coupon Code)
-                    </label>
-                    <input
-                      type="text"
-                      value={currentSlide.couponCode || ''}
-                      onChange={(e) => handleUpdateCurrentSlide({ couponCode: e.target.value.toUpperCase() })}
-                      placeholder="e.g. OFFER50"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-black uppercase text-amber-700 dark:text-amber-300 focus:ring-2 focus:ring-amber-500"
-                    />
                   </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      ডিসকাউন্ট ব্যাজ টেক্সট
-                    </label>
-                    <input
-                      type="text"
-                      value={(activeLangTab === 'bn' ? currentSlide.couponDiscountText : currentSlide.couponDiscountTextEn) || ''}
-                      onChange={(e) =>
-                        handleUpdateCurrentSlide(
-                          activeLangTab === 'bn'
-                            ? { couponDiscountText: e.target.value }
-                            : { couponDiscountTextEn: e.target.value }
-                        )
-                      }
-                      placeholder="৫০% পর্যন্ত ছাড়"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {currentSlide.highlightType === 'countdown' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      কাউন্টডাউন শিরোনাম (Title)
-                    </label>
-                    <input
-                      type="text"
-                      value={(activeLangTab === 'bn' ? currentSlide.customHighlightTitle : currentSlide.customHighlightTitleEn) || ''}
-                      onChange={(e) =>
-                        handleUpdateCurrentSlide(
-                          activeLangTab === 'bn'
-                            ? { customHighlightTitle: e.target.value }
-                            : { customHighlightTitleEn: e.target.value }
-                        )
-                      }
-                      placeholder="⚡ অফার শেষ হতে বাকি:"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      কাউন্টডাউন সময়কাল (Hours)
-                    </label>
-                    <input
-                      type="number"
-                      value={currentSlide.countdownHours || 12}
-                      onChange={(e) => handleUpdateCurrentSlide({ countdownHours: Number(e.target.value) || 12 })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-bold focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {(currentSlide.highlightType === 'discount_badge' ||
-                currentSlide.highlightType === 'free_delivery' ||
-                currentSlide.highlightType === 'custom_text') && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      হাইলাইট শিরোনাম
-                    </label>
-                    <input
-                      type="text"
-                      value={(activeLangTab === 'bn' ? currentSlide.customHighlightTitle : currentSlide.customHighlightTitleEn) || ''}
-                      onChange={(e) =>
-                        handleUpdateCurrentSlide(
-                          activeLangTab === 'bn'
-                            ? { customHighlightTitle: e.target.value }
-                            : { customHighlightTitleEn: e.target.value }
-                        )
-                      }
-                      placeholder="e.g. 🎁 ফ্রি হোম ডেলিভারি সারা বাংলাদেশ"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-bold focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      হাইলাইট সাব-টেক্সট
-                    </label>
-                    <input
-                      type="text"
-                      value={(activeLangTab === 'bn' ? currentSlide.customHighlightSubtitle : currentSlide.customHighlightSubtitleEn) || ''}
-                      onChange={(e) =>
-                        handleUpdateCurrentSlide(
-                          activeLangTab === 'bn'
-                            ? { customHighlightSubtitle: e.target.value }
-                            : { customHighlightSubtitleEn: e.target.value }
-                        )
-                      }
-                      placeholder="e.g. কোনো অতিরিক্ত চার্জ ছাড়াই দ্রুত ডেলিভারি"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {currentSlide.highlightType === 'hotline' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      হোয়াটসঅ্যাপ / হটলাইন নাম্বার
-                    </label>
-                    <input
-                      type="text"
-                      value={currentSlide.hotlineNumber || '+880 1719-143897'}
-                      onChange={(e) => handleUpdateCurrentSlide({ hotlineNumber: e.target.value })}
-                      placeholder="+880 1719-143897"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-mono font-bold focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      বাটন টেক্সট
-                    </label>
-                    <input
-                      type="text"
-                      value={(activeLangTab === 'bn' ? currentSlide.customHighlightTitle : currentSlide.customHighlightTitleEn) || ''}
-                      onChange={(e) =>
-                        handleUpdateCurrentSlide(
-                          activeLangTab === 'bn'
-                            ? { customHighlightTitle: e.target.value }
-                            : { customHighlightTitleEn: e.target.value }
-                        )
-                      }
-                      placeholder="হোয়াটসঅ্যাপে মেসেজ দিন"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 5. CTA Action & Navigation */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  বাটন টেক্সট
-                </label>
-                <input
-                  type="text"
-                  value={(activeLangTab === 'bn' ? currentSlide.buttonText : currentSlide.buttonTextEn) || ''}
-                  onChange={(e) =>
-                    handleUpdateCurrentSlide(
-                      activeLangTab === 'bn' ? { buttonText: e.target.value } : { buttonTextEn: e.target.value }
-                    )
-                  }
-                  placeholder="🛍️ এখনই অফারটি নিন"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  ক্লিক করলে নিয়ে যাবে:
-                </label>
-                <select
-                  value={currentSlide.actionType || 'shop'}
-                  onChange={(e) => handleUpdateCurrentSlide({ actionType: e.target.value as any })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value="shop">🛍️ শপ পেজ (সকল পণ্য)</option>
-                  <option value="flash_sale">⚡ ফ্ল্যাশ সেল সেকশন</option>
-                  <option value="category">📁 নির্দিষ্ট ক্যাটাগরি</option>
-                  <option value="product">🎁 নির্দিষ্ট পণ্য</option>
-                  <option value="whatsapp">💬 হোয়াটসঅ্যাপে মেসেজ</option>
-                  <option value="custom_url">🔗 কাস্টম লিংক</option>
-                </select>
-              </div>
-
-              {/* Dynamic Target Selector */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  টার্গেট অপশন:
-                </label>
-                {currentSlide.actionType === 'category' ? (
-                  <select
-                    value={currentSlide.actionTarget || ''}
-                    onChange={(e) => handleUpdateCurrentSlide({ actionTarget: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                  >
-                    <option value="">-- ক্যাটাগরি সিলেক্ট করুন --</option>
-                    {categories.map((cat) => (
-                      <option key={cat.id} value={cat.name}>
-                        {cat.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : currentSlide.actionType === 'product' ? (
-                  <select
-                    value={currentSlide.actionTarget || ''}
-                    onChange={(e) => handleUpdateCurrentSlide({ actionTarget: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                  >
-                    <option value="">-- প্রোডাক্ট সিলেক্ট করুন --</option>
-                    {products.slice(0, 50).map((prod) => (
-                      <option key={prod.id} value={prod.id}>
-                        {prod.name} (৳{prod.price})
-                      </option>
-                    ))}
-                  </select>
-                ) : currentSlide.actionType === 'whatsapp' ? (
-                  <input
-                    type="text"
-                    value={currentSlide.actionTarget || currentSlide.hotlineNumber || '+880 1719-143897'}
-                    onChange={(e) => handleUpdateCurrentSlide({ actionTarget: e.target.value })}
-                    placeholder="WhatsApp Number"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-mono focus:ring-2 focus:ring-amber-500"
+                  <textarea
+                    rows={2}
+                    value={editorDraft.subtitle || ''}
+                    onChange={(e) => handleUpdateDraft({ subtitle: e.target.value })}
+                    placeholder="সংক্ষিপ্ত অফার বিবরণ লিখুন..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
                   />
-                ) : (
-                  <input
-                    type="text"
-                    value={currentSlide.actionTarget || ''}
-                    onChange={(e) => handleUpdateCurrentSlide({ actionTarget: e.target.value })}
-                    placeholder="/shop or https://..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-amber-500"
-                  />
+                </div>
+
+                {/* Claimed discount-% warning — 1 compact line, clean spacing */}
+                {claimedDiscountWarning && (
+                  <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/80 flex items-center gap-2 text-amber-900 dark:text-amber-300 text-xs font-semibold">
+                    <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0" />
+                    <span className="truncate">
+                      {`লেখায় ${toBanglaDigits(claimedDiscountWarning.claimedPct)}% ছাড়ের কথা বলা হয়েছে, কিন্তু স্টোরের প্রোডাক্টে সর্বোচ্চ আসল ছাড় ${toBanglaDigits(claimedDiscountWarning.maxStoreDiscountPct)}%`}
+                    </span>
+                  </div>
+                )}
+
+                {/* বাটনের লেখা & বাটন যেখানে যাবে */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      বাটনের লেখা
+                    </label>
+                    <input
+                      type="text"
+                      value={editorDraft.buttonText || ''}
+                      onChange={(e) => handleUpdateDraft({ buttonText: e.target.value })}
+                      placeholder="অফারটি দেখুন"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      বাটন যেখানে যাবে
+                    </label>
+                    <select
+                      value={draftActionType}
+                      onChange={(e) =>
+                        handleUpdateDraft({
+                          actionType: e.target.value as OfferSlideItem['actionType'],
+                          actionTarget: '',
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    >
+                      <option value="shop">শপ পেজ</option>
+                      <option value="product">নির্দিষ্ট প্রোডাক্ট</option>
+                      <option value="category">নির্দিষ্ট ক্যাটাগরি</option>
+                      <option value="whatsapp">WhatsApp-এ মেসেজ</option>
+                      <option value="custom_url">কাস্টম লিংক</option>
+                    </select>
+                  </div>
+                </div>
+
+                {draftActionType === 'product' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      প্রোডাক্ট নির্বাচন করুন
+                    </label>
+                    <select
+                      value={editorDraft.actionTarget || ''}
+                      onChange={(e) => handleUpdateDraft({ actionTarget: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    >
+                      <option value="">-- প্রোডাক্ট বেছে নিন --</option>
+                      {products.map((prod) => (
+                        <option key={prod.id} value={prod.id}>
+                          {prod.name} (৳{toBanglaDigits(prod.price)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {draftActionType === 'category' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      ক্যাটাগরি নির্বাচন করুন
+                    </label>
+                    <select
+                      value={editorDraft.actionTarget || ''}
+                      onChange={(e) => handleUpdateDraft({ actionTarget: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    >
+                      <option value="">-- ক্যাটাগরি বেছে নিন --</option>
+                      {categories.map((cat) => (
+                        <option key={cat.id} value={cat.name}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {draftActionType === 'custom_url' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      কাস্টম লিংক
+                    </label>
+                    <input
+                      type="text"
+                      value={editorDraft.actionTarget || ''}
+                      onChange={(e) => handleUpdateDraft({ actionTarget: e.target.value })}
+                      placeholder="https://... অথবা /shop"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    />
+                  </div>
+                )}
+
+                {draftActionType === 'whatsapp' && (
+                  <div className="p-2.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/70 text-xs text-teal-900 dark:text-teal-200 font-medium">
+                    স্টোর সেটিংসের WhatsApp নম্বর ({settings?.whatsappNumber || settings?.phone || 'সেট করা নম্বর'}) ব্যবহার করে স্লাইডের শিরোনামসহ চ্যাট খুলবে।
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    কোন পেজে দেখাবে
+                  </label>
+                  <select
+                    value={editorDraft.pageTarget || 'all'}
+                    onChange={(e) =>
+                      handleUpdateDraft({
+                        pageTarget: e.target.value as OfferSlideItem['pageTarget'],
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                  >
+                    <option value="all">সব পেজে</option>
+                    <option value="home">শুধু হোম পেজে</option>
+                    <option value="shop">শুধু শপ পেজে</option>
+                    <option value="specific_product">নির্দিষ্ট প্রোডাক্ট পেজে</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Card (খ): "অফার" */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
+                <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-700">
+                  <Tag className="w-4 h-4 text-[#0F766E]" />
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">অফার</h3>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    { type: 'coupon' as OfferHighlightType, label: 'কুপন' },
+                    { type: 'countdown' as OfferHighlightType, label: 'কাউন্টডাউন' },
+                    { type: 'free_delivery' as OfferHighlightType, label: 'ফ্রি ডেলিভারি' },
+                    { type: 'none' as OfferHighlightType, label: 'কিছু না' },
+                  ].map((item) => (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => handleUpdateDraft({ highlightType: item.type })}
+                      className={`px-3 py-2.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer text-center border ${
+                        editorHighlightType === item.type
+                          ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-2xs'
+                          : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#0F766E]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Coupon Picker (No free-text input!) + "+ নতুন কুপন" shortcut */}
+                {editorHighlightType === 'coupon' && (
+                  <div className="space-y-3.5 pt-1" data-testid="offer-slide-coupon-picker">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        কুপন নির্বাচন করুন
+                      </label>
+                      {canCreateCoupon && onAddCoupon && (
+                        <button
+                          type="button"
+                          data-testid="picker-new-coupon-btn"
+                          onClick={() => {
+                            setCouponModalInitialCode(undefined);
+                            setIsCouponModalOpen(true);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#0F766E]/10 hover:bg-[#0F766E]/20 text-[#0F766E] dark:text-teal-300 text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>+ নতুন কুপন</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Missing / Unregistered Coupon Warning (e.g. legacy OFFER50) */}
+                    {(!editorDraft.couponCode || !isEditorCouponRegistered) && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/80 flex items-center justify-between gap-2 text-amber-900 dark:text-amber-300 text-xs font-semibold">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0" />
+                          <span className="truncate">
+                            {editorDraft.couponCode
+                              ? `কুপনটি তালিকায় নেই (${editorDraft.couponCode})`
+                              : 'কুপনটি তালিকায় নেই'}
+                          </span>
+                        </div>
+                        {editorDraft.couponCode && canCreateCoupon && onAddCoupon && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCouponModalInitialCode(editorDraft.couponCode);
+                              setIsCouponModalOpen(true);
+                            }}
+                            className="px-2 py-1 rounded-lg bg-amber-200/70 hover:bg-amber-200 text-amber-950 text-[11px] font-bold shrink-0 cursor-pointer"
+                          >
+                            তৈরি করুন
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Disabled / Expired Selected Coupon Warning */}
+                    {matchedEditorCoupon &&
+                      !isCouponSelectableForPopup(matchedEditorCoupon) && (
+                        <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 flex items-center gap-2 text-rose-800 dark:text-rose-200 text-xs font-semibold">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span className="truncate">
+                            নির্বাচিত কুপনটি সক্রিয় নয় — সক্রিয় কুপন বেছে নিন
+                          </span>
+                        </div>
+                      )}
+
+                    {/* Real Coupons List (Active selectable; Expired/Disabled visible & disabled) */}
+                    {coupons.length === 0 ? (
+                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 text-center">
+                        কোনো কুপন নেই — উপরের &ldquo;+ নতুন কুপন&rdquo; থেকে তৈরি করুন।
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                        {coupons.map((c) => {
+                          const meta = getCouponPickerStatusMeta(c);
+                          const isSelected =
+                            Boolean(editorDraft.couponCode) &&
+                            editorDraft.couponCode?.trim().toUpperCase() ===
+                              c.code.trim().toUpperCase();
+                          const discNote = formatCouponAutoDiscountNoteBn(c);
+
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              disabled={!meta.selectable}
+                              data-testid={`coupon-picker-option-${c.code}`}
+                              onClick={() => handleSelectCouponInPicker(c)}
+                              className={`w-full px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all ${
+                                !meta.selectable
+                                  ? 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 opacity-55 cursor-not-allowed'
+                                  : isSelected
+                                    ? 'bg-[#0F766E]/10 dark:bg-teal-950/50 border-[#0F766E] ring-1 ring-[#0F766E]/40 cursor-pointer'
+                                    : 'bg-slate-50/70 dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-[#0F766E] cursor-pointer'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                    isSelected
+                                      ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                                      : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-2.5 h-2.5" />}
+                                </span>
+                                <span className="font-mono font-bold text-xs text-slate-900 dark:text-white truncate">
+                                  {c.code}
+                                </span>
+                                <span className="text-xs font-semibold text-[#0F766E] dark:text-teal-300 truncate">
+                                  {discNote}
+                                </span>
+                              </div>
+
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${
+                                  meta.tone === 'active'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    : meta.tone === 'expired'
+                                      ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                                }`}
+                              >
+                                {meta.labelBn}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Editable ছাড়ের নোট (auto-filled when selecting/creating a coupon) */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                        ছাড়ের নোট (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="text"
+                        value={editorDraft.couponDiscountText || ''}
+                        onChange={(e) =>
+                          handleUpdateDraft({ couponDiscountText: e.target.value })
+                        }
+                        placeholder="যেমন: ১০% ছাড়"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {editorHighlightType === 'countdown' && (
+                  <div className="space-y-2.5 pt-1">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+                      কাউন্টডাউনটি নিচের &ldquo;কখন চলবে&rdquo; অংশের শেষ তারিখ ও সময় পর্যন্ত গণনা করবে।
+                    </p>
+                    {(!editorDraft.endDate || editorDraft.endDate.trim() === '') && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/80 flex items-center gap-2 text-amber-900 dark:text-amber-300 text-xs font-semibold">
+                        <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0" />
+                        <span className="truncate">
+                          শেষ তারিখ নেই — কাউন্টডাউনটি ঘুরে ঘুরে চলবে
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {editorHighlightType === 'free_delivery' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                        সর্বনিম্ন অর্ডার ৳ (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={editorDraft.freeDeliveryMinOrder ?? ''}
+                        onChange={(e) =>
+                          handleUpdateDraft({
+                            freeDeliveryMinOrder:
+                              e.target.value === '' ? '' : Number(e.target.value),
+                          })
+                        }
+                        placeholder="যেমন: ১০০০"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                        শর্তের এক লাইন (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="text"
+                        value={editorDraft.freeDeliveryTerms ?? ''}
+                        onChange={(e) =>
+                          handleUpdateDraft({ freeDeliveryTerms: e.target.value })
+                        }
+                        placeholder="যেমন: শুধু ঢাকার ভেতরে প্রযোজ্য"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Card (গ): "কখন চলবে" — Schedule + Delete Slide ONLY (no duplicate active checkbox) */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
+                <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-700">
+                  <Calendar className="w-4 h-4 text-[#0F766E]" />
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    কখন চলবে
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      শুরুর তারিখ ও সময় (ঐচ্ছিক)
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={editorDraft.startDate || ''}
+                      onChange={(e) => handleUpdateDraft({ startDate: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      শেষ তারিখ ও সময় (ঐচ্ছিক)
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={editorDraft.endDate || ''}
+                      onChange={(e) => handleUpdateDraft({ endDate: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-[#0F766E]"
+                    />
+                  </div>
+                </div>
+
+                {editingSlideIndex !== null && slides.length > 1 && (
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="delete-slide-btn"
+                      onClick={handleDeleteCurrentSlide}
+                      className="px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>স্লাইড মুছে ফেলুন</span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
 
-            {/* Inline Fast Save Toast */}
-            {singleSlideSaveToast && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 text-xs font-bold flex items-center justify-between shadow-xs animate-in fade-in">
-                <div className="flex items-center gap-2">
-                  <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>{singleSlideSaveToast}</span>
+            {/* RIGHT COLUMN (5 Cols on lg+, toggleable on mobile): Sticky LIVE PREVIEW */}
+            <div
+              className={`lg:col-span-5 lg:sticky lg:top-6 order-1 lg:order-2 ${
+                showMobilePreview ? 'block' : 'hidden lg:block'
+              }`}
+            >
+              <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-700">
+                  <div className="flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-[#0F766E]" />
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                      লাইভ প্রিভিউ
+                    </h3>
+                  </div>
+
+                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDevice('desktop')}
+                      className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                        previewDevice === 'desktop'
+                          ? 'bg-[#0F766E] text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                      }`}
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      <span>ডেস্কটপ</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDevice('mobile')}
+                      className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                        previewDevice === 'mobile'
+                          ? 'bg-[#0F766E] text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                      }`}
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>মোবাইল</span>
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSingleSlideSaveToast(null)}
-                  className="text-emerald-700 hover:text-emerald-900 dark:text-emerald-300 p-1 cursor-pointer"
-                >
-                  ✕
-                </button>
+
+                {/* Live Preview Stage rendering exact shared OfferPopupSlideCard */}
+                <div className="p-3 sm:p-4 rounded-2xl bg-slate-900/95 flex items-center justify-center min-h-[380px] overflow-x-auto">
+                  <div
+                    className={
+                      previewDevice === 'mobile'
+                        ? 'w-full max-w-[330px] mx-auto'
+                        : 'w-full min-w-[520px] max-w-[660px]'
+                    }
+                  >
+                    <OfferPopupSlideCard
+                      slide={editorDraft}
+                      slideIndex={editingSlideIndex ?? slides.length}
+                      onClose={() => {}}
+                      onDontShowFor30Days={() => {}}
+                      onCtaClick={() => {}}
+                      forceLayout={previewDevice}
+                      isPreview={true}
+                    />
+                  </div>
+                </div>
               </div>
-            )}
+            </div>
+          </div>
 
-            {/* Bottom Quick Save Slide Action Bar */}
-            <div className="pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-700/60">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isBn
-                  ? 'এই স্লাইডের পরিবর্তনসমূহ সাথে সাথে স্টোরে সেভ হয়ে যাবে।'
-                  : 'Changes to this slide will be instantly live across the store.'}
-              </span>
+          {/* STICKY EDITOR FOOTER: বাতিল + স্লাইড সংরক্ষণ করুন */}
+          <div className="sticky bottom-3 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs rounded-2xl border border-slate-200 dark:border-slate-700 shadow-lg p-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              {editorSaveError ? (
+                <div
+                  role="alert"
+                  className="inline-flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-300"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{editorSaveError}</span>
+                </div>
+              ) : (
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {editingSlideIndex === null
+                    ? 'নতুন স্লাইড সংরক্ষণ করলে তালিকায় যুক্ত হবে'
+                    : `স্লাইড #${toBanglaDigits(editingSlideIndex + 1)} পরিবর্তন সংরক্ষণ`}
+                </span>
+              )}
+            </div>
 
+            <div className="flex items-center justify-end gap-2.5 shrink-0">
               <button
                 type="button"
-                disabled={isSavingSingleSlide}
-                onClick={handleFastSaveSingleSlide}
-                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs shadow-md flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                data-testid="slide-editor-cancel"
+                onClick={handleRequestCloseEditor}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                <Zap className={`w-4 h-4 ${isSavingSingleSlide ? 'animate-spin' : 'fill-current'}`} />
-                <span>
-                  {isSavingSingleSlide
-                    ? (isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...')
-                    : (isBn ? `⚡ স্লাইড #${selectedSlideIndex + 1} সরাসরি সেভ করুন` : `⚡ Save Slide #${selectedSlideIndex + 1}`)}
-                </span>
+                বাতিল
+              </button>
+              <button
+                type="button"
+                data-testid="slide-editor-save"
+                disabled={isSaving}
+                onClick={handleSaveSlideEditor}
+                className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0d655e] text-white font-extrabold text-xs sm:text-sm shadow-sm flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSaving ? 'সংরক্ষণ হচ্ছে...' : 'স্লাইড সংরক্ষণ করুন'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Shortcut "+ নতুন কুপন" Modal over the Slide Editor */}
+          <CouponFormModal
+            isOpen={isCouponModalOpen}
+            initialCode={couponModalInitialCode}
+            onClose={() => {
+              setIsCouponModalOpen(false);
+              setCouponModalInitialCode(undefined);
+            }}
+            onSave={(coupon) => handleSaveCouponFromShortcut(coupon)}
+            zIndexClass="z-[60]"
+            historyModalKey="offer-popup-new-coupon-modal"
+          />
+        </div>
+      )}
+
+      {/* In-App Confirm Dialog */}
+      {confirmDialog && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmDialog(null);
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={confirmDialog.title}
+            className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {confirmDialog.title}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {confirmDialog.message}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {confirmDialog.cancelLabel || 'বাতিল'}
+              </button>
+              <button
+                type="button"
+                onClick={confirmDialog.onConfirm}
+                className={`px-3.5 py-2 rounded-xl text-white text-xs font-semibold cursor-pointer ${
+                  confirmDialog.tone === 'danger'
+                    ? 'bg-rose-700 hover:bg-rose-800'
+                    : 'bg-[#0F766E] hover:bg-[#0D625B]'
+                }`}
+              >
+                {confirmDialog.confirmLabel}
               </button>
             </div>
           </div>
         </div>
-
-        {/* Right Column: Interactive Live Multi-Slide Preview (5 Cols) */}
-        <div className="lg:col-span-5 sticky top-6 space-y-4">
-          <div className="p-4 rounded-2xl bg-slate-900 text-white border border-slate-800 shadow-xl space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <Eye className="w-4 h-4 text-amber-400" />
-                <span className="text-xs font-black uppercase tracking-wider text-amber-400">
-                  {isBn ? 'লাইভ প্রিভিউ' : 'Interactive Live Preview'}
-                </span>
-              </div>
-
-              {/* Device Preview Switcher */}
-              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-800 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setPreviewDevice('desktop')}
-                  className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                    previewDevice === 'desktop' ? 'bg-sky-500 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Desktop Preview"
-                >
-                  <Monitor className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewDevice('mobile')}
-                  className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                    previewDevice === 'mobile' ? 'bg-sky-500 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Mobile Preview"
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Interactive Mockup Container */}
-            <div className="relative p-2 sm:p-4 bg-slate-950/90 rounded-2xl flex items-center justify-center min-h-[480px]">
-              <div
-                className={`relative w-full bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden text-slate-900 dark:text-white transition-all ${
-                  previewDevice === 'mobile' ? 'max-w-xs scale-95' : 'max-w-md'
-                }`}
-              >
-                {/* Slide index counter & close button */}
-                <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5">
-                  {slides.length > 1 && (
-                    <span className="px-2 py-0.5 rounded-full bg-slate-950/70 text-[10px] font-black text-white backdrop-blur-xs">
-                      {selectedSlideIndex + 1} / {slides.length}
-                    </span>
-                  )}
-                  <div className="w-7 h-7 rounded-full bg-slate-950/70 text-white flex items-center justify-center backdrop-blur-xs">
-                    <X className="w-3.5 h-3.5" />
-                  </div>
-                </div>
-
-                {/* Banner Image */}
-                <div className="relative w-full h-36 sm:h-44 bg-slate-950 overflow-hidden">
-                  <img
-                    src={getOptimizedImageUrl(currentSlide.imageUrl || PRESET_SAMPLE_IMAGES[0].url, 600)}
-                    alt="Offer Preview"
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-transparent" />
-
-                  {/* Carousel Prev/Next Buttons */}
-                  {slides.length > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedSlideIndex((prev) => (prev === 0 ? slides.length - 1 : prev - 1))}
-                        className="absolute left-2 top-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center cursor-pointer hover:bg-black/90"
-                      >
-                        <ChevronLeft className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedSlideIndex((prev) => (prev + 1) % slides.length)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center cursor-pointer hover:bg-black/90"
-                      >
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
-
-                  {/* Floating Badge */}
-                  {activeBadge && (
-                    <div className="absolute top-3 left-3 z-10">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-amber-500 to-rose-600 text-white shadow-md uppercase">
-                        <Flame className="w-3 h-3 fill-current" />
-                        <span>{activeBadge}</span>
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Headline Title */}
-                  <div className="absolute bottom-2.5 left-3.5 right-3.5 z-10">
-                    <h4 className="text-sm sm:text-base font-black text-white leading-tight drop-shadow-md">
-                      {activeTitle || 'Special Offer Title'}
-                    </h4>
-                  </div>
-                </div>
-
-                {/* Body Content */}
-                <div className="p-4 space-y-3">
-                  {activeSubtitle && (
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed font-medium">
-                      {activeSubtitle}
-                    </p>
-                  )}
-
-                  {/* DYNAMIC HIGHLIGHT PREVIEW */}
-                  {currentSlide.highlightType === 'coupon' && currentSlide.couponCode && (
-                    <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-dashed border-sky-400 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <span className="text-[9px] font-bold text-sky-700 dark:text-sky-300 uppercase block">
-                          {isBn ? 'কুপন কোড' : 'PROMO CODE'}
-                        </span>
-                        <span className="text-xs font-black font-mono text-slate-900 dark:text-white">
-                          {currentSlide.couponCode}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (currentSlide.couponCode) {
-                            navigator.clipboard.writeText(currentSlide.couponCode);
-                            setCopiedPreviewCoupon(true);
-                            setTimeout(() => setCopiedPreviewCoupon(false), 2000);
-                          }
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedPreviewCoupon ? <Check className="w-3 h-3 text-emerald-300" /> : <Tag className="w-3 h-3" />}
-                        <span>{copiedPreviewCoupon ? (isBn ? 'কপি!' : 'Copied!') : (isBn ? 'কপি' : 'Copy')}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {currentSlide.highlightType === 'countdown' && (
-                    <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-black text-rose-700 dark:text-rose-300 flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>{activeHighlightTitle || '⚡ অফার শেষ হতে বাকি:'}</span>
-                      </span>
-                      <span className="text-xs font-mono font-black text-slate-900 dark:text-white">
-                        11h : 45m : 30s
-                      </span>
-                    </div>
-                  )}
-
-                  {currentSlide.highlightType === 'free_delivery' && (
-                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 flex items-center gap-2">
-                      <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200 truncate">
-                        {activeHighlightTitle || '🚚 সম্পূর্ণ ফ্রি হোম ডেলিভারি সারা বাংলাদেশ'}
-                      </span>
-                    </div>
-                  )}
-
-                  {currentSlide.highlightType === 'discount_badge' && (
-                    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 flex items-center gap-2">
-                      <Percent className="w-4 h-4 text-amber-600 shrink-0" />
-                      <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200 truncate">
-                        {activeHighlightTitle || '🏷️ বিশেষ ফ্ল্যাট মূল্যছাড় ও ক্যাশব্যাক'}
-                      </span>
-                    </div>
-                  )}
-
-                  {currentSlide.highlightType === 'hotline' && (
-                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1">
-                        <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>{currentSlide.hotlineNumber || '+880 1719-143897'}</span>
-                      </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-600 text-white font-bold">
-                        WhatsApp
-                      </span>
-                    </div>
-                  )}
-
-                  {/* CTA Button */}
-                  <button
-                    type="button"
-                    className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-500 via-indigo-600 to-sky-600 text-white font-black text-xs shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <span>{activeButtonText || (isBn ? '🛍️ অফারটি উপভোগ করুন' : '🛍️ Claim Offer Now')}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-
-                  {/* Slide Dots Preview */}
-                  {slides.length > 1 && (
-                    <div className="flex items-center justify-center gap-1 pt-0.5">
-                      {slides.map((_, dotIdx) => (
-                        <div
-                          key={dotIdx}
-                          className={`h-1.5 rounded-full transition-all ${
-                            selectedSlideIndex === dotIdx ? 'w-4 bg-sky-500' : 'w-1.5 bg-slate-300 dark:bg-slate-700'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      )}
     </div>
   );
 };

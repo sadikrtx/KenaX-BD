@@ -1,5 +1,5 @@
 import React from 'react';
-import { Rocket, Globe, Bot, PenTool, Share2, Store } from 'lucide-react';
+import { Rocket, Bot, PenTool, Share2, Store } from 'lucide-react';
 import { Order } from '../../types';
 import { getOrderSourceInfo } from '../../utils/orderSourceTimeUtils';
 import { useLanguage } from '../../context/LanguageContext';

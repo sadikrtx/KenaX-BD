@@ -1,12 +1,50 @@
-import React, { useState, useEffect } from 'react';
-import { X, Save, Building2, Phone, Mail, MapPin, CreditCard, Shield, AlertCircle } from 'lucide-react';
-import type { Dealer, DealerBusinessType, DealerCategory, DealerPaymentTerms, DealerStatus } from '../../../types/dealer';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  X,
+  Check,
+  Building2,
+  Phone,
+  Mail,
+  MapPin,
+  CreditCard,
+  AlertTriangle,
+  User,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
+} from 'lucide-react';
+import type {
+  Dealer,
+  DealerBusinessType,
+  DealerCategory,
+  DealerPaymentTerms,
+  DealerStatus,
+} from '../../../types/dealer';
+import {
+  formatBanglaCurrency,
+  formatCreditTermsBangla,
+  getDealerInitials,
+  getDealerAvatarTone,
+} from './dealerAnalyticsEngine';
 
 interface DealerModalProps {
   dealer: Dealer | null; // null for new dealer, Dealer for edit
   existingDealers: Dealer[];
   onSave: (dealerData: Omit<Dealer, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onClose: () => void;
+}
+
+function normalizeBdPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('8801') && digits.length === 13) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+function isValidBdPhone(raw: string): boolean {
+  const norm = normalizeBdPhone(raw);
+  return /^01[3-9]\d{8}$/.test(norm);
 }
 
 export const DealerModal: React.FC<DealerModalProps> = ({
@@ -16,8 +54,9 @@ export const DealerModal: React.FC<DealerModalProps> = ({
   onClose,
 }) => {
   const [formData, setFormData] = useState<{
-    name: string;
     shopName: string;
+    name: string;
+    contactPerson: string;
     primaryPhone: string;
     alternativePhone: string;
     email: string;
@@ -25,12 +64,11 @@ export const DealerModal: React.FC<DealerModalProps> = ({
     district: string;
     area: string;
     businessType: DealerBusinessType;
-    contactPerson: string;
     category: DealerCategory;
     status: DealerStatus;
     paymentTerms: DealerPaymentTerms;
-    creditLimit: number;
-    openingBalance: number;
+    creditLimit: string;
+    openingBalance: string;
     openingBalanceType: 'payable' | 'receivable';
     tradeLicenseNumber: string;
     binOrVatNumber: string;
@@ -38,13 +76,16 @@ export const DealerModal: React.FC<DealerModalProps> = ({
     branchName: string;
     accountName: string;
     accountNumber: string;
+    routingNumber: string;
     bkash: string;
     nagad: string;
     rocket: string;
     notes: string;
+    privateNote: string;
   }>({
-    name: '',
     shopName: '',
+    name: '',
+    contactPerson: '',
     primaryPhone: '',
     alternativePhone: '',
     email: '',
@@ -52,12 +93,11 @@ export const DealerModal: React.FC<DealerModalProps> = ({
     district: 'Dhaka',
     area: '',
     businessType: 'wholesale',
-    contactPerson: '',
     category: 'General',
     status: 'active',
     paymentTerms: 'credit_15',
-    creditLimit: 200000,
-    openingBalance: 0,
+    creditLimit: '',
+    openingBalance: '0',
     openingBalanceType: 'payable',
     tradeLicenseNumber: '',
     binOrVatNumber: '',
@@ -65,33 +105,41 @@ export const DealerModal: React.FC<DealerModalProps> = ({
     branchName: '',
     accountName: '',
     accountNumber: '',
+    routingNumber: '',
     bkash: '',
     nagad: '',
     rocket: '',
     notes: '',
+    privateNote: '',
   });
 
-  const [activeTab, setActiveTab] = useState<'basic' | 'financial' | 'banking'>('basic');
+  const [showExtraDetails, setShowExtraDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDuplicateProceed, setConfirmDuplicateProceed] = useState(false);
+  const [saveSuccessState, setSaveSuccessState] = useState(false);
 
   useEffect(() => {
     if (dealer) {
       setFormData({
-        name: dealer.name || '',
         shopName: dealer.shopName || '',
+        name: dealer.name || '',
+        contactPerson: dealer.contactPerson || dealer.name || '',
         primaryPhone: dealer.primaryPhone || '',
         alternativePhone: dealer.alternativePhone || '',
         email: dealer.email || '',
         businessAddress: dealer.businessAddress || '',
-        district: dealer.district || 'Dhaka',
+        district: dealer.district || '',
         area: dealer.area || '',
         businessType: dealer.businessType || 'wholesale',
-        contactPerson: dealer.contactPerson || '',
         category: dealer.category || 'General',
         status: dealer.status || 'active',
         paymentTerms: dealer.paymentTerms || 'credit_15',
-        creditLimit: dealer.creditLimit || 0,
-        openingBalance: dealer.openingBalance || 0,
+        creditLimit:
+          dealer.creditLimit !== undefined && dealer.creditLimit > 0
+            ? String(dealer.creditLimit)
+            : '',
+        openingBalance:
+          dealer.openingBalance !== undefined ? String(dealer.openingBalance) : '0',
         openingBalanceType: dealer.openingBalanceType || 'payable',
         tradeLicenseNumber: dealer.tradeLicenseNumber || '',
         binOrVatNumber: dealer.binOrVatNumber || '',
@@ -99,560 +147,685 @@ export const DealerModal: React.FC<DealerModalProps> = ({
         branchName: dealer.bankAccountDetails?.branchName || '',
         accountName: dealer.bankAccountDetails?.accountName || '',
         accountNumber: dealer.bankAccountDetails?.accountNumber || '',
+        routingNumber: dealer.bankAccountDetails?.routingNumber || '',
         bkash: dealer.mfsDetails?.bkash || '',
         nagad: dealer.mfsDetails?.nagad || '',
         rocket: dealer.mfsDetails?.rocket || '',
         notes: dealer.notes || '',
+        privateNote: dealer.privateNote || '',
       });
     }
   }, [dealer]);
+
+  // Live phone validation & duplicate dealer detection
+  const cleanPhone = useMemo(
+    () => normalizeBdPhone(formData.primaryPhone),
+    [formData.primaryPhone]
+  );
+
+  const phoneFormatValid = useMemo(() => {
+    if (!formData.primaryPhone.trim()) return true;
+    return isValidBdPhone(formData.primaryPhone);
+  }, [formData.primaryPhone]);
+
+  const duplicateDealer = useMemo(() => {
+    if (!cleanPhone || cleanPhone.length < 10) return null;
+    return (
+      existingDealers.find(
+        (d) =>
+          d.id !== dealer?.id &&
+          (normalizeBdPhone(d.primaryPhone || '') === cleanPhone ||
+            (d.alternativePhone &&
+              normalizeBdPhone(d.alternativePhone) === cleanPhone))
+      ) || null
+    );
+  }, [cleanPhone, existingDealers, dealer]);
+
+  const previewName =
+    formData.shopName.trim() || formData.name.trim() || 'নতুন ডিলার প্রতিষ্ঠান';
+  const previewContact =
+    formData.contactPerson.trim() || formData.name.trim() || 'যোগাযোগের ব্যক্তি';
+  const initials = getDealerInitials(previewName);
+  const avatarTone = getDealerAvatarTone(dealer?.id || previewName);
+  const parsedCreditLimit = Number(formData.creditLimit) || 0;
+
+  const executeSave = () => {
+    const ownerName = formData.name.trim() || formData.contactPerson.trim() || formData.shopName.trim();
+    const enterpriseName = formData.shopName.trim() || ownerName;
+
+    setSaveSuccessState(true);
+    setTimeout(() => {
+      onSave({
+        name: ownerName,
+        shopName: enterpriseName,
+        contactPerson: formData.contactPerson.trim() || ownerName,
+        primaryPhone: formData.primaryPhone.trim(),
+        alternativePhone: formData.alternativePhone.trim() || undefined,
+        email: formData.email.trim() || undefined,
+        businessAddress: formData.businessAddress.trim(),
+        district: formData.district.trim() || undefined,
+        area: formData.area.trim() || undefined,
+        businessType: formData.businessType,
+        category: formData.category,
+        status: formData.status,
+        paymentTerms: formData.paymentTerms,
+        creditLimit: parsedCreditLimit > 0 ? parsedCreditLimit : undefined,
+        openingBalance: Number(formData.openingBalance) || 0,
+        openingBalanceType: formData.openingBalanceType,
+        tradeLicenseNumber: formData.tradeLicenseNumber.trim() || undefined,
+        binOrVatNumber: formData.binOrVatNumber.trim() || undefined,
+        bankAccountDetails: formData.bankName.trim()
+          ? {
+              bankName: formData.bankName.trim(),
+              branchName: formData.branchName.trim() || undefined,
+              accountName: formData.accountName.trim() || undefined,
+              accountNumber: formData.accountNumber.trim() || undefined,
+              routingNumber: formData.routingNumber.trim() || undefined,
+            }
+          : dealer?.bankAccountDetails,
+        mfsDetails:
+          formData.bkash.trim() || formData.nagad.trim() || formData.rocket.trim()
+            ? {
+                bkash: formData.bkash.trim() || undefined,
+                nagad: formData.nagad.trim() || undefined,
+                rocket: formData.rocket.trim() || undefined,
+              }
+            : dealer?.mfsDetails,
+        notes: formData.notes.trim() || undefined,
+        privateNote: formData.privateNote.trim() || undefined,
+      });
+    }, 320);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    // Validation: Essential fields only
-    if (!formData.name.trim()) {
-      setError('Dealer Contact Person Name is required.');
-      setActiveTab('basic');
+    if (!formData.shopName.trim() && !formData.name.trim()) {
+      setError('ডিলার প্রতিষ্ঠানের নাম অথবা যোগাযোগের ব্যক্তির নাম লিখুন।');
       return;
     }
-    if (!formData.shopName.trim()) {
-      setError('Business / Enterprise Name is required.');
-      setActiveTab('basic');
-      return;
-    }
+
     if (!formData.primaryPhone.trim()) {
-      setError('Primary Mobile Number is required.');
-      setActiveTab('basic');
+      setError('ডিলারের মোবাইল নম্বর দেওয়া আবশ্যক।');
       return;
     }
 
-    // Check duplicate primary phone
-    const cleanPhone = formData.primaryPhone.replace(/\D/g, '');
-    const isDuplicate = existingDealers.some(
-      (d) => d.id !== dealer?.id && d.primaryPhone.replace(/\D/g, '') === cleanPhone
-    );
-    if (isDuplicate) {
-      setError('A dealer with this primary mobile number already exists in your directory.');
-      setActiveTab('basic');
+    if (!isValidBdPhone(formData.primaryPhone)) {
+      setError('সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
       return;
     }
 
-    onSave({
-      name: formData.name.trim(),
-      shopName: formData.shopName.trim(),
-      primaryPhone: formData.primaryPhone.trim(),
-      alternativePhone: formData.alternativePhone.trim() || undefined,
-      email: formData.email.trim() || undefined,
-      businessAddress: formData.businessAddress.trim(),
-      district: formData.district.trim() || undefined,
-      area: formData.area.trim() || undefined,
-      businessType: formData.businessType,
-      contactPerson: formData.contactPerson.trim() || undefined,
-      category: formData.category,
-      status: formData.status,
-      paymentTerms: formData.paymentTerms,
-      creditLimit: Number(formData.creditLimit) || 0,
-      openingBalance: Number(formData.openingBalance) || 0,
-      openingBalanceType: formData.openingBalanceType,
-      tradeLicenseNumber: formData.tradeLicenseNumber.trim() || undefined,
-      binOrVatNumber: formData.binOrVatNumber.trim() || undefined,
-      bankAccountDetails: formData.bankName
-        ? {
-            bankName: formData.bankName.trim(),
-            branchName: formData.branchName.trim() || undefined,
-            accountName: formData.accountName.trim() || undefined,
-            accountNumber: formData.accountNumber.trim() || undefined,
-          }
-        : undefined,
-      mfsDetails:
-        formData.bkash || formData.nagad || formData.rocket
-          ? {
-              bkash: formData.bkash.trim() || undefined,
-              nagad: formData.nagad.trim() || undefined,
-              rocket: formData.rocket.trim() || undefined,
-            }
-          : undefined,
-      notes: formData.notes.trim() || undefined,
-    });
+    // Section 10: Duplicate phone warning before saving — owner may proceed or cancel
+    if (duplicateDealer && !confirmDuplicateProceed) {
+      setConfirmDuplicateProceed(true);
+      return;
+    }
+
+    executeSave();
   };
 
+  const categoryLabel =
+    formData.category === 'VIP'
+      ? 'VIP'
+      : formData.category === 'Priority'
+      ? 'অগ্রাধিকার'
+      : formData.category === 'Wholesale'
+      ? 'পাইকারি গ্রুপ'
+      : formData.category === 'New'
+      ? 'নতুন'
+      : 'সাধারণ';
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-        {/* Header */}
-        <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/50">
-          <div className="flex items-center gap-3">
-            <span className="p-2.5 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-              <Building2 className="w-5 h-5" />
+    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150">
+      <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-2xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+        {/* Mobile bottom-sheet grab handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-1 bg-white">
+          <span className="w-10 h-1 rounded-full bg-slate-200" />
+        </div>
+
+        {/* Header — Compact & clean */}
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/20 flex items-center justify-center shrink-0">
+              <Building2 className="w-4 h-4" />
             </span>
-            <div>
-              <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                {dealer ? `Edit Dealer: ${dealer.shopName || dealer.name}` : 'Register New Internal Dealer'}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {dealer ? `ID: ${dealer.id} &bull; Internal confidential profile` : 'Add an authorized wholesale dealer or vendor to your ledger'}
-              </p>
-            </div>
+            <h3 className="font-bold text-[15px] sm:text-base text-slate-900 truncate">
+              {dealer
+                ? `ডিলার সম্পাদনা: ${dealer.shopName || dealer.name}`
+                : 'নতুন ডিলার যোগ করুন'}
+            </h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            aria-label="বন্ধ করুন"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Tab Selector */}
-        <div className="flex border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 px-5 pt-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setActiveTab('basic')}
-            className={`pb-3 px-3 font-bold transition-all border-b-2 cursor-pointer ${
-              activeTab === 'basic'
-                ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400'
-                : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            1. Basic Profile
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('financial')}
-            className={`pb-3 px-3 font-bold transition-all border-b-2 cursor-pointer ${
-              activeTab === 'financial'
-                ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400'
-                : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            2. Payment Terms & Limits
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('banking')}
-            className={`pb-3 px-3 font-bold transition-all border-b-2 cursor-pointer ${
-              activeTab === 'banking'
-                ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400'
-                : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            3. Banking & MFS
-          </button>
-        </div>
-
-        {/* Error Notice */}
-        {error && (
-          <div className="mx-5 mt-4 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
-          {activeTab === 'basic' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Business / Enterprise Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Dhaka Tech Distribution"
-                    value={formData.shopName}
-                    onChange={(e) => setFormData({ ...formData, shopName: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
-                  />
+        {/* Form Container with Scrollable Body + Sticky Footer */}
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-5">
+            {/* Slim Live Preview Strip */}
+            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center gap-3 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-full border ${avatarTone.bg} ${avatarTone.text} ${avatarTone.border} flex items-center justify-center font-bold text-xs shrink-0`}
+              >
+                {initials}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-bold text-sm text-slate-900 truncate">
+                    {previewName}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-white border border-slate-200 text-slate-600 shrink-0">
+                    {categoryLabel}
+                  </span>
                 </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Contact Person Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Md. Shafiqul Islam"
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
-                  />
+                <div className="text-xs text-slate-500 truncate mt-0.5">
+                  {previewContact}
+                  {formData.primaryPhone.trim() ? ` · ${formData.primaryPhone.trim()}` : ''}
+                  {' · '}
+                  <span className="text-[#0F766E] font-medium">
+                    {formatCreditTermsBangla(formData.paymentTerms)}
+                    {parsedCreditLimit > 0
+                      ? ` (${formatBanglaCurrency(parsedCreditLimit)})`
+                      : ''}
+                  </span>
                 </div>
               </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Primary Mobile Number <span className="text-rose-500">*</span>
+            {/* Feedback & Warning Banners */}
+            {saveSuccessState && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>যোগ হয়ে গেছে</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {duplicateDealer && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 space-y-2.5">
+                <div className="flex items-start gap-2 text-xs font-semibold">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    এই নম্বরটি &apos;{duplicateDealer.shopName || duplicateDealer.name}&apos;-এর ডিলারে আগেই আছে
+                  </span>
+                </div>
+                {confirmDuplicateProceed && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={executeSave}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0d645d] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>তবুও সংরক্ষণ করুন</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDuplicateProceed(false)}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer transition"
+                    >
+                      <span>নম্বর পরিবর্তন করুন</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Group 1: প্রতিষ্ঠান */}
+            <section className="space-y-3">
+              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wide border-b border-slate-100 pb-1.5">
+                প্রতিষ্ঠান
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    নাম (ডিলার / প্রতিষ্ঠানের নাম) <span className="text-rose-600">*</span>
                   </label>
                   <div className="relative">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      required
+                      placeholder="যেমন: Dhaka Tech Distribution"
+                      value={formData.shopName}
+                      onChange={(e) =>
+                        setFormData({ ...formData, shopName: e.target.value })
+                      }
+                      className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm font-medium focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    ক্যাটাগরি
+                  </label>
+                  <select
+                    value={formData.category}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        category: e.target.value as DealerCategory,
+                      })
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm font-medium focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none cursor-pointer"
+                  >
+                    <option value="General">সাধারণ</option>
+                    <option value="VIP">ভিআইপি</option>
+                    <option value="Priority">অগ্রাধিকার</option>
+                    <option value="Wholesale">পাইকারি গ্রুপ</option>
+                    <option value="New">নতুন</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    ডিলারের ধরন
+                  </label>
+                  <select
+                    value={formData.businessType}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        businessType: e.target.value as DealerBusinessType,
+                      })
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm font-medium focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none cursor-pointer"
+                  >
+                    <option value="wholesale">পাইকারি ডিলার</option>
+                    <option value="importer">আমদানিকারক</option>
+                    <option value="manufacturer">উৎপাদনকারী</option>
+                    <option value="exclusive_distributor">
+                      এক্সক্লুসিভ ডিস্ট্রিবিউটর
+                    </option>
+                    <option value="retail_distribution">
+                      রিটেইল ডিস্ট্রিবিউটর
+                    </option>
+                    <option value="corporate">কর্পোরেট ডিলার</option>
+                    <option value="other">অন্যান্য</option>
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            {/* Group 2: যোগাযোগ */}
+            <section className="space-y-3">
+              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wide border-b border-slate-100 pb-1.5">
+                যোগাযোগ
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    যোগাযোগের ব্যক্তি <span className="text-rose-600">*</span>
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      required
+                      placeholder="যেমন: Md. Shafiqul Islam"
+                      value={formData.name}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          name: e.target.value,
+                          contactPerson: e.target.value,
+                        })
+                      }
+                      className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm font-medium focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    ফোন নম্বর <span className="text-rose-600">*</span>
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="tel"
                       required
                       placeholder="017XXXXXXXX"
                       value={formData.primaryPhone}
-                      onChange={(e) => setFormData({ ...formData, primaryPhone: e.target.value })}
-                      className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
+                      onChange={(e) => {
+                        setConfirmDuplicateProceed(false);
+                        setFormData({ ...formData, primaryPhone: e.target.value });
+                      }}
+                      className={`w-full h-10 pl-9 pr-3 rounded-lg border bg-white text-slate-900 text-sm font-mono font-semibold outline-none ${
+                        !phoneFormatValid
+                          ? 'border-rose-400 focus:ring-2 focus:ring-rose-200'
+                          : duplicateDealer
+                          ? 'border-amber-400 focus:ring-2 focus:ring-amber-200'
+                          : 'border-slate-200 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15'
+                      }`}
                     />
                   </div>
+                  {!phoneFormatValid && (
+                    <span className="text-[11px] text-rose-600 font-semibold mt-1 block">
+                      ১১ সংখ্যার সঠিক মোবাইল নম্বর লিখুন (013–019)
+                    </span>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Alternative Phone (Optional)
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    ইমেইল
                   </label>
                   <div className="relative">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="tel"
-                      placeholder="018XXXXXXXX"
-                      value={formData.alternativePhone}
-                      onChange={(e) => setFormData({ ...formData, alternativePhone: e.target.value })}
-                      className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono focus:ring-2 focus:ring-emerald-500 outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Email Address (Optional)
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="email"
                       placeholder="dealer@company.com"
                       value={formData.email}
-                      onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                      className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                      onChange={(e) =>
+                        setFormData({ ...formData, email: e.target.value })
+                      }
+                      className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Business Type
-                  </label>
-                  <select
-                    value={formData.businessType}
-                    onChange={(e) => setFormData({ ...formData, businessType: e.target.value as DealerBusinessType })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold focus:ring-2 focus:ring-emerald-500 outline-none cursor-pointer"
-                  >
-                    <option value="wholesale">Wholesaler (পাইকারি)</option>
-                    <option value="importer">Direct Importer (আমদানিকারক)</option>
-                    <option value="manufacturer">Manufacturer (উৎপাদনকারী)</option>
-                    <option value="exclusive_distributor">Exclusive Distributor</option>
-                    <option value="retail_distribution">Retail Distributor</option>
-                    <option value="corporate">Corporate Dealer</option>
-                    <option value="other">Other</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Business Address / Shop Location
-                </label>
-                <div className="relative">
-                  <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                  <textarea
-                    rows={2}
-                    placeholder="Shop #, Market/Mall, Road, Area, Dhaka"
-                    value={formData.businessAddress}
-                    onChange={(e) => setFormData({ ...formData, businessAddress: e.target.value })}
-                    className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-emerald-500 outline-none resize-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    District / Division
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    এলাকা / মার্কেট
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. Dhaka"
-                    value={formData.district}
-                    onChange={(e) => setFormData({ ...formData, district: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Area / Thana
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Elephant Road"
+                    placeholder="যেমন: New Elephant Road"
                     value={formData.area}
-                    onChange={(e) => setFormData({ ...formData, area: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs"
+                    onChange={(e) =>
+                      setFormData({ ...formData, area: e.target.value })
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Category Group
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    শহর / জেলা
                   </label>
-                  <select
-                    value={formData.category}
-                    onChange={(e) => setFormData({ ...formData, category: e.target.value as DealerCategory })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold"
-                  >
-                    <option value="General">General</option>
-                    <option value="VIP">VIP</option>
-                    <option value="Priority">Priority</option>
-                    <option value="Wholesale">Wholesale</option>
-                    <option value="New">New</option>
-                  </select>
+                  <input
+                    type="text"
+                    placeholder="যেমন: Dhaka"
+                    value={formData.district}
+                    onChange={(e) =>
+                      setFormData({ ...formData, district: e.target.value })
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    পূর্ণ ঠিকানা
+                  </label>
+                  <div className="relative">
+                    <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      placeholder="দোকান নং, ভবন, রোড"
+                      value={formData.businessAddress}
+                      onChange={(e) =>
+                        setFormData({ ...formData, businessAddress: e.target.value })
+                      }
+                      className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            </section>
 
-          {activeTab === 'financial' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Group 3: ক্রেডিট */}
+            <section className="space-y-3">
+              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wide border-b border-slate-100 pb-1.5">
+                ক্রেডিট
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Payment Terms (পেমেন্ট শর্ত)
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    ক্রেডিট ও পেমেন্ট মেয়াদ
                   </label>
                   <select
                     value={formData.paymentTerms}
-                    onChange={(e) => setFormData({ ...formData, paymentTerms: e.target.value as DealerPaymentTerms })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        paymentTerms: e.target.value as DealerPaymentTerms,
+                      })
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm font-medium focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none cursor-pointer"
                   >
-                    <option value="advance">100% Advance Payment</option>
-                    <option value="cod">Cash on Delivery (COD)</option>
-                    <option value="credit_7">7 Days Credit</option>
-                    <option value="credit_15">15 Days Credit (Recommended)</option>
-                    <option value="credit_30">30 Days Credit (Monthly)</option>
-                    <option value="credit_45">45 Days Extended Credit</option>
-                    <option value="custom">Custom Schedule</option>
+                    <option value="cod">নগদ</option>
+                    <option value="advance">অগ্রিম পেমেন্ট</option>
+                    <option value="credit_7">ক্রেডিট ৭ দিন</option>
+                    <option value="credit_15">ক্রেডিট ১৫ দিন</option>
+                    <option value="credit_30">ক্রেডিট ৩০ দিন</option>
+                    <option value="credit_45">ক্রেডিট ৪৫ দিন</option>
+                    <option value="custom">কাস্টম মেয়াদ</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Credit Limit (৳ টাকা)
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    ক্রেডিট সীমা (৳)
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    placeholder="e.g. 500000"
-                    value={formData.creditLimit}
-                    onChange={(e) => setFormData({ ...formData, creditLimit: Number(e.target.value) || 0 })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
-                  />
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">
-                    Alert threshold when unpaid purchases approach this amount
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                <div className="font-bold text-xs text-slate-800 dark:text-slate-200">
-                  Opening Balance (প্রারম্ভিক ব্যালেন্স)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Balance Amount (৳)
-                    </label>
+                  <div className="relative">
+                    <CreditCard className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="number"
                       min={0}
-                      value={formData.openingBalance}
-                      onChange={(e) => setFormData({ ...formData, openingBalance: Number(e.target.value) || 0 })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Direction
-                    </label>
-                    <select
-                      value={formData.openingBalanceType}
-                      onChange={(e) => setFormData({ ...formData, openingBalanceType: e.target.value as any })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
-                    >
-                      <option value="payable">We Owe Dealer (Payable / দেনা)</option>
-                      <option value="receivable">Dealer Owes Us (Receivable / পাওনা)</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Trade License Number
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="TRAD/DSCC/019283"
-                    value={formData.tradeLicenseNumber}
-                    onChange={(e) => setFormData({ ...formData, tradeLicenseNumber: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    BIN / VAT Registration #
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="001928374-0102"
-                    value={formData.binOrVatNumber}
-                    onChange={(e) => setFormData({ ...formData, binOrVatNumber: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Internal Notes & Relationship Terms
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Special pricing agreements, return policies, product specialties..."
-                  value={formData.notes}
-                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs resize-none"
-                />
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'banking' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                <div className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-emerald-600" /> Bank Account Details
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Bank Name
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. City Bank PLC"
-                      value={formData.bankName}
-                      onChange={(e) => setFormData({ ...formData, bankName: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Branch Name
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Elephant Road Branch"
-                      value={formData.branchName}
-                      onChange={(e) => setFormData({ ...formData, branchName: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Account Name / Title
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Dhaka Tech Distribution"
-                      value={formData.accountName}
-                      onChange={(e) => setFormData({ ...formData, accountName: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Account Number
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="1102938481001"
-                      value={formData.accountNumber}
-                      onChange={(e) => setFormData({ ...formData, accountNumber: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono font-bold"
+                      placeholder="যেমন: 500000"
+                      value={formData.creditLimit}
+                      onChange={(e) =>
+                        setFormData({ ...formData, creditLimit: e.target.value })
+                      }
+                      className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm font-mono font-semibold focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
                     />
                   </div>
                 </div>
               </div>
+            </section>
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                <div className="font-bold text-xs text-slate-800 dark:text-slate-200">
-                  Mobile Financial Services (MFS / বিকাশ, নগদ, রকেট)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-pink-600 mb-1">
-                      bKash Number
-                    </label>
-                    <input
-                      type="tel"
-                      placeholder="017XXXXXXXX"
-                      value={formData.bkash}
-                      onChange={(e) => setFormData({ ...formData, bkash: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-orange-600 mb-1">
-                      Nagad Number
-                    </label>
-                    <input
-                      type="tel"
-                      placeholder="018XXXXXXXX"
-                      value={formData.nagad}
-                      onChange={(e) => setFormData({ ...formData, nagad: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-indigo-600 mb-1">
-                      Rocket Number
-                    </label>
-                    <input
-                      type="tel"
-                      placeholder="019XXXXXXXX"
-                      value={formData.rocket}
-                      onChange={(e) => setFormData({ ...formData, rocket: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+            {/* Group 4: অতিরিক্ত তথ্য (ঐচ্ছিক) */}
+            <section className="border border-slate-200 rounded-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowExtraDetails((prev) => !prev)}
+                className="w-full min-h-[42px] px-3.5 py-2.5 bg-slate-50 hover:bg-slate-100/80 text-slate-700 text-xs font-bold flex items-center justify-between cursor-pointer transition"
+              >
+                <span>অতিরিক্ত তথ্য (ঐচ্ছিক)</span>
+                {showExtraDetails ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                )}
+              </button>
 
-          {/* Footer Action */}
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              {showExtraDetails && (
+                <div className="p-3.5 space-y-3.5 bg-white border-t border-slate-200">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        বিকল্প ফোন নম্বর
+                      </label>
+                      <input
+                        type="tel"
+                        placeholder="018XXXXXXXX"
+                        value={formData.alternativePhone}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            alternativePhone: e.target.value,
+                          })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono focus:border-[#0F766E] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        ট্রেড লাইসেন্স নম্বর
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="TRAD/..."
+                        value={formData.tradeLicenseNumber}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            tradeLicenseNumber: e.target.value,
+                          })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono focus:border-[#0F766E] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        ডিলার স্ট্যাটাস
+                      </label>
+                      <select
+                        value={formData.status}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            status: e.target.value as DealerStatus,
+                          })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-semibold focus:border-[#0F766E] outline-none"
+                      >
+                        <option value="active">সক্রিয়</option>
+                        <option value="inactive">নিষ্ক্রিয়</option>
+                        <option value="archived">আর্কাইভ</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        ব্যাংকের নাম
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="যেমন: City Bank PLC"
+                        value={formData.bankName}
+                        onChange={(e) =>
+                          setFormData({ ...formData, bankName: e.target.value })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs focus:border-[#0F766E] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        ব্যাংক অ্যাকাউন্ট নম্বর
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Account Number"
+                        value={formData.accountNumber}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            accountNumber: e.target.value,
+                          })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono focus:border-[#0F766E] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        বিকাশ
+                      </label>
+                      <input
+                        type="tel"
+                        placeholder="017XXXXXXXX"
+                        value={formData.bkash}
+                        onChange={(e) =>
+                          setFormData({ ...formData, bkash: e.target.value })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono focus:border-[#0F766E] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        নগদ
+                      </label>
+                      <input
+                        type="tel"
+                        placeholder="018XXXXXXXX"
+                        value={formData.nagad}
+                        onChange={(e) =>
+                          setFormData({ ...formData, nagad: e.target.value })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono focus:border-[#0F766E] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        রকেট
+                      </label>
+                      <input
+                        type="tel"
+                        placeholder="019XXXXXXXX"
+                        value={formData.rocket}
+                        onChange={(e) =>
+                          setFormData({ ...formData, rocket: e.target.value })
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono focus:border-[#0F766E] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      সাধারণ বিবরণ / নোট
+                    </label>
+                    <textarea
+                      rows={2}
+                      placeholder="ডিলার সম্পর্কিত সাধারণ তথ্য..."
+                      value={formData.notes}
+                      onChange={(e) =>
+                        setFormData({ ...formData, notes: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs resize-none focus:border-[#0F766E] outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Sticky Action Footer */}
+          <div className="shrink-0 px-4 sm:px-5 py-3 border-t border-slate-200 bg-white flex items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold transition-colors cursor-pointer"
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs sm:text-sm font-semibold transition cursor-pointer"
             >
-              Cancel
+              বাতিল করুন
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-emerald-600/20 transition-all cursor-pointer"
+              className="min-h-[40px] px-4 sm:px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0d645d] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
             >
-              <Save className="w-4 h-4" />
-              <span>{dealer ? 'Update Dealer' : 'Save Dealer'}</span>
+              <Check className="w-4 h-4" />
+              <span>{dealer ? 'পরিবর্তন সংরক্ষণ করুন' : 'ডিলার সংরক্ষণ করুন'}</span>
             </button>
           </div>
         </form>

@@ -13,8 +13,6 @@ import {
   saveProductToSQL,
   deleteProductFromSQL,
   recordDeletedProductIdInStore,
-  getAllProductsFromSQL,
-  getDeletedProductIdsFromStore,
 } from './products.ts';
 import type { Product } from '../types/index.ts';
 
@@ -76,7 +74,6 @@ export async function syncFirestoreWithServerStore(): Promise<void> {
   if (!db || quotaExceededLogged) return;
 
   try {
-    console.log('[Firestore Sync] Synchronizing Firestore collections with server store...');
 
     // Gather deleted customer tombstones first
     const deletedCustomerIds = new Set<string>();
@@ -137,7 +134,6 @@ export async function syncFirestoreWithServerStore(): Promise<void> {
     try {
       const prodSnap = await getDocs(collection(db, 'products'));
       if (!prodSnap.empty) {
-        console.log(`[Firestore Sync] Found ${prodSnap.size} products in Firestore.`);
         prodSnap.forEach((d) => {
           const data = d.data() as Product;
           if (data && data.id) {
@@ -171,7 +167,6 @@ export async function syncFirestoreWithServerStore(): Promise<void> {
           saveCustomerToStore({ id: d.id, ...data, isV2Account: true } as any);
         }
       });
-      console.log(`[Firestore Sync] Synced ${custSnap.size} customers from Firestore.`);
     } catch (err: any) {
       if (handleFirestoreUnavailable(err)) return;
       console.info('[Firestore Sync] Customer sync notice:', err.message);
@@ -186,7 +181,6 @@ export async function syncFirestoreWithServerStore(): Promise<void> {
           saveOrderToStore({ id: d.id, ...data } as any);
         }
       });
-      console.log(`[Firestore Sync] Synced ${orderSnap.size} orders from Firestore.`);
     } catch (err: any) {
       if (handleFirestoreUnavailable(err)) return;
       console.info('[Firestore Sync] Order sync notice:', err.message);
@@ -215,7 +209,6 @@ export async function syncFirestoreWithServerStore(): Promise<void> {
           saveStaffToStore({ id: d.id, ...data } as any);
         }
       });
-      console.log(`[Firestore Sync] Synced staff accounts from Firestore.`);
     } catch (err: any) {
       if (handleFirestoreUnavailable(err)) return;
       console.info('[Firestore Sync] Staff sync notice:', err.message);

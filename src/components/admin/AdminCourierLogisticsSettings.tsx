@@ -1,1285 +1,1195 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  SaasDonutChart,
-  SaasBarChart,
-  CollapsibleAnalyticsPanel,
-} from './charts/AdminCharts';
-import {
-  Lock,
-  Link as LinkIcon,
-  Key,
-  Eye,
-  EyeOff,
-  ChevronDown,
-  ChevronUp,
-  Hash,
-  User,
+  MapPin,
+  Truck,
   Plus,
   Trash2,
-  CheckCircle,
   Save,
-  Check,
-  Zap,
-  Truck,
-  MapPin,
-  Clock,
-  ShieldCheck,
   AlertTriangle,
-  RefreshCw,
-  Copy,
-  ExternalLink,
+  CheckCircle2,
+  Scale,
+  ArrowUpRight,
+  X,
+  Edit3,
 } from 'lucide-react';
-import { SiteSettings, CourierCredentialsSettings, DeliveryZoneItem } from '../../types';
-import { useLanguage } from '../../context/LanguageContext';
+import type { CustomCourierConfig, DeliveryZoneItem, SiteSettings } from '../../types/index.ts';
+import {
+  DEFAULT_SUB_DHAKA_AREAS,
+  SINGLE_COURIER_REGISTRY,
+  createDefaultCourierProfile,
+  getAllRegisteredCouriers,
+  getConfiguredDeliveryZones,
+  getCourierKhataStoredData,
+  getZoneShortBanglaLabel,
+  isCourierConnectedInHub,
+  isCourierRateLossForZone,
+  makeCustomCourierId,
+  type CourierMetaProfile,
+} from '../../utils/deliveryZoneHelper.ts';
+import { getCourierBrandTheme } from '../../utils/courierKhataCardHelper.ts';
+import { useCourierIntegrationStatus } from '../../hooks/useCourierIntegrationStatus.ts';
 
 interface AdminCourierLogisticsSettingsProps {
-  settings: SiteSettings;
+  settings?: SiteSettings | null;
   onUpdateSettings?: (newSettings: Partial<SiteSettings>) => Promise<void> | void;
   canManageSettings?: boolean;
+  showToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  onNavigateToIntegration?: () => void;
+  onRecordAuditLog?: (
+    action: string,
+    module: string,
+    targetId: string,
+    details: string,
+    meta?: Record<string, any>
+  ) => void;
+  onDirtyStateChange?: (dirty: boolean) => void;
 }
 
-const DEFAULT_ZONES: DeliveryZoneItem[] = [
-  {
-    id: 'zone_inside_dhaka',
-    name: 'Inside Dhaka',
-    charge: 60,
-    deliveryTime: '24-48 Hours',
-    isDefault: true,
-  },
-  {
-    id: 'zone_outside_dhaka',
-    name: 'Outside Dhaka',
-    charge: 120,
-    deliveryTime: '2-3 Days',
-    isDefault: true,
-  },
-  {
-    id: 'zone_sub_dhaka',
-    name: 'Sub-Dhaka / Adjacent Areas',
-    charge: 100,
-    deliveryTime: '48-72 Hours',
-    isDefault: false,
-  },
+interface WeightTierRule {
+  id: string;
+  label: string;
+  minKg: number;
+  maxKg: number | null;
+  extraFee: number;
+}
+
+const DEFAULT_WEIGHT_TIERS: WeightTierRule[] = [
+  { id: 'wt_0_1', label: '০–১ কেজি', minKg: 0, maxKg: 1, extraFee: 0 },
+  { id: 'wt_1_2', label: '১–২ কেজি', minKg: 1, maxKg: 2, extraFee: 20 },
+  { id: 'wt_3_plus', label: '৩+ কেজি', minKg: 3, maxKg: null, extraFee: 40 },
 ];
 
 export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettingsProps> = ({
   settings,
   onUpdateSettings,
   canManageSettings = true,
+  showToast: externalShowToast,
+  onNavigateToIntegration,
+  onRecordAuditLog,
+  onDirtyStateChange,
 }) => {
-  const { language } = useLanguage();
-  const isBn = language === 'bn';
-
-  // Extract initial credentials
-  const creds = settings?.courierCredentials || {};
-
-  // Form states for SteadFast
-  const [steadfastUrl, setSteadfastUrl] = useState(
-    creds.steadfastUrl || 'https://portal.packzy.com/api/v1'
-  );
-  const [steadfastApiKey, setSteadfastApiKey] = useState(
-    creds.steadfastApiKey || settings?.steadfastApiKey || ''
-  );
-  const [steadfastSecretKey, setSteadfastSecretKey] = useState(
-    creds.steadfastSecretKey || settings?.steadfastSecretKey || ''
-  );
-  const [steadfastWebhookToken, setSteadfastWebhookToken] = useState(
-    creds.steadfastWebhookToken || settings?.steadfastWebhookSecret || ''
-  );
-
-  // Form states for Pathao
-  const [pathaoUrl, setPathaoUrl] = useState(
-    creds.pathaoUrl || 'https://api-hermes.pathao.com'
-  );
-  const [pathaoClientId, setPathaoClientId] = useState(
-    creds.pathaoClientId || settings?.pathaoApiKey || ''
-  );
-  const [pathaoClientSecret, setPathaoClientSecret] = useState(
-    creds.pathaoClientSecret || settings?.pathaoSecretKey || ''
-  );
-  const [pathaoUsername, setPathaoUsername] = useState(
-    creds.pathaoUsername || ''
-  );
-  const [pathaoPassword, setPathaoPassword] = useState(
-    creds.pathaoPassword || ''
-  );
-  const [pathaoStoreId, setPathaoStoreId] = useState(
-    creds.pathaoStoreId || settings?.pathaoStoreId || ''
-  );
-  const [pathaoWebhookSecret, setPathaoWebhookSecret] = useState(
-    creds.pathaoWebhookSecret || ''
-  );
-  const [pathaoWebhookCallbackSecret, setPathaoWebhookCallbackSecret] = useState(
-    creds.pathaoWebhookCallbackSecret || ''
-  );
-
-  // Form states for Redx
-  const [redxUrl, setRedxUrl] = useState(
-    creds.redxUrl || 'https://openapi.redx.com.bd/v1.0.0-sandbox'
-  );
-  const [redxAccessToken, setRedxAccessToken] = useState(
-    creds.redxAccessToken || ''
-  );
-  const [redxStoreId, setRedxStoreId] = useState(
-    creds.redxStoreId || ''
-  );
-
-  // Form states for Carrybee
-  const [carrybeeUrl, setCarrybeeUrl] = useState(
-    creds.carrybeeUrl || 'https://api.carrybee.com'
-  );
-  const [carrybeeClientId, setCarrybeeClientId] = useState(
-    creds.carrybeeClientId || ''
-  );
-  const [carrybeeClientSecret, setCarrybeeClientSecret] = useState(
-    creds.carrybeeClientSecret || ''
-  );
-  const [carrybeeClientContext, setCarrybeeClientContext] = useState(
-    creds.carrybeeClientContext || ''
-  );
-  const [carrybeeStoreId, setCarrybeeStoreId] = useState(
-    creds.carrybeeStoreId || ''
-  );
-
-  // Delivery Zones
-  const [zones, setZones] = useState<DeliveryZoneItem[]>(
-    settings?.deliveryZones && settings.deliveryZones.length > 0
-      ? settings.deliveryZones
-      : DEFAULT_ZONES
-  );
-
-  // Accordion Expand States (All open by default or collapsible)
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
-    steadfast: true,
-    pathao: true,
-    redx: true,
-    carrybee: true,
-  });
-
-  // Visibility toggle for secret fields
-  const [visibleFields, setVisibleFields] = useState<Record<string, boolean>>({});
-
-  const toggleVisibility = (fieldKey: string) => {
-    setVisibleFields((prev) => ({
-      ...prev,
-      [fieldKey]: !prev[fieldKey],
-    }));
+  const [localToast, setLocalToast] = useState<{ msg: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const showToast = (msg: string, type: 'success' | 'error' | 'info' = 'info') => {
+    if (externalShowToast) {
+      externalShowToast(msg, type);
+    } else {
+      setLocalToast({ msg, type });
+      setTimeout(() => setLocalToast(null), 2600);
+    }
   };
 
-  const toggleSection = (sectionKey: string) => {
-    setOpenSections((prev) => ({
-      ...prev,
-      [sectionKey]: !prev[sectionKey],
-    }));
-  };
-
-  // Add Zone Modal / Inline state
-  const [showAddZone, setShowAddZone] = useState(false);
+  // 1. Zones (customer-facing charges) — single source `settings.deliveryZones`
+  const [zones, setZones] = useState<DeliveryZoneItem[]>(() =>
+    getConfiguredDeliveryZones(settings)
+  );
+  const [freeDeliveryThreshold, setFreeDeliveryThreshold] = useState<number>(
+    Number(settings?.freeDeliveryThreshold ?? (settings as any)?.freeShippingMinimum ?? 0)
+  );
+  const [isEditingZones, setIsEditingZones] = useState(false);
+  const [isAddZoneOpen, setIsAddZoneOpen] = useState(false);
   const [newZoneName, setNewZoneName] = useState('');
-  const [newZoneCharge, setNewZoneCharge] = useState<number | ''>(100);
+  const [newZoneCharge, setNewZoneCharge] = useState('130');
   const [newZoneTime, setNewZoneTime] = useState('2-3 Days');
 
-  // Saving state
+  // 2. Couriers registry & per-courier rates (locked per-courier by default)
+  const [newCourierNameInput, setNewCourierNameInput] = useState('');
+  const [profilesMap, setProfilesMap] = useState<Record<string, CourierMetaProfile>>(() =>
+    getCourierKhataStoredData(settings).profiles
+  );
+  const [editingRateCourierIds, setEditingRateCourierIds] = useState<string[]>([]);
+
+  // 3. Zone default courier suggestion & Sub-Dhaka area chips
+  const [zoneDefaultCouriers, setZoneDefaultCouriers] = useState<Record<string, string>>(() => ({
+    ...((settings as any)?.courierCredentials?.zoneDefaultCouriers || {}),
+  }));
+  const [subDhakaAreas, setSubDhakaAreas] = useState<string[]>(() => {
+    const stored = (settings as any)?.courierCredentials?.subDhakaAreas;
+    return Array.isArray(stored) && stored.length > 0 ? stored : DEFAULT_SUB_DHAKA_AREAS;
+  });
+  const [newSubAreaInput, setNewSubAreaInput] = useState('');
+
+  // 4. Compact Weight-tier schema (locked by default)
+  const [weightTierEnabled, setWeightTierEnabled] = useState<boolean>(
+    Boolean((settings as any)?.courierCredentials?.weightTierEnabled)
+  );
+  const [weightTiers, setWeightTiers] = useState<WeightTierRule[]>(() => {
+    const saved = (settings as any)?.courierCredentials?.weightTiers;
+    return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_WEIGHT_TIERS;
+  });
+  const [isEditingWeights, setIsEditingWeights] = useState(false);
+
   const [isSaving, setIsSaving] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
-  const [toastNotice, setToastNotice] = useState<string | null>(null);
 
-  // Testing connection states
-  const [testingCourier, setTestingCourier] = useState<string | null>(null);
-  const [testResult, setTestResult] = useState<{ courier: string; success: boolean; message: string } | null>(null);
+  const isDirty =
+    isEditingZones || editingRateCourierIds.length > 0 || isEditingWeights;
 
-  const handleAddZone = () => {
-    if (!newZoneName.trim()) return;
-    const newZone: DeliveryZoneItem = {
-      id: `zone_${Date.now()}`,
-      name: newZoneName.trim(),
-      charge: Number(newZoneCharge) || 0,
-      deliveryTime: newZoneTime.trim() || '2-3 Days',
+  useEffect(() => {
+    onDirtyStateChange?.(isDirty);
+  }, [isDirty, onDirtyStateChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyStateChange?.(false);
     };
-    setZones((prev) => [...prev, newZone]);
-    setNewZoneName('');
-    setNewZoneCharge(100);
-    setNewZoneTime('2-3 Days');
-    setShowAddZone(false);
+  }, [onDirtyStateChange]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
+
+  // Sync external settings safely without clobbering active edits
+  useEffect(() => {
+    if (!isEditingZones) {
+      setZones(getConfiguredDeliveryZones(settings));
+      setFreeDeliveryThreshold(
+        Number(settings?.freeDeliveryThreshold ?? (settings as any)?.freeShippingMinimum ?? 0)
+      );
+    }
+    const storedProfiles = getCourierKhataStoredData(settings).profiles;
+    setProfilesMap((prev) => {
+      if (editingRateCourierIds.length === 0) return storedProfiles;
+      const merged = { ...storedProfiles };
+      for (const cid of editingRateCourierIds) {
+        if (prev[cid]) merged[cid] = prev[cid];
+      }
+      return merged;
+    });
+    const creds = (settings as any)?.courierCredentials || {};
+    setZoneDefaultCouriers({ ...(creds.zoneDefaultCouriers || {}) });
+    if (Array.isArray(creds.subDhakaAreas) && creds.subDhakaAreas.length > 0) {
+      setSubDhakaAreas(creds.subDhakaAreas);
+    }
+    if (!isEditingWeights) {
+      setWeightTierEnabled(Boolean(creds.weightTierEnabled));
+      if (Array.isArray(creds.weightTiers) && creds.weightTiers.length > 0) {
+        setWeightTiers(creds.weightTiers);
+      }
+    }
+  }, [settings, isEditingZones, isEditingWeights, editingRateCourierIds]);
+
+  const { hubStatusMap, hubCustomCouriers } = useCourierIntegrationStatus();
+
+  const registeredCouriers = useMemo(() => {
+    const base = [...getAllRegisteredCouriers(settings)];
+    const seen = new Set(base.map((c) => c.id.toLowerCase()));
+    for (const hc of hubCustomCouriers) {
+      if (!seen.has(hc.id.toLowerCase())) {
+        seen.add(hc.id.toLowerCase());
+        base.push({
+          id: hc.id,
+          name: hc.name,
+          nameBn: hc.name,
+          matchKeys: [hc.name.toLowerCase(), hc.id.toLowerCase()],
+          trackingUrlPattern: '',
+          portalUrl: '',
+          defaultApiBaseUrl: '',
+          isCustom: true,
+        });
+      }
+    }
+    return base;
+  }, [settings, hubCustomCouriers]);
+
+  const { connectedCouriers, unconnectedCouriers, connectedCourierIdSet } = useMemo(() => {
+    const connected: typeof registeredCouriers = [];
+    const unconnected: typeof registeredCouriers = [];
+    const connectedIds = new Set<string>();
+    for (const courier of registeredCouriers) {
+      if (isCourierConnectedInHub(courier.id, settings, hubStatusMap)) {
+        connected.push(courier);
+        connectedIds.add(courier.id);
+      } else {
+        unconnected.push(courier);
+      }
+    }
+    return {
+      connectedCouriers: connected,
+      unconnectedCouriers: unconnected,
+      connectedCourierIdSet: connectedIds,
+    };
+  }, [registeredCouriers, settings, hubStatusMap]);
+
+  // Immediately close inline rate editing if a courier becomes disconnected
+  useEffect(() => {
+    setEditingRateCourierIds((prev) => {
+      const next = prev.filter((id) => connectedCourierIdSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [connectedCourierIdSet]);
+
+  const getProfileForCourier = (courierId: string): CourierMetaProfile => {
+    return profilesMap[courierId] || createDefaultCourierProfile(courierId);
   };
 
-  const handleDeleteZone = (id: string) => {
-    setZones((prev) => prev.filter((z) => z.id !== id));
+  const getEditableRateForZone = (courierId: string, zoneId: string): number => {
+    const profile = getProfileForCourier(courierId);
+    if (profile.zoneRates && typeof profile.zoneRates[zoneId] === 'number') {
+      return profile.zoneRates[zoneId];
+    }
+    const zLower = zoneId.toLowerCase();
+    if (zLower === 'inside_dhaka') return Number(profile.defaultCourierFeeInside ?? 60);
+    if (zLower === 'sub_dhaka') return Number(profile.defaultCourierFeeSub ?? 100);
+    return Number(profile.defaultCourierFeeOutside ?? 120);
   };
 
-  const handleUpdateZone = (id: string, updates: Partial<DeliveryZoneItem>) => {
-    setZones((prev) => prev.map((z) => (z.id === id ? { ...z, ...updates } : z)));
+  const handleCourierRateChange = (courierId: string, zoneId: string, rawVal: string) => {
+    const num = Math.max(0, Number(rawVal) || 0);
+    setProfilesMap((prev) => {
+      const current = prev[courierId] || createDefaultCourierProfile(courierId);
+      const nextZoneRates = { ...(current.zoneRates || {}), [zoneId]: num };
+      const zLower = zoneId.toLowerCase();
+      return {
+        ...prev,
+        [courierId]: {
+          ...current,
+          zoneRates: nextZoneRates,
+          ...(zLower === 'inside_dhaka' ? { defaultCourierFeeInside: num } : {}),
+          ...(zLower === 'sub_dhaka' ? { defaultCourierFeeSub: num } : {}),
+          ...(zLower === 'outside_dhaka' ? { defaultCourierFeeOutside: num } : {}),
+        },
+      };
+    });
   };
 
-  const handleSaveSettings = async () => {
-    if (!onUpdateSettings) return;
+  const persistSetup = async (
+    nextZones: DeliveryZoneItem[],
+    nextProfiles: Record<string, CourierMetaProfile>,
+    extraCredsPatch: Record<string, any> = {},
+    auditDetails = 'Delivery setup updated',
+    overrides?: {
+      threshold?: number;
+      zoneDefaultCouriers?: Record<string, string>;
+      subDhakaAreas?: string[];
+      weightTierEnabled?: boolean;
+      weightTiers?: WeightTierRule[];
+    }
+  ): Promise<boolean> => {
+    if (!onUpdateSettings) return false;
     setIsSaving(true);
     try {
-      const courierPayload: CourierCredentialsSettings = {
-        steadfastUrl: steadfastUrl.trim(),
-        steadfastApiKey: steadfastApiKey.trim(),
-        steadfastSecretKey: steadfastSecretKey.trim(),
-        steadfastWebhookToken: steadfastWebhookToken.trim(),
-        steadfastEnabled: Boolean(steadfastApiKey && steadfastSecretKey),
+      const insideZone = nextZones.find((z) => z.id === 'inside_dhaka') || nextZones[0];
+      const outsideZone =
+        nextZones.find((z) => z.id === 'outside_dhaka') || nextZones[nextZones.length - 1];
 
-        pathaoUrl: pathaoUrl.trim(),
-        pathaoClientId: pathaoClientId.trim(),
-        pathaoClientSecret: pathaoClientSecret.trim(),
-        pathaoUsername: pathaoUsername.trim(),
-        pathaoPassword: pathaoPassword.trim(),
-        pathaoStoreId: pathaoStoreId.trim(),
-        pathaoWebhookSecret: pathaoWebhookSecret.trim(),
-        pathaoWebhookCallbackSecret: pathaoWebhookCallbackSecret.trim(),
-        pathaoEnabled: Boolean(pathaoClientId || pathaoUsername),
-
-        redxUrl: redxUrl.trim(),
-        redxAccessToken: redxAccessToken.trim(),
-        redxStoreId: redxStoreId.trim(),
-        redxEnabled: Boolean(redxAccessToken),
-
-        carrybeeUrl: carrybeeUrl.trim(),
-        carrybeeClientId: carrybeeClientId.trim(),
-        carrybeeClientSecret: carrybeeClientSecret.trim(),
-        carrybeeClientContext: carrybeeClientContext.trim(),
-        carrybeeStoreId: carrybeeStoreId.trim(),
-        carrybeeEnabled: Boolean(carrybeeClientId),
+      const existingCreds = (settings as any)?.courierCredentials || {};
+      const existingKhata = getCourierKhataStoredData(settings);
+      const nextKhata = {
+        ...existingKhata,
+        profiles: nextProfiles,
       };
 
-      // Extract deliveryInsideDhaka and deliveryOutsideDhaka from zones if present
-      const insideDhakaZone = zones.find((z) => z.name.toLowerCase().includes('inside'));
-      const outsideDhakaZone = zones.find((z) => z.name.toLowerCase().includes('outside'));
+      const nextCreds = {
+        ...existingCreds,
+        zoneDefaultCouriers: overrides?.zoneDefaultCouriers ?? zoneDefaultCouriers,
+        subDhakaAreas: overrides?.subDhakaAreas ?? subDhakaAreas,
+        weightTierEnabled: overrides?.weightTierEnabled ?? weightTierEnabled,
+        weightTiers: overrides?.weightTiers ?? weightTiers,
+        khataData: nextKhata,
+        ...extraCredsPatch,
+      };
+
+      const resolvedThreshold = overrides?.threshold ?? freeDeliveryThreshold;
 
       await onUpdateSettings({
-        courierCredentials: courierPayload,
-        deliveryZones: zones,
-        steadfastApiKey: steadfastApiKey.trim(),
-        steadfastSecretKey: steadfastSecretKey.trim(),
-        steadfastWebhookSecret: steadfastWebhookToken.trim(),
-        pathaoApiKey: pathaoClientId.trim(),
-        pathaoSecretKey: pathaoClientSecret.trim(),
-        pathaoStoreId: pathaoStoreId.trim(),
-        deliveryInsideDhaka: insideDhakaZone ? insideDhakaZone.charge : settings.deliveryInsideDhaka,
-        deliveryOutsideDhaka: outsideDhakaZone ? outsideDhakaZone.charge : settings.deliveryOutsideDhaka,
-      });
+        deliveryZones: nextZones,
+        deliveryInsideDhaka: Number(insideZone?.charge ?? 60),
+        deliveryOutsideDhaka: Number(outsideZone?.charge ?? 120),
+        insideDhakaDeliveryFee: Number(insideZone?.charge ?? 60),
+        outsideDhakaDeliveryFee: Number(outsideZone?.charge ?? 120),
+        freeDeliveryThreshold: Math.max(0, Number(resolvedThreshold) || 0),
+        courierKhataData: nextKhata,
+        courierCredentials: nextCreds,
+      } as any);
 
-      setSaveSuccess(true);
-      setToastNotice(
-        isBn
-          ? 'কোরিয়ার এপিআই ক্রেডেনশিয়াল এবং ডেলিভারি জোন সফলভাবে সেভ হয়েছে!'
-          : 'Courier API credentials & delivery zones saved successfully!'
-      );
-      setTimeout(() => {
-        setSaveSuccess(false);
-        setToastNotice(null);
-      }, 4000);
-    } catch (err: any) {
-      console.error('Failed to save courier settings:', err);
-      setToastNotice(isBn ? 'সেভ করতে সমস্যা হয়েছে।' : 'Failed to save settings.');
+      if (onRecordAuditLog) {
+        onRecordAuditLog('Delivery Setup Saved', 'delivery', 'setup', auditDetails);
+      }
+      showToast('সেটআপ সংরক্ষিত হয়েছে', 'success');
+      return true;
+    } catch {
+      showToast('সেটআপ সংরক্ষণ ব্যর্থ হয়েছে', 'error');
+      return false;
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleTestCourier = async (courier: 'steadfast' | 'pathao' | 'redx' | 'carrybee') => {
-    setTestingCourier(courier);
-    setTestResult(null);
-    try {
-      let body: any = { courier };
-      if (courier === 'steadfast') {
-        body.apiKey = steadfastApiKey;
-        body.secretKey = steadfastSecretKey;
-        body.url = steadfastUrl;
-      } else if (courier === 'pathao') {
-        body.clientId = pathaoClientId;
-        body.clientSecret = pathaoClientSecret;
-        body.username = pathaoUsername;
-        body.password = pathaoPassword;
-        body.url = pathaoUrl;
-      } else if (courier === 'redx') {
-        body.accessToken = redxAccessToken;
-        body.url = redxUrl;
-      } else if (courier === 'carrybee') {
-        body.clientId = carrybeeClientId;
-        body.clientSecret = carrybeeClientSecret;
-        body.url = carrybeeUrl;
-      }
-
-      const res = await fetch('/api/courier/test-connection', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      const data = await res.json();
-      setTestResult({
-        courier,
-        success: Boolean(data?.success),
-        message: data?.message || (data?.success ? 'Connection verified!' : 'Connection failed.'),
-      });
-    } catch (err: any) {
-      setTestResult({
-        courier,
-        success: false,
-        message: err?.message || 'Network error during test.',
-      });
-    } finally {
-      setTestingCourier(null);
+  const handleSaveZonesSection = async () => {
+    const ok = await persistSetup(zones, profilesMap, {}, 'Zones & threshold saved');
+    if (ok) {
+      setIsEditingZones(false);
     }
   };
 
-  const courierAnalytics = useMemo(() => {
-    const gateways = [
-      { id: 'steadfast', configured: Boolean(steadfastApiKey.trim() && steadfastSecretKey.trim()) },
-      { id: 'pathao', configured: Boolean(pathaoClientId.trim() && pathaoClientSecret.trim()) },
-      { id: 'redx', configured: Boolean(redxAccessToken.trim()) },
-      { id: 'carrybee', configured: Boolean(carrybeeClientId.trim() && carrybeeClientSecret.trim()) },
-    ];
-    const configuredCount = gateways.filter((g) => g.configured).length;
-    const unconfiguredCount = gateways.length - configuredCount;
+  const handleCancelZonesSection = () => {
+    setZones(getConfiguredDeliveryZones(settings));
+    setFreeDeliveryThreshold(
+      Number(settings?.freeDeliveryThreshold ?? (settings as any)?.freeShippingMinimum ?? 0)
+    );
+    setIsEditingZones(false);
+  };
 
-    const gatewaySlices = [
-      { id: 'configured', label: isBn ? 'কনফিগার্ড API' : 'Configured APIs', value: configuredCount, color: '#059669' },
-      { id: 'pending', label: isBn ? 'সেটআপ বাকি' : 'Pending Setup', value: unconfiguredCount, color: '#D97706' },
-    ];
+  const handleStartEditCourierRates = (courierId: string) => {
+    setEditingRateCourierIds((prev) => (prev.includes(courierId) ? prev : [...prev, courierId]));
+  };
 
-    const zoneBars = zones.map((z) => ({
-      id: z.id,
-      label: z.name,
-      value: Number(z.charge) || 0,
+  const handleCancelCourierRates = (courierId: string) => {
+    const storedProfiles = getCourierKhataStoredData(settings).profiles;
+    setProfilesMap((prev) => ({
+      ...prev,
+      [courierId]: storedProfiles[courierId] || createDefaultCourierProfile(courierId),
     }));
+    setEditingRateCourierIds((prev) => prev.filter((id) => id !== courierId));
+  };
 
-    return { gatewaySlices, zoneBars };
-  }, [steadfastApiKey, steadfastSecretKey, pathaoClientId, pathaoClientSecret, redxAccessToken, carrybeeClientId, carrybeeClientSecret, zones, isBn]);
+  const handleSaveCourierRates = async (courierId: string, courierName: string) => {
+    const ok = await persistSetup(
+      zones,
+      profilesMap,
+      {},
+      `${courierName} zone rates saved`
+    );
+    if (ok) {
+      setEditingRateCourierIds((prev) => prev.filter((id) => id !== courierId));
+    }
+  };
+
+  const handleSaveWeightsSection = async () => {
+    const ok = await persistSetup(zones, profilesMap, {}, 'Weight tiers saved');
+    if (ok) {
+      setIsEditingWeights(false);
+    }
+  };
+
+  const handleCancelWeightsSection = () => {
+    const creds = (settings as any)?.courierCredentials || {};
+    setWeightTierEnabled(Boolean(creds.weightTierEnabled));
+    setWeightTiers(
+      Array.isArray(creds.weightTiers) && creds.weightTiers.length > 0
+        ? creds.weightTiers
+        : DEFAULT_WEIGHT_TIERS
+    );
+    setIsEditingWeights(false);
+  };
+
+  const handleAddZone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newZoneName.trim();
+    if (!cleanName) return;
+    const newZone: DeliveryZoneItem = {
+      id: `zone_${Date.now()}`,
+      name: cleanName,
+      charge: Math.max(0, Number(newZoneCharge) || 0),
+      deliveryTime: newZoneTime.trim() || '2-3 Days',
+      isDefault: false,
+    };
+    const nextZones = [...zones, newZone];
+    setZones(nextZones);
+    setNewZoneName('');
+    setNewZoneCharge('130');
+    setNewZoneTime('2-3 Days');
+    setIsAddZoneOpen(false);
+    await persistSetup(nextZones, profilesMap, {}, `Zone added: ${cleanName}`);
+  };
+
+  const handleDeleteZone = async (zoneId: string) => {
+    const nextZones = zones.filter((z) => z.id !== zoneId);
+    setZones(nextZones);
+    await persistSetup(nextZones, profilesMap, {}, `Zone deleted: ${zoneId}`);
+  };
+
+  const handleAddCourier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newCourierNameInput.trim();
+    if (!cleanName) return;
+
+    const already = registeredCouriers.some(
+      (c) => c.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    if (already) {
+      showToast('এই কুরিয়ারটি ইতিমধ্যে যুক্ত আছে', 'info');
+      return;
+    }
+
+    const id = makeCustomCourierId(cleanName);
+    const existingCreds = (settings as any)?.courierCredentials || {};
+    const existingCustom: CustomCourierConfig[] = Array.isArray(existingCreds.customCouriers)
+      ? existingCreds.customCouriers
+      : [];
+    const existingNames: string[] = Array.isArray(existingCreds.customCourierNames)
+      ? existingCreds.customCourierNames
+      : [];
+
+    const nextCustom: CustomCourierConfig[] = [
+      ...existingCustom,
+      { id, name: cleanName, enabled: true },
+    ];
+    const nextNames = [...existingNames, cleanName];
+    const nextProfiles = {
+      ...profilesMap,
+      [id]: createDefaultCourierProfile(id),
+    };
+    setProfilesMap(nextProfiles);
+    setNewCourierNameInput('');
+
+    await persistSetup(
+      zones,
+      nextProfiles,
+      { customCouriers: nextCustom, customCourierNames: nextNames },
+      `Courier added: ${cleanName}`
+    );
+  };
+
+  const handleDeleteCustomCourier = async (courierId: string, name: string) => {
+    const existingCreds = (settings as any)?.courierCredentials || {};
+    const existingCustom: CustomCourierConfig[] = Array.isArray(existingCreds.customCouriers)
+      ? existingCreds.customCouriers
+      : [];
+    const existingNames: string[] = Array.isArray(existingCreds.customCourierNames)
+      ? existingCreds.customCourierNames
+      : [];
+
+    const nextCustom = existingCustom.filter(
+      (c) => c.id !== courierId && c.name.toLowerCase() !== name.toLowerCase()
+    );
+    const nextNames = existingNames.filter((n) => n.toLowerCase() !== name.toLowerCase());
+    setEditingRateCourierIds((prev) => prev.filter((id) => id !== courierId));
+    await persistSetup(
+      zones,
+      profilesMap,
+      { customCouriers: nextCustom, customCourierNames: nextNames },
+      `Courier removed: ${name}`
+    );
+  };
+
+  const handleAddSubArea = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newSubAreaInput.trim();
+    if (!clean) return;
+    if (!subDhakaAreas.some((a) => a.toLowerCase() === clean.toLowerCase())) {
+      const nextAreas = [...subDhakaAreas, clean];
+      setSubDhakaAreas(nextAreas);
+      setNewSubAreaInput('');
+      await persistSetup(
+        zones,
+        profilesMap,
+        {},
+        `Sub-Dhaka area added: ${clean}`,
+        { subDhakaAreas: nextAreas }
+      );
+      return;
+    }
+    setNewSubAreaInput('');
+  };
+
+  const handleRemoveSubArea = async (area: string) => {
+    const nextAreas = subDhakaAreas.filter((item) => item !== area);
+    setSubDhakaAreas(nextAreas);
+    await persistSetup(
+      zones,
+      profilesMap,
+      {},
+      `Sub-Dhaka area removed: ${area}`,
+      { subDhakaAreas: nextAreas }
+    );
+  };
+
+  const handleZoneDefaultCourierChange = async (zoneId: string, courierId: string) => {
+    const nextMap = { ...zoneDefaultCouriers, [zoneId]: courierId };
+    setZoneDefaultCouriers(nextMap);
+    await persistSetup(
+      zones,
+      profilesMap,
+      {},
+      `Zone default courier updated: ${zoneId}`,
+      { zoneDefaultCouriers: nextMap }
+    );
+  };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      {/* Toast Notification */}
-      {toastNotice && (
+    <div className="space-y-5 overflow-x-hidden">
+      {localToast && (
         <div
-          className={`p-4 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-between shadow-lg transition-all animate-in fade-in ${
-            saveSuccess
-              ? 'bg-emerald-600 text-white shadow-emerald-600/20'
-              : 'bg-rose-600 text-white shadow-rose-600/20'
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold text-white ${
+            localToast.type === 'error' ? 'bg-red-600' : 'bg-[#0F766E]'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <CheckCircle className="w-5 h-5 shrink-0" />
-            <span>{toastNotice}</span>
-          </div>
-          <button
-            onClick={() => setToastNotice(null)}
-            className="p-1 rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
-          >
-            ✕
-          </button>
+          {localToast.msg}
         </div>
       )}
 
-      {/* Courier & Delivery Zone Analytics */}
-      <CollapsibleAnalyticsPanel
-        title={isBn ? 'ডেলিভারি জোন রেট ও কুরিয়ার API অবস্থা' : 'Delivery Zone Rates & Courier API Readiness'}
-        defaultOpen={true}
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SaasDonutChart
-            title={isBn ? 'কুরিয়ার গেটওয়ে কনফিগারেশন' : 'Courier API Readiness'}
-            subtitle={isBn ? 'SteadFast, Pathao, RedX ও Carrybee' : 'Connected vs pending courier integrations'}
-            data={courierAnalytics.gatewaySlices}
-            centerLabel={isBn ? 'গেটওয়ে' : 'Gateways'}
-          />
-          <SaasBarChart
-            title={isBn ? 'জোন অনুযায়ী ডেলিভারি চার্জ' : 'Delivery Charge by Zone'}
-            subtitle={isBn ? 'প্রচলিত ডেলিভারি রেট (৳)' : 'Active shipping tariff across configured zones'}
-            data={courierAnalytics.zoneBars}
-            valueFormat="currency"
-            primaryLabel={isBn ? 'চার্জ (৳)' : 'Fee (৳)'}
-          />
-        </div>
-      </CollapsibleAnalyticsPanel>
-
-      {/* Top Section: Delivery Zones Header & + Add Zone Button */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 flex items-center justify-center font-bold">
-              <Truck className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {isBn ? 'ডেলিভারি জোন ও চার্জ কনফিগারেশন' : 'Delivery Zones & Pricing'}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isBn
-                  ? 'ঢাকা ও ঢাকার বাইরের এলাকা এবং ডেলিভারি চার্জ নির্ধারণ করুন'
-                  : 'Manage shipping rates and estimated delivery windows across Bangladesh'}
-              </p>
-            </div>
+      {/* Card 1: Zones (Customer-facing charges — Locked by default) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+              <MapPin className="w-4 h-4" />
+            </span>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+              ডেলিভারি জোন ও গ্রাহক চার্জ
+            </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowAddZone(!showAddZone)}
-            className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer self-start sm:self-auto"
-          >
-            <Plus className="w-3.5 h-3.5 text-sky-600" />
-            <span>+ Add Zone</span>
-          </button>
-        </div>
-
-        {/* Add Zone Inline Form */}
-        {showAddZone && (
-          <div className="p-4 rounded-2xl bg-sky-50/60 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-3 animate-in fade-in">
-            <h4 className="text-xs font-bold text-sky-900 dark:text-sky-200">
-              {isBn ? 'নতুন ডেলিভারি জোন যুক্ত করুন' : 'Add New Delivery Zone'}
-            </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Zone Name
-                </label>
-                <input
-                  type="text"
-                  value={newZoneName}
-                  onChange={(e) => setNewZoneName(e.target.value)}
-                  placeholder="e.g. Chittagong City / Express"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-sky-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Delivery Charge (৳)
-                </label>
-                <input
-                  type="number"
-                  value={newZoneCharge}
-                  onChange={(e) => setNewZoneCharge(e.target.value === '' ? '' : Number(e.target.value))}
-                  placeholder="e.g. 100"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-sky-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Estimated Delivery Time
-                </label>
-                <input
-                  type="text"
-                  value={newZoneTime}
-                  onChange={(e) => setNewZoneTime(e.target.value)}
-                  placeholder="e.g. 24-48 Hours"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-medium focus:outline-hidden focus:ring-2 focus:ring-sky-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowAddZone(false)}
-                className="px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-bold transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleAddZone}
-                className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                Add Zone
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Existing Zones List */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {zones.map((zone) => (
-            <div
-              key={zone.id}
-              className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-800/40 space-y-2 relative group"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-sky-500" />
-                  <span>{zone.name}</span>
-                </span>
-                {!zone.isDefault && (
+          {canManageSettings && (
+            <div className="flex flex-wrap items-center gap-2">
+              {!isEditingZones ? (
+                <button
+                  type="button"
+                  data-testid="zones-edit-btn"
+                  onClick={() => setIsEditingZones(true)}
+                  className="min-h-[44px] sm:min-h-[38px] px-4 rounded-xl border border-[#0F766E]/35 bg-teal-50/70 hover:bg-teal-100 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>এডিট</span>
+                </button>
+              ) : (
+                <>
                   <button
                     type="button"
-                    onClick={() => handleDeleteZone(zone.id)}
-                    className="text-rose-500 hover:text-rose-700 p-1 opacity-60 hover:opacity-100 transition-opacity cursor-pointer"
-                    title="Delete Zone"
+                    onClick={() => setIsAddZoneOpen(true)}
+                    className="min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-[#0F766E]/30 bg-teal-50 hover:bg-teal-100 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>নতুন জোন</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelZonesSection}
+                    disabled={isSaving}
+                    className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    বাতিল
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="zones-save-btn"
+                    disabled={isSaving}
+                    onClick={handleSaveZonesSection}
+                    className="min-h-[44px] sm:min-h-[38px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSaving ? 'সেভ হচ্ছে...' : 'সেভ'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {zones.map((z, idx) => (
+            <div
+              key={z.id}
+              className="p-3.5 rounded-xl bg-[#FFF9EC]/60 border border-[#EAE0C8] space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                {isEditingZones && !z.isDefault ? (
+                  <input
+                    type="text"
+                    value={z.name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setZones((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, name: val } : item))
+                      );
+                    }}
+                    className="font-bold text-sm text-slate-900 bg-white px-2 py-1 rounded-lg border border-slate-200 focus:border-[#0F766E] focus:outline-none min-w-0 flex-1"
+                  />
+                ) : (
+                  <div className="font-bold text-sm text-slate-900 truncate min-w-0 flex-1">
+                    {z.name}
+                  </div>
+                )}
+
+                {isEditingZones && !z.isDefault && canManageSettings && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteZone(z.id)}
+                    aria-label="জোন মুছুন"
+                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="flex-1">
-                  <span className="text-[10px] text-slate-400 dark:text-slate-500 block">Fee (৳)</span>
-                  <input
-                    type="number"
-                    value={zone.charge}
-                    onChange={(e) => handleUpdateZone(zone.id, { charge: Number(e.target.value) || 0 })}
-                    className="w-full px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-sky-500"
-                  />
-                </div>
+              <div className="text-[11px] font-semibold text-slate-600">
+                {getZoneShortBanglaLabel(z)}
+              </div>
 
-                <div className="flex-1">
-                  <span className="text-[10px] text-slate-400 dark:text-slate-500 block">Time</span>
-                  <input
-                    type="text"
-                    value={zone.deliveryTime}
-                    onChange={(e) => handleUpdateZone(zone.id, { deliveryTime: e.target.value })}
-                    className="w-full px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-sky-500"
-                  />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className="block text-[11px] font-bold text-slate-600 mb-1">
+                    গ্রাহক চার্জ
+                  </span>
+                  {isEditingZones ? (
+                    <input
+                      type="number"
+                      min={0}
+                      value={z.charge}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setZones((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, charge: val } : item))
+                        );
+                      }}
+                      aria-label={`${getZoneShortBanglaLabel(z)} গ্রাহক চার্জ`}
+                      className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0F766E]"
+                    />
+                  ) : (
+                    <div
+                      data-testid={`zone-charge-readonly-${z.id}`}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/80 border border-[#EAE0C8] text-sm font-extrabold text-slate-900 flex items-center select-none"
+                    >
+                      ৳{Number(z.charge || 0).toLocaleString('en-BD')}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <span className="block text-[11px] font-bold text-slate-600 mb-1">সময়</span>
+                  {isEditingZones ? (
+                    <input
+                      type="text"
+                      value={z.deliveryTime}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setZones((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, deliveryTime: val } : item
+                          )
+                        );
+                      }}
+                      aria-label={`${getZoneShortBanglaLabel(z)} সময়`}
+                      className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0F766E]"
+                    />
+                  ) : (
+                    <div className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/80 border border-[#EAE0C8] text-xs font-semibold text-slate-700 flex items-center select-none truncate">
+                      {z.deliveryTime}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           ))}
         </div>
-      </div>
 
-      {/* API Credentials Section Header */}
-      <div className="flex items-center gap-2 pt-2">
-        <Lock className="w-5 h-5 text-slate-800 dark:text-slate-200" />
-        <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-          API Credentials
-        </h2>
-      </div>
-
-      {/* Test Connection Status Banner */}
-      {testResult && (
-        <div
-          className={`p-3.5 rounded-2xl text-xs font-bold flex items-center justify-between border ${
-            testResult.success
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
-              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {testResult.success ? (
-              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            )}
-            <span>{testResult.message}</span>
-          </div>
-          <button
-            onClick={() => setTestResult(null)}
-            className="p-1 hover:opacity-75 transition-opacity cursor-pointer"
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* 1. SteadFast Courier Accordion Card */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden transition-all">
-        {/* Accordion Header */}
-        <div
-          onClick={() => toggleSection('steadfast')}
-          className="p-4 sm:p-5 flex items-center justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors select-none"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-3 h-3 rounded-full bg-sky-500 shrink-0" />
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                SteadFast
-              </h3>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {steadfastApiKey ? '✓ Configured & Active' : 'Official Packzy Gateway'}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={testingCourier === 'steadfast' || !steadfastApiKey}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleTestCourier('steadfast');
-              }}
-              className="px-3 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40"
-              title="Test API Connection"
-            >
-              <RefreshCw className={`w-3 h-3 ${testingCourier === 'steadfast' ? 'animate-spin' : ''}`} />
-              <span>{testingCourier === 'steadfast' ? 'Testing...' : 'Test API'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
-            >
-              {openSections.steadfast ? (
-                <ChevronUp className="w-4 h-4 text-slate-500" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-500" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Accordion Body Form */}
-        {openSections.steadfast && (
-          <div className="p-4 sm:p-5 pt-0 border-t border-slate-100 dark:border-slate-800/80 space-y-3.5">
-            {/* URL */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                URL
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <LinkIcon className="w-4 h-4" />
-                </div>
-                <input
-                  type="text"
-                  value={steadfastUrl}
-                  onChange={(e) => setSteadfastUrl(e.target.value)}
-                  placeholder="https://portal.packzy.com/api/v1"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all"
-                />
-              </div>
-            </div>
-
-            {/* API Key */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                API Key
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.steadfastApiKey ? 'text' : 'password'}
-                  value={steadfastApiKey}
-                  onChange={(e) => setSteadfastApiKey(e.target.value)}
-                  placeholder="Enter API Key"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('steadfastApiKey')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.steadfastApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Secret Key */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Secret Key
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.steadfastSecretKey ? 'text' : 'password'}
-                  value={steadfastSecretKey}
-                  onChange={(e) => setSteadfastSecretKey(e.target.value)}
-                  placeholder="Enter Secret Key"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('steadfastSecretKey')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.steadfastSecretKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Webhook Token */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Webhook Token
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.steadfastWebhookToken ? 'text' : 'password'}
-                  value={steadfastWebhookToken}
-                  onChange={(e) => setSteadfastWebhookToken(e.target.value)}
-                  placeholder="Enter Webhook Token"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('steadfastWebhookToken')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.steadfastWebhookToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 2. Pathao Courier Accordion Card */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden transition-all">
-        {/* Accordion Header */}
-        <div
-          onClick={() => toggleSection('pathao')}
-          className="p-4 sm:p-5 flex items-center justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors select-none"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-3 h-3 rounded-full bg-rose-500 shrink-0" />
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Pathao
-              </h3>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {pathaoClientId ? '✓ Configured & Active' : 'Pathao Hermes Merchant API'}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={testingCourier === 'pathao' || (!pathaoClientId && !pathaoUsername)}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleTestCourier('pathao');
-              }}
-              className="px-3 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40"
-              title="Test API Connection"
-            >
-              <RefreshCw className={`w-3 h-3 ${testingCourier === 'pathao' ? 'animate-spin' : ''}`} />
-              <span>{testingCourier === 'pathao' ? 'Testing...' : 'Test API'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
-            >
-              {openSections.pathao ? (
-                <ChevronUp className="w-4 h-4 text-slate-500" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-500" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Accordion Body Form */}
-        {openSections.pathao && (
-          <div className="p-4 sm:p-5 pt-0 border-t border-slate-100 dark:border-slate-800/80 space-y-3.5">
-            {/* URL */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                URL
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <LinkIcon className="w-4 h-4" />
-                </div>
-                <input
-                  type="text"
-                  value={pathaoUrl}
-                  onChange={(e) => setPathaoUrl(e.target.value)}
-                  placeholder="https://api-hermes.pathao.com"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-              </div>
-            </div>
-
-            {/* Client ID */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Client ID
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <User className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.pathaoClientId ? 'text' : 'password'}
-                  value={pathaoClientId}
-                  onChange={(e) => setPathaoClientId(e.target.value)}
-                  placeholder="Enter Client ID"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('pathaoClientId')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.pathaoClientId ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Client Secret */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Client Secret
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.pathaoClientSecret ? 'text' : 'password'}
-                  value={pathaoClientSecret}
-                  onChange={(e) => setPathaoClientSecret(e.target.value)}
-                  placeholder="Enter Client Secret"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('pathaoClientSecret')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.pathaoClientSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Username */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Username
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <User className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.pathaoUsername ? 'text' : 'password'}
-                  value={pathaoUsername}
-                  onChange={(e) => setPathaoUsername(e.target.value)}
-                  placeholder="Enter Username"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('pathaoUsername')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.pathaoUsername ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Password */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Password
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Lock className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.pathaoPassword ? 'text' : 'password'}
-                  value={pathaoPassword}
-                  onChange={(e) => setPathaoPassword(e.target.value)}
-                  placeholder="Enter Password"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('pathaoPassword')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.pathaoPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Store ID */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Store ID
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Hash className="w-4 h-4" />
-                </div>
-                <input
-                  type="text"
-                  value={pathaoStoreId}
-                  onChange={(e) => setPathaoStoreId(e.target.value)}
-                  placeholder="Enter Store ID"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-              </div>
-            </div>
-
-            {/* Webhook Secret */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Webhook Secret
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.pathaoWebhookSecret ? 'text' : 'password'}
-                  value={pathaoWebhookSecret}
-                  onChange={(e) => setPathaoWebhookSecret(e.target.value)}
-                  placeholder="Enter Webhook Secret"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('pathaoWebhookSecret')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.pathaoWebhookSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Webhook Callback Secret */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Webhook Callback Secret
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.pathaoWebhookCallbackSecret ? 'text' : 'password'}
-                  value={pathaoWebhookCallbackSecret}
-                  onChange={(e) => setPathaoWebhookCallbackSecret(e.target.value)}
-                  placeholder="Enter Webhook Callback Secret"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('pathaoWebhookCallbackSecret')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.pathaoWebhookCallbackSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 3. Redx Courier Accordion Card */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden transition-all">
-        {/* Accordion Header */}
-        <div
-          onClick={() => toggleSection('redx')}
-          className="p-4 sm:p-5 flex items-center justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors select-none"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-3 h-3 rounded-full bg-red-600 shrink-0" />
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Redx
-              </h3>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {redxAccessToken ? '✓ Configured & Active' : 'Redx OpenAPI Logistics'}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={testingCourier === 'redx' || !redxAccessToken}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleTestCourier('redx');
-              }}
-              className="px-3 py-1 rounded-lg bg-red-50 hover:bg-red-100 dark:bg-red-950/60 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40"
-              title="Test API Connection"
-            >
-              <RefreshCw className={`w-3 h-3 ${testingCourier === 'redx' ? 'animate-spin' : ''}`} />
-              <span>{testingCourier === 'redx' ? 'Testing...' : 'Test API'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
-            >
-              {openSections.redx ? (
-                <ChevronUp className="w-4 h-4 text-slate-500" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-500" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Accordion Body Form */}
-        {openSections.redx && (
-          <div className="p-4 sm:p-5 pt-0 border-t border-slate-100 dark:border-slate-800/80 space-y-3.5">
-            {/* URL */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                URL
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <LinkIcon className="w-4 h-4" />
-                </div>
-                <input
-                  type="text"
-                  value={redxUrl}
-                  onChange={(e) => setRedxUrl(e.target.value)}
-                  placeholder="Enter URL"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-red-500 focus:border-transparent transition-all"
-                />
-              </div>
-            </div>
-
-            {/* Access Token */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Access Token
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.redxAccessToken ? 'text' : 'password'}
-                  value={redxAccessToken}
-                  onChange={(e) => setRedxAccessToken(e.target.value)}
-                  placeholder="Enter Access Token"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-red-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('redxAccessToken')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.redxAccessToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Store ID */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Store ID
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Hash className="w-4 h-4" />
-                </div>
-                <input
-                  type="text"
-                  value={redxStoreId}
-                  onChange={(e) => setRedxStoreId(e.target.value)}
-                  placeholder="Enter Store ID"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-red-500 focus:border-transparent transition-all"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 4. Carrybee Courier Accordion Card */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden transition-all">
-        {/* Accordion Header */}
-        <div
-          onClick={() => toggleSection('carrybee')}
-          className="p-4 sm:p-5 flex items-center justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors select-none"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-3 h-3 rounded-full bg-amber-500 shrink-0" />
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Carrybee
-              </h3>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {carrybeeClientId ? '✓ Configured & Active' : 'Carrybee Courier Partner'}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={testingCourier === 'carrybee' || !carrybeeClientId}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleTestCourier('carrybee');
-              }}
-              className="px-3 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40"
-              title="Test API Connection"
-            >
-              <RefreshCw className={`w-3 h-3 ${testingCourier === 'carrybee' ? 'animate-spin' : ''}`} />
-              <span>{testingCourier === 'carrybee' ? 'Testing...' : 'Test API'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
-            >
-              {openSections.carrybee ? (
-                <ChevronUp className="w-4 h-4 text-slate-500" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-500" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Accordion Body Form */}
-        {openSections.carrybee && (
-          <div className="p-4 sm:p-5 pt-0 border-t border-slate-100 dark:border-slate-800/80 space-y-3.5">
-            {/* URL */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                URL
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <LinkIcon className="w-4 h-4" />
-                </div>
-                <input
-                  type="text"
-                  value={carrybeeUrl}
-                  onChange={(e) => setCarrybeeUrl(e.target.value)}
-                  placeholder="Enter URL"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500 focus:border-transparent transition-all"
-                />
-              </div>
-            </div>
-
-            {/* Client ID */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Client ID
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <User className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.carrybeeClientId ? 'text' : 'password'}
-                  value={carrybeeClientId}
-                  onChange={(e) => setCarrybeeClientId(e.target.value)}
-                  placeholder="Enter Client ID"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('carrybeeClientId')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.carrybeeClientId ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Client Secret */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Client Secret
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.carrybeeClientSecret ? 'text' : 'password'}
-                  value={carrybeeClientSecret}
-                  onChange={(e) => setCarrybeeClientSecret(e.target.value)}
-                  placeholder="Enter Client Secret"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('carrybeeClientSecret')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.carrybeeClientSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Client Context */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Client Context
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Key className="w-4 h-4" />
-                </div>
-                <input
-                  type={visibleFields.carrybeeClientContext ? 'text' : 'password'}
-                  value={carrybeeClientContext}
-                  onChange={(e) => setCarrybeeClientContext(e.target.value)}
-                  placeholder="Enter Client Context"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500 focus:border-transparent transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleVisibility('carrybeeClientContext')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {visibleFields.carrybeeClientContext ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Store ID */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Store ID
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Hash className="w-4 h-4" />
-                </div>
-                <input
-                  type="text"
-                  value={carrybeeStoreId}
-                  onChange={(e) => setCarrybeeStoreId(e.target.value)}
-                  placeholder="Enter Store ID"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500 focus:border-transparent transition-all"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Save Action Button (Matches Screenshot: Deep Crimson / Red Button) */}
-      <div className="pt-4 flex items-center justify-end">
-        <button
-          type="button"
-          disabled={isSaving || !canManageSettings}
-          onClick={handleSaveSettings}
-          className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-[#8B0000] hover:bg-[#700000] text-white font-bold text-sm shadow-lg shadow-red-950/20 flex items-center justify-center gap-2 transition-all active:scale-98 disabled:opacity-50 cursor-pointer"
-        >
-          {isSaving ? (
+        {/* Free Delivery Threshold */}
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3">
+          <span className="text-xs font-bold text-slate-700">ফ্রি ডেলিভারি সীমা:</span>
+          {isEditingZones ? (
             <>
-              <RefreshCw className="w-4 h-4 animate-spin" />
-              <span>{isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...'}</span>
+              <input
+                type="number"
+                min={0}
+                data-testid="delivery-setup-free-delivery-threshold"
+                value={freeDeliveryThreshold}
+                onChange={(e) =>
+                  setFreeDeliveryThreshold(Math.max(0, Number(e.target.value) || 0))
+                }
+                className="w-32 min-h-[38px] px-3 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:border-[#0F766E]"
+              />
+              <span className="text-[11px] text-slate-500">০ = বন্ধ</span>
             </>
           ) : (
-            <>
-              <Save className="w-4 h-4" />
-              <span>Save Settings</span>
-            </>
+            <span
+              data-testid="delivery-setup-free-delivery-threshold"
+              className="inline-flex items-center px-3 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 select-none"
+            >
+              {freeDeliveryThreshold > 0
+                ? `৳${freeDeliveryThreshold.toLocaleString('en-BD')}`
+                : 'বন্ধ (৳০)'}
+            </span>
           )}
-        </button>
+        </div>
       </div>
+
+      {/* Card 2: Couriers Registry + Per-Courier Rates per Zone (Locked by default, responsive) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+              <Truck className="w-4 h-4" />
+            </span>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+              কুরিয়ার ও জোনভিত্তিক রেট
+            </h2>
+          </div>
+
+          {canManageSettings && (
+            <form onSubmit={handleAddCourier} className="flex items-center gap-2 w-full sm:w-auto">
+              <input
+                type="text"
+                value={newCourierNameInput}
+                onChange={(e) => setNewCourierNameInput(e.target.value)}
+                placeholder="নতুন কুরিয়ারের নাম"
+                className="flex-1 sm:w-48 min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+              />
+              <button
+                type="submit"
+                className="min-h-[42px] sm:min-h-[38px] px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>যোগ করুন</span>
+              </button>
+            </form>
+          )}
+        </div>
+
+        {connectedCouriers.length > 0 && (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {connectedCouriers.map((courier) => {
+              const isBuiltIn = SINGLE_COURIER_REGISTRY.some((b) => b.id === courier.id);
+              const isEditingCard = editingRateCourierIds.includes(courier.id);
+              const lossZones = zones.filter((z) =>
+                isCourierRateLossForZone(getEditableRateForZone(courier.id, z.id), z.charge)
+              );
+              const hasLoss = lossZones.length > 0;
+
+              return (
+                <div
+                  key={courier.id}
+                  data-testid={`connected-courier-card-${courier.id}`}
+                  className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 min-w-0 ${
+                    hasLoss
+                      ? 'bg-amber-50/40 border-amber-300'
+                      : 'bg-slate-50/70 border-slate-200/90'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+                      <span className="text-sm font-extrabold text-slate-900 truncate">
+                        {courier.name}
+                      </span>
+
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border shrink-0 bg-emerald-50 text-emerald-700 border-emerald-200">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>সংযুক্ত</span>
+                      </span>
+
+                      {hasLoss && (
+                        <span
+                          data-testid={`loss-chip-${courier.id}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-extrabold shrink-0"
+                        >
+                          <AlertTriangle className="w-3 h-3 text-rose-600" />
+                          <span>এই জোনে লোকসান</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {onNavigateToIntegration && (
+                        <button
+                          type="button"
+                          onClick={onNavigateToIntegration}
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-[#0F766E] text-[#0F766E] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>Integration-এ যান</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      )}
+
+                      {canManageSettings && !isEditingCard && (
+                        <button
+                          type="button"
+                          data-testid={`courier-rate-edit-${courier.id}`}
+                          onClick={() => handleStartEditCourierRates(courier.id)}
+                          className="min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-[#0F766E]/35 bg-white hover:bg-teal-50 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>এডিট</span>
+                        </button>
+                      )}
+
+                      {!isBuiltIn && canManageSettings && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCustomCourier(courier.id, courier.name)}
+                          aria-label={`${courier.name} মুছুন`}
+                          className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Per-zone owner courier rates: clean 1-line rows on 360px mobile, balanced 3-col on sm+ */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5">
+                    {zones.map((z) => {
+                      const rate = getEditableRateForZone(courier.id, z.id);
+                      const zoneLoss = isCourierRateLossForZone(rate, z.charge);
+                      return (
+                        <div
+                          key={z.id}
+                          className="flex items-center justify-between gap-2 sm:block sm:space-y-1 min-w-0"
+                        >
+                          <div className="flex items-center justify-between gap-1.5 min-w-0">
+                            <span className="text-xs sm:text-[11px] font-bold text-slate-700 truncate">
+                              {getZoneShortBanglaLabel(z)}
+                            </span>
+                            <span className="text-[11px] sm:text-[10px] font-semibold text-slate-500 shrink-0">
+                              (৳{z.charge})
+                            </span>
+                          </div>
+
+                          {isEditingCard ? (
+                            <input
+                              type="number"
+                              min={0}
+                              value={rate}
+                              onChange={(e) =>
+                                handleCourierRateChange(courier.id, z.id, e.target.value)
+                              }
+                              aria-label={`${courier.name} ${getZoneShortBanglaLabel(z)} রেট`}
+                              className={`w-24 sm:w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-bold focus:outline-none shrink-0 ${
+                                zoneLoss
+                                  ? 'border-rose-400 bg-rose-50 text-rose-900 focus:border-rose-600'
+                                  : 'border-slate-200 bg-white text-slate-900 focus:border-[#0F766E]'
+                              }`}
+                            />
+                          ) : (
+                            <div
+                              data-testid={`courier-rate-readonly-${courier.id}-${z.id}`}
+                              className={`min-w-[68px] sm:w-full min-h-[34px] sm:min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center justify-center sm:justify-start select-none shrink-0 ${
+                                zoneLoss
+                                  ? 'border-rose-300 bg-rose-50 text-rose-900'
+                                  : 'border-slate-200 bg-white text-slate-900'
+                              }`}
+                            >
+                              ৳{Number(rate || 0).toLocaleString('en-BD')}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {canManageSettings && isEditingCard && (
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/70">
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleCancelCourierRates(courier.id)}
+                        className="min-h-[44px] sm:min-h-[36px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        বাতিল
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleSaveCourierRates(courier.id, courier.name)}
+                        className="min-h-[44px] sm:min-h-[36px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{isSaving ? 'সেভ হচ্ছে...' : 'সেভ'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {unconnectedCouriers.length > 0 && (
+          <div className="space-y-2">
+            {unconnectedCouriers.map((courier) => {
+              const brand = getCourierBrandTheme(courier.id, courier.name);
+              return (
+                <div
+                  key={courier.id}
+                  data-testid={`unconnected-courier-row-${courier.id}`}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200/90 bg-slate-50/60 flex flex-wrap items-center justify-between gap-2.5 min-w-0"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-7 h-7 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center shrink-0 border"
+                      style={{
+                        backgroundColor: brand.softBg,
+                        color: brand.brandColor,
+                        borderColor: brand.softBorder,
+                      }}
+                    >
+                      {brand.monogram}
+                    </span>
+                    <span className="text-sm font-bold text-slate-800 truncate">
+                      {courier.name}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-500 shrink-0">
+                      সংযোগ বাকি
+                    </span>
+                  </div>
+
+                  {onNavigateToIntegration && (
+                    <button
+                      type="button"
+                      data-testid={`unconnected-courier-connect-${courier.id}`}
+                      onClick={onNavigateToIntegration}
+                      className="min-h-[36px] px-3 py-1 rounded-lg bg-white border border-[#0F766E]/35 hover:bg-teal-50 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <span>সংযুক্ত করুন</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Card 3: Zone Default Courier Suggestion & Sub-Dhaka Areas */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 sm:p-5 space-y-3">
+          <h3 className="text-sm font-extrabold text-slate-900">জোন ডিফল্ট কুরিয়ার সাজেশন</h3>
+          <div className="space-y-2.5">
+            {zones.map((z) => {
+              const savedDefaultId = zoneDefaultCouriers[z.id] || '';
+              const activeValue = connectedCourierIdSet.has(savedDefaultId) ? savedDefaultId : '';
+              return (
+                <div
+                  key={z.id}
+                  className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200/70"
+                >
+                  <span className="text-xs font-bold text-slate-800 truncate">
+                    {getZoneShortBanglaLabel(z)}
+                  </span>
+                  <select
+                    disabled={!canManageSettings || isSaving}
+                    value={activeValue}
+                    onChange={(e) => handleZoneDefaultCourierChange(z.id, e.target.value)}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-[#0F766E]"
+                  >
+                    <option value="">স্বয়ংক্রিয়</option>
+                    {connectedCouriers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-slate-900">সাব-ঢাকা এলাকা</h3>
+            {canManageSettings && (
+              <form onSubmit={handleAddSubArea} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newSubAreaInput}
+                  onChange={(e) => setNewSubAreaInput(e.target.value)}
+                  placeholder="এলাকা"
+                  className="w-28 min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[36px] px-3 rounded-lg bg-[#0F766E] text-white text-xs font-bold cursor-pointer"
+                >
+                  যোগ
+                </button>
+              </form>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+            {subDhakaAreas.map((area) => (
+              <span
+                key={area}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold"
+              >
+                <span>{area}</span>
+                {canManageSettings && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSubArea(area)}
+                    className="text-slate-400 hover:text-red-600 cursor-pointer"
+                    aria-label={`${area} সরান`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Card 4: Compact Weight Tiers (Locked by default) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Scale className="w-4 h-4 text-[#0F766E]" />
+            <h3 className="text-sm font-extrabold text-slate-900">ওজন ভিত্তিক স্ল্যাব</h3>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isEditingWeights ? (
+              <>
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer mr-1">
+                  <input
+                    type="checkbox"
+                    checked={weightTierEnabled}
+                    onChange={(e) => setWeightTierEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#0F766E]"
+                  />
+                  <span>সক্রিয়</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleCancelWeightsSection}
+                  disabled={isSaving}
+                  className="min-h-[40px] sm:min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveWeightsSection}
+                  disabled={isSaving}
+                  className="min-h-[40px] sm:min-h-[34px] px-3.5 rounded-lg bg-[#0F766E] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>সেভ</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-bold">
+                  {weightTierEnabled ? 'সক্রিয়' : 'বন্ধ'}
+                </span>
+                {canManageSettings && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingWeights(true)}
+                    className="min-h-[40px] sm:min-h-[34px] px-3 rounded-lg border border-[#0F766E]/35 bg-teal-50/70 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>এডিট</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {weightTiers.map((tier, idx) => (
+            <div
+              key={tier.id}
+              className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2"
+            >
+              <span className="text-xs font-bold text-slate-800">{tier.label}</span>
+              {isEditingWeights ? (
+                <div className="flex items-center gap-1">
+                  <span className="text-xs text-slate-500">+৳</span>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={!weightTierEnabled}
+                    value={tier.extraFee}
+                    onChange={(e) => {
+                      const val = Math.max(0, Number(e.target.value) || 0);
+                      setWeightTiers((prev) =>
+                        prev.map((t, i) => (i === idx ? { ...t, extraFee: val } : t))
+                      );
+                    }}
+                    className="w-16 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900"
+                  />
+                </div>
+              ) : (
+                <span className="text-xs font-extrabold text-slate-900 select-none">
+                  +৳{Number(tier.extraFee || 0).toLocaleString('en-BD')}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Add Zone Modal */}
+      {isAddZoneOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
+          onClick={() => setIsAddZoneOpen(false)}
+        >
+          <form
+            onSubmit={handleAddZone}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h4 className="text-base font-extrabold text-slate-900">নতুন ডেলিভারি জোন</h4>
+              <button
+                type="button"
+                onClick={() => setIsAddZoneOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">জোনের নাম *</label>
+                <input
+                  type="text"
+                  required
+                  value={newZoneName}
+                  onChange={(e) => setNewZoneName(e.target.value)}
+                  placeholder="যেমন: Chattogram Metro"
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">চার্জ (৳)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={newZoneCharge}
+                    onChange={(e) => setNewZoneCharge(e.target.value)}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">সময়</label>
+                  <input
+                    type="text"
+                    value={newZoneTime}
+                    onChange={(e) => setNewZoneTime(e.target.value)}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsAddZoneOpen(false)}
+                className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                className="min-h-[36px] px-4 rounded-xl bg-[#0F766E] text-white text-xs font-bold cursor-pointer"
+              >
+                যোগ করুন
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

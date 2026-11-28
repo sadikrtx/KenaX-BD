@@ -1,5 +1,6 @@
-import type { Order, OrderStatus, CourierFraudReport } from '../../../types/index.ts';
+import type { Order, OrderStatus, CourierFraudReport, UserRole } from '../../../types/index.ts';
 import { getOrderSourceInfo } from '../../../utils/orderSourceTimeUtils';
+import { validateOrderStatusTransition } from '../../../utils/orderStatusMachine.ts';
 
 export type OrderTabId =
   | 'all'
@@ -75,23 +76,48 @@ export function isCriticalStatus(status: string): boolean {
 export function validateStatusTransition(
   order: Order,
   nextStatus: OrderStatus,
-  isSuperAdmin: boolean
+  isSuperAdmin: boolean,
+  role?: UserRole,
+  isBn: boolean = true
 ): { allowed: boolean; reason?: string; requiresConfirmation: boolean } {
   const current = (order.orderStatus || (order as any).status || 'Pending').toLowerCase().trim();
   const target = (nextStatus || '').toLowerCase().trim();
 
-  if ((current === 'delivered' || current === 'completed') && (target === 'cancelled' || target === 'spam' || target === 'fake order')) {
+  if ((current === 'spam' || current === 'fake order' || order.isFakeOrder) && !isSuperAdmin && target !== 'spam' && target !== 'fake order') {
     return {
       allowed: false,
-      reason: 'Delivered orders cannot be changed to Cancelled or Spam.',
+      reason: isBn
+        ? 'শুধুমাত্র সুপার অ্যাডমিন স্প্যাম / ভুয়া অর্ডার পুনরুদ্ধার করতে পারবেন।'
+        : 'Only Super Admin can restore a Spam / Fake order.',
       requiresConfirmation: false,
     };
   }
 
-  if ((current === 'spam' || current === 'fake order' || order.isFakeOrder) && !isSuperAdmin && target !== 'spam' && target !== 'fake order') {
+  // Allow marking Spam / Fake Order from non-delivered states via list quick action
+  if (target === 'spam' || target === 'fake order') {
+    if (current === 'delivered' || current === 'completed') {
+      return {
+        allowed: false,
+        reason: isBn
+          ? 'ডেলিভার্ড অর্ডার স্প্যাম বা বাতিল করা যাবে না।'
+          : 'Delivered orders cannot be changed to Cancelled or Spam.',
+        requiresConfirmation: false,
+      };
+    }
+    return { allowed: true, requiresConfirmation: current !== target };
+  }
+
+  // R10: Delegate all standard workflow transitions to the single state machine
+  const check = validateOrderStatusTransition(order, nextStatus, {
+    isSuperAdmin,
+    isCorrectionOverride: false,
+    canCancelOrder: true,
+  });
+
+  if (!check.allowed) {
     return {
       allowed: false,
-      reason: 'Only Super Admin can restore a Spam / Fake order.',
+      reason: (isBn ? check.reasonBn : check.reason) || check.reason,
       requiresConfirmation: false,
     };
   }
@@ -446,18 +472,17 @@ export type OrderColumnId =
   | 'order_number'
   | 'order_date'
   | 'customer'
-  | 'products'
-  | 'total_amount'
-  | 'payment_method'
-  | 'payment_status'
-  | 'assignee'
-  | 'order_status'
-  | 'fulfillment_status'
-  | 'courier'
-  | 'courier_check'
   | 'delivery_address'
-  | 'channel'
+  | 'courier_check'
+  | 'courier'
   | 'tracking_number'
+  | 'products'
+  | 'payment_method'
+  | 'total_amount'
+  | 'payment_status'
+  | 'order_status'
+  | 'assignee'
+  | 'fulfillment_status'
   | 'actions';
 
 export interface OrderColumnDef {
@@ -474,39 +499,188 @@ export const ESSENTIAL_ORDER_COLUMNS: OrderColumnId[] = [
 ];
 
 export const ORDER_COLUMNS: OrderColumnDef[] = [
-  { id: 'order_number', label: 'Order Number', essential: true },
+  { id: 'order_number', label: 'Order ID', essential: true },
   { id: 'order_date', label: 'Order Date' },
   { id: 'customer', label: 'Customer', essential: true },
-  { id: 'products', label: 'Products', essential: true },
-  { id: 'total_amount', label: 'Total Amount' },
-  { id: 'payment_method', label: 'Payment Method' },
-  { id: 'payment_status', label: 'Payment Status' },
-  { id: 'assignee', label: 'Assignee' },
-  { id: 'order_status', label: 'Order Status' },
-  { id: 'fulfillment_status', label: 'Fulfillment Status' },
-  { id: 'courier', label: 'Courier' },
-  { id: 'courier_check', label: 'Courier Check' },
   { id: 'delivery_address', label: 'Delivery Address' },
-  { id: 'channel', label: 'Source / Channel' },
-  { id: 'tracking_number', label: 'Tracking Number' },
-  { id: 'actions', label: 'Actions', essential: true },
+  { id: 'courier_check', label: 'Courier Check' },
+  { id: 'courier', label: 'Courier' },
+  { id: 'tracking_number', label: 'Tracking ID' },
+  { id: 'products', label: 'Product', essential: true },
+  { id: 'payment_method', label: 'Payment Method' },
+  { id: 'total_amount', label: 'Total Amount' },
+  { id: 'payment_status', label: 'Payment Status' },
+  { id: 'order_status', label: 'Order Status' },
+  { id: 'assignee', label: 'Assign Staff' },
+  { id: 'fulfillment_status', label: 'Fulfillment' },
+  { id: 'actions', label: 'Action', essential: true },
 ];
 
-export const DEFAULT_VISIBLE_ORDER_COLUMNS: OrderColumnId[] = [
-  'order_number',
-  'customer',
-  'products',
-  'assignee',
-  'order_status',
-  'fulfillment_status',
-  'courier_check',
-  'actions',
-];
+export const ORDER_COLUMNS_MAP: Record<OrderColumnId, OrderColumnDef> = ORDER_COLUMNS.reduce(
+  (acc, col) => {
+    acc[col.id] = col;
+    return acc;
+  },
+  {} as Record<OrderColumnId, OrderColumnDef>
+);
+
+export const DEFAULT_ORDER_COLUMN_ORDER: OrderColumnId[] = ORDER_COLUMNS.map((c) => c.id);
+
+export const DEFAULT_VISIBLE_ORDER_COLUMNS: OrderColumnId[] = [...DEFAULT_ORDER_COLUMN_ORDER];
+
+export interface OrderColumnLayout {
+  order: OrderColumnId[];
+  hidden: OrderColumnId[];
+}
+
+export const DEFAULT_ORDER_COLUMN_LAYOUT: OrderColumnLayout = {
+  order: [...DEFAULT_ORDER_COLUMN_ORDER],
+  hidden: [],
+};
+
+const LEGACY_COLUMN_ALIAS_MAP: Record<string, OrderColumnId> = {
+  order: 'order_number',
+  order_id: 'order_number',
+  'order id': 'order_number',
+  order_date: 'order_date',
+  'order date': 'order_date',
+  customer: 'customer',
+  delivery_address: 'delivery_address',
+  'delivery address': 'delivery_address',
+  courier_check: 'courier_check',
+  'courier check': 'courier_check',
+  cod_check: 'courier_check',
+  'cod check': 'courier_check',
+  courier: 'courier',
+  tracking_number: 'tracking_number',
+  tracking_id: 'tracking_number',
+  'tracking id': 'tracking_number',
+  product: 'products',
+  products: 'products',
+  payment_method: 'payment_method',
+  'payment method': 'payment_method',
+  total_amount: 'total_amount',
+  'total amount': 'total_amount',
+  payment_status: 'payment_status',
+  'payment status': 'payment_status',
+  order_status: 'order_status',
+  'order status': 'order_status',
+  assignee: 'assignee',
+  assign_staff: 'assignee',
+  'assign staff': 'assignee',
+  'oc / assignee': 'assignee',
+  oc_assignee: 'assignee',
+  fulfillment: 'fulfillment_status',
+  fulfillment_status: 'fulfillment_status',
+  'fulfillment status': 'fulfillment_status',
+  action: 'actions',
+  actions: 'actions',
+};
+
+function normalizeOrderColumnId(rawId: unknown, validIds: Set<OrderColumnId>): OrderColumnId | null {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  if (!trimmed) return null;
+  if (validIds.has(trimmed as OrderColumnId)) {
+    return trimmed as OrderColumnId;
+  }
+  const normalizedKey = trimmed.toLowerCase();
+  if (normalizedKey === 'channel') return null;
+  const mapped = LEGACY_COLUMN_ALIAS_MAP[normalizedKey];
+  return mapped && validIds.has(mapped) ? mapped : null;
+}
+
+export function sanitizeOrderColumnLayout(raw: unknown): OrderColumnLayout {
+  const validIds = new Set<OrderColumnId>(DEFAULT_ORDER_COLUMN_ORDER);
+  const essentialSet = new Set<OrderColumnId>(ESSENTIAL_ORDER_COLUMNS);
+
+  if (Array.isArray(raw)) {
+    const visibleSet = new Set<OrderColumnId>([
+      ...raw
+        .map((id) => normalizeOrderColumnId(id, validIds))
+        .filter((id): id is OrderColumnId => id !== null),
+      ...ESSENTIAL_ORDER_COLUMNS,
+    ]);
+    return {
+      order: [...DEFAULT_ORDER_COLUMN_ORDER],
+      hidden: DEFAULT_ORDER_COLUMN_ORDER.filter((id) => !visibleSet.has(id) && !essentialSet.has(id)),
+    };
+  }
+
+  if (!raw || typeof raw !== 'object') {
+    return {
+      order: [...DEFAULT_ORDER_COLUMN_ORDER],
+      hidden: [],
+    };
+  }
+
+  const obj = raw as { order?: unknown; hidden?: unknown };
+  const rawOrder = Array.isArray(obj.order) ? obj.order : [];
+  const seen = new Set<OrderColumnId>();
+  const order: OrderColumnId[] = [];
+
+  for (const item of rawOrder) {
+    const normalized = normalizeOrderColumnId(item, validIds);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      order.push(normalized);
+    }
+  }
+  // Append any missing columns in their default order
+  for (const id of DEFAULT_ORDER_COLUMN_ORDER) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  }
+
+  const rawHidden = Array.isArray(obj.hidden) ? obj.hidden : [];
+  const hiddenSet = new Set<OrderColumnId>();
+  for (const item of rawHidden) {
+    const normalized = normalizeOrderColumnId(item, validIds);
+    if (normalized && !essentialSet.has(normalized)) {
+      hiddenSet.add(normalized);
+    }
+  }
+
+  return {
+    order,
+    hidden: Array.from(hiddenSet),
+  };
+}
+
+export function getOrderedVisibleColumns(layout: OrderColumnLayout): OrderColumnId[] {
+  const hiddenSet = new Set<OrderColumnId>(layout.hidden);
+  const essentialSet = new Set<OrderColumnId>(ESSENTIAL_ORDER_COLUMNS);
+  return layout.order.filter((id) => essentialSet.has(id) || !hiddenSet.has(id));
+}
+
+export function reorderColumnList(
+  order: OrderColumnId[],
+  fromIndex: number,
+  toIndex: number
+): OrderColumnId[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= order.length ||
+    toIndex >= order.length
+  ) {
+    return order;
+  }
+  const next = [...order];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
 
 export function sanitizeVisibleOrderColumns(cols: unknown): OrderColumnId[] {
   const validIds = new Set(ORDER_COLUMNS.map((c) => c.id));
   const rawList = Array.isArray(cols)
-    ? cols.filter((id): id is OrderColumnId => typeof id === 'string' && validIds.has(id as OrderColumnId))
+    ? cols
+        .map((id) => normalizeOrderColumnId(id, validIds))
+        .filter((id): id is OrderColumnId => id !== null)
     : [...DEFAULT_VISIBLE_ORDER_COLUMNS];
 
   const merged = new Set<OrderColumnId>([...rawList, ...ESSENTIAL_ORDER_COLUMNS]);
@@ -615,3 +789,50 @@ export function exportOrdersToCsv(orders: Order[], filenamePrefix = 'kenax-order
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
+export function isSameCourierFraudReport(
+  a?: CourierFraudReport,
+  b?: CourierFraudReport
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.phone === b.phone &&
+    a.riskLevel === b.riskLevel &&
+    a.totalOrders === b.totalOrders &&
+    a.deliveredOrders === b.deliveredOrders &&
+    a.cancelledOrders === b.cancelledOrders &&
+    a.returnedOrders === b.returnedOrders &&
+    a.successRate === b.successRate &&
+    a.checkedAt === b.checkedAt &&
+    a.courierSource === b.courierSource &&
+    a.riskReason === b.riskReason
+  );
+}
+
+export function mergeFraudReportMapIfChanged(
+  prev: Record<string, CourierFraudReport>,
+  patch: Record<string, CourierFraudReport>
+): Record<string, CourierFraudReport> {
+  const entries = Object.entries(patch);
+  if (entries.length === 0) return prev;
+  let hasChange = false;
+  for (const [key, value] of entries) {
+    if (!isSameCourierFraudReport(prev[key], value)) {
+      hasChange = true;
+      break;
+    }
+  }
+  if (!hasChange) return prev;
+  return { ...prev, ...patch };
+}
+
+export function pruneOrderSelectionIfChanged(
+  prev: string[],
+  validOrderIds: Set<string>
+): string[] {
+  if (prev.length === 0) return prev;
+  const next = prev.filter((id) => validOrderIds.has(id));
+  return next.length === prev.length ? prev : next;
+}
+

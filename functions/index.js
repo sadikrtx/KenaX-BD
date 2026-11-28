@@ -2184,6 +2184,323 @@ function createIntegrationApp(adapterOverride) {
     }
   });
 
+  // Public Meta Commerce Catalog Feeds (/api/meta/catalog.xml & /api/meta/catalog.json)
+  function escapeXmlStr(str) {
+    if (!str) return "";
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+  }
+
+  function buildEligibleCatalogItems(rawProducts, baseUrl) {
+    const cleanBase = String(baseUrl || "https://kenaxbd.com").replace(/\/$/, "");
+    const resolveAbs = (url) => {
+      if (!url) return "";
+      if (String(url).startsWith("http://") || String(url).startsWith("https://")) return String(url);
+      if (String(url).startsWith("/")) return `${cleanBase}${url}`;
+      return `${cleanBase}/${url}`;
+    };
+
+    const eligible = (Array.isArray(rawProducts) ? rawProducts : []).filter((p) => {
+      if (!p || p.isDeleted || p.isHidden) return false;
+      const hasName = Boolean(p.name && String(p.name).trim());
+      const hasPrice = Number(p.price) > 0;
+      const primaryImg =
+        (Array.isArray(p.images) && p.images.find((img) => img && String(img).trim())) ||
+        (p.image && String(p.image).trim()) ||
+        "";
+      return hasName && hasPrice && Boolean(primaryImg);
+    });
+
+    return eligible.map((p) => {
+      const primaryImage =
+        resolveAbs(
+          (Array.isArray(p.images) && p.images.find((img) => img && String(img).trim())) || p.image || ""
+        );
+      const additionalImages = (Array.isArray(p.images) ? p.images.slice(1, 10) : [])
+        .map((img) => resolveAbs(img))
+        .filter(Boolean);
+      const availability = Number(p.stock) > 0 ? "in stock" : "out of stock";
+      const hasDiscount = Number(p.originalPrice) > Number(p.price);
+      const regularPriceNum = hasDiscount ? Number(p.originalPrice) : Number(p.price);
+      const salePriceNum = hasDiscount ? Number(p.price) : undefined;
+      return {
+        id: String(p.id),
+        title: String(p.name || "").trim(),
+        description: String(p.shortDescription || p.description || p.name || "").trim(),
+        availability,
+        condition: "new",
+        price: `${regularPriceNum.toFixed(2)} BDT`,
+        sale_price: salePriceNum ? `${salePriceNum.toFixed(2)} BDT` : undefined,
+        link: `${cleanBase}/?product=${encodeURIComponent(p.slug || p.id)}`,
+        image_link: primaryImage,
+        additional_image_link: additionalImages,
+        brand: String(p.brand || "KenaX BD").trim(),
+        google_product_category: String(p.category || "Apparel & Accessories").trim(),
+        custom_label_0: String(p.category || "").trim(),
+        custom_label_1: p.isBestSeller ? "best_seller" : p.isNew ? "new_arrival" : "regular",
+        inventory: Math.max(0, Number(p.stock) || 0),
+      };
+    });
+  }
+
+  app.get("/api/meta/catalog.xml", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawProducts = await adapter.getAllProducts();
+      const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
+      const host = req.headers["x-forwarded-host"] || req.get("host") || "kenaxbd.com";
+      const baseUrl = `${protocol}://${host}`;
+      const items = buildEligibleCatalogItems(rawProducts, baseUrl);
+      const itemsXml = items
+        .map((it) => {
+          const extraImgs = (it.additional_image_link || [])
+            .map((u) => `      <g:additional_image_link>${escapeXmlStr(u)}</g:additional_image_link>`)
+            .join("\n");
+          return `    <item>
+      <g:id>${escapeXmlStr(it.id)}</g:id>
+      <g:title>${escapeXmlStr(it.title)}</g:title>
+      <g:description>${escapeXmlStr(it.description)}</g:description>
+      <g:link>${escapeXmlStr(it.link)}</g:link>
+      <g:image_link>${escapeXmlStr(it.image_link)}</g:image_link>
+${extraImgs ? extraImgs + "\n" : ""}      <g:brand>${escapeXmlStr(it.brand)}</g:brand>
+      <g:condition>new</g:condition>
+      <g:availability>${it.availability}</g:availability>
+      <g:inventory>${it.inventory}</g:inventory>
+      <g:price>${it.price}</g:price>
+${it.sale_price ? `      <g:sale_price>${it.sale_price}</g:sale_price>\n` : ""}      <g:google_product_category>${escapeXmlStr(it.google_product_category)}</g:google_product_category>
+      <g:custom_label_0>${escapeXmlStr(it.custom_label_0)}</g:custom_label_0>
+      <g:custom_label_1>${escapeXmlStr(it.custom_label_1)}</g:custom_label_1>
+    </item>`;
+        })
+        .join("\n");
+
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:g="http://base.google.com/ns/1.0" version="2.0">
+  <channel>
+    <title>KenaX BD - Meta Commerce Product Catalog</title>
+    <link>${escapeXmlStr(baseUrl)}</link>
+    <description>Official KenaX BD Product Feed for Meta Advantage+ Catalog Ads</description>
+${itemsXml}
+  </channel>
+</rss>`;
+
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.status(200).send(xml);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "catalog_xml_failed",
+        message: err?.message || "Failed to generate XML catalog feed",
+      });
+    }
+  });
+
+  app.get("/api/meta/catalog.json", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawProducts = await adapter.getAllProducts();
+      const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
+      const host = req.headers["x-forwarded-host"] || req.get("host") || "kenaxbd.com";
+      const baseUrl = `${protocol}://${host}`;
+      const items = buildEligibleCatalogItems(rawProducts, baseUrl);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.status(200).json({
+        title: "KenaX BD - Meta Commerce Catalog Feed",
+        generated_at: new Date().toISOString(),
+        total_products: items.length,
+        currency: "BDT",
+        products: items,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "catalog_json_failed",
+        message: err?.message || "Failed to generate JSON catalog feed",
+      });
+    }
+  });
+
+  app.get("/api/tiktok/catalog.xml", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawProducts = await adapter.getAllProducts();
+      const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
+      const host = req.headers["x-forwarded-host"] || req.get("host") || "kenaxbd.com";
+      const baseUrl = `${protocol}://${host}`;
+      const items = buildEligibleCatalogItems(rawProducts, baseUrl);
+      const itemsXml = items
+        .map((it) => {
+          const extraImgs = (it.additional_image_link || [])
+            .map((u) => `      <g:additional_image_link>${escapeXmlStr(u)}</g:additional_image_link>`)
+            .join("\n");
+          const tiktokAvail = it.availability === "in stock" ? "in_stock" : "out_of_stock";
+          return `    <item>
+      <g:id>${escapeXmlStr(it.id)}</g:id>
+      <g:title>${escapeXmlStr(it.title)}</g:title>
+      <g:description>${escapeXmlStr(it.description)}</g:description>
+      <g:link>${escapeXmlStr(it.link)}&amp;utm_source=tiktok&amp;utm_medium=catalog</g:link>
+      <g:image_link>${escapeXmlStr(it.image_link)}</g:image_link>
+${extraImgs ? extraImgs + "\n" : ""}      <g:brand>${escapeXmlStr(it.brand)}</g:brand>
+      <g:condition>new</g:condition>
+      <g:availability>${tiktokAvail}</g:availability>
+      <g:price>${it.price}</g:price>
+${it.sale_price ? `      <g:sale_price>${it.sale_price}</g:sale_price>\n` : ""}      <g:product_type>${escapeXmlStr(it.google_product_category)}</g:product_type>
+      <g:custom_label_0>${escapeXmlStr(it.custom_label_0)}</g:custom_label_0>
+      <g:custom_label_1>${escapeXmlStr(it.custom_label_1)}</g:custom_label_1>
+    </item>`;
+        })
+        .join("\n");
+
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:g="http://base.google.com/ns/1.0" version="2.0">
+  <channel>
+    <title>KenaX BD TikTok Product Catalog</title>
+    <link>${escapeXmlStr(baseUrl)}</link>
+    <description>Official Product Catalog Feed for TikTok Ads &amp; Video Shopping Ads</description>
+${itemsXml}
+  </channel>
+</rss>`;
+
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.status(200).send(xml);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "tiktok_catalog_xml_failed",
+        message: err?.message || "Failed to generate TikTok XML catalog feed",
+      });
+    }
+  });
+
+  app.get("/api/tiktok/catalog.json", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawProducts = await adapter.getAllProducts();
+      const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
+      const host = req.headers["x-forwarded-host"] || req.get("host") || "kenaxbd.com";
+      const baseUrl = `${protocol}://${host}`;
+      const items = buildEligibleCatalogItems(rawProducts, baseUrl);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.status(200).json({
+        title: "KenaX BD TikTok Product Catalog Feed",
+        platform: "tiktok",
+        updatedAt: new Date().toISOString(),
+        itemCount: items.length,
+        currency: "BDT",
+        products: items,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "tiktok_catalog_json_failed",
+        message: err?.message || "Failed to generate TikTok JSON catalog feed",
+      });
+    }
+  });
+
+  app.get("/api/google/merchant.xml", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawProducts = await adapter.getAllProducts();
+      const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
+      const host = req.headers["x-forwarded-host"] || req.get("host") || "kenaxbd.com";
+      const baseUrl = `${protocol}://${host}`;
+      const items = buildEligibleCatalogItems(rawProducts, baseUrl);
+      const now = new Date().toUTCString();
+      const itemsXml = items
+        .map((it) => {
+          const extraImgs = (it.additional_image_link || [])
+            .map((u) => `      <g:additional_image_link>${escapeXmlStr(u)}</g:additional_image_link>`)
+            .join("\n");
+          const googleAvail = it.availability === "in stock" ? "in_stock" : "out_of_stock";
+          return `    <item>
+      <g:id>${escapeXmlStr(it.id)}</g:id>
+      <g:title>${escapeXmlStr(it.title)}</g:title>
+      <g:description>${escapeXmlStr(it.description)}</g:description>
+      <g:link>${escapeXmlStr(it.link)}&amp;utm_source=google&amp;utm_medium=shopping</g:link>
+      <g:image_link>${escapeXmlStr(it.image_link)}</g:image_link>
+${extraImgs ? extraImgs + "\n" : ""}      <g:availability>${googleAvail}</g:availability>
+      <g:price>${it.price}</g:price>
+${it.sale_price ? `      <g:sale_price>${it.sale_price}</g:sale_price>\n` : ""}      <g:brand>${escapeXmlStr(it.brand)}</g:brand>
+      <g:condition>new</g:condition>
+      <g:google_product_category>${escapeXmlStr(it.google_product_category)}</g:google_product_category>
+      <g:custom_label_0>${escapeXmlStr(it.custom_label_0)}</g:custom_label_0>
+      <g:custom_label_1>${escapeXmlStr(it.custom_label_1)}</g:custom_label_1>
+    </item>`;
+        })
+        .join("\n");
+
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:g="http://base.google.com/ns/1.0" version="2.0">
+  <channel>
+    <title>KenaX BD Google Merchant Center Product Feed</title>
+    <link>${escapeXmlStr(baseUrl)}</link>
+    <description>Official Google Merchant Feed for Google Shopping, Performance Max &amp; Dynamic Remarketing</description>
+    <lastBuildDate>${now}</lastBuildDate>
+${itemsXml}
+  </channel>
+</rss>`;
+
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.status(200).send(xml);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "google_merchant_xml_failed",
+        message: err?.message || "Failed to generate Google Merchant XML feed",
+      });
+    }
+  });
+
+  app.get("/api/google/merchant.json", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawProducts = await adapter.getAllProducts();
+      const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
+      const host = req.headers["x-forwarded-host"] || req.get("host") || "kenaxbd.com";
+      const baseUrl = `${protocol}://${host}`;
+      const items = buildEligibleCatalogItems(rawProducts, baseUrl);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.status(200).json({
+        title: "KenaX BD Google Merchant Center JSON Feed",
+        platform: "google_merchant",
+        updatedAt: new Date().toISOString(),
+        itemCount: items.length,
+        currency: "BDT",
+        products: items.map((it) => ({
+          id: it.id,
+          title: it.title,
+          description: it.description,
+          link: `${it.link}&utm_source=google&utm_medium=shopping`,
+          image_link: it.image_link,
+          additional_image_links: it.additional_image_link,
+          availability: it.availability === "in stock" ? "in_stock" : "out_of_stock",
+          price: it.price,
+          sale_price: it.sale_price,
+          brand: it.brand,
+          category: it.google_product_category,
+          condition: "new",
+        })),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "google_merchant_json_failed",
+        message: err?.message || "Failed to generate Google Merchant JSON feed",
+      });
+    }
+  });
+
   app.use("/api/staff-auth", staffAuthRouter);
   app.use("/api/integration", router);
   app.use("/", router);

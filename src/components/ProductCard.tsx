@@ -1,11 +1,45 @@
-import React, { useState, useEffect } from 'react';
-import { ShoppingCart, Heart, Eye, Zap, ExternalLink, CheckCircle } from 'lucide-react';
+import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import { ShoppingCart, Heart, CheckCircle2, Star } from 'lucide-react';
 import { Product, UserRole } from '../types';
-import { getOptimizedImageUrl, isImagePreloaded, markImageLoaded, NEUTRAL_PRODUCT_PLACEHOLDER, handleImageError } from '../utils/imageOptimizer';
+import {
+  getOptimizedImageUrl,
+  isImagePreloaded,
+  markImageLoaded,
+  NEUTRAL_PRODUCT_PLACEHOLDER,
+  handleImageError,
+} from '../utils/imageOptimizer';
 import { resolveOriginalImageMedia, getSynchronouslyResolvedMedia } from '../lib/firebase';
 import { getProductStockStatus } from '../utils/stockUtils';
-import { isProductPopular } from '../utils/productPopularity';
+import { doesProductHaveVariants } from '../utils/variantSystem';
 import { useLanguage } from '../context/LanguageContext';
+
+export interface ProductReviewStats {
+  average: number;
+  count: number;
+}
+
+/**
+ * Shared storefront review stats context computed from live Firestore reviews
+ * (the exact same source used by ProductPageView), ensuring every ProductCard
+ * across Home, Shop, Search, Tag pages, Related Products, and Recently Viewed
+ * shows real review ratings without ever falling back to fabricated product fields.
+ */
+export const ProductReviewStatsContext = createContext<Record<string, ProductReviewStats>>({});
+
+export const STOREFRONT_TOAST_EVENT = 'kenax:storefront-toast';
+
+export function emitStorefrontToast(message: string): void {
+  if (typeof window === 'undefined' || !message) return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(STOREFRONT_TOAST_EVENT, {
+        detail: { message },
+      })
+    );
+  } catch {
+    // Ignore custom event dispatch errors in restricted environments
+  }
+}
 
 interface ProductCardProps {
   product: Product;
@@ -17,359 +51,412 @@ interface ProductCardProps {
   currentRole?: UserRole;
   isLoggedIn?: boolean;
   onOpenCustomerAuth?: () => void;
+  viewMode?: 'grid' | 'list';
+  reviewStats?: ProductReviewStats | null;
+  lowStockThreshold?: number;
 }
 
-export const ProductCard: React.FC<ProductCardProps> = React.memo(({
-  product,
-  onAddToCart,
-  onBuyNow,
-  onQuickView,
-  onToggleWishlist,
-  isWishlisted,
-  currentRole,
-  isLoggedIn = false,
-  onOpenCustomerAuth,
-}) => {
-  const { language, t } = useLanguage();
-  const rawImage = (product.images?.[0] && product.images[0].trim() !== '')
-    ? product.images[0]
-    : NEUTRAL_PRODUCT_PLACEHOLDER;
+const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+function toBnDigits(val: string | number): string {
+  return String(val).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
+}
 
-  // Synchronously resolve media reference if already in memory/localStorage cache
-  const syncMedia = rawImage.startsWith('media://') ? getSynchronouslyResolvedMedia(rawImage) : null;
-  const effectiveRaw = syncMedia || rawImage;
-  const initialOptimized = effectiveRaw.startsWith('media://')
+function resolveInitialImg(raw: string): string {
+  if (!raw) return NEUTRAL_PRODUCT_PLACEHOLDER;
+  const syncMedia = raw.startsWith('media://') ? getSynchronouslyResolvedMedia(raw) : null;
+  const effectiveRaw = syncMedia || raw;
+  return effectiveRaw.startsWith('media://')
     ? effectiveRaw
     : getOptimizedImageUrl(effectiveRaw, 600);
+}
 
-  const [displayImage, setDisplayImage] = useState<string>(initialOptimized);
-  const [isLoaded, setIsLoaded] = useState<boolean>(() => {
-    if (initialOptimized.startsWith('media://')) return false;
-    return isImagePreloaded(initialOptimized, 600) || !initialOptimized.startsWith('media://');
-  });
+export const ProductCard: React.FC<ProductCardProps> = React.memo(
+  ({
+    product,
+    onAddToCart,
+    onBuyNow,
+    onQuickView,
+    onToggleWishlist,
+    isWishlisted,
+    viewMode = 'grid',
+    reviewStats,
+    lowStockThreshold = 5,
+  }) => {
+    const { language, t } = useLanguage();
+    const isBn = language === 'bn';
+    const reviewStatsFromContext = useContext(ProductReviewStatsContext);
 
-  useEffect(() => {
-    let isMounted = true;
-    if (rawImage.startsWith('media://')) {
-      const syncVal = getSynchronouslyResolvedMedia(rawImage);
-      if (syncVal) {
-        setDisplayImage(syncVal);
-        setIsLoaded(true);
-        markImageLoaded(syncVal, 600);
+    const rawPrimaryImage =
+      product.images?.[0] && product.images[0].trim() !== ''
+        ? product.images[0].trim()
+        : NEUTRAL_PRODUCT_PLACEHOLDER;
+
+    const rawSecondaryImage = useMemo(() => {
+      if (!Array.isArray(product.images) || product.images.length < 2) return null;
+      const second = product.images.find(
+        (img) => typeof img === 'string' && img.trim() !== '' && img.trim() !== rawPrimaryImage
+      );
+      return second ? second.trim() : null;
+    }, [product.images, rawPrimaryImage]);
+
+    const [displayImage, setDisplayImage] = useState<string>(() => resolveInitialImg(rawPrimaryImage));
+    const [secondaryDisplayImage, setSecondaryDisplayImage] = useState<string | null>(() =>
+      rawSecondaryImage ? resolveInitialImg(rawSecondaryImage) : null
+    );
+    const [secondaryFailed, setSecondaryFailed] = useState(false);
+
+    useEffect(() => {
+      let isMounted = true;
+      if (rawPrimaryImage.startsWith('media://')) {
+        const syncVal = getSynchronouslyResolvedMedia(rawPrimaryImage);
+        if (syncVal) {
+          setDisplayImage(syncVal);
+          markImageLoaded(syncVal, 600);
+        } else {
+          resolveOriginalImageMedia(rawPrimaryImage, product.id).then((url) => {
+            if (isMounted) {
+              const validUrl =
+                url && !url.startsWith('media://') ? url : NEUTRAL_PRODUCT_PLACEHOLDER;
+              setDisplayImage(validUrl);
+              markImageLoaded(validUrl, 600);
+            }
+          });
+        }
       } else {
-        resolveOriginalImageMedia(rawImage, product.id).then((url) => {
-          if (isMounted) {
-            const validUrl = (url && !url.startsWith('media://')) ? url : NEUTRAL_PRODUCT_PLACEHOLDER;
-            setDisplayImage(validUrl);
-            setIsLoaded(true);
-            markImageLoaded(validUrl, 600);
-          }
-        });
+        const optimized = getOptimizedImageUrl(rawPrimaryImage, 600);
+        setDisplayImage(optimized);
+        if (isImagePreloaded(optimized, 600)) {
+          markImageLoaded(optimized, 600);
+        }
       }
-    } else {
-      const optimized = getOptimizedImageUrl(rawImage, 600);
-      setDisplayImage(optimized);
-      if (isImagePreloaded(optimized, 600)) {
-        setIsLoaded(true);
+      return () => {
+        isMounted = false;
+      };
+    }, [rawPrimaryImage, product.id]);
+
+    useEffect(() => {
+      let isMounted = true;
+      setSecondaryFailed(false);
+      if (!rawSecondaryImage) {
+        setSecondaryDisplayImage(null);
+        return;
       }
-    }
-    return () => {
-      isMounted = false;
-    };
-  }, [rawImage, product.id]);
-
-  const isStaff = !!currentRole && ['super_admin', 'admin', 'manager', 'moderator'].includes(currentRole);
-  const getBadge = () => {
-    const badges: React.ReactNode[] = [];
-    const hasTag = (tag: string) =>
-      product.tags && product.tags.some((t) => t.toLowerCase().includes(tag.toLowerCase()));
-
-    const isPopularItem = isProductPopular(product.id, 2) || (product as any).isPopular;
-    if (isPopularItem) {
-      badges.push(
-        <span
-          key="popular"
-          className="bg-gradient-to-r from-amber-500 to-orange-500 text-white text-[10px] font-black px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shadow-xs"
-        >
-          <span>🔥</span>
-          <span>Popular</span>
-        </span>
-      );
-    }
-
-    if (product.saleBadge === 'Trending' || product.isTrending || hasTag('trending')) {
-      if (!isPopularItem) {
-        badges.push(
-          <span
-            key="trending"
-            className="bg-purple-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shadow-xs"
-          >
-            <span>🔥</span>
-            <span>Trending</span>
-          </span>
-        );
+      if (rawSecondaryImage.startsWith('media://')) {
+        const syncVal = getSynchronouslyResolvedMedia(rawSecondaryImage);
+        if (syncVal) {
+          setSecondaryDisplayImage(syncVal);
+        } else {
+          resolveOriginalImageMedia(rawSecondaryImage, product.id).then((url) => {
+            if (isMounted) {
+              setSecondaryDisplayImage(url && !url.startsWith('media://') ? url : null);
+            }
+          });
+        }
+      } else {
+        setSecondaryDisplayImage(getOptimizedImageUrl(rawSecondaryImage, 600));
       }
-    } else if (product.saleBadge === 'New' || product.isNew || hasTag('new arrival') || hasTag('new')) {
-      badges.push(
-        <span
-          key="new"
-          className="bg-sky-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shadow-xs"
-        >
-          <span>✨</span>
-          <span>New</span>
-        </span>
-      );
-    } else if (product.saleBadge === 'Best Seller' || product.isBestSeller || hasTag('best seller')) {
-      badges.push(
-        <span
-          key="bestseller"
-          className="bg-emerald-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shadow-xs"
-        >
-          <span>🏆</span>
-          <span>Best Seller</span>
-        </span>
-      );
-    } else if (product.saleBadge === 'Hot' || product.isHot || hasTag('flash sale') || hasTag('hot deal') || hasTag('hot')) {
-      badges.push(
-        <span
-          key="hot"
-          className="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shadow-xs"
-        >
-          <span>⚡</span>
-          <span>Flash Sale</span>
-        </span>
-      );
-    } else if (product.saleBadge === 'Featured' || product.isFeatured || hasTag('featured')) {
-      badges.push(
-        <span
-          key="featured"
-          className="bg-amber-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shadow-xs"
-        >
-          <span>⭐</span>
-          <span>Featured</span>
-        </span>
-      );
-    }
+      return () => {
+        isMounted = false;
+      };
+    }, [rawSecondaryImage, product.id]);
 
-    if (product.discountType === 'flat' && product.discountValue && product.discountValue > 0) {
-      badges.push(
-        <span
-          key="discount"
-          className="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider shadow-xs"
-        >
-          -৳{product.discountValue.toLocaleString('en-BD')} OFF
-        </span>
-      );
-    } else if (product.discountPercent && product.discountPercent > 0) {
-      badges.push(
-        <span
-          key="discount"
-          className="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider shadow-xs"
-        >
-          -{product.discountPercent}% OFF
-        </span>
-      );
-    }
+    // ONE badge max per product card: Warm Marigold #E9A426 discount badge ONLY if real discount exists
+    const discountBadgeText = (() => {
+      if (product.discountType === 'flat' && product.discountValue && product.discountValue > 0) {
+        return `-৳${product.discountValue.toLocaleString('en-BD')}`;
+      }
+      if (product.originalPrice && product.price && product.originalPrice > product.price) {
+        const pct = Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100);
+        if (pct > 0) return `-${pct}%`;
+      }
+      if (product.discountPercent && product.discountPercent > 0) {
+        return `-${Math.round(product.discountPercent)}%`;
+      }
+      return null;
+    })();
 
-    const lowThreshold = typeof (product as any).lowStockThreshold === 'number' ? (product as any).lowStockThreshold : 5;
-    if (
-      getProductStockStatus(product) === 'in_stock' &&
+    // Real review rating & count from the same live reviews source as ProductPageView.
+    // Never falls back to static/seeded product.rating (which can show fabricated 4.9 on 0-review products).
+    const resolvedReviewStats =
+      reviewStats !== undefined ? reviewStats : reviewStatsFromContext?.[product.id] ?? null;
+
+    const effectiveReview = useMemo(() => {
+      if (resolvedReviewStats && resolvedReviewStats.count > 0 && resolvedReviewStats.average > 0) {
+        return {
+          rating: Math.min(5, Math.max(0, Number(resolvedReviewStats.average))),
+          count: resolvedReviewStats.count,
+        };
+      }
+      return null;
+    }, [resolvedReviewStats]);
+
+    const hasVariants = useMemo(() => doesProductHaveVariants(product), [product]);
+
+    const stockStatus = getProductStockStatus(product);
+    const isOutOfStock = stockStatus === 'out_of_stock';
+    const isLowStock =
+      stockStatus === 'in_stock' &&
       typeof product.stock === 'number' &&
       product.stock > 0 &&
-      product.stock <= lowThreshold
-    ) {
-      badges.push(
-        <span
-          key="low-stock"
-          className="bg-amber-500 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider shadow-xs"
-        >
-          {t(`মাত্র ${product.stock}টি বাকি`, `Only ${product.stock} left`)}
-        </span>
-      );
-    }
+      product.stock <= Math.max(1, lowStockThreshold);
 
-    return badges.length > 0 ? badges : null;
-  };
+    const showHoverSecondary = Boolean(secondaryDisplayImage) && !secondaryFailed;
 
-  return (
-    <div className="product-card-contain cq-product-card bg-white dark:bg-slate-900/95 rounded-2xl border border-slate-200/90 dark:border-slate-800/80 hover:border-sky-400 dark:hover:border-sky-500/70 shadow-2xs hover:shadow-lg dark:hover:shadow-[0_8px_30px_rgba(0,0,0,0.5)] transition-all duration-200 flex flex-col justify-between overflow-hidden group hover:-translate-y-0.5">
-      {/* Product Image & Badges */}
+    const isList = viewMode === 'list';
+
+    const handleCardCartClick = (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (hasVariants) {
+        emitStorefrontToast(t('রং / সাইজ বেছে নিন', 'Choose colour / size'));
+        onQuickView(product);
+        return;
+      }
+      onAddToCart(product, 1, undefined, displayImage || product.images?.[0]);
+    };
+
+    const handleCardOrderClick = (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (hasVariants) {
+        emitStorefrontToast(t('রং / সাইজ বেছে নিন', 'Choose colour / size'));
+        onQuickView(product);
+        return;
+      }
+      const chosenImage = displayImage || product.images?.[0];
+      if (onBuyNow) {
+        onBuyNow(product, 1, undefined, chosenImage);
+      } else {
+        onAddToCart(product, 1, undefined, chosenImage);
+      }
+    };
+
+    return (
       <div
-        onClick={() => onQuickView(product)}
-        className="relative bg-slate-50 dark:bg-slate-800/60 aspect-square overflow-hidden flex items-center justify-center p-2.5 sm:p-3 cursor-pointer"
+        className={`product-card-contain cq-product-card h-full bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] hover:border-[#0E6B5C]/50 hover:shadow-[0_10px_28px_-8px_rgba(27,27,27,0.1)] transition-all duration-200 overflow-hidden group ${
+          isList ? 'flex flex-row items-stretch' : 'flex flex-col justify-between'
+        }`}
       >
-        {/* Top Badges */}
-        <div className="absolute top-2 left-2 sm:top-2.5 sm:left-2.5 z-10 flex flex-col gap-1">
-          {getBadge()}
-        </div>
-
-        {/* Wishlist Button */}
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleWishlist(product);
-          }}
-          className={`absolute top-2 right-2 sm:top-2.5 sm:right-2.5 z-10 w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer active:scale-90 ${
-            isWishlisted
-              ? 'bg-rose-50 dark:bg-rose-950/80 text-rose-600 dark:text-rose-400 shadow-xs'
-              : 'bg-white/90 dark:bg-slate-800/90 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-white dark:hover:bg-slate-700 shadow-xs'
-          }`}
-          aria-label="Wishlist"
-        >
-          <Heart className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${isWishlisted ? 'fill-rose-600 dark:fill-rose-400' : ''}`} />
-        </button>
-
         {/* Product Image */}
-        <img
-          src={displayImage}
-          alt={product.name}
-          referrerPolicy="no-referrer"
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-          loading="lazy"
-          decoding="async"
-          onLoad={() => {
-            setIsLoaded(true);
-            markImageLoaded(displayImage, 600);
-          }}
-          onError={(e) => {
-            setIsLoaded(true);
-            handleImageError(e, rawImage);
-          }}
-        />
-
-        {/* Quick View Overlay on Hover */}
-        <div className="hidden sm:flex absolute inset-0 bg-slate-950/25 opacity-0 group-hover:opacity-100 transition-opacity items-center justify-center gap-2">
-          <button
-            onClick={() => onQuickView(product)}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-bold shadow-md hover:bg-sky-50 dark:hover:bg-slate-800 flex items-center gap-1.5 transition-all transform translate-y-2 group-hover:translate-y-0 cursor-pointer"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>{t('কুইক ভিউ', 'Quick View')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Product Details */}
-      <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col justify-between min-w-0">
-        <div className="min-w-0">
-          {/* Title */}
-          <h3
-            onClick={() => onQuickView(product)}
-            className="text-xs sm:text-sm font-black text-slate-900 dark:text-white line-clamp-2 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer leading-snug tracking-tight min-h-[2.35rem] sm:min-h-[2.5rem]"
-            title={product.name}
-          >
-            {language === 'bn' && product.banglaName ? product.banglaName : product.name}
-          </h3>
-
-          {/* KenaX Verified Badge */}
-          <div className="flex items-center gap-1.5 mt-1">
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800/80 px-2 py-0.5 rounded-md">
-              <CheckCircle className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-              <span>KenaX Verified</span>
-            </span>
-          </div>
-        </div>
-
-        {/* Price & Action Buttons */}
-        <div className="mt-2 pt-2 sm:mt-3 sm:pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-1.5 min-w-0">
-          <div className="flex flex-row items-center flex-nowrap gap-1 sm:gap-1.5 overflow-x-auto scrollbar-none whitespace-nowrap">
-            <span className="text-sm sm:text-base font-black text-slate-900 dark:text-white tracking-tight shrink-0">
-              ৳ {(product.price || 0).toLocaleString('en-BD')}
-            </span>
-            {(product.originalPrice || 0) > (product.price || 0) && (
-              <span className="text-[10px] sm:text-xs text-slate-400 dark:text-slate-500 line-through shrink-0">
-                ৳ {(product.originalPrice || 0).toLocaleString('en-BD')}
-              </span>
-            )}
-            {product.discountType === 'flat' && product.discountValue ? (
-              <span className="text-[9px] sm:text-[10px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60 px-1 py-0.5 rounded border border-rose-100 dark:border-rose-800 shrink-0 whitespace-nowrap">
-                -৳{(product.discountValue || 0).toLocaleString('en-BD')}
-              </span>
-            ) : product.discountPercent && product.discountPercent > 0 ? (
-              <span className="text-[9px] sm:text-[10px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60 px-1 py-0.5 rounded border border-rose-100 dark:border-rose-800 shrink-0 whitespace-nowrap">
-                {product.discountPercent}% {t('ছাড়', 'save')}
-              </span>
-            ) : null}
-          </div>
-
-          {/* Action Buttons based on Availability Status */}
-          {(() => {
-            const status = getProductStockStatus(product);
-            if (status === 'out_of_stock') {
-              return (
-                <button
-                  disabled
-                  className="w-full py-2 sm:py-2.5 px-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 font-bold text-xs flex items-center justify-center gap-1 border border-slate-200 dark:border-slate-700 opacity-80 cursor-not-allowed"
-                >
-                  <span>{t('স্টক শেষ', 'Out of Stock')}</span>
-                </button>
-              );
-            }
-            if (status === 'upcoming') {
-              return (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuickView(product);
-                  }}
-                  className="w-full py-2 sm:py-2.5 px-2 rounded-xl bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/80 text-purple-800 dark:text-purple-300 font-bold text-xs flex items-center justify-center gap-1 border border-purple-200 dark:border-purple-800 cursor-pointer transition-colors"
-                >
-                  <span>{t('শীঘ্রই আসছে', 'Upcoming')}</span>
-                </button>
-              );
-            }
-            return (
-              <div className="grid grid-cols-2 gap-1.5 sm:gap-2 mt-0.5 min-w-0">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onAddToCart(product, 1, undefined, displayImage || product.images?.[0]);
-                  }}
-                  className="w-full py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/60 hover:border-sky-300 dark:hover:border-sky-600 active:scale-95 text-slate-800 dark:text-slate-200 hover:text-sky-900 dark:hover:text-sky-300 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer border border-slate-200 dark:border-slate-700 shadow-2xs min-w-0 overflow-hidden"
-                  title="Add to Cart"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400 shrink-0" />
-                  <span className="truncate">{t('কার্ট', 'Add to Cart')}</span>
-                </button>
-
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const chosenImage = displayImage || product.images?.[0];
-                    if (onBuyNow) {
-                      onBuyNow(product, 1, undefined, chosenImage);
-                    } else {
-                      onAddToCart(product, 1, undefined, chosenImage);
-                    }
-                  }}
-                  className="w-full py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl bg-gradient-to-r from-sky-600 via-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 active:scale-95 text-white font-black text-[11px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-xs hover:shadow-md cursor-pointer min-w-0 overflow-hidden"
-                  title="Buy Now"
-                >
-                  <Zap className="w-3.5 h-3.5 fill-amber-300 text-amber-300 shrink-0" />
-                  <span className="truncate">{t('অর্ডার করুন', 'Buy Now')}</span>
-                </button>
-              </div>
-            );
-          })()}
-
-          {/* Staff-Only Dropship / Supplier Link */}
-          {isStaff && product.supplierUrl && (
-            <a
-              href={product.supplierUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="mt-1.5 w-full py-1.5 px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/80 text-amber-900 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs min-w-0"
-              title="Staff Only: Open Dropshipping Source Page (AliExpress/Alibaba)"
+        <div
+          onClick={() => onQuickView(product)}
+          className={`relative bg-[#FAF6F0] overflow-hidden cursor-pointer ${
+            isList
+              ? 'w-28 sm:w-44 md:w-48 shrink-0 self-stretch min-h-[124px] sm:min-h-[164px]'
+              : 'aspect-square'
+          }`}
+        >
+          {/* Single Discount Badge (Warm Marigold) */}
+          {discountBadgeText && !isOutOfStock && (
+            <span
+              className={`absolute z-10 rounded-lg bg-[#E9A426] text-[#1B1B1B] font-bold tracking-tight ${
+                isList ? 'top-2 left-2 px-1.5 py-0.5 text-[10px]' : 'top-2.5 left-2.5 px-2.5 py-1 text-[11px]'
+              }`}
             >
-              <ExternalLink className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0" />
-              <span className="truncate">
-                {product.supplierName ? `Source: ${product.supplierName}` : '🔗 Supplier Source Link ↗'}
-              </span>
-            </a>
+              {discountBadgeText}
+            </span>
+          )}
+
+          {/* Out of Stock Overlay Badge */}
+          {isOutOfStock && (
+            <span
+              className={`absolute z-10 rounded-lg bg-[#1B1B1B]/80 text-white font-semibold tracking-tight ${
+                isList ? 'top-2 left-2 px-2 py-0.5 text-[10px]' : 'top-2.5 left-2.5 px-2.5 py-1 text-[11px]'
+              }`}
+            >
+              {t('স্টক শেষ', 'Out of Stock')}
+            </span>
+          )}
+
+          {/* Wishlist Toggle */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleWishlist(product);
+            }}
+            className={`absolute z-10 rounded-full flex items-center justify-center transition-colors cursor-pointer bg-white/95 border border-[#EDE7DD] ${
+              isList ? 'top-2 right-2 w-7 h-7' : 'top-2.5 right-2.5 w-8 h-8'
+            } ${isWishlisted ? 'text-[#0E6B5C]' : 'text-[#5C5A57] hover:text-[#0E6B5C]'}`}
+            aria-label={t('উইশলিস্ট', 'Wishlist')}
+          >
+            <Heart
+              className={`${isList ? 'w-3.5 h-3.5' : 'w-4 h-4'} ${
+                isWishlisted ? 'fill-[#0E6B5C] text-[#0E6B5C]' : ''
+              }`}
+            />
+          </button>
+
+          {/* Primary Image */}
+          <img
+            src={displayImage}
+            alt={product.name}
+            referrerPolicy="no-referrer"
+            className={`w-full h-full object-cover object-center transition-all duration-300 ${
+              isOutOfStock ? 'opacity-65 grayscale-[25%]' : 'group-hover:scale-105'
+            } ${showHoverSecondary ? 'md:group-hover:opacity-0' : ''}`}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => markImageLoaded(displayImage, 600)}
+            onError={(e) => handleImageError(e, rawPrimaryImage)}
+          />
+
+          {/* Real Secondary Image Hover Preview (Desktop only, compositor opacity fade) */}
+          {showHoverSecondary && secondaryDisplayImage && (
+            <img
+              src={secondaryDisplayImage}
+              alt={isBn ? `${product.banglaName || product.name} — ছবি ২` : `${product.name} — view 2`}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+              onError={() => setSecondaryFailed(true)}
+              className="hidden md:block absolute inset-0 w-full h-full object-cover object-center opacity-0 group-hover:opacity-100 group-hover:scale-105 transition-all duration-300 pointer-events-none"
+            />
           )}
         </div>
+
+        {/* Product Details (Tight spacing — no colour swatches or size-count rows) */}
+        <div
+          className={`flex-1 flex flex-col justify-between min-w-0 ${
+            isList ? 'p-3 sm:p-4 gap-2 sm:gap-2.5' : 'p-2.5 sm:p-3.5 gap-2'
+          }`}
+        >
+          <div className="space-y-1 min-w-0">
+            <h3
+              onClick={() => onQuickView(product)}
+              className={`font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors line-clamp-2 cursor-pointer leading-snug ${
+                isList ? 'text-xs sm:text-base' : 'text-xs sm:text-sm min-h-[2.15rem] sm:min-h-[2.45rem]'
+              }`}
+              title={isBn && product.banglaName ? product.banglaName : product.name}
+            >
+              {isBn && product.banglaName ? product.banglaName : product.name}
+            </h3>
+
+            {/* Real Rating (only when real reviews exist) & Low Stock */}
+            {(effectiveReview || isLowStock) && (
+              <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] leading-tight">
+                {effectiveReview && (
+                  <span
+                    className="inline-flex items-center gap-1 text-[#5C5A57] font-medium tabular-nums"
+                    aria-label={
+                      isBn
+                        ? `৫ এর মধ্যে ${toBnDigits(effectiveReview.rating.toFixed(1))} রেটিং, ${toBnDigits(effectiveReview.count)}টি রিভিউ`
+                        : `Rating ${effectiveReview.rating.toFixed(1)} out of 5 from ${effectiveReview.count} ${
+                            effectiveReview.count === 1 ? 'review' : 'reviews'
+                          }`
+                    }
+                  >
+                    <Star className="w-3 h-3 fill-[#E9A426] text-[#E9A426] shrink-0" />
+                    <span className="font-semibold text-[#1B1B1B]">
+                      {effectiveReview.rating.toFixed(1)}
+                    </span>
+                    <span className="text-[#9A968F]">({effectiveReview.count})</span>
+                  </span>
+                )}
+
+                {effectiveReview && isLowStock && (
+                  <span aria-hidden="true" className="text-[#D4CEC4]">
+                    ·
+                  </span>
+                )}
+
+                {isLowStock && (
+                  <span className="text-[#B45309] font-semibold tabular-nums">
+                    {t(`মাত্র ${product.stock}টি বাকি`, `Only ${product.stock} left`)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`pt-2 border-t border-[#EDE7DD] ${
+              isList
+                ? 'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4'
+                : 'space-y-2'
+            }`}
+          >
+            {/* Price Row + Quiet Deep Teal Verified Tick */}
+            <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
+              <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
+                <span
+                  className={`font-bold text-[#1B1B1B] tracking-tight tabular-nums ${
+                    isList ? 'text-sm sm:text-lg' : 'text-sm sm:text-base'
+                  }`}
+                >
+                  ৳{(product.price || 0).toLocaleString('en-BD')}
+                </span>
+                {(product.originalPrice || 0) > (product.price || 0) && (
+                  <span className="text-[11px] sm:text-xs text-[#9A968F] line-through tabular-nums">
+                    ৳{(product.originalPrice || 0).toLocaleString('en-BD')}
+                  </span>
+                )}
+              </div>
+              <CheckCircle2
+                className="w-4 h-4 text-[#0E6B5C] shrink-0"
+                aria-label="KenaX Verified"
+              />
+            </div>
+
+            {/* Action Buttons */}
+            {isOutOfStock ? (
+              <button
+                type="button"
+                disabled
+                className={`w-full py-2.5 px-3 rounded-xl bg-[#FAF6F0] text-[#9A968F] border border-[#EDE7DD] font-semibold text-xs cursor-not-allowed ${
+                  isList ? 'sm:w-auto sm:min-w-[160px] shrink-0' : ''
+                }`}
+              >
+                {t('স্টক শেষ', 'Out of Stock')}
+              </button>
+            ) : stockStatus === 'upcoming' ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickView(product);
+                }}
+                className={`w-full py-2.5 px-3 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] font-semibold text-xs transition-colors cursor-pointer ${
+                  isList ? 'sm:w-auto sm:min-w-[160px] shrink-0' : ''
+                }`}
+              >
+                {t('শীঘ্রই আসছে', 'Coming Soon')}
+              </button>
+            ) : (
+              <div
+                className={`grid grid-cols-2 gap-1.5 sm:gap-2 ${
+                  isList ? 'w-full sm:w-[240px] shrink-0' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={handleCardCartClick}
+                  className="py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] font-semibold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer min-w-0"
+                  title={
+                    hasVariants
+                      ? t('রং / সাইজ বেছে নিন', 'Choose colour / size')
+                      : t('কার্টে যোগ করুন', 'Add to Cart')
+                  }
+                >
+                  <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{t('কার্ট', 'Cart')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCardOrderClick}
+                  className="py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-[11px] sm:text-xs flex items-center justify-center transition-colors cursor-pointer min-w-0"
+                  title={
+                    hasVariants
+                      ? t('রং / সাইজ বেছে নিন', 'Choose colour / size')
+                      : t('অর্ডার করুন', 'Order Now')
+                  }
+                >
+                  <span className="truncate">{t('অর্ডার করুন', 'Order Now')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
-    </div>
-  );
-});
+    );
+  }
+);

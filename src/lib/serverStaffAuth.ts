@@ -41,6 +41,13 @@ export const ALLOWED_STAFF_ROLES: ReadonlySet<string> = new Set([
   'moderator',
 ]);
 
+export const CUSTOM_ROLE_ID_REGEX = /^custom_[a-z0-9_]{2,48}$/;
+
+export function isAllowedStaffRole(role?: string | null): boolean {
+  const clean = String(role || '').trim().toLowerCase();
+  return ALLOWED_STAFF_ROLES.has(clean) || CUSTOM_ROLE_ID_REGEX.test(clean);
+}
+
 export interface StoredStaffCredential {
   staffId: string;
   email: string;
@@ -205,10 +212,51 @@ export function deleteStaffCredential(staffId: string): void {
   }
 }
 
-export function sanitizeStaffForResponse<T extends Partial<StaffUser>>(staff: T): Omit<T, 'password' | 'passwordHash'> {
+export function migrateStaffCredential(
+  fromStaffId: string,
+  toStaffId: string,
+  email: string
+): { migrated: boolean; survivorHasCredential: boolean } {
+  if (!fromStaffId || !toStaffId || fromStaffId === toStaffId) {
+    const existing = toStaffId ? getStaffCredential(toStaffId) : null;
+    return { migrated: false, survivorHasCredential: Boolean(existing?.passwordHash) };
+  }
+  const map = readCredentialsMap();
+  const survivorCred = map[toStaffId];
+  const duplicateCred = map[fromStaffId];
+  let migrated = false;
+
+  if (!survivorCred?.passwordHash && duplicateCred?.passwordHash) {
+    map[toStaffId] = {
+      staffId: toStaffId,
+      email: String(email || duplicateCred.email || '').trim().toLowerCase(),
+      passwordHash: duplicateCred.passwordHash,
+      tokenVersion: Math.max(1, duplicateCred.tokenVersion || 1),
+      updatedAt: new Date().toISOString(),
+    };
+    migrated = true;
+  }
+
+  if (map[fromStaffId]) {
+    delete map[fromStaffId];
+  }
+  writeCredentialsMap(map);
+  return {
+    migrated,
+    survivorHasCredential: Boolean(map[toStaffId]?.passwordHash),
+  };
+}
+
+export function sanitizeStaffForResponse<T extends Partial<StaffUser>>(
+  staff: T,
+  includeOwnerNote = false
+): Omit<T, 'password' | 'passwordHash'> {
   const copy: any = { ...staff };
   delete copy.password;
   delete copy.passwordHash;
+  if (!includeOwnerNote) {
+    delete copy.ownerNote;
+  }
   return copy;
 }
 
@@ -341,6 +389,24 @@ export async function verifyFirebaseIdTokenSafe(
   }
 }
 
+export async function createStaffFirebaseCustomTokenSafe(staff: StaffUser): Promise<string | null> {
+  try {
+    if (!staff?.id || !staff?.role) return null;
+    const adminAuth = getFirebaseAdminAuthSafe();
+    if (!adminAuth) return null;
+    const claims: Record<string, any> = {
+      staffId: staff.id,
+      role: String(staff.role).trim().toLowerCase(),
+    };
+    if (staff.email) {
+      claims.email = String(staff.email).trim().toLowerCase();
+    }
+    return await adminAuth.createCustomToken(staff.id, claims);
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 4. Live Staff Authorization Verification (ZERO Header Trust)
 // ---------------------------------------------------------------------------
@@ -350,7 +416,7 @@ export function isStaffAccountActive(staff?: StaffUser | null): boolean {
   if (staff.isRemoved) return false;
   if (staff.isActive === false) return false;
   if (String(staff.status || '').toLowerCase() === 'suspended') return false;
-  if (!ALLOWED_STAFF_ROLES.has(String(staff.role || '').toLowerCase())) return false;
+  if (!isAllowedStaffRole(staff.role)) return false;
   return true;
 }
 

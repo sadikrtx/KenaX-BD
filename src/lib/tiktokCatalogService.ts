@@ -18,10 +18,13 @@ function sanitizeXml(text?: string): string {
 export async function getEligibleTikTokCatalogProducts(isEnvPreview: boolean = false): Promise<Product[]> {
   const allProducts = await getAllProductsFromSQL(isEnvPreview);
   return allProducts.filter((p) => {
-    if (!p || !p.id || !p.name) return false;
+    if (!p || !p.id || !p.name || p.isDeleted || p.isHidden) return false;
     const price = Number(p.price) || 0;
     if (price <= 0) return false;
-    const hasImage = Boolean(p.images && p.images.length > 0 && p.images[0]);
+    const hasImage = Boolean(
+      (p.images && p.images.length > 0 && p.images.some((img) => img && String(img).trim())) ||
+        (p.image && String(p.image).trim())
+    );
     return hasImage;
   });
 }
@@ -60,7 +63,6 @@ export async function generateTikTokCatalogXml(
     // Availability calculation
     const isOutOfStock =
       product.stockStatus === 'out_of_stock' || (typeof product.stock === 'number' && product.stock <= 0);
-    const availability = isOutOfStock ? 'in_stock' : 'in_stock'; // TikTok standard values: 'in_stock' | 'out_of_stock'
     const tiktokAvailability = isOutOfStock ? 'out_of_stock' : 'in_stock';
 
     const price = `${(product.price || 0).toFixed(2)} BDT`;

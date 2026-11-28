@@ -26,21 +26,21 @@ import {
   PenLine,
   Package,
   MapPin,
-  Loader2,
   CreditCard,
 } from 'lucide-react';
-import type { Order, OrderStatus, StaffUser, CourierFraudReport } from '../../../types/index.ts';
+import type { Order, OrderStatus, SiteSettings, StaffUser, CourierFraudReport } from '../../../types/index.ts';
+import { computeOrderFinancials, formatMoney } from '../../../utils/orderStatusMachine';
 import { getOptimizedImageUrl, handleImageError } from '../../../utils/imageOptimizer';
 import { getOrderSourceInfo } from '../../../utils/orderSourceTimeUtils';
 import { generateWhatsAppDirectLink, formatWhatsAppMessage, DEFAULT_WHATSAPP_TEMPLATES } from '../../../lib/whatsappService';
+import { normalizePhoneForCourier } from '../../../lib/courierFraudService';
+import { CourierCheckDonut } from './CourierCheckDonut';
 import {
   type OrderColumnId,
-  ESSENTIAL_ORDER_COLUMNS,
   SELECTABLE_ORDER_STATUSES,
   getOrderStatusPillStyle,
   resolveFulfillmentStatus,
   getStaffInitials,
-  formatRelativeAge,
   formatExactDateTime,
   normalizePhoneKey,
   exportOrdersToCsv,
@@ -48,6 +48,7 @@ import {
 
 interface OrderTableProps {
   orders: Order[];
+  settings?: SiteSettings | null;
   allOrdersForCustomerCount?: Order[];
   duplicateMaps: { phoneCounts: Record<string, number>; ipCounts: Record<string, number> };
   visibleColumns: OrderColumnId[];
@@ -59,6 +60,9 @@ interface OrderTableProps {
   onToggleSort: (field: 'createdAt' | 'totalAmount' | 'id') => void;
   staffList: StaffUser[];
   fraudReports: Record<string, CourierFraudReport>;
+  fraudReportsByPhone?: Record<string, CourierFraudReport>;
+  loadingCourierPhones?: Set<string>;
+  courierApiConfigured?: boolean;
   checkingFraudFor: string | null;
   canEditOrder: boolean;
   canChangeStatus: boolean;
@@ -74,6 +78,7 @@ interface OrderTableProps {
   onChangeFulfillment: (order: Order, nextFulfillment: string) => void;
   onVerifyPayment: (orderId: string) => void;
   onCheckCourier: (order: Order, e?: React.MouseEvent) => void;
+  onOpenCourierDetails?: (order: Order, report: CourierFraudReport | null, e?: React.MouseEvent) => void;
   onOpenCourierBooking: (order: Order) => void;
   onPrintInvoice: (order: Order) => void;
   onUnfakeOrder: (order: Order) => void;
@@ -102,6 +107,7 @@ interface ActivePopoverState {
 
 export const OrderTable: React.FC<OrderTableProps> = ({
   orders,
+  settings,
   duplicateMaps,
   visibleColumns,
   selectedOrderIds,
@@ -112,6 +118,9 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   onToggleSort,
   staffList,
   fraudReports,
+  fraudReportsByPhone = {},
+  loadingCourierPhones,
+  courierApiConfigured = false,
   checkingFraudFor,
   canEditOrder,
   canChangeStatus,
@@ -119,7 +128,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   canMarkSpam,
   canVerifyPayment,
   isSuperAdmin,
-  isBn = false,
+  isBn = true,
   onOpenOrderDrawer,
   onEditOrder,
   onAssignStaff,
@@ -127,6 +136,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   onChangeFulfillment,
   onVerifyPayment,
   onCheckCourier,
+  onOpenCourierDetails,
   onOpenCourierBooking,
   onPrintInvoice,
   onUnfakeOrder,
@@ -214,9 +224,6 @@ export const OrderTable: React.FC<OrderTableProps> = ({
     };
   }, [openPopover]);
 
-  const hasCol = (col: OrderColumnId) =>
-    ESSENTIAL_ORDER_COLUMNS.includes(col) || visibleColumns.includes(col);
-
   const allSelectedOnPage =
     orders.length > 0 && orders.every((o) => selectedOrderIds.includes(o.id));
   const someSelectedOnPage =
@@ -277,6 +284,68 @@ export const OrderTable: React.FC<OrderTableProps> = ({
     );
   };
 
+  const renderHeaderCell = (colId: OrderColumnId) => {
+    switch (colId) {
+      case 'order_number':
+        return (
+          <th key={colId} className="py-2.5 px-3 min-w-[180px] whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => onToggleSort('createdAt')}
+              className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer font-medium"
+            >
+              <span>Order ID</span>
+              <ArrowUpDown className={`w-3.5 h-3.5 ${sortBy === 'createdAt' ? 'text-slate-900 dark:text-white' : 'text-slate-400'}`} />
+              {sortBy === 'createdAt' && (
+                <span className="text-[10px] text-slate-400">({sortDir})</span>
+              )}
+            </button>
+          </th>
+        );
+      case 'order_date':
+        return <th key={colId} className="py-2.5 px-3 min-w-[145px] whitespace-nowrap">Order Date</th>;
+      case 'customer':
+        return <th key={colId} className="py-2.5 px-3 min-w-[175px] whitespace-nowrap">Customer</th>;
+      case 'delivery_address':
+        return <th key={colId} className="py-2.5 px-3 min-w-[210px] whitespace-nowrap">Delivery Address</th>;
+      case 'courier_check':
+        return <th key={colId} className="py-2.5 px-3 w-[96px] text-center whitespace-nowrap">Courier Check</th>;
+      case 'courier':
+        return <th key={colId} className="py-2.5 px-3 min-w-[125px] whitespace-nowrap">Courier</th>;
+      case 'tracking_number':
+        return <th key={colId} className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Tracking ID</th>;
+      case 'products':
+        return <th key={colId} className="py-2.5 px-3 min-w-[235px] whitespace-nowrap">Product</th>;
+      case 'payment_method':
+        return <th key={colId} className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Payment Method</th>;
+      case 'total_amount':
+        return (
+          <th key={colId} className="py-2.5 px-3 min-w-[115px] whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => onToggleSort('totalAmount')}
+              className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer font-medium"
+            >
+              <span>Total Amount</span>
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+          </th>
+        );
+      case 'payment_status':
+        return <th key={colId} className="py-2.5 px-3 min-w-[120px] whitespace-nowrap">Payment Status</th>;
+      case 'order_status':
+        return <th key={colId} className="py-2.5 px-3 min-w-[125px] whitespace-nowrap">Order Status</th>;
+      case 'assignee':
+        return <th key={colId} className="py-2.5 px-3 min-w-[100px] whitespace-nowrap">Assign Staff</th>;
+      case 'fulfillment_status':
+        return <th key={colId} className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Fulfillment</th>;
+      case 'actions':
+        return <th key={colId} className="py-2.5 pl-2 pr-4 min-w-[90px] text-right whitespace-nowrap">Action</th>;
+      default:
+        return null;
+    }
+  };
+
   const activeOrder = openPopover
     ? orders.find((o) => o.id === openPopover.orderId) || null
     : null;
@@ -306,51 +375,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                 className="w-4 h-4 rounded border-slate-300 text-[#EA580C] focus:ring-[#EA580C] cursor-pointer accent-[#EA580C]"
               />
             </th>
-
-            {hasCol('order_number') && (
-              <th className="py-2.5 px-3 min-w-[180px] whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => onToggleSort('createdAt')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer font-medium"
-                >
-                  <span>Order</span>
-                  <ArrowUpDown className={`w-3.5 h-3.5 ${sortBy === 'createdAt' ? 'text-slate-900 dark:text-white' : 'text-slate-400'}`} />
-                  {sortBy === 'createdAt' && (
-                    <span className="text-[10px] text-slate-400">({sortDir})</span>
-                  )}
-                </button>
-              </th>
-            )}
-
-            {hasCol('order_date') && <th className="py-2.5 px-3 min-w-[145px] whitespace-nowrap">Order Date</th>}
-            {hasCol('customer') && <th className="py-2.5 px-3 min-w-[175px] whitespace-nowrap">Customer</th>}
-            {hasCol('products') && <th className="py-2.5 px-3 min-w-[235px] whitespace-nowrap">Products</th>}
-
-            {hasCol('total_amount') && (
-              <th className="py-2.5 px-3 min-w-[115px] whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => onToggleSort('totalAmount')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer font-medium"
-                >
-                  <span>Total Amount</span>
-                  <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                </button>
-              </th>
-            )}
-
-            {hasCol('payment_method') && <th className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Payment Method</th>}
-            {hasCol('payment_status') && <th className="py-2.5 px-3 min-w-[120px] whitespace-nowrap">Payment Status</th>}
-            {hasCol('assignee') && <th className="py-2.5 px-3 min-w-[75px] whitespace-nowrap">OC</th>}
-            {hasCol('order_status') && <th className="py-2.5 px-3 min-w-[125px] whitespace-nowrap">Status</th>}
-            {hasCol('fulfillment_status') && <th className="py-2.5 px-3 min-w-[115px] whitespace-nowrap">Fulfillment</th>}
-            {hasCol('courier') && <th className="py-2.5 px-3 min-w-[125px] whitespace-nowrap">Courier</th>}
-            {hasCol('courier_check') && <th className="py-2.5 px-3 min-w-[125px] whitespace-nowrap">Courier Check</th>}
-            {hasCol('delivery_address') && <th className="py-2.5 px-3 min-w-[210px] whitespace-nowrap">Delivery Address</th>}
-            {hasCol('channel') && <th className="py-2.5 px-3 min-w-[115px] whitespace-nowrap">Channel</th>}
-            {hasCol('tracking_number') && <th className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Tracking #</th>}
-            {hasCol('actions') && <th className="py-2.5 pl-2 pr-4 min-w-[90px] text-right whitespace-nowrap">Actions</th>}
+            {visibleColumns.map((colId) => renderHeaderCell(colId))}
           </tr>
         </thead>
 
@@ -362,18 +387,37 @@ export const OrderTable: React.FC<OrderTableProps> = ({
             const itemCount = items.length;
             const totalUnits = items.reduce((acc, i) => acc + (i.quantity || 1), 0) || 1;
             const phone = order.deliveryMobile || order.customerMobile || order.phone || '';
+            const normalizedCourierPhone = normalizePhoneForCourier(phone);
             const customerName = order.deliveryName || order.customerName || 'Guest Customer';
             const phoneKey = normalizePhoneKey(phone);
             const isDupPhone = phoneKey.length >= 8 && (duplicateMaps.phoneCounts[phoneKey] || 0) > 1;
             const fulfillment = resolveFulfillmentStatus(order);
             const staffName = order.handledByStaffName || '';
             const staffInitials = getStaffInitials(staffName);
-            const fraudRep = fraudReports[order.id];
+
+            const fraudRep =
+              fraudReports[order.id] ||
+              (normalizedCourierPhone ? fraudReportsByPhone[normalizedCourierPhone] : undefined) ||
+              null;
             const storedRisk = order.courierCheckSummary;
+            const effectiveTotal = fraudRep?.totalOrders ?? storedRisk?.totalOrders ?? 0;
+            const effectiveDelivered = fraudRep?.deliveredOrders ?? storedRisk?.deliveredOrders ?? 0;
+            const effectiveCancelled =
+              fraudRep?.cancelledOrders ??
+              fraudRep?.returnedOrders ??
+              storedRisk?.cancelledOrders ??
+              storedRisk?.returnedOrders ??
+              0;
             const effectiveRate = fraudRep?.successRate ?? storedRisk?.successRate;
-            const effectiveRisk = fraudRep?.riskLevel ?? storedRisk?.riskLevel;
-            const effectiveTotal = fraudRep?.totalOrders ?? storedRisk?.totalOrders;
+            const effectiveCancelledRate = fraudRep?.cancelledRate;
+            const isCourierLoading =
+              checkingFraudFor === order.id ||
+              (Boolean(normalizedCourierPhone) && Boolean(loadingCourierPhones?.has(normalizedCourierPhone)));
             const isIncomplete = Boolean(order.isIncompleteOrder || (order.orderStatus || '').toLowerCase() === 'incomplete');
+
+            const displayOrderNumber = order.siteOrderNumber
+              ? `#${order.siteOrderNumber}`
+              : `#${order.id}`;
 
             const firstItemImage =
               firstItem?.selectedColorImage ||
@@ -401,7 +445,371 @@ export const OrderTable: React.FC<OrderTableProps> = ({
               [order.district, order.division].filter(Boolean).join(', ') ||
               '—';
 
-            const srcInfo = getOrderSourceInfo(order);
+            const renderBodyCell = (colId: OrderColumnId) => {
+              switch (colId) {
+                case 'order_number': {
+                  const isBotConverted = Boolean(
+                    order.isAiBotOrder ||
+                      order.orderSource === 'chatbot' ||
+                      order.orderSource === 'ai_bot' ||
+                      getOrderSourceInfo(order).sourceKey === 'chatbot'
+                  );
+                  const isTestOrd = Boolean(
+                    (order as any).isTest === true ||
+                      (order as any).isTestOrder === true ||
+                      (order as any).dataMode === 'test'
+                  );
+                  const isLandingOrder =
+                    getOrderSourceInfo(order).sourceKey === 'landing_page';
+                  const botSourceTooltip = order.botName
+                    ? `বটের অর্ডার (${order.botName})`
+                    : 'বটের অর্ডার';
+
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap">
+                      <div className="flex items-center gap-2.5">
+                        {renderSourceBadge(order)}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-slate-900 dark:text-white tracking-tight text-[13px] truncate">
+                              {displayOrderNumber}
+                            </span>
+                            {isBotConverted && (
+                              <span
+                                title={botSourceTooltip}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] dark:bg-teal-950/60 dark:text-teal-300 border border-[#0F766E]/25 text-[10px] font-bold"
+                              >
+                                <Bot className="w-3 h-3 shrink-0" />
+                                <span>বটের অর্ডার</span>
+                              </span>
+                            )}
+                            {isLandingOrder && (
+                              <span
+                                title={order.landingPageName || 'ল্যান্ডিং পেজ'}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800 text-[10px] font-bold max-w-[140px] truncate"
+                              >
+                                <Rocket className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{order.landingPageName || 'ল্যান্ডিং পেজ'}</span>
+                              </span>
+                            )}
+                            {isTestOrd && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#F2A007]/20 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 border border-[#F2A007]/40 text-[10px] font-bold">
+                                টেস্ট
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => copyText(order.id, order.id, 'id', e)}
+                              title="Copy order ID"
+                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                            >
+                              {copiedId === order.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            {isIncomplete && onQuickCompleteOrder && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onQuickCompleteOrder(order);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[10px] font-semibold hover:bg-orange-200 cursor-pointer"
+                              >
+                                Complete
+                              </button>
+                            )}
+                          </div>
+                          <div
+                            className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5"
+                            title={order.id}
+                          >
+                            {order.id}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                  );
+                }
+
+                case 'order_date':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                      {formatExactDateTime(order.createdAt)}
+                    </td>
+                  );
+
+                case 'customer':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap">
+                      <div className="min-w-[140px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium text-slate-900 dark:text-white truncate max-w-[165px]">
+                            {customerName}
+                          </span>
+                          {isDupPhone && (
+                            <span
+                              title="Multiple orders found with this phone number"
+                              className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold"
+                            >
+                              Dup
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                          <span>{phone || 'No phone'}</span>
+                          {phone && (
+                            <button
+                              type="button"
+                              onClick={(e) => copyText(phone, order.id, 'phone', e)}
+                              title="Copy phone number"
+                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                            >
+                              {copiedPhoneId === order.id ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                  );
+
+                case 'delivery_address':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle max-w-[230px]">
+                      <div className="flex items-start gap-1 text-xs text-slate-600 dark:text-slate-300">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                        <span className="truncate" title={deliveryAddr}>
+                          {deliveryAddr}
+                        </span>
+                      </div>
+                    </td>
+                  );
+
+                case 'courier_check':
+                  return (
+                    <td
+                      key={colId}
+                      className="py-3 px-3 align-middle w-[96px] text-center whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          if (onOpenCourierDetails) {
+                            onOpenCourierDetails(order, fraudRep, e);
+                          } else {
+                            onCheckCourier(order, e);
+                          }
+                        }}
+                        aria-label={`Courier check details for ${customerName}`}
+                        className="w-8 h-8 mx-auto rounded-full inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <CourierCheckDonut
+                          totalOrders={effectiveTotal}
+                          deliveredOrders={effectiveDelivered}
+                          cancelledOrders={effectiveCancelled}
+                          successRate={effectiveRate}
+                          cancelledRate={effectiveCancelledRate}
+                          isConfigured={courierApiConfigured || effectiveTotal > 0}
+                          isLoading={isCourierLoading && effectiveTotal === 0}
+                          size={28}
+                          strokeWidth={4.5}
+                        />
+                      </button>
+                    </td>
+                  );
+
+                case 'courier':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
+                      {order.courierName || '—'}
+                    </td>
+                  );
+
+                case 'tracking_number':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs font-mono text-slate-700 dark:text-slate-300">
+                      {order.trackingNumber || '—'}
+                    </td>
+                  );
+
+                case 'products':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle" title={allItemsTooltip}>
+                      <div className="flex items-center gap-2.5 min-w-[210px] max-w-[280px]">
+                        <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                          {firstItem ? (
+                            <img
+                              src={getOptimizedImageUrl(firstItemImage, 120)}
+                              alt={firstItem.productName || firstItem.name || 'Product'}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => handleImageError(e, firstItemImage)}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <Package className="w-4 h-4 text-slate-400" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-medium text-slate-900 dark:text-white truncate text-[13px]">
+                              {firstItem?.productName || firstItem?.name || (order as any).productName || 'Order Item'}
+                            </p>
+                            {itemCount > 1 && (
+                              <span className="shrink-0 px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10.5px] font-semibold">
+                                +{itemCount - 1}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate">
+                            {itemCount > 1
+                              ? `${variantText} · ×${firstItem?.quantity || 1} (+ ${extraItemNames})`
+                              : `${variantText} · ×${firstItem?.quantity || totalUnits}`}
+                          </p>
+                        </div>
+                      </div>
+                    </td>
+                  );
+
+                case 'payment_method':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
+                      {order.paymentMethod || 'Cash on Delivery'}
+                    </td>
+                  );
+
+                case 'total_amount':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap font-semibold text-slate-900 dark:text-white tabular-nums">
+                      ৳{(order.totalAmount || 0).toLocaleString()}
+                    </td>
+                  );
+
+                case 'payment_status': {
+                  const fin = computeOrderFinancials(order, settings);
+                  let badgeLabel = order.paymentStatus || 'Pending';
+                  let badgeClass = 'bg-slate-50 text-slate-600 border-slate-200';
+                  if (fin.codMoneyState === 'courier_held' && fin.courierHeldAmount > 0) {
+                    badgeLabel = isBn
+                      ? `কুরিয়ারে জমা ${formatMoney(fin.courierHeldAmount, true)}`
+                      : `Courier Held ${formatMoney(fin.courierHeldAmount, false)}`;
+                    badgeClass = 'bg-indigo-50 text-indigo-800 border-indigo-200 font-bold';
+                  } else if (fin.codMoneyState === 'customer_due' && fin.customerDueAmount > 0) {
+                    badgeLabel = isBn
+                      ? `বকেয়া ${formatMoney(fin.customerDueAmount, true)}`
+                      : `Due ${formatMoney(fin.customerDueAmount, false)}`;
+                    badgeClass = 'bg-rose-50 text-rose-800 border-rose-300 font-bold';
+                  } else if (
+                    fin.codMoneyState === 'paid' ||
+                    (order.paymentStatus || '').toLowerCase() === 'paid' ||
+                    (order.paymentStatus || '').toLowerCase() === 'verified'
+                  ) {
+                    badgeLabel = isBn ? 'পরিশোধিত' : 'Paid';
+                    badgeClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                  } else if ((order.paymentStatus || '').toLowerCase().includes('pending')) {
+                    badgeLabel = isBn ? 'অপেক্ষমাণ' : 'Pending';
+                    badgeClass = 'bg-amber-50 text-amber-700 border-amber-200';
+                  }
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${badgeClass}`}
+                      >
+                        {badgeLabel}
+                      </span>
+                    </td>
+                  );
+                }
+
+                case 'order_status':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        disabled={!canChangeStatus}
+                        onClick={(e) => toggleRowPopover(order.id, 'status', e.currentTarget)}
+                        className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all disabled:opacity-60 disabled:cursor-not-allowed ${getOrderStatusPillStyle(
+                          order.orderStatus
+                        )}`}
+                      >
+                        <span>{order.orderStatus || 'Pending'}</span>
+                        {canChangeStatus && <ChevronDown className="w-3 h-3 opacity-70" />}
+                      </button>
+                    </td>
+                  );
+
+                case 'assignee':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={(e) => toggleRowPopover(order.id, 'assignee', e.currentTarget)}
+                        title={staffName ? `Assigned to ${staffName}` : 'Assign staff'}
+                        className="inline-flex items-center gap-1 rounded-full p-0.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                      >
+                        <span
+                          className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold ${
+                            staffName
+                              ? 'bg-orange-100 text-[#C2410C] dark:bg-orange-950/60 dark:text-orange-300'
+                              : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {staffInitials}
+                        </span>
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      </button>
+                    </td>
+                  );
+
+                case 'fulfillment_status':
+                  return (
+                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        disabled={!canChangeStatus}
+                        onClick={(e) => toggleRowPopover(order.id, 'fulfillment', e.currentTarget)}
+                        className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${fulfillment.badgeClass}`}
+                      >
+                        <span>{fulfillment.label}</span>
+                      </button>
+                    </td>
+                  );
+
+                case 'actions':
+                  return (
+                    <td key={colId} className="py-3 pl-2 pr-4 align-middle text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenOrderDrawer(order, 'overview')}
+                          title="Open Order Details Page"
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => toggleRowPopover(order.id, 'actions', e.currentTarget)}
+                          title="More order actions"
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  );
+
+                default:
+                  return null;
+              }
+            };
 
             return (
               <tr
@@ -424,310 +832,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                   />
                 </td>
 
-                {/* Order # + Source icon + relative time */}
-                {hasCol('order_number') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap">
-                    <div className="flex items-center gap-2.5">
-                      {renderSourceBadge(order)}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1">
-                          <span className="font-semibold text-slate-900 dark:text-white tracking-tight text-[13px] truncate">
-                            {order.id}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => copyText(order.id, order.id, 'id', e)}
-                            title="Copy order number"
-                            className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                          >
-                            {copiedId === order.id ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          {isIncomplete && onQuickCompleteOrder && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onQuickCompleteOrder(order);
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[10px] font-semibold hover:bg-orange-200 cursor-pointer"
-                            >
-                              Complete
-                            </button>
-                          )}
-                        </div>
-                        <div
-                          className="text-[11.5px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5"
-                          title={formatExactDateTime(order.createdAt)}
-                        >
-                          <span>{formatRelativeAge(order.createdAt, isBn)}</span>
-                          {order.siteOrderNumber && (
-                            <span className="text-[10.5px] text-slate-400">· #{order.siteOrderNumber}</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </td>
-                )}
-
-                {hasCol('order_date') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                    {formatExactDateTime(order.createdAt)}
-                  </td>
-                )}
-
-                {/* Customer (Always Visible — Name + Phone combined cleanly) */}
-                {hasCol('customer') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap">
-                    <div className="min-w-[140px]">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-medium text-slate-900 dark:text-white truncate max-w-[165px]">
-                          {customerName}
-                        </span>
-                        {isDupPhone && (
-                          <span
-                            title="Multiple orders found with this phone number"
-                            className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold"
-                          >
-                            Dup
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1 text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                        <span>{phone || 'No phone'}</span>
-                        {phone && (
-                          <button
-                            type="button"
-                            onClick={(e) => copyText(phone, order.id, 'phone', e)}
-                            title="Copy phone number"
-                            className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                          >
-                            {copiedPhoneId === order.id ? (
-                              <Check className="w-3 h-3 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </td>
-                )}
-
-                {/* Products (Always Visible — Shows which product(s) were ordered) */}
-                {hasCol('products') && (
-                  <td className="py-3 px-3 align-middle" title={allItemsTooltip}>
-                    <div className="flex items-center gap-2.5 min-w-[210px] max-w-[280px]">
-                      <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
-                        {firstItem ? (
-                          <img
-                            src={getOptimizedImageUrl(firstItemImage, 120)}
-                            alt={firstItem.productName || firstItem.name || 'Product'}
-                            referrerPolicy="no-referrer"
-                            onError={(e) => handleImageError(e, firstItemImage)}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <Package className="w-4 h-4 text-slate-400" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <p className="font-medium text-slate-900 dark:text-white truncate text-[13px]">
-                            {firstItem?.productName || firstItem?.name || (order as any).productName || 'Order Item'}
-                          </p>
-                          {itemCount > 1 && (
-                            <span className="shrink-0 px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10.5px] font-semibold">
-                              +{itemCount - 1}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate">
-                          {itemCount > 1
-                            ? `${variantText} · ×${firstItem?.quantity || 1} (+ ${extraItemNames})`
-                            : `${variantText} · ×${firstItem?.quantity || totalUnits}`}
-                        </p>
-                      </div>
-                    </div>
-                  </td>
-                )}
-
-                {hasCol('total_amount') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap font-semibold text-slate-900 dark:text-white tabular-nums">
-                    ৳{(order.totalAmount || 0).toLocaleString()}
-                  </td>
-                )}
-
-                {hasCol('payment_method') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
-                    {order.paymentMethod || 'Cash on Delivery'}
-                  </td>
-                )}
-
-                {hasCol('payment_status') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
-                        (order.paymentStatus || '').toLowerCase() === 'paid' ||
-                        (order.paymentStatus || '').toLowerCase() === 'verified'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : (order.paymentStatus || '').toLowerCase().includes('pending')
-                          ? 'bg-amber-50 text-amber-700 border-amber-200'
-                          : 'bg-slate-50 text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      {order.paymentStatus || 'Pending'}
-                    </span>
-                  </td>
-                )}
-
-                {/* OC / Assignee */}
-                {hasCol('assignee') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      onClick={(e) => toggleRowPopover(order.id, 'assignee', e.currentTarget)}
-                      title={staffName ? `Assigned to ${staffName}` : 'Assign staff'}
-                      className="inline-flex items-center gap-1 rounded-full p-0.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-                    >
-                      <span
-                        className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold ${
-                          staffName
-                            ? 'bg-orange-100 text-[#C2410C] dark:bg-orange-950/60 dark:text-orange-300'
-                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                        }`}
-                      >
-                        {staffInitials}
-                      </span>
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                    </button>
-                  </td>
-                )}
-
-                {/* Order Status Pill + Dropdown */}
-                {hasCol('order_status') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      disabled={!canChangeStatus}
-                      onClick={(e) => toggleRowPopover(order.id, 'status', e.currentTarget)}
-                      className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all disabled:opacity-60 disabled:cursor-not-allowed ${getOrderStatusPillStyle(
-                        order.orderStatus
-                      )}`}
-                    >
-                      <span>{order.orderStatus || 'Pending'}</span>
-                      {canChangeStatus && <ChevronDown className="w-3 h-3 opacity-70" />}
-                    </button>
-                  </td>
-                )}
-
-                {/* Fulfillment Status */}
-                {hasCol('fulfillment_status') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      disabled={!canChangeStatus}
-                      onClick={(e) => toggleRowPopover(order.id, 'fulfillment', e.currentTarget)}
-                      className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${fulfillment.badgeClass}`}
-                    >
-                      <span>{fulfillment.label}</span>
-                    </button>
-                  </td>
-                )}
-
-                {hasCol('courier') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
-                    {order.courierName || '—'}
-                  </td>
-                )}
-
-                {/* Courier Check */}
-                {hasCol('courier_check') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      onClick={(e) => onCheckCourier(order, e)}
-                      disabled={checkingFraudFor === order.id}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer hover:underline"
-                    >
-                      {checkingFraudFor === order.id ? (
-                        <span className="inline-flex items-center gap-1 text-slate-500">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Checking...
-                        </span>
-                      ) : effectiveTotal !== undefined && effectiveTotal > 0 ? (
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                            effectiveRisk === 'safe'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : effectiveRisk === 'moderate'
-                              ? 'bg-amber-50 text-amber-700 border-amber-200'
-                              : 'bg-rose-50 text-rose-700 border-rose-200'
-                          }`}
-                        >
-                          {effectiveRate}% ({fraudRep?.deliveredOrders ?? storedRisk?.deliveredOrders ?? 0}/{effectiveTotal})
-                        </span>
-                      ) : fraudRep && fraudRep.totalOrders === 0 ? (
-                        <span className="text-slate-500 text-xs">No history</span>
-                      ) : (
-                        <span className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 text-xs">
-                          No data
-                        </span>
-                      )}
-                    </button>
-                  </td>
-                )}
-
-                {hasCol('delivery_address') && (
-                  <td className="py-3 px-3 align-middle max-w-[230px]">
-                    <div className="flex items-start gap-1 text-xs text-slate-600 dark:text-slate-300">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                      <span className="truncate" title={deliveryAddr}>
-                        {deliveryAddr}
-                      </span>
-                    </div>
-                  </td>
-                )}
-
-                {hasCol('channel') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
-                    {srcInfo.shortLabelEn}
-                  </td>
-                )}
-
-                {hasCol('tracking_number') && (
-                  <td className="py-3 px-3 align-middle whitespace-nowrap text-xs font-mono text-slate-700 dark:text-slate-300">
-                    {order.trackingNumber || '—'}
-                  </td>
-                )}
-
-                {/* Actions Menu */}
-                {hasCol('actions') && (
-                  <td className="py-3 pl-2 pr-4 align-middle text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                    <div className="inline-flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onOpenOrderDrawer(order, 'overview')}
-                        title="Open Order Details Page"
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={(e) => toggleRowPopover(order.id, 'actions', e.currentTarget)}
-                        title="More order actions"
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-                      >
-                        <MoreHorizontal className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </td>
-                )}
+                {visibleColumns.map((colId) => renderBodyCell(colId))}
               </tr>
             );
           })}

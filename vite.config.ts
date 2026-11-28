@@ -26,11 +26,9 @@ export default defineConfig(() => {
         'react/jsx-runtime',
         'react/jsx-dev-runtime',
         'lucide-react',
-        'motion/react',
         'firebase/app',
         'firebase/auth',
         'firebase/firestore',
-        'html2canvas',
       ],
       holdUntilCrawlEnd: true,
     },
@@ -42,6 +40,16 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
+            if (id.includes('node_modules/react-icons')) {
+              return 'vendor-react-icons';
+            }
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
             if (id.includes('node_modules/firebase')) {
               return 'vendor-firebase';
             }

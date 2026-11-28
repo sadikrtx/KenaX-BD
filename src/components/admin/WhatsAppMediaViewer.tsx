@@ -3,7 +3,6 @@ import {
   Play,
   Pause,
   Download,
-  ExternalLink,
   Eye,
   FileText,
   File,
@@ -17,12 +16,7 @@ import {
   ZoomOut,
   RotateCw,
   X,
-  Volume2,
-  VolumeX,
   RefreshCw,
-  Trash2,
-  Send,
-  Square,
   Sparkles,
 } from 'lucide-react';
 import { extractGoogleDriveFileId, getOptimizedImageUrl, handleImageError } from '../../utils/imageOptimizer';

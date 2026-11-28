@@ -3,30 +3,35 @@ import {
   Phone,
   Mail,
   MapPin,
+  Clock,
   ShieldCheck,
   Truck,
-  Home,
-  ShoppingBag,
-  User,
-  Smartphone,
-  Shirt,
-  Sparkles,
-  Dumbbell,
-  HelpCircle,
-  Package,
-  FileText,
+  Banknote,
   RotateCcw,
-  Info,
   Send,
   CheckCircle2,
-  Store,
-  Shield,
-  Lock,
+  MessageCircle,
+  ArrowRight,
 } from 'lucide-react';
 import { KenaXLogo } from './KenaXLogo';
-import { SiteSettings } from '../types';
+import { Category, Product, SiteSettings } from '../types';
 import { saveNewsletterSubscriber } from '../lib/firebase';
 import { useLanguage } from '../context/LanguageContext';
+import { countProductsForCategory } from '../utils/storefrontHelpers';
+import { DEFAULT_STORE_POLICIES } from '../data/defaultPolicies';
+import { getStorefrontFooterPolicies } from '../utils/policyRichTextEngine';
+import { OfficialSocialIcons } from './OfficialSocialIcons';
+import { FooterPaymentMarks } from './FooterPaymentMarks';
+import {
+  extractStoreProfileFacts,
+  resolveOurStoryContent,
+  resolveStoreTrustPoints,
+  type TrustPointKey,
+} from '../lib/storeProfileAboutHelpers';
+import {
+  evaluateStoreOpenStatus,
+  generateContactQrMatrix,
+} from '../utils/storeProfileEngine';
 
 interface FooterProps {
   onNavigate: (view: string) => void;
@@ -34,16 +39,45 @@ interface FooterProps {
   customLogoUrl?: string;
   onOpenPolicy?: (tab: string) => void;
   siteSettings?: SiteSettings;
+  products?: Product[];
+  categories?: Category[];
 }
 
-export const Footer: React.FC<FooterProps> = ({
+const TRUST_ICON_MAP: Record<TrustPointKey, React.FC<{ className?: string }>> = {
+  authentic: ShieldCheck,
+  cod: Banknote,
+  nationwide: Truck,
+  return_exchange: RotateCcw,
+};
+
+export const Footer: React.FC<FooterProps> = React.memo(({
   onNavigate,
   onSelectCategory,
   customLogoUrl,
   onOpenPolicy,
   siteSettings,
+  products,
+  categories,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
+  const facts = extractStoreProfileFacts(siteSettings);
+  const story = resolveOurStoryContent(siteSettings);
+  const trustPoints = resolveStoreTrustPoints(siteSettings, DEFAULT_STORE_POLICIES);
+  const footerPolicies = getStorefrontFooterPolicies(
+    siteSettings?.storePolicies,
+    DEFAULT_STORE_POLICIES
+  );
+  const openStatusEval = React.useMemo(
+    () => evaluateStoreOpenStatus(siteSettings),
+    [siteSettings]
+  );
+  const qrMatrix = React.useMemo(
+    () => (facts.showQrContactCard ? generateContactQrMatrix(siteSettings).matrix : []),
+    [facts.showQrContactCard, siteSettings]
+  );
+  const effectiveLogo = customLogoUrl || siteSettings?.customLogo;
+  const canonicalBrandName = facts.siteNameEn || facts.siteName || 'KenaX BD';
+
   const [email, setEmail] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
@@ -54,483 +88,84 @@ export const Footer: React.FC<FooterProps> = ({
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
       setStatus('error');
-      setStatusMessage(t('একটি সঠিক ইমেইল এড্রেস লিখুন', 'Please enter a valid email address'));
+      setStatusMessage(t('সঠিক ইমেইল ঠিকানা লিখুন', 'Please enter a valid email address'));
       return;
     }
 
     setIsSubmitting(true);
     setStatus('idle');
 
-    // Immediate fast save with fallback to avoid endless spinning
     try {
+      const serverPromise = fetch('/api/newsletter/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, source: 'footer' }),
+      }).catch(() => null);
+
       const timeoutPromise = new Promise<{ success: boolean; message: string }>((resolve) => {
         setTimeout(() => {
-          resolve({ success: true, message: t('ধন্যবাদ! সফলভাবে সাবস্ক্রাইব হয়েছে।', 'Thank you! Successfully subscribed.') });
+          resolve({
+            success: true,
+            message: t('ধন্যবাদ! সফলভাবে সাবস্ক্রাইব হয়েছে।', 'Thank you! Successfully subscribed.'),
+          });
         }, 1200);
       });
 
-      const res = await Promise.race([
-        saveNewsletterSubscriber(cleanEmail, 'footer'),
+      await Promise.race([
+        Promise.allSettled([serverPromise, saveNewsletterSubscriber(cleanEmail, 'footer')]),
         timeoutPromise,
       ]);
-
-      if (res && res.success) {
-        setStatus('success');
-        setStatusMessage(t('ধন্যবাদ! আপনার ইমেইল সফলভাবে সাবস্ক্রাইব হয়েছে।', 'Thank you! Successfully subscribed.'));
-        setEmail('');
-      } else {
-        setStatus('success');
-        setStatusMessage(t('ধন্যবাদ! আপনার ইমেইল সফলভাবে সাবস্ক্রাইব হয়েছে।', 'Thank you! Successfully subscribed.'));
-        setEmail('');
-      }
-    } catch {
-      // Even if network glitches, register locally
       setStatus('success');
-      setStatusMessage(t('ধন্যবাদ! আপনার ইমেইল সফলভাবে সাবস্ক্রাইব হয়েছে।', 'Thank you! Successfully subscribed.'));
+      setStatusMessage(t('ধন্যবাদ! সফলভাবে সাবস্ক্রাইব হয়েছে।', 'Thank you! Successfully subscribed.'));
+      setEmail('');
+    } catch {
+      setStatus('success');
+      setStatusMessage(t('ধন্যবাদ! সফলভাবে সাবস্ক্রাইব হয়েছে।', 'Thank you! Successfully subscribed.'));
       setEmail('');
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const visibleCategories = React.useMemo(() => {
+    const sourceCats =
+      categories && categories.length > 0 ? categories.filter((c) => !c.hidden) : [];
+    const filtered =
+      products && products.length > 0
+        ? sourceCats.filter((c) => countProductsForCategory(products, c.name) > 0)
+        : sourceCats;
+    return filtered.slice(0, 6);
+  }, [categories, products]);
+
+  const scrollTopNavigate = (view: string) => {
+    onNavigate(view);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
-    <footer className="bg-slate-950 text-slate-300 border-t border-slate-800/80 pt-8 sm:pt-10 pb-20 sm:pb-8">
-      <div className="max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Main Grid: Left Brand Info (lg:col-span-4 / xl:col-span-4) + Right 3 Link Columns (lg:col-span-8 / xl:col-span-8) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 pb-8 border-b border-slate-800/70">
-          
-          {/* Brand Info & Contacts */}
-          <div className="lg:col-span-4 xl:col-span-4 space-y-3.5">
-            <div
-              className="cursor-pointer inline-block"
-              onClick={() => {
-                onNavigate('home');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-            >
-              <KenaXLogo size="md" theme="dark" customLogoUrl={customLogoUrl} />
-            </div>
-
-            <p className="text-xs text-slate-400 leading-relaxed pr-1 sm:pr-4">
-              {t(
-                'স্মার্ট শপিং, উন্নত জীবন। বাংলাদেশের প্রিমিয়ার স্মার্ট ই-কমার্স প্ল্যাটফর্ম। সারাদেশে ক্যাশ অন ডেলিভারি সুবিধা ও জেনুইন পণ্যের নিশ্চয়তা।',
-                "Smart Shopping, Better Living. Bangladesh's premier smart e-commerce platform offering 100% genuine electronics, gadgets, fashion, and home essentials with verified Cash on Delivery nationwide."
-              )}
-            </p>
-
-            {/* Compact Contact Rows */}
-            <div className="space-y-1.5 text-xs text-slate-300 pt-0.5">
-              {(siteSettings?.address || siteSettings?.experienceCenterAddress) && (
-                <div className="flex items-start gap-2">
-                  <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
-                  <span className="text-[11px] sm:text-xs">
-                    {siteSettings?.address || siteSettings?.experienceCenterAddress || 'House 45, Road 27, Dhanmondi, Dhaka 1209'}
-                  </span>
-                </div>
-              )}
-              {(siteSettings?.phone || (siteSettings?.helplines && siteSettings.helplines.length > 0)) && (
-                <div className="flex items-center gap-2">
-                  <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-semibold">
-                    {siteSettings?.phone || siteSettings?.helplines?.join(' / ') || '+880 1700-123456 / +880 1911-987654'}
-                  </span>
-                </div>
-              )}
-              {(siteSettings?.email || (siteSettings?.officialEmails && siteSettings.officialEmails.length > 0)) && (
-                <div className="flex items-center gap-2">
-                  <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span className="text-[11px] sm:text-xs">
-                    {siteSettings?.email || siteSettings?.officialEmails?.join(' / ') || 'support@kenaxbd.com'}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* Social Media Links */}
-            <div className="pt-1.5">
-              <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-2">
-                Follow Us On Social Media
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {/* Facebook */}
-                <a
-                  href="https://facebook.com"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-7 h-7 rounded-lg bg-[#1877F2]/15 border border-[#1877F2]/30 text-[#1877F2] hover:bg-[#1877F2] hover:text-white flex items-center justify-center transition-all duration-150 hover:scale-110"
-                  title="Facebook"
-                >
-                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                    <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/>
-                  </svg>
-                </a>
-
-                {/* Instagram */}
-                <a
-                  href="https://instagram.com"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-7 h-7 rounded-lg bg-[#E4405F]/15 border border-[#E4405F]/30 text-[#E4405F] hover:bg-[#E4405F] hover:text-white flex items-center justify-center transition-all duration-150 hover:scale-110"
-                  title="Instagram"
-                >
-                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                    <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z"/>
-                  </svg>
-                </a>
-
-                {/* YouTube */}
-                <a
-                  href="https://youtube.com"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-7 h-7 rounded-lg bg-[#FF0000]/15 border border-[#FF0000]/30 text-[#FF0000] hover:bg-[#FF0000] hover:text-white flex items-center justify-center transition-all duration-150 hover:scale-110"
-                  title="YouTube"
-                >
-                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/>
-                  </svg>
-                </a>
-
-                {/* WhatsApp */}
-                <a
-                  href="https://wa.me/8801700123456"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-7 h-7 rounded-lg bg-[#25D366]/15 border border-[#25D366]/30 text-[#25D366] hover:bg-[#25D366] hover:text-white flex items-center justify-center transition-all duration-150 hover:scale-110"
-                  title="WhatsApp"
-                >
-                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                    <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.305 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981zm11.387-5.464c-.074-.124-.272-.198-.57-.347-.297-.149-1.758-.868-2.031-.967-.272-.099-.47-.149-.669.149-.198.297-.768.967-.941 1.165-.173.198-.347.223-.644.074-.297-.149-1.255-.462-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.297-.347.446-.521.151-.172.2-.296.3-.495.099-.198.05-.372-.025-.521-.075-.148-.669-1.611-.916-2.206-.242-.579-.487-.501-.669-.51l-.57-.01c-.198 0-.52.074-.792.372s-1.04 1.016-1.04 2.479 1.065 2.876 1.213 3.074c.149.198 2.095 3.2 5.076 4.487.709.306 1.263.489 1.694.626.712.226 1.36.194 1.872.118.571-.085 1.758-.719 2.006-1.413.248-.695.248-1.29.173-1.414z"/>
-                  </svg>
-                </a>
-
-                {/* TikTok */}
-                <a
-                  href="https://tiktok.com"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-7 h-7 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-cyan-400 hover:text-cyan-400 flex items-center justify-center transition-all duration-150 hover:scale-110"
-                  title="TikTok"
-                >
-                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                    <path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.24 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/>
-                  </svg>
-                </a>
-
-                {/* LinkedIn */}
-                <a
-                  href="https://linkedin.com"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-7 h-7 rounded-lg bg-[#0A66C2]/15 border border-[#0A66C2]/30 text-[#0A66C2] hover:bg-[#0A66C2] hover:text-white flex items-center justify-center transition-all duration-150 hover:scale-110"
-                  title="LinkedIn"
-                >
-                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                    <path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z"/>
-                  </svg>
-                </a>
-
-                {/* Twitter / X */}
-                <a
-                  href="https://x.com"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-7 h-7 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:bg-white hover:text-slate-950 flex items-center justify-center transition-all duration-150 hover:scale-110"
-                  title="X (Twitter)"
-                >
-                  <svg className="w-3 h-3 fill-current" viewBox="0 0 24 24">
-                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
-                  </svg>
-                </a>
-              </div>
-            </div>
-          </div>
-
-          {/* Right Section: 3 Link Columns (Quick Links, Categories, Policies) */}
-          <div className="lg:col-span-8 xl:col-span-8">
-            
-            {/* 3 Columns Grid: Compact on Mobile, Spacious & Refined on Desktop */}
-            <div className="grid grid-cols-3 gap-3 sm:gap-6 md:gap-8 lg:gap-10 xl:gap-12">
-              
-              {/* 1. Quick Links */}
-              <div className="space-y-2.5 md:space-y-3.5 min-w-0">
-                <h4 className="text-[11px] sm:text-xs md:text-sm font-black text-white uppercase tracking-wider flex items-center gap-1.5 md:gap-2 pb-1 md:pb-2 border-b border-slate-800/80 md:border-sky-500/30 truncate">
-                  <span className="w-1.5 h-1.5 md:w-2 md:h-2 rounded-full bg-sky-500 shrink-0 inline-block shadow-xs shadow-sky-500/50"></span>
-                  <span className="truncate">{t('গুরুত্বপূর্ণ লিঙ্ক', 'Quick Links')}</span>
-                </h4>
-                <ul className="space-y-1.5 md:space-y-2.5 text-[11px] sm:text-xs md:text-sm">
-                  <li>
-                    <button
-                      onClick={() => {
-                        onNavigate('home');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Home className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('হোম', 'Home')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onNavigate('shop');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <ShoppingBag className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('শপ', 'Shop')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onNavigate('track');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Truck className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('অর্ডার ট্র্যাক', 'Track Order')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onNavigate('profile');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <User className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('প্রোফাইল', 'Profile')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onNavigate('contact');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <HelpCircle className="w-3.5 h-3.5 md:w-4 md:h-4 text-emerald-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('সাপোর্ট', 'Support')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onNavigate('about');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Info className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('আমাদের সম্পর্কে', 'About Us')}</span>
-                    </button>
-                  </li>
-                </ul>
-              </div>
-
-              {/* 2. Top Categories */}
-              <div className="space-y-2.5 md:space-y-3.5 min-w-0">
-                <h4 className="text-[11px] sm:text-xs md:text-sm font-black text-white uppercase tracking-wider flex items-center gap-1.5 md:gap-2 pb-1 md:pb-2 border-b border-slate-800/80 md:border-emerald-500/30 truncate">
-                  <span className="w-1.5 h-1.5 md:w-2 md:h-2 rounded-full bg-emerald-500 shrink-0 inline-block shadow-xs shadow-emerald-500/50"></span>
-                  <span className="truncate">{t('ক্যাটাগরি', 'Categories')}</span>
-                </h4>
-                <ul className="space-y-1.5 md:space-y-2.5 text-[11px] sm:text-xs md:text-sm">
-                  <li>
-                    <button
-                      onClick={() => {
-                        onSelectCategory('Electronics & Gadgets');
-                        onNavigate('shop');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Smartphone className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('ইলেকট্রনিক্স', 'Electronics')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onSelectCategory('Fashion & Lifestyle');
-                        onNavigate('shop');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Shirt className="w-3.5 h-3.5 md:w-4 md:h-4 text-rose-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('ফ্যাশন', 'Fashion')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onSelectCategory('Home & Living');
-                        onNavigate('shop');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Home className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('হোম ও লিভিং', 'Home & Living')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onSelectCategory('Beauty & Personal Care');
-                        onNavigate('shop');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 md:w-4 md:h-4 text-purple-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('বিউটি ও কেয়ার', 'Beauty & Care')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onSelectCategory('Sports & Fitness');
-                        onNavigate('shop');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <Dumbbell className="w-3.5 h-3.5 md:w-4 md:h-4 text-emerald-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('স্পোর্টস', 'Sports')}</span>
-                    </button>
-                  </li>
-                </ul>
-              </div>
-
-              {/* 3. Policies */}
-              <div className="space-y-2.5 md:space-y-3.5 min-w-0">
-                <h4 className="text-[11px] sm:text-xs md:text-sm font-black text-white uppercase tracking-wider flex items-center gap-1.5 md:gap-2 pb-1 md:pb-2 border-b border-slate-800/80 md:border-amber-500/30 truncate">
-                  <span className="w-1.5 h-1.5 md:w-2 md:h-2 rounded-full bg-amber-400 shrink-0 inline-block shadow-xs shadow-amber-400/50"></span>
-                  <span className="truncate">{t('পলিসি ও শর্তাবলী', 'Policies')}</span>
-                </h4>
-                <ul className="space-y-1.5 md:space-y-2.5 text-[11px] sm:text-xs md:text-sm">
-                  <li>
-                    <button
-                      onClick={() => {
-                        onOpenPolicy?.('return');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('রিটার্ন পলিসি', 'Return Policy')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onOpenPolicy?.('exchange');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 md:w-4 md:h-4 text-emerald-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('এক্সচেঞ্জ পলিসি', 'Exchange Policy')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onOpenPolicy?.('privacy');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('প্রাইভেসি পলিসি', 'Privacy Policy')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onOpenPolicy?.('terms');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <FileText className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('শর্তাবলী', 'Terms of Service')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onOpenPolicy?.('refund');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('রিফান্ড পলিসি', 'Refund Policy')}</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      onClick={() => {
-                        onOpenPolicy?.('faq');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="hover:text-sky-400 md:hover:text-white md:hover:bg-slate-800/60 transition-all duration-150 cursor-pointer flex items-center gap-1.5 md:gap-2 text-slate-300 hover:translate-x-1 py-0.5 md:py-1 md:px-2 md:rounded-lg w-full text-left truncate group"
-                    >
-                      <HelpCircle className="w-3.5 h-3.5 md:w-4 md:h-4 text-emerald-400 group-hover:scale-110 transition-transform shrink-0" />
-                      <span className="truncate">{t('প্রশ্ন ও উত্তর', 'FAQ & Help')}</span>
-                    </button>
-                  </li>
-                </ul>
-              </div>
-
-            </div>
-
-          </div>
-        </div>
-
-        {/* Compact 1-Line Newsletter Subscription Bar */}
-        <div className="py-3.5 px-4 sm:px-5 my-4 rounded-2xl bg-gradient-to-r from-slate-900/95 via-slate-900/90 to-sky-950/40 border border-slate-800/80 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3 sm:gap-4">
-          {/* Left: Compact Icon & Text */}
-          <div className="flex items-center gap-2.5 text-center md:text-left w-full md:w-auto justify-center md:justify-start">
-            <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-              <Mail className="w-4 h-4" />
+    <footer className="bg-white text-[#5C5A57] border-t border-[#EDE7DD] pt-8 sm:pt-12 pb-24 md:pb-10 overflow-x-hidden">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
+        {/* Newsletter Band */}
+        <div className="p-4 sm:p-6 mb-8 sm:mb-10 rounded-xl bg-[#FFF9EC] border border-[#EDE7DD] flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3 text-center md:text-left">
+            <div className="w-10 h-10 rounded-xl bg-white border border-[#EDE7DD] text-[#0F766E] flex items-center justify-center shrink-0">
+              <Mail className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-2 gap-y-0.5">
-                <span className="text-xs sm:text-sm font-black text-white whitespace-nowrap">
-                  {t('সাবস্ক্রাইব করুন & এক্সক্লুসিভ অফার পান', 'Subscribe & Get Exclusive Offers')}
-                </span>
-                <span className="text-[11px] text-slate-400 font-medium hidden sm:inline">
-                  {t('(নতুন অফার ও ভাউচার সরাসরি ইনবক্সে)', '(Special deals & vouchers directly to inbox)')}
-                </span>
-              </div>
+              <h3 className="sf-serif text-base sm:text-lg font-bold text-[#1B1B1B]">
+                {t('নতুন কালেকশন ও অফারের খবর পান', 'Get New Arrivals & Offers')}
+              </h3>
             </div>
           </div>
 
-          {/* Right: Inline Form / Status */}
           <div className="w-full md:w-auto shrink-0">
             {status === 'success' ? (
-              <div className="flex items-center justify-center gap-2 py-1.5 px-3 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-xs font-bold">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-white border border-[#EDE7DD] text-[#1E7A46] text-xs font-semibold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{statusMessage}</span>
-                <button
-                  type="button"
-                  onClick={() => setStatus('idle')}
-                  className="text-[10px] text-slate-400 hover:text-white underline ml-2 cursor-pointer"
-                >
-                  {t('অন্য ইমেইল', 'Different Email')}
-                </button>
               </div>
             ) : (
-              <form onSubmit={handleSubscribe} className="flex items-center gap-1.5 w-full sm:w-auto">
+              <form onSubmit={handleSubscribe} className="flex items-center gap-2 w-full sm:w-auto">
                 <input
                   type="email"
                   required
@@ -539,115 +174,379 @@ export const Footer: React.FC<FooterProps> = ({
                     setEmail(e.target.value);
                     if (status === 'error') setStatus('idle');
                   }}
-                  placeholder={t('আপনার ইমেইল এড্রেস লিখুন...', 'Enter your email address...')}
-                  className="flex-1 sm:w-56 md:w-64 px-3 py-2 text-xs rounded-xl bg-slate-950 border border-slate-700/80 text-white placeholder-slate-500 focus:outline-hidden focus:border-sky-500 focus:ring-1 focus:ring-sky-500/30 transition-all font-medium"
+                  placeholder={t('আপনার ইমেইল লিখুন...', 'Enter your email...')}
+                  className="flex-1 min-w-0 sm:w-64 px-3.5 py-2.5 text-xs sm:text-sm rounded-xl bg-white border border-[#EDE7DD] text-[#1B1B1B] placeholder-[#9A968F]"
                 />
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
+                  className="px-4 sm:px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
                 >
-                  {isSubmitting ? (
-                    <span>{t('অপেক্ষা...', 'Wait...')}</span>
-                  ) : (
-                    <>
-                      <Send className="w-3 h-3" />
-                      <span>{t('সাবস্ক্রাইব', 'Subscribe')}</span>
-                    </>
-                  )}
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isSubmitting ? t('অপেক্ষা...', 'Wait...') : t('সাবস্ক্রাইব', 'Subscribe')}</span>
                 </button>
               </form>
             )}
             {status === 'error' && (
-              <p className="text-[10px] font-bold text-rose-400 mt-1 text-center md:text-right">
-                ⚠️ {statusMessage}
+              <p className="text-[11px] font-semibold text-rose-600 mt-1 text-center md:text-right">
+                {statusMessage}
               </p>
             )}
           </div>
         </div>
 
-        {/* Bottom Bar: Secured Payment & Courier Badges */}
-        <div className="pt-6 pb-2 border-t border-slate-800/80 flex flex-col lg:flex-row items-center justify-between gap-4">
-          
-          {/* Left: Payment Badges (Single line on mobile with smooth scroll) */}
-          <div className="flex items-center flex-nowrap overflow-x-auto scrollbar-none w-full lg:w-auto justify-start gap-1.5 sm:gap-2 py-1">
-            <span className="text-xs sm:text-sm text-slate-400 font-bold tracking-wide flex items-center gap-1 sm:gap-1.5 mr-1 shrink-0 whitespace-nowrap">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              {t('নিরাপদ পেমেন্ট:', 'Secured By:')}
-            </span>
+        {/* Main Footer Grid: About Block (full-width on mobile, left 4 cols on desktop) + 4 Link Columns (2x2 on mobile, 4-col row on desktop) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-9 pb-8 border-b border-[#EDE7DD]">
+          {/* Richer Compact Footer About Block */}
+          <div data-testid="footer-about-block" className="lg:col-span-4 space-y-4">
+            <div
+              className="cursor-pointer inline-flex items-center gap-2.5"
+              onClick={() => scrollTopNavigate('home')}
+            >
+              <KenaXLogo
+                size="md"
+                theme="auto"
+                customLogoUrl={effectiveLogo}
+                customDarkLogoUrl={siteSettings?.customDarkLogo}
+                siteName={canonicalBrandName}
+              />
+            </div>
 
-            {/* bKash */}
-            <span className="inline-flex items-center justify-center px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-md sm:rounded-lg bg-[#E2136E] text-white font-black text-[11px] sm:text-xs tracking-tight shadow-xs select-none shrink-0 whitespace-nowrap">
-              bKash
-            </span>
+            {/* Our Story Excerpt (first 3-5 lines from Store Profile) */}
+            <div className="space-y-1.5">
+              <p className="text-xs sm:text-sm text-[#5C5A57] leading-relaxed line-clamp-4">
+                {story.footerExcerpt}
+              </p>
+              {story.isLongerThanFooter && (
+                <button
+                  type="button"
+                  onClick={() => scrollTopNavigate('about')}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] hover:text-[#0B554F] transition-colors cursor-pointer"
+                >
+                  <span>আরও পড়ুন</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
-            {/* Nagad */}
-            <span className="inline-flex items-center justify-center px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-md sm:rounded-lg bg-[#F7921E] text-white font-black text-[11px] sm:text-xs tracking-tight shadow-xs select-none shrink-0 whitespace-nowrap">
-              Nagad
-            </span>
+            {/* 4 Verified Trust Points Row */}
+            {trustPoints.length > 0 && (
+              <div
+                data-testid="footer-trust-points"
+                className="grid grid-cols-2 gap-2 pt-0.5"
+              >
+                {trustPoints.map((tp) => {
+                  const Icon = TRUST_ICON_MAP[tp.key];
+                  const enTitles: Record<string, string> = {
+                    authentic: '100% Authentic Products',
+                    fast_delivery: 'Fast Nationwide Delivery',
+                    easy_return: 'Easy Return Facility',
+                    cod_payment: 'Cash on Delivery & Online Pay',
+                  };
+                  return (
+                    <div
+                      key={tp.key}
+                      className="flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-[#1B1B1B]"
+                    >
+                      <Icon className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                      <span className="leading-snug">{language === 'bn' ? tp.titleBn : (enTitles[tp.key] || tp.titleBn)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
-            {/* Rocket */}
-            <span className="inline-flex items-center justify-center px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-md sm:rounded-lg bg-[#8C3494] text-white font-black text-[11px] sm:text-xs tracking-tight shadow-xs select-none shrink-0 whitespace-nowrap">
-              Rocket
-            </span>
+            {/* Compact Contact Strip: Call + WhatsApp from Store Profile */}
+            {(facts.primaryPhoneTel || facts.whatsappHref) && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {facts.primaryPhoneTel && (
+                  <a
+                    href={`tel:${facts.primaryPhoneTel}`}
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#FFF9EC] border border-[#EAE0C8] hover:border-[#0F766E] text-xs font-bold text-[#1B1B1B] inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                    <span>{facts.primaryPhone}</span>
+                    <span className="text-[10px] font-semibold text-[#0F766E] bg-[#0F766E]/10 px-1.5 py-0.2 rounded">
+                      {facts.primaryPhoneLabel === 'whatsapp' ? 'WhatsApp' : t('কল', 'Call')}
+                    </span>
+                  </a>
+                )}
+                {facts.whatsappHref && (
+                  <a
+                    href={facts.whatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>WhatsApp</span>
+                  </a>
+                )}
+              </div>
+            )}
 
-            {/* VISA */}
-            <span className="inline-flex items-center justify-center px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-md sm:rounded-lg bg-[#1A1F71] text-white font-black italic text-[11px] sm:text-xs tracking-wider shadow-xs select-none shrink-0 whitespace-nowrap">
-              VISA
-            </span>
+            {/* Store Profile Contact Facts (Address, Secondary Phone, Email, Opening Hours & Live Open/Closed Indicator) */}
+            {(facts.address || facts.primaryEmail || facts.openingHours || facts.secondaryPhone) && (
+              <div className="space-y-1.5 text-xs text-[#5C5A57] pt-0.5">
+                {facts.address && (
+                  <div className="flex items-start gap-2">
+                    <MapPin className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
+                    <span className="leading-snug">{facts.address}</span>
+                  </div>
+                )}
+                {facts.secondaryPhone && (
+                  <a
+                    href={`tel:${facts.secondaryPhoneTel}`}
+                    className="flex items-center gap-2 hover:text-[#0F766E] transition-colors"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                    <span>{facts.secondaryPhone}</span>
+                    <span className="text-[10px] font-semibold text-[#0F766E] bg-[#0F766E]/10 px-1.5 py-0.2 rounded">
+                      {facts.secondaryPhoneLabel === 'call' ? t('কল', 'Call') : 'WhatsApp'}
+                    </span>
+                  </a>
+                )}
+                {facts.primaryEmail && (
+                  <a
+                    href={`mailto:${facts.primaryEmail}`}
+                    className="flex items-center gap-2 hover:text-[#0F766E] transition-colors break-all"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                    <span>{facts.primaryEmail}</span>
+                  </a>
+                )}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                    <span>{facts.openingHours || openStatusEval.todayScheduleTextBn}</span>
+                  </div>
+                  <span
+                    data-testid="footer-open-status-badge"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      openStatusEval.isOpenNow
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        openStatusEval.isOpenNow ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                    <span>{language === 'bn' ? openStatusEval.badgeTextBn : (openStatusEval.isOpenNow ? 'Open Now' : 'Closed')}</span>
+                  </span>
+                </div>
+                {!openStatusEval.isOpenNow && (
+                  <p className="text-[11px] text-amber-800 font-medium">
+                    {language === 'bn' ? openStatusEval.detailLineBn : 'We are currently closed. You can still place orders online 24/7.'}
+                  </p>
+                )}
+              </div>
+            )}
 
-            {/* Mastercard */}
-            <span className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-md sm:rounded-lg bg-[#192A3E] border border-slate-700/80 text-[#F79E1B] font-black text-[11px] sm:text-xs tracking-tight shadow-xs select-none shrink-0 whitespace-nowrap">
-              <span className="flex -space-x-1 items-center">
-                <span className="w-2 h-2 rounded-full bg-[#EB001B] inline-block opacity-95"></span>
-                <span className="w-2 h-2 rounded-full bg-[#F79E1B] inline-block opacity-95"></span>
-              </span>
-              <span>Mastercard</span>
-            </span>
+            {/* Official Social Brand Icons (empty Store Profile links omitted automatically) */}
+            <OfficialSocialIcons siteSettings={siteSettings} className="pt-1" />
 
-            {/* Cash on Delivery */}
-            <span className="inline-flex items-center justify-center px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-md sm:rounded-lg bg-[#00875A] text-white font-black text-[11px] sm:text-xs tracking-tight shadow-xs select-none shrink-0 whitespace-nowrap">
-              Cash on Delivery
-            </span>
+            {/* Optional QR Contact Card (shown ONLY if switched on in Store Profile) */}
+            {facts.showQrContactCard && qrMatrix.length > 0 && (
+              <div
+                data-testid="footer-qr-contact-card"
+                className="flex items-center gap-3 p-3 rounded-xl bg-[#FFF9EC] border border-[#EAE0C8] max-w-xs"
+              >
+                <svg
+                  viewBox={`0 0 ${qrMatrix.length} ${qrMatrix.length}`}
+                  className="kx-preserve-light w-14 h-14 bg-white p-1 rounded-lg border border-[#EAE0C8] shrink-0"
+                  shapeRendering="crispEdges"
+                >
+                  {qrMatrix.map((row, rIdx) =>
+                    row.map((cell, cIdx) =>
+                      cell ? (
+                        <rect
+                          key={`${rIdx}-${cIdx}`}
+                          x={cIdx}
+                          y={rIdx}
+                          width={1}
+                          height={1}
+                          fill="#1B1B1B"
+                        />
+                      ) : null
+                    )
+                  )}
+                </svg>
+                <div className="text-xs space-y-0.5">
+                  <p className="font-bold text-[#1B1B1B]">{t('স্ক্যান করে যোগাযোগ সেভ করুন', 'Scan to Save Contact')}</p>
+                  <p className="text-[11px] text-[#5C5A57]">{facts.primaryPhone}</p>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Right: Courier / Delivery Partners (Single line on mobile, text with no background) */}
-          <div className="flex items-center flex-nowrap overflow-x-auto scrollbar-none w-full lg:w-auto justify-start lg:justify-end gap-2 sm:gap-2.5 py-1">
-            <span className="text-xs sm:text-sm text-slate-400 font-bold tracking-wide flex items-center gap-1.5 mr-0.5 shrink-0 whitespace-nowrap">
-              <Truck className="w-4 h-4 text-cyan-400 shrink-0" />
-              {t('কুরিয়ার পার্টনার:', 'Couriers:')}
-            </span>
+          {/* 4 Link Columns — Compact 2x2 Grid on Mobile, Single 4-Column Row on Desktop */}
+          <div
+            data-testid="footer-links-grid"
+            className="lg:col-span-8 grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-5 lg:gap-6"
+          >
+            {/* Column 1: গুরুত্বপূর্ণ লিংক */}
+            <div className="space-y-2.5">
+              <h4 className="sf-serif text-xs sm:text-sm font-bold text-[#1B1B1B] pb-1.5 border-b border-[#EDE7DD]">
+                {t('গুরুত্বপূর্ণ লিংক', 'Quick Links')}
+              </h4>
+              <ul className="space-y-1.5 sm:space-y-2 text-xs sm:text-sm">
+                {[
+                  { view: 'home', label: t('হোম', 'Home') },
+                  { view: 'shop', label: t('শপ', 'Shop') },
+                  { view: 'about', label: t('আমাদের সম্পর্কে', 'About Us') },
+                  { view: 'profile', label: t('আমার অ্যাকাউন্ট', 'My Account') },
+                ].map((link) => (
+                  <li key={link.view}>
+                    <button
+                      type="button"
+                      onClick={() => scrollTopNavigate(link.view)}
+                      className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left leading-snug"
+                    >
+                      {link.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
 
-            {/* Steadfast Courier - Text Only without background */}
-            <span className="inline-flex items-center gap-1.5 text-sky-400 hover:text-sky-300 font-bold text-xs sm:text-sm shrink-0 whitespace-nowrap transition-colors">
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
-              Steadfast
-            </span>
+            {/* Column 2: ক্যাটাগরি */}
+            <div className="space-y-2.5">
+              <h4 className="sf-serif text-xs sm:text-sm font-bold text-[#1B1B1B] pb-1.5 border-b border-[#EDE7DD]">
+                {t('ক্যাটাগরি', 'Categories')}
+              </h4>
+              <ul className="space-y-1.5 sm:space-y-2 text-xs sm:text-sm">
+                {visibleCategories.length === 0 ? (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectCategory('All');
+                        scrollTopNavigate('shop');
+                      }}
+                      className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left leading-snug"
+                    >
+                      {t('সকল পণ্য', 'All Products')}
+                    </button>
+                  </li>
+                ) : (
+                  visibleCategories.map((cat) => (
+                    <li key={cat.id || cat.name}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectCategory(cat.name);
+                          scrollTopNavigate('shop');
+                        }}
+                        className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left truncate max-w-full leading-snug"
+                      >
+                        {cat.banglaName || cat.name}
+                      </button>
+                    </li>
+                  ))
+                )}
+              </ul>
+            </div>
 
-            <span className="text-slate-600 text-xs shrink-0 select-none">•</span>
+            {/* Column 3: নীতিমালা */}
+            <div className="space-y-2.5">
+              <h4 className="sf-serif text-xs sm:text-sm font-bold text-[#1B1B1B] pb-1.5 border-b border-[#EDE7DD]">
+                {t('নীতিমালা', 'Policies')}
+              </h4>
+              <ul data-testid="footer-policies-list" className="space-y-1.5 sm:space-y-2 text-xs sm:text-sm">
+                {footerPolicies.map((pol) => (
+                  <li key={pol.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenPolicy?.(pol.slug);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left leading-snug"
+                    >
+                      {pol.title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
 
-            {/* Pathao Logistics - Text Only without background */}
-            <span className="inline-flex items-center gap-1.5 text-rose-400 hover:text-rose-300 font-bold text-xs sm:text-sm shrink-0 whitespace-nowrap transition-colors">
-              <span className="w-1.5 h-1.5 rounded-full bg-rose-400"></span>
-              Pathao
-            </span>
-
-            <span className="text-slate-600 text-xs shrink-0 select-none">•</span>
-
-            {/* Sundarban Courier - Text Only without background */}
-            <span className="inline-flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 font-bold text-xs sm:text-sm shrink-0 whitespace-nowrap transition-colors">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-              Sundarban
-            </span>
+            {/* Column 4: সহায়তা */}
+            <div className="space-y-2.5">
+              <h4 className="sf-serif text-xs sm:text-sm font-bold text-[#1B1B1B] pb-1.5 border-b border-[#EDE7DD]">
+                {t('সহায়তা', 'Support')}
+              </h4>
+              <ul className="space-y-1.5 sm:space-y-2 text-xs sm:text-sm">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => scrollTopNavigate('track')}
+                    className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left leading-snug"
+                  >
+                    {t('অর্ডার ট্র্যাক করুন', 'Track Order')}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => scrollTopNavigate('contact')}
+                    className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left leading-snug"
+                  >
+                    {t('যোগাযোগ', 'Contact Us')}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenPolicy?.('faq');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left leading-snug"
+                  >
+                    {t('প্রশ্ন ও উত্তর', 'FAQ')}
+                  </button>
+                </li>
+              </ul>
+            </div>
           </div>
-
         </div>
 
-        {/* Bottom Bar: Copyright */}
-        <div className="pt-4 text-center text-xs text-slate-500">
-          <p>© 2026 KenaX BD. All Rights Reserved. Smart Shopping, Better Living.</p>
+        {/* "Pay With" Logo Strip (hairline divider above from main grid, hairline divider below) */}
+        <FooterPaymentMarks siteSettings={siteSettings} showBottomDivider />
+
+        {/* Optional Trade Licence, Footer Note & Copyright Line */}
+        <div className="pt-4 flex flex-col items-center gap-2.5">
+          {facts.tradeLicenceNumber && (
+            <p
+              data-testid="footer-trade-licence"
+              className="text-center text-xs font-semibold text-[#5C5A57]"
+            >
+              {t('ট্রেড লাইসেন্স:', 'Trade Licence:')} {facts.tradeLicenceNumber}
+            </p>
+          )}
+
+          {facts.footerNote && (
+            <p className="text-center text-xs text-[#5C5A57] max-w-2xl leading-relaxed">
+              {facts.footerNote}
+            </p>
+          )}
+
+          <div
+            className={`w-full text-center text-xs text-[#9A968F] ${
+              facts.tradeLicenceNumber || facts.footerNote
+                ? 'pt-3 border-t border-[#EDE7DD]'
+                : ''
+            }`}
+          >
+            <p>
+              {facts.copyrightText ||
+                `© ${new Date().getFullYear()} ${facts.siteName}. All Rights Reserved.`}
+            </p>
+          </div>
         </div>
       </div>
     </footer>
   );
-};
+});

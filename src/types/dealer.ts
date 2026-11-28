@@ -58,6 +58,7 @@ export interface Dealer {
     rocket?: string;
   };
   notes?: string;
+  privateNote?: string; // Owner's private note (admin-only, additive optional field)
   createdAt: string;
   updatedAt: string;
 }
@@ -120,6 +121,8 @@ export interface DealerTransaction {
   notes?: string;
   linkedInvoiceIds?: string[];
   documents?: DealerDocumentReference[];
+  isEdited?: boolean;
+  editedAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -156,6 +159,8 @@ export interface DealerPayment {
   reversedAt?: string;
   reversedBy?: string;
   reversalReason?: string;
+  isEdited?: boolean;
+  editedAt?: string;
   createdAt: string;
 }
 

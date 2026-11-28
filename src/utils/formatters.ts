@@ -1,0 +1,29 @@
+export const BANGLA_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'] as const;
+
+/**
+ * Canonical Bangla numeral formatter (0-9 -> ০-৯).
+ * Preserves signs, decimals, commas, and surrounding text unchanged.
+ */
+export function toBanglaDigits(value: number | string | null | undefined): string {
+  if (value === null || value === undefined) return '০';
+  return String(value).replace(/\d/g, (d) => BANGLA_DIGITS[Number(d)] ?? d);
+}
+
+/**
+ * Canonical Bangla-to-ASCII digit normalizer (০-৯ -> 0-9).
+ */
+export function normalizeAsciiDigits(input: string): string {
+  return String(input || '').replace(/[০-৯]/g, (ch) => {
+    const idx = BANGLA_DIGITS.indexOf(ch as (typeof BANGLA_DIGITS)[number]);
+    return idx >= 0 ? String(idx) : ch;
+  });
+}
+
+/**
+ * Canonical BDT currency formatter with Bangla digits (e.g. ৳১,২৫০).
+ */
+export function formatTakaBn(amount: number | string | null | undefined): string {
+  const num = Number(amount);
+  const safe = Number.isFinite(num) ? Math.round(num) : 0;
+  return `৳${toBanglaDigits(safe.toLocaleString('en-US'))}`;
+}

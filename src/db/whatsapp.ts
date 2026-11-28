@@ -26,6 +26,8 @@ export interface WhatsAppMessageRecord {
   readAt?: string;
   readBy?: string;
   updatedAt?: string;
+  deliveryMode?: 'cloud_api' | 'direct_link' | 'internal';
+  templateId?: string;
 }
 
 export interface WhatsAppWebhookLog {
@@ -34,12 +36,18 @@ export interface WhatsAppWebhookLog {
   type: string;
   senderPhone?: string;
   summary: string;
+  result?: 'success' | 'failed' | 'ignored';
   rawPayload: any;
+}
+
+export interface WhatsAppWebhookRetentionConfig {
+  autoDeleteEnabled: boolean;
+  retentionDays: number;
+  lastCleanupAt: string | null;
 }
 
 const SERVER_STORE_DIR = path.join(process.cwd(), 'data');
 const WHATSAPP_MESSAGES_FILE = path.join(SERVER_STORE_DIR, 'server_whatsapp_messages.json');
-const WHATSAPP_WEBHOOKS_FILE = path.join(SERVER_STORE_DIR, 'server_whatsapp_webhooks.json');
 const WHATSAPP_PINNED_FILE = path.join(SERVER_STORE_DIR, 'server_whatsapp_pinned.json');
 
 export function normalizePhoneNumber(rawPhone: string): string {
@@ -412,13 +420,68 @@ export async function togglePinnedWhatsAppChatInStore(phone: string): Promise<st
   return updated;
 }
 
-export function getAllWhatsAppWebhookLogs(): WhatsAppWebhookLog[] {
+function resolveWebhookFiles(dataDir?: string) {
+  const dir = dataDir || SERVER_STORE_DIR;
+  return {
+    dir,
+    logsFile: path.join(dir, 'server_whatsapp_webhooks.json'),
+    configFile: path.join(dir, 'server_whatsapp_webhook_config.json'),
+  };
+}
+
+const DEFAULT_WEBHOOK_RETENTION: WhatsAppWebhookRetentionConfig = {
+  autoDeleteEnabled: false,
+  retentionDays: 7,
+  lastCleanupAt: null,
+};
+
+export function getWhatsAppWebhookRetentionConfig(dataDir?: string): WhatsAppWebhookRetentionConfig {
   try {
-    ensureDataDir();
-    if (!fs.existsSync(WHATSAPP_WEBHOOKS_FILE)) {
+    const { dir, configFile } = resolveWebhookFiles(dataDir);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(configFile)) return { ...DEFAULT_WEBHOOK_RETENTION };
+    const parsed = JSON.parse(fs.readFileSync(configFile, 'utf-8'));
+    const rawDays = Number(parsed?.retentionDays);
+    const retentionDays = Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 365 ? Math.round(rawDays) : 7;
+    return {
+      autoDeleteEnabled: Boolean(parsed?.autoDeleteEnabled),
+      retentionDays,
+      lastCleanupAt: typeof parsed?.lastCleanupAt === 'string' ? parsed.lastCleanupAt : null,
+    };
+  } catch {
+    return { ...DEFAULT_WEBHOOK_RETENTION };
+  }
+}
+
+export function saveWhatsAppWebhookRetentionConfig(
+  patch: Partial<WhatsAppWebhookRetentionConfig>,
+  dataDir?: string
+): WhatsAppWebhookRetentionConfig {
+  const { dir, configFile } = resolveWebhookFiles(dataDir);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const current = getWhatsAppWebhookRetentionConfig(dataDir);
+  const nextDays =
+    patch.retentionDays !== undefined && Number.isFinite(Number(patch.retentionDays))
+      ? Math.max(1, Math.min(365, Math.round(Number(patch.retentionDays))))
+      : current.retentionDays;
+  const next: WhatsAppWebhookRetentionConfig = {
+    autoDeleteEnabled:
+      patch.autoDeleteEnabled !== undefined ? Boolean(patch.autoDeleteEnabled) : current.autoDeleteEnabled,
+    retentionDays: nextDays,
+    lastCleanupAt: patch.lastCleanupAt !== undefined ? patch.lastCleanupAt : current.lastCleanupAt,
+  };
+  fs.writeFileSync(configFile, JSON.stringify(next, null, 2), 'utf-8');
+  return next;
+}
+
+export function getAllWhatsAppWebhookLogs(dataDir?: string): WhatsAppWebhookLog[] {
+  try {
+    const { dir, logsFile } = resolveWebhookFiles(dataDir);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(logsFile)) {
       return [];
     }
-    const content = fs.readFileSync(WHATSAPP_WEBHOOKS_FILE, 'utf-8');
+    const content = fs.readFileSync(logsFile, 'utf-8');
     const parsed = JSON.parse(content);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -426,16 +489,90 @@ export function getAllWhatsAppWebhookLogs(): WhatsAppWebhookLog[] {
   }
 }
 
-export function logWhatsAppWebhook(log: WhatsAppWebhookLog): void {
+/**
+ * Honest lazy-expiry cleanup for webhook audit logs.
+ * Runs on tab open and on log read/write — no fake background cron job.
+ * When autoDeleteEnabled is false, deletes NOTHING.
+ */
+export function runWebhookLogRetentionCleanup(
+  nowMs: number = Date.now(),
+  dataDir?: string
+): {
+  deletedCount: number;
+  remainingCount: number;
+  config: WhatsAppWebhookRetentionConfig;
+} {
+  const config = getWhatsAppWebhookRetentionConfig(dataDir);
+  const current = getAllWhatsAppWebhookLogs(dataDir);
+  if (!config.autoDeleteEnabled) {
+    return {
+      deletedCount: 0,
+      remainingCount: current.length,
+      config,
+    };
+  }
+
+  const cutoffMs = nowMs - config.retentionDays * 24 * 60 * 60 * 1000;
+  const kept = current.filter((item) => {
+    const ts = new Date(item.receivedAt || 0).getTime();
+    if (!Number.isFinite(ts) || ts <= 0) return true;
+    return ts >= cutoffMs;
+  });
+  const deletedCount = current.length - kept.length;
+  const nowIso = new Date(nowMs).toISOString();
+
+  const { dir, logsFile } = resolveWebhookFiles(dataDir);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  if (deletedCount > 0) {
+    fs.writeFileSync(logsFile, JSON.stringify(kept, null, 2), 'utf-8');
+  }
+  const updatedConfig = saveWhatsAppWebhookRetentionConfig({ lastCleanupAt: nowIso }, dataDir);
+  return {
+    deletedCount,
+    remainingCount: kept.length,
+    config: updatedConfig,
+  };
+}
+
+export function deleteWhatsAppWebhookLogs(
+  ids: string[],
+  dataDir?: string
+): { deletedCount: number; remaining: WhatsAppWebhookLog[] } {
+  const idSet = new Set((ids || []).map((x) => String(x)));
+  const current = getAllWhatsAppWebhookLogs(dataDir);
+  const remaining = current.filter((item) => !idSet.has(item.id));
+  const deletedCount = current.length - remaining.length;
+  const { dir, logsFile } = resolveWebhookFiles(dataDir);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(logsFile, JSON.stringify(remaining, null, 2), 'utf-8');
+  return { deletedCount, remaining };
+}
+
+export function clearAllWhatsAppWebhookLogs(
+  dataDir?: string
+): { deletedCount: number; remaining: WhatsAppWebhookLog[] } {
+  const current = getAllWhatsAppWebhookLogs(dataDir);
+  const { dir, logsFile } = resolveWebhookFiles(dataDir);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(logsFile, JSON.stringify([], null, 2), 'utf-8');
+  return { deletedCount: current.length, remaining: [] };
+}
+
+export function logWhatsAppWebhook(log: WhatsAppWebhookLog, dataDir?: string): void {
   try {
-    ensureDataDir();
-    const current = getAllWhatsAppWebhookLogs();
+    const { dir, logsFile } = resolveWebhookFiles(dataDir);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const current = getAllWhatsAppWebhookLogs(dataDir);
     current.unshift(log);
     if (current.length > 200) {
       current.length = 200;
     }
-    fs.writeFileSync(WHATSAPP_WEBHOOKS_FILE, JSON.stringify(current, null, 2), 'utf-8');
-    syncWhatsAppWebhookLogToFirestore(log).catch(() => {});
+    fs.writeFileSync(logsFile, JSON.stringify(current, null, 2), 'utf-8');
+    // Run lazy expiry right after write if auto-delete is enabled
+    runWebhookLogRetentionCleanup(Date.now(), dataDir);
+    if (!dataDir) {
+      syncWhatsAppWebhookLogToFirestore(log).catch(() => {});
+    }
   } catch (err) {
     console.warn('[WhatsApp Store] Webhook logging error:', err);
   }

@@ -1,0 +1,37 @@
+# AI Studio Prompt — Muse Permissions: rename "Custom" section to "Alert Template" + responsive grid layout
+
+Paste this whole prompt into Google AI Studio for the KenaX BD project. It changes ONLY the Muse Permissions screen (admin → Settings/Integration → Muse Permissions). Do not break any existing code, data, or functionality.
+
+---
+
+## Context
+
+The admin has a "Muse Permissions" screen. Permissions are grouped as Section → Tab → individual toggle rows, stored in Firestore `settings/musePermissions` (a flat map of key → boolean) plus UI metadata describing each permission's label, section and tab.
+
+Right now the screen has sections: CORE, CATALOG, LOGISTICS, SYSTEM, SALES, CUSTOMERS, AUTOMATION, and one section the app labels **"Custom"**, which contains a tab **"Order Template"** with 14 permissions (keys `fieldNewOrderNumber`, `fieldNewOrderDate`, `fieldNewOrderCustomerName`, `fieldNewOrderCustomerPhone`, `fieldNewOrderProduct`, `fieldNewOrderTotalAmount`, `fieldNewOrderPaymentMethod`, `fieldNewOrderPaymentDate`, `fieldNewOrderPaymentStatus`, `fieldNewOrderCourier`, `fieldNewOrderCourierCheck`, `fieldNewOrderDeliveryAddress`, `fieldNewOrderSourceChannel`, `fieldNewOrderTrackingNumber`). The Add Permission form's Section field is a fixed dropdown, so new sections can only be created as "Custom" — there is no way to name a section.
+
+## Task 1 — Renameable sections + free section names
+
+1. The section currently displayed as **"Custom"** must display as **"Alert Template"**. The 14 permissions and the "Order Template" tab inside it must stay exactly as they are — same keys, same values, same tab. This is a display-name change only; do not rename or recreate any permission key.
+2. Add a small **rename control** for sections (Super Admin only): an edit/pencil affordance on the section header that lets the admin rename that section's display title inline. The custom display name must be saved (Firestore — e.g. in the same settings area as the permissions metadata) and must survive reloads and redeploys. Default/fallback name for that section, if no custom name is stored, is "Alert Template".
+3. In the **Add Permission** form, extend the Section field: keep the existing section choices, and add a **"+ New section…"** option that reveals a text input where the admin types the new section's name. A permission added this way appears under a section with exactly that typed name. Existing behaviour for the built-in sections must not change.
+4. Renaming a section or adding one must never change any permission key or value in `settings/musePermissions`.
+
+## Task 2 — Responsive layout for the Muse Permissions screen
+
+Current problem: when a section is opened/expanded, its tabs and toggle rows stack in one long single column down the page while a large area on the side stays empty — the layout does not use the desktop width, and it looks broken/unbalanced.
+
+Fix the layout of this screen only:
+
+1. **Desktop (wide screens):** lay the sections out in a responsive multi-column grid (2–3 columns depending on width) so the full width of the page is used and no large empty side area remains. Section cards in a row should align neatly (start at the same top line; equal-height rows where reasonable). When a section expands, its tabs and toggle rows flow inside its card/grid cell — the page must stay balanced on both sides instead of one endless column on one side and blank space on the other.
+2. **Mobile (narrow screens):** single column, full width, everything stacked cleanly; toggles and labels must be easy to tap and read; no horizontal scrolling; no overlapping or cut-off text.
+3. The grid must reflow smoothly at intermediate widths (tablet) with no jumps, overlaps, or orphaned empty columns.
+4. Keep the existing visual style of the screen (same colors, cards, warm look). **No subtitle/description text anywhere** — headers and labels only, as the screen is now.
+5. Performance must stay smooth: expanding/collapsing sections and toggling switches must not lag or re-render the whole page heavily. Do not add heavy libraries for this.
+
+## Hard rules
+
+- Change ONLY the Muse Permissions screen and its section metadata storage. Do not touch storefront, checkout, orders, staff login, or any other admin screen.
+- Do not change, rename, delete, or recreate ANY existing permission key or value (there are currently 50 keys, including the 14 `fieldNewOrder*` keys and the `alert*` keys). All toggles must show the same ON/OFF state after the change as before.
+- Do not break the existing Add Permission, Save Changes, or Google Super Admin sign-in flows on this screen.
+- After the change, verify on both a desktop width and a mobile width: the section reads "Alert Template", "Order Template" tab still holds the same 14 toggles with their states preserved, sections fill the desktop width in a balanced grid, and mobile shows a clean single column.

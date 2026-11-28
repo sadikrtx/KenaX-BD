@@ -3,6 +3,10 @@ import type {
   EmailTemplate,
   EmailTemplateType,
   GmailAlertSettings,
+  GmailConnectionMethod,
+  GmailDerivedStatus,
+  GmailPermissionsConfig,
+  GmailPermissionTriggerKey,
   CustomerRecord,
   Order,
   Product,
@@ -12,7 +16,22 @@ import {
   getEmailTemplatesFromDB,
   saveEmailLogToDB,
   getGmailAlertSettingsFromDB,
+  saveGmailAlertSettingsToDB,
+  deleteEmailLogsBatchFromDB,
 } from './firebase';
+import {
+  evaluateGmailSendPermission,
+  getActiveGmailPermissions,
+  inferTriggerKeyForEmailType,
+} from './gmailPermissions';
+
+export const GMAIL_CONNECTION_UPDATED_EVENT = 'kenax_gmail_connection_updated';
+
+export function notifyGmailConnectionUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(GMAIL_CONNECTION_UPDATED_EVENT));
+  }
+}
 
 export const DEFAULT_GMAIL_SETTINGS: GmailAlertSettings = {
   enabled: true,
@@ -24,17 +43,24 @@ export const DEFAULT_GMAIL_SETTINGS: GmailAlertSettings = {
   smtpPort: 465,
   smtpUser: 'sadikrtx3060@gmail.com',
   smtpPass: '',
-  webhookUrl: 'https://script.google.com/macros/s/AKfycbz-561X29AU3IfkMxvjh__Wi6F9U0NteYNFIg7B2RpD8V5pbAvNoSVFP2Nu35NdP5HjXA/exec',
+  webhookUrl: '',
+  connectionMethod: 'smtp',
   notifyOnUserRegister: true,
   notifyOnAddToCart: true,
   notifyOnWishlist: true,
   notifyOnNewOrder: true,
   notifyOnStaffAudit: true,
-  footerHotline: '+880 1700-123456 / +880 1911-987654',
-  footerEmail: 'support@kenaxbd.com',
-  footerAddress: 'House 45, Road 27, Dhanmondi, Dhaka 1209, Bangladesh',
+  footerStoreName: 'KenaX BD',
+  footerHotline: '+880 1887-713212',
+  footerEmail: 'kenaxbd@gmail.com',
+  footerAddress: 'Tangail, Bangladesh',
   footerTrustText: '✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery',
+  logRetentionDays: null,
 };
+
+// Global in-memory cache for settings & templates (declared before generateEmailHtml initialization)
+let cachedTemplates: Record<string, EmailTemplate> | null = null;
+let cachedSettings: GmailAlertSettings | null = null;
 
 export const DEFAULT_EMAIL_TEMPLATES: Record<EmailTemplateType, EmailTemplate> = {
   user_welcome: {
@@ -50,7 +76,7 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<EmailTemplateType, EmailTemplate> =
       customerEmail: 'sadikrtx3060@gmail.com',
       customerMobile: '+880 1712-345678',
       loginUrl: 'https://kenaxbd.com/login',
-      supportPhone: '+880 1800-KENAXBD',
+      supportPhone: '+880 1887-713212',
     },
     enabled: true,
     headline: 'Hello, {{customerName}}! 👋',
@@ -123,7 +149,7 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<EmailTemplateType, EmailTemplate> =
           <!-- Footer -->
           <tr>
             <td style="background-color: #f1f5f9; padding: 20px 30px; text-align: center; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b;">
-              <p style="margin: 0 0 6px 0;">KenaX BD • House #14, Road #07, Dhanmondi, Dhaka-1209, Bangladesh</p>
+              <p style="margin: 0 0 6px 0;">KenaX BD • Tangail, Bangladesh</p>
               <p style="margin: 0;">© 2026 KenaX BD. All rights reserved.</p>
             </td>
           </tr>
@@ -338,7 +364,7 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<EmailTemplateType, EmailTemplate> =
       customerName: 'Sadik Rahman',
       totalAmount: '৳2,350',
       reviewUrl: 'https://kenaxbd.ai.studio',
-      supportPhone: '+880 1700-123456',
+      supportPhone: '+880 1887-713212',
     },
     enabled: true,
     headline: 'Your order #{{orderId}} has been successfully delivered! 🎉',
@@ -653,6 +679,56 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<EmailTemplateType, EmailTemplate> =
   </table>
 </body>
 </html>`,
+  },
+
+  user_order_cancelled: {
+    id: 'user_order_cancelled',
+    title: 'Order Cancelled',
+    banglaTitle: 'অর্ডার বাতিল',
+    category: 'user',
+    subject: '',
+    description: '',
+    variables: ['customerName', 'orderId', 'totalAmount', 'supportPhone'],
+    sampleData: {
+      customerName: 'মোহাম্মদ সাদিক',
+      orderId: 'KB-882194',
+      totalAmount: '৳২,৫০০',
+      supportPhone: '+880 1887-713212',
+    },
+    enabled: false,
+    isEmptySlot: true,
+    headline: '',
+    bodyMessage: '',
+    highlightNote: '',
+    buttonText: '',
+    buttonUrl: '',
+    footerNote: '',
+    htmlContent: '',
+  },
+
+  user_abandoned_cart: {
+    id: 'user_abandoned_cart',
+    title: 'Abandoned Cart',
+    banglaTitle: 'অসম্পূর্ণ কার্ট',
+    category: 'user',
+    subject: '',
+    description: '',
+    variables: ['customerName', 'productName', 'cartTotal', 'cartUrl'],
+    sampleData: {
+      customerName: 'মোহাম্মদ সাদিক',
+      productName: 'নমুনা প্রোডাক্ট',
+      cartTotal: '৳২,৫০০',
+      cartUrl: 'https://kenaxbd.ai.studio/?openCart=true',
+    },
+    enabled: false,
+    isEmptySlot: true,
+    headline: '',
+    bodyMessage: '',
+    highlightNote: '',
+    buttonText: '',
+    buttonUrl: '',
+    footerNote: '',
+    htmlContent: '',
   },
 
   staff_new_user_registered: {
@@ -1086,6 +1162,7 @@ export const OFFICIAL_KENAX_SEAL_SVG = `<svg xmlns="http://www.w3.org/2000/svg" 
 export function generateEmailHtml(
   template: EmailTemplate,
   options?: {
+    footerStoreName?: string;
     footerHotline?: string;
     footerEmail?: string;
     footerAddress?: string;
@@ -1097,55 +1174,67 @@ export function generateEmailHtml(
   const highlightNote = template.highlightNote || '';
   const buttonText = template.buttonText || '';
   const buttonUrl = template.buttonUrl || '#';
-  const footerNote = template.footerNote || 'Need assistance? Contact our 24/7 customer care desk.';
+  const footerNote = template.footerNote || '';
 
   // Resolve dynamic email footer contacts from in-memory Firestore-hydrated Gmail settings or options
   const activeSettings = cachedSettings ? { ...DEFAULT_GMAIL_SETTINGS, ...cachedSettings } : DEFAULT_GMAIL_SETTINGS;
 
+  const footerStoreName =
+    options?.footerStoreName !== undefined
+      ? options.footerStoreName
+      : (activeSettings.footerStoreName ?? DEFAULT_GMAIL_SETTINGS.footerStoreName ?? 'KenaX BD');
   const footerHotline =
-    options?.footerHotline !== undefined ? options.footerHotline : (activeSettings.footerHotline ?? '+880 1700-123456 / +880 1911-987654');
+    options?.footerHotline !== undefined ? options.footerHotline : (activeSettings.footerHotline ?? DEFAULT_GMAIL_SETTINGS.footerHotline ?? '');
   const footerEmail =
-    options?.footerEmail !== undefined ? options.footerEmail : (activeSettings.footerEmail ?? 'support@kenaxbd.com');
+    options?.footerEmail !== undefined ? options.footerEmail : (activeSettings.footerEmail ?? DEFAULT_GMAIL_SETTINGS.footerEmail ?? '');
   const footerAddress =
-    options?.footerAddress !== undefined ? options.footerAddress : (activeSettings.footerAddress ?? 'House 45, Road 27, Dhanmondi, Dhaka 1209, Bangladesh');
+    options?.footerAddress !== undefined ? options.footerAddress : (activeSettings.footerAddress ?? DEFAULT_GMAIL_SETTINGS.footerAddress ?? '');
   const footerTrustText =
     options?.footerTrustText !== undefined
       ? options.footerTrustText
-      : (activeSettings.footerTrustText ?? '✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery');
+      : (activeSettings.footerTrustText ?? DEFAULT_GMAIL_SETTINGS.footerTrustText ?? '');
+
+  const baseId = (template.sourceTemplateId || template.id) as EmailTemplateType;
 
   let accentColor = '#10b981';
   let statusBadge = '';
-  if (template.id === 'user_add_to_cart') {
+  if (baseId === 'user_add_to_cart') {
     accentColor = '#0ea5e9';
     statusBadge = 'Shopping Bag Update';
-  } else if (template.id === 'user_order_placed') {
+  } else if (baseId === 'user_order_placed') {
     accentColor = '#f59e0b';
     statusBadge = 'Status: Pending (Order Queue)';
-  } else if (template.id === 'user_order_confirmed') {
+  } else if (baseId === 'user_order_confirmed') {
     accentColor = '#10b981';
     statusBadge = '✓ Status: Confirmed & Approved';
-  } else if (template.id === 'user_order_processing') {
+  } else if (baseId === 'user_order_processing') {
     accentColor = '#6366f1';
     statusBadge = '⚙️ Status: Processing (Quality Check & Packing)';
-  } else if (template.id === 'user_order_picked') {
+  } else if (baseId === 'user_order_picked') {
     accentColor = '#059669';
     statusBadge = '🚚 Status: Handed Over to Courier';
-  } else if (template.id === 'staff_new_user_registered') {
+  } else if (baseId === 'user_order_cancelled') {
+    accentColor = '#dc2626';
+    statusBadge = 'Status: Cancelled';
+  } else if (baseId === 'user_abandoned_cart') {
+    accentColor = '#f59e0b';
+    statusBadge = 'Cart Reminder';
+  } else if (baseId === 'staff_new_user_registered') {
     accentColor = '#8b5cf6';
     statusBadge = 'New Customer Profile';
-  } else if (template.id === 'staff_cart_wishlist_alert') {
+  } else if (baseId === 'staff_cart_wishlist_alert') {
     accentColor = '#0284c7';
     statusBadge = 'Cart & Wishlist Live Tracker';
-  } else if (template.id === 'staff_new_order_alert') {
+  } else if (baseId === 'staff_new_order_alert') {
     accentColor = '#ef4444';
     statusBadge = 'Order #{{orderId}} requires review & confirmation';
-  } else if (template.id === 'super_admin_audit_alert') {
+  } else if (baseId === 'super_admin_audit_alert') {
     accentColor = '#a855f7';
     statusBadge = 'High Security Audit Trail';
   }
 
   let detailsCardHtml = '';
-  if (template.id === 'user_welcome') {
+  if (baseId === 'user_welcome') {
     detailsCardHtml = `
       <div style="background-color: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0; padding: 18px; margin-bottom: 25px;">
         <h3 style="margin: 0 0 10px 0; color: #1e293b; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">Account Overview:</h3>
@@ -1155,7 +1244,7 @@ export function generateEmailHtml(
           <tr><td style="color: #64748b;">Phone:</td><td style="font-weight: 600;">{{customerMobile}}</td></tr>
         </table>
       </div>`;
-  } else if (template.id === 'user_add_to_cart') {
+  } else if (baseId === 'user_add_to_cart') {
     detailsCardHtml = `
       <table width="100%" cellpadding="12" cellspacing="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; margin-bottom: 24px;">
         <tr>
@@ -1179,7 +1268,7 @@ export function generateEmailHtml(
           </tr>
         </table>
       </div>`;
-  } else if (template.id === 'user_order_placed') {
+  } else if (baseId === 'user_order_placed') {
     detailsCardHtml = `
       <div style="background-color: #fffbeb; border: 1px solid #fef3c7; border-radius: 8px; padding: 18px; margin-bottom: 20px;">
         <table width="100%" cellpadding="6" cellspacing="0" style="font-size: 14px; color: #1e293b;">
@@ -1189,17 +1278,8 @@ export function generateEmailHtml(
           <tr><td style="color: #78350f; font-weight: 600;">Delivery Address:</td><td>{{deliveryAddress}}</td></tr>
           <tr><td style="color: #78350f; font-weight: 600;">Items:</td><td>{{itemsSummary}}</td></tr>
         </table>
-      </div>
-
-      <!-- Telegram Bot Subscription Banner -->
-      <div style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); border-radius: 10px; padding: 18px; color: #ffffff; text-align: center; margin-bottom: 25px; box-shadow: 0 4px 12px rgba(2, 132, 199, 0.25);">
-        <h3 style="margin: 0 0 6px 0; font-size: 15px; font-weight: 800; color: #ffffff;">🤖 Subscribe for Live Telegram Push Updates</h3>
-        <p style="margin: 0 0 12px 0; font-size: 13px; color: #e0f2fe; line-height: 1.4;">Get real-time notification alerts on Telegram when your parcel is confirmed, packed, and handed to courier!</p>
-        <a href="https://t.me/KenaX_Official_Bot?start=order_{{orderId}}" target="_blank" style="display: inline-block; background-color: #ffffff; color: #0284c7; font-weight: 800; padding: 9px 20px; border-radius: 8px; text-decoration: none; font-size: 13px;">
-          📲 Connect Telegram Bot Now
-        </a>
       </div>`;
-  } else if (template.id === 'user_order_confirmed') {
+  } else if (baseId === 'user_order_confirmed') {
     detailsCardHtml = `
       <div style="background-color: #f0fdf4; border: 1px solid #dcfce7; border-radius: 8px; padding: 18px; margin-bottom: 20px;">
         <table width="100%" cellpadding="6" cellspacing="0" style="font-size: 14px; color: #166534;">
@@ -1208,17 +1288,8 @@ export function generateEmailHtml(
           <tr><td style="font-weight: 600;">Verified By:</td><td>{{confirmedBy}}</td></tr>
           <tr><td style="font-weight: 600;">Estimated Delivery:</td><td>{{estimatedDelivery}}</td></tr>
         </table>
-      </div>
-
-      <!-- Telegram Bot Subscription Banner -->
-      <div style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); border-radius: 10px; padding: 18px; color: #ffffff; text-align: center; margin-bottom: 25px;">
-        <h3 style="margin: 0 0 6px 0; font-size: 15px; font-weight: 800; color: #ffffff;">🤖 Live Tracking on Telegram Bot</h3>
-        <p style="margin: 0 0 12px 0; font-size: 13px; color: #e0f2fe; line-height: 1.4;">Subscribe to receive real-time courier dispatch notifications directly in your Telegram chat.</p>
-        <a href="https://t.me/KenaX_Official_Bot?start=order_{{orderId}}" target="_blank" style="display: inline-block; background-color: #ffffff; color: #0284c7; font-weight: 800; padding: 9px 20px; border-radius: 8px; text-decoration: none; font-size: 13px;">
-          📲 Track Order on Telegram
-        </a>
       </div>`;
-  } else if (template.id === 'user_order_processing') {
+  } else if (baseId === 'user_order_processing') {
     detailsCardHtml = `
       <div style="background-color: #eef2ff; border: 1px solid #e0e7ff; border-radius: 8px; padding: 18px; margin-bottom: 20px;">
         <table width="100%" cellpadding="6" cellspacing="0" style="font-size: 14px; color: #3730a3;">
@@ -1226,15 +1297,8 @@ export function generateEmailHtml(
           <tr><td style="font-weight: 600;">Fulfillment Hub:</td><td>{{warehouseHub}}</td></tr>
           <tr><td style="font-weight: 600;">Current Step:</td><td>Barcode scanning &amp; security sealing</td></tr>
         </table>
-      </div>
-
-      <div style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); border-radius: 10px; padding: 18px; color: #ffffff; text-align: center; margin-bottom: 25px;">
-        <h3 style="margin: 0 0 6px 0; font-size: 15px; font-weight: 800; color: #ffffff;">🤖 Get Courier Handover Alerts on Telegram</h3>
-        <a href="https://t.me/KenaX_Official_Bot?start=order_{{orderId}}" target="_blank" style="display: inline-block; background-color: #ffffff; color: #0284c7; font-weight: 800; padding: 9px 20px; border-radius: 8px; text-decoration: none; font-size: 13px; margin-top: 8px;">
-          📲 Subscribe on Telegram Bot
-        </a>
       </div>`;
-  } else if (template.id === 'user_order_picked') {
+  } else if (baseId === 'user_order_picked') {
     detailsCardHtml = `
       <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 18px; margin-bottom: 20px;">
         <table width="100%" cellpadding="6" cellspacing="0" style="font-size: 14px; color: #065f46;">
@@ -1243,15 +1307,8 @@ export function generateEmailHtml(
           <tr><td style="font-weight: 600;">Tracking Number:</td><td style="font-family: monospace; font-weight: 700; color: #0284c7; font-size: 15px;">{{trackingNumber}}</td></tr>
           <tr><td style="font-weight: 600;">Estimated Arrival:</td><td>{{estimatedDelivery}}</td></tr>
         </table>
-      </div>
-
-      <div style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); border-radius: 10px; padding: 18px; color: #ffffff; text-align: center; margin-bottom: 25px;">
-        <h3 style="margin: 0 0 6px 0; font-size: 15px; font-weight: 800; color: #ffffff;">🤖 Live Courier Tracking via Telegram</h3>
-        <a href="https://t.me/KenaX_Official_Bot?start=order_{{orderId}}" target="_blank" style="display: inline-block; background-color: #ffffff; color: #0284c7; font-weight: 800; padding: 9px 20px; border-radius: 8px; text-decoration: none; font-size: 13px; margin-top: 8px;">
-          📲 Open Telegram Live Tracking
-        </a>
       </div>`;
-  } else if (template.id === 'staff_new_user_registered') {
+  } else if (baseId === 'staff_new_user_registered') {
     detailsCardHtml = `
       <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
         <table width="100%" cellpadding="5" cellspacing="0" style="font-size: 14px;">
@@ -1261,7 +1318,7 @@ export function generateEmailHtml(
           <tr><td style="color: #64748b;">Registration Time:</td><td style="color: #64748b;">{{registeredAt}}</td></tr>
         </table>
       </div>`;
-  } else if (template.id === 'staff_cart_wishlist_alert') {
+  } else if (baseId === 'staff_cart_wishlist_alert') {
     detailsCardHtml = `
       <div style="background-color: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
         <table width="100%" cellpadding="5" cellspacing="0" style="font-size: 14px;">
@@ -1273,7 +1330,7 @@ export function generateEmailHtml(
           <tr><td style="color: #0369a1; font-weight: 600;">Cart Total:</td><td style="font-weight: 700;">{{cartTotal}}</td></tr>
         </table>
       </div>`;
-  } else if (template.id === 'staff_new_order_alert') {
+  } else if (baseId === 'staff_new_order_alert') {
     detailsCardHtml = `
       <div style="background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
         <table width="100%" cellpadding="5" cellspacing="0" style="font-size: 14px;">
@@ -1286,7 +1343,7 @@ export function generateEmailHtml(
           <tr><td style="color: #991b1b; font-weight: 600;">Items:</td><td>{{itemsList}}</td></tr>
         </table>
       </div>`;
-  } else if (template.id === 'super_admin_audit_alert') {
+  } else if (baseId === 'super_admin_audit_alert') {
     detailsCardHtml = `
       <div style="background-color: #faf5ff; border: 1px solid #f3e8ff; border-left: 4px solid #a855f7; border-radius: 8px; padding: 18px; margin-bottom: 24px;">
         <p style="margin: 0 0 8px 0; color: #6b21a8; font-size: 13px; font-weight: 700; text-transform: uppercase;">Action Summary:</p>
@@ -1435,34 +1492,38 @@ export function generateEmailHtml(
           <!-- 3. OFFICIAL FOOTER WITH STORE CONTACTS & TRUST ASSURANCES -->
           <!-- ========================================================= -->
           <tr>
-            <td style="background-color: #060b17; padding: 26px 24px; text-align: center; border-top: 1px solid #1e293b; color: #94a3b8; font-size: 12px;">
-              
-              <!-- Store Contacts (Dynamic, Editable & Deletable) -->
-              <table align="center" cellpadding="3" cellspacing="0" style="margin: 0 auto 12px auto; font-size: 12px; color: #cbd5e1; max-width: 520px;">
+            <td style="background-color: #FFF9EC; padding: 24px 24px 22px 24px; text-align: center; border-top: 3px solid #F2A007; color: #0f172a; font-size: 12px;">
+              <!-- Bold High-Contrast Store Name -->
+              <div style="margin: 0 0 12px 0; font-size: 17px; font-weight: 800; color: #0F766E; letter-spacing: -0.2px;">
+                ${footerStoreName}
+              </div>
+
+              <!-- Store Contacts (Dynamic, Clean High-Contrast Boxes) -->
+              ${(footerHotline || footerEmail || footerAddress) ? `
+              <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 520px; margin: 0 auto 14px auto;">
                 ${(footerHotline || footerEmail) ? `
                 <tr>
-                  <td align="center">
-                    ${footerHotline ? `📞 <strong>Hotline:</strong> ${footerHotline}` : ''}
-                    ${(footerHotline && footerEmail) ? ` &nbsp;|&nbsp; ` : ''}
-                    ${footerEmail ? `✉️ <strong>Email:</strong> ${footerEmail}` : ''}
+                  <td align="center" style="padding-bottom: 6px;">
+                    ${footerHotline ? `<span style="display: inline-block; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 12px; margin: 2px 4px; color: #0f172a; font-size: 12px; font-weight: 600;">ফোন: <strong style="color: #0F766E;">${footerHotline}</strong></span>` : ''}
+                    ${footerEmail ? `<span style="display: inline-block; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 12px; margin: 2px 4px; color: #0f172a; font-size: 12px; font-weight: 600;">ইমেইল: <strong style="color: #0F766E;">${footerEmail}</strong></span>` : ''}
                   </td>
                 </tr>` : ''}
                 ${footerAddress ? `
                 <tr>
-                  <td align="center" style="color: #94a3b8; font-size: 11px;">
-                    📍 <strong>Store Address:</strong> ${footerAddress}
+                  <td align="center">
+                    <span style="display: inline-block; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 12px; margin: 2px 4px; color: #1e293b; font-size: 12px; font-weight: 600;">ঠিকানা: ${footerAddress}</span>
                   </td>
                 </tr>` : ''}
-              </table>
+              </table>` : ''}
 
               <!-- Trust Assurances & Copyright -->
-              <div style="border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 12px; margin-top: 6px;">
+              <div style="border-top: 1px solid #e2d9c2; padding-top: 12px; margin-top: 4px;">
                 ${footerTrustText ? `
-                <p style="margin: 0 0 4px 0; font-size: 11px; font-weight: 700; color: #38bdf8; letter-spacing: 0.6px; text-transform: uppercase;">
+                <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 700; color: #0F766E;">
                   ${footerTrustText}
                 </p>` : ''}
-                <p style="margin: 0; font-size: 11px; color: #64748b;">
-                  © 2026 KenaX BD. All rights reserved. Smart Shopping, Better Living.
+                <p style="margin: 0; font-size: 11px; font-weight: 600; color: #334155;">
+                  © 2026 ${footerStoreName}. All rights reserved.
                 </p>
               </div>
 
@@ -1477,38 +1538,370 @@ export function generateEmailHtml(
 </html>`;
 }
 
-// Ensure all default email templates are initialized with official branding
+// ============================================================================
+// DISPLAY TITLES, BANGLA VARIABLE CHIPS, CONNECTION DERIVATION & RETENTION HELPERS
+// ============================================================================
+
+export const TELEGRAM_PROMO_REMOVED_TEMPLATES: EmailTemplateType[] = [
+  'user_order_placed',
+  'user_order_confirmed',
+  'user_order_processing',
+  'user_order_picked',
+];
+
+export const DISPLAY_TITLE_OVERRIDES: Record<string, { title: string; banglaTitle: string }> = {
+  user_order_placed: { title: 'Order Placed', banglaTitle: 'নতুন অর্ডার কনফার্মেশন (কাস্টমার)' },
+  user_order_picked: { title: 'Order Shipped', banglaTitle: 'অর্ডার কুরিয়ারে প্রেরণ (শিপড)' },
+  user_welcome: { title: 'Welcome Email', banglaTitle: 'নতুন কাস্টমার স্বাগতম ইমেইল' },
+  user_add_to_cart: { title: 'Add to Cart Reminder', banglaTitle: 'কার্টে যোগ করার রিমাইন্ডার' },
+  user_order_confirmed: { title: 'Order Confirmed', banglaTitle: 'অর্ডার কনফার্মড' },
+  user_order_processing: { title: 'Order Processing', banglaTitle: 'অর্ডার প্রসেসিং ও প্যাকিং' },
+  user_order_delivered: { title: 'Order Delivered & Review', banglaTitle: 'অর্ডার ডেলিভারি ও রিভিউ অনুরোধ' },
+  user_order_cancelled: { title: 'Order Cancelled', banglaTitle: 'অর্ডার বাতিল' },
+  user_abandoned_cart: { title: 'Abandoned Cart', banglaTitle: 'অসম্পূর্ণ কার্ট' },
+  staff_new_user_registered: { title: 'Staff Alert: New Customer', banglaTitle: 'স্টাফ অ্যালার্ট: নতুন কাস্টমার' },
+  staff_cart_wishlist_alert: { title: 'Staff Alert: Cart / Wishlist', banglaTitle: 'স্টাফ অ্যালার্ট: কার্ট ও উইশলিস্ট' },
+  staff_new_order_alert: { title: 'Staff Alert: New Order', banglaTitle: 'স্টাফ অ্যালার্ট: নতুন অর্ডার' },
+  super_admin_audit_alert: { title: 'Super Admin: Staff Audit', banglaTitle: 'সুপার অ্যাডমিন: স্টাফ অডিট অ্যালার্ট' },
+};
+
+export function getTemplateDisplayName(template: EmailTemplate): string {
+  const override = DISPLAY_TITLE_OVERRIDES[template.id];
+  if (override) {
+    // Clean audit-flagged merged names in DISPLAY ONLY while honoring duplicated suffix
+    return template.isCustomDuplicate ? template.title : override.banglaTitle;
+  }
+  return template.title || template.banglaTitle || template.id;
+}
+
+export function isTemplateBlankDraft(template: EmailTemplate): boolean {
+  return !String(template.subject || '').trim() && !String(template.bodyMessage || '').trim() && !String(template.headline || '').trim();
+}
+
+export interface EmailVariableChipDef {
+  key: string;
+  chipLabel: string; // e.g. "[কাস্টমারের নাম]"
+}
+
+export const EMAIL_VARIABLE_CHIPS: EmailVariableChipDef[] = [
+  { key: 'customerName', chipLabel: '[কাস্টমারের নাম]' },
+  { key: 'customerEmail', chipLabel: '[কাস্টমারের ইমেইল]' },
+  { key: 'customerMobile', chipLabel: '[কাস্টমারের মোবাইল]' },
+  { key: 'customerPhone', chipLabel: '[কাস্টমারের ফোন]' },
+  { key: 'userName', chipLabel: '[কাস্টমারের নাম]' },
+  { key: 'userEmail', chipLabel: '[ইমেইল ঠিকানা]' },
+  { key: 'userPhone', chipLabel: '[ফোন নম্বর]' },
+  { key: 'registeredAt', chipLabel: '[নিবন্ধনের সময়]' },
+  { key: 'orderId', chipLabel: '[অর্ডার নম্বর]' },
+  { key: 'totalAmount', chipLabel: '[মোট টাকা]' },
+  { key: 'paymentMethod', chipLabel: '[পেমেন্ট মেথড]' },
+  { key: 'deliveryAddress', chipLabel: '[ডেলিভারি ঠিকানা]' },
+  { key: 'deliveryZone', chipLabel: '[ডেলিভারি জোন]' },
+  { key: 'itemsSummary', chipLabel: '[পণ্যের তালিকা]' },
+  { key: 'itemsList', chipLabel: '[পণ্যের বিবরণ]' },
+  { key: 'productName', chipLabel: '[প্রোডাক্টের নাম]' },
+  { key: 'productPrice', chipLabel: '[প্রোডাক্টের দাম]' },
+  { key: 'productQuantity', chipLabel: '[পরিমাণ]' },
+  { key: 'cartTotal', chipLabel: '[কার্ট মোট]' },
+  { key: 'productImage', chipLabel: '[প্রোডাক্টের ছবি]' },
+  { key: 'courierName', chipLabel: '[কুরিয়ার]' },
+  { key: 'trackingNumber', chipLabel: '[ট্র্যাকিং নম্বর]' },
+  { key: 'confirmedBy', chipLabel: '[কনফার্ম করেছেন]' },
+  { key: 'estimatedDelivery', chipLabel: '[আনুমানিক ডেলিভারি]' },
+  { key: 'warehouseHub', chipLabel: '[ফুলফিলমেন্ট হাব]' },
+  { key: 'actionType', chipLabel: '[অ্যাকশনের ধরন]' },
+  { key: 'actorName', chipLabel: '[স্টাফের নাম]' },
+  { key: 'actorRole', chipLabel: '[স্টাফের পদবি]' },
+  { key: 'actorId', chipLabel: '[স্টাফ আইডি]' },
+  { key: 'actionTitle', chipLabel: '[কাজের শিরোনাম]' },
+  { key: 'actionDetails', chipLabel: '[কাজের বিবরণ]' },
+  { key: 'targetId', chipLabel: '[টার্গেট আইডি]' },
+  { key: 'timestamp', chipLabel: '[সময়]' },
+  { key: 'superAdminEmail', chipLabel: '[সুপার অ্যাডমিন ইমেইল]' },
+  { key: 'supportPhone', chipLabel: '[সাপোর্ট নম্বর]' },
+  { key: 'storeName', chipLabel: '[দোকানের নাম]' },
+  { key: 'loginUrl', chipLabel: '[লগইন লিংক]' },
+  { key: 'cartUrl', chipLabel: '[কার্ট লিংক]' },
+  { key: 'orderTrackingUrl', chipLabel: '[অর্ডার ট্র্যাকিং লিংক]' },
+  { key: 'reviewUrl', chipLabel: '[রিভিউ লিংক]' },
+  { key: 'adminDashboardUrl', chipLabel: '[অ্যাডমিন লিংক]' },
+  { key: 'adminOrderUrl', chipLabel: '[অর্ডার লিংক]' },
+];
+
+const KEY_TO_CHIP = new Map<string, string>(EMAIL_VARIABLE_CHIPS.map((c) => [c.key, c.chipLabel]));
+const CHIP_TO_KEY = new Map<string, string>();
+for (const c of EMAIL_VARIABLE_CHIPS) {
+  if (!CHIP_TO_KEY.has(c.chipLabel)) {
+    CHIP_TO_KEY.set(c.chipLabel, c.key);
+  }
+}
+
+export function getChipForVariable(varKey: string): string {
+  return KEY_TO_CHIP.get(varKey) || `[তথ্য:${varKey}]`;
+}
+
+/**
+ * Losslessly convert stored {{variable}} syntax to friendly Bangla [chip] labels for editor UI.
+ * Note: For keys that share a Bangla label (e.g. userName vs customerName), prefer key-specific lookup
+ * when ambiguous keys could occur in the same template; here userName only appears in staff_new_user_registered.
+ */
+export function tokensToChips(text: string, templateVars?: string[]): string {
+  if (!text) return '';
+  return text.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, key: string) => {
+    // Disambiguate customerName vs userName if both aren't expected, keeping [কাস্টমারের নাম]
+    if (key === 'userName' && templateVars && templateVars.includes('customerName')) {
+      return '[ইউজার নাম]';
+    }
+    return KEY_TO_CHIP.get(key) || `[তথ্য:${key}]`;
+  });
+}
+
+/**
+ * Losslessly convert editor Bangla [chip] labels back to stored {{variable}} tokens on save.
+ */
+export function chipsToTokens(text: string, templateVars?: string[]): string {
+  if (!text) return '';
+  let out = text.replace(/\[তথ্য:([a-zA-Z0-9_]+)\]/g, (_m, k) => `{{${k}}}`);
+  out = out.replace(/\[ইউজার নাম\]/g, '{{userName}}');
+  for (const c of EMAIL_VARIABLE_CHIPS) {
+    if (!out.includes(c.chipLabel)) continue;
+    // Resolve shared chipLabel `[কাস্টমারের নাম]` intelligently based on template variables
+    let targetKey = CHIP_TO_KEY.get(c.chipLabel) || c.key;
+    if (c.chipLabel === '[কাস্টমারের নাম]' && templateVars?.includes('userName') && !templateVars.includes('customerName')) {
+      targetKey = 'userName';
+    }
+    out = out.split(c.chipLabel).join(`{{${targetKey}}}`);
+  }
+  return out;
+}
+
+export interface GmailConnectionStatusInfo {
+  status: GmailDerivedStatus;
+  labelBn: string;
+  method: GmailConnectionMethod;
+  isAdded: boolean;
+  lastSuccessAt?: string;
+  lastError?: string;
+  lastErrorAt?: string;
+}
+
+export function deriveGmailConnectionState(
+  settings: Partial<GmailAlertSettings> | null | undefined,
+  logs: EmailLog[] = []
+): GmailConnectionStatusInfo {
+  const s = settings || {};
+  const method: GmailConnectionMethod =
+    s.connectionMethod ||
+    (!s.smtpPass?.trim() && s.webhookUrl?.trim() ? 'smtp' : s.webhookUrl?.trim() ? 'webhook' : 'smtp');
+
+  const hasWebhook = Boolean(s.webhookUrl && s.webhookUrl.trim().length > 0);
+  const hasSmtpPass = Boolean(s.smtpPass && s.smtpPass.trim().length > 0);
+  const hasSenderEmail = Boolean((s.smtpUser || s.senderEmail || '').trim().length > 0);
+
+  // Latest success / error from logs or settings metadata
+  const sortedLogs = [...logs].sort(
+    (a, b) => new Date(b.timestamp || b.sentDate || 0).getTime() - new Date(a.timestamp || a.sentDate || 0).getTime()
+  );
+  const latestSuccessLog = sortedLogs.find((l) => l.status === 'Delivered' || l.status === 'Sent');
+  const latestErrorLog = sortedLogs.find((l) => l.status === 'Failed' || Boolean(l.error || l.errorMessage));
+
+  const lastSuccessAt = latestSuccessLog?.timestamp || latestSuccessLog?.sentDate || s.lastSuccessAt;
+  const lastError = latestErrorLog?.error || latestErrorLog?.errorMessage || s.lastError;
+  const lastErrorAt = latestErrorLog?.timestamp || latestErrorLog?.sentDate || s.lastErrorAt;
+
+  // Explicitly disconnected OR completely empty -> সংযুক্ত নয়
+  if (s.isConnected === false || (!hasWebhook && !hasSmtpPass && !hasSenderEmail)) {
+    return {
+      status: 'not_connected',
+      labelBn: 'সংযুক্ত নয়',
+      method,
+      isAdded: false,
+      lastSuccessAt,
+      lastError,
+      lastErrorAt,
+    };
+  }
+
+  // Chosen method configuration completeness
+  const isConfiguredForMethod =
+    method === 'smtp' ? hasSenderEmail && hasSmtpPass : hasWebhook;
+
+  if (!isConfiguredForMethod) {
+    // Today's exact state: webhookUrl or senderEmail exists, SMTP App Password missing -> আংশিক সেটআপ
+    return {
+      status: 'partial',
+      labelBn: 'আংশিক সেটআপ',
+      method,
+      isAdded: true,
+      lastSuccessAt,
+      lastError,
+      lastErrorAt,
+    };
+  }
+
+  // Fully configured, check if a real dispatch has ever succeeded
+  if (!lastSuccessAt) {
+    return {
+      status: 'unverified',
+      labelBn: 'যাচাই হয়নি',
+      method,
+      isAdded: true,
+      lastSuccessAt,
+      lastError,
+      lastErrorAt,
+    };
+  }
+
+  return {
+    status: 'connected',
+    labelBn: 'সংযুক্ত',
+    method,
+    isAdded: true,
+    lastSuccessAt,
+    lastError,
+    lastErrorAt,
+  };
+}
+
+export function isGmailIntegrationVisible(
+  settings: Partial<GmailAlertSettings> | null | undefined
+): boolean {
+  if (!settings) return false;
+  if (settings.isConnected === false) return false;
+  const state = deriveGmailConnectionState(settings);
+  return state.isAdded;
+}
+
+export function isGmailSidebarTabVisible(
+  settings: Partial<GmailAlertSettings> | null | undefined
+): boolean {
+  if (!settings) return false;
+  if (settings.isConnected === false) return false;
+  const state = deriveGmailConnectionState(settings);
+  return state.isAdded;
+}
+
+export function hasLegacyFooterPlaceholders(settings: Partial<GmailAlertSettings> | null | undefined): boolean {
+  if (!settings) return false;
+  const combined = `${settings.footerHotline || ''} ${settings.footerEmail || ''} ${settings.footerAddress || ''}`.toLowerCase();
+  return (
+    combined.includes('dhanmondi') ||
+    combined.includes('support@kenaxbd.com') ||
+    combined.includes('1700-123456') ||
+    combined.includes('1911-987654')
+  );
+}
+
+export function getCorrectedFooterValues(settings?: Partial<GmailAlertSettings> | null) {
+  const hasLegacyHotline =
+    !settings?.footerHotline ||
+    settings.footerHotline.includes('1700-123456') ||
+    settings.footerHotline.includes('1911-987654');
+  const hasLegacyEmail = !settings?.footerEmail || settings.footerEmail === 'support@kenaxbd.com';
+  const hasLegacyAddr = !settings?.footerAddress || settings.footerAddress.toLowerCase().includes('dhanmondi');
+  return {
+    footerStoreName: settings?.footerStoreName || 'KenaX BD',
+    footerHotline: hasLegacyHotline ? '+880 1887-713212' : settings!.footerHotline!,
+    footerEmail: hasLegacyEmail ? 'kenaxbd@gmail.com' : settings!.footerEmail!,
+    footerAddress: hasLegacyAddr ? 'Tangail, Bangladesh' : settings!.footerAddress!,
+    footerTrustText:
+      settings?.footerTrustText ??
+      DEFAULT_GMAIL_SETTINGS.footerTrustText ??
+      '✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery',
+  };
+}
+
+export function getTodaySentCount(logs: EmailLog[], nowMs: number = Date.now()): number {
+  const nowDate = new Date(nowMs);
+  const startOfDay = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  return logs.filter((l) => {
+    if (l.status !== 'Delivered' && l.status !== 'Sent') return false;
+    const t = new Date(l.timestamp || l.sentDate || 0).getTime();
+    return Number.isFinite(t) && t >= startOfDay;
+  }).length;
+}
+
+export function getExpiredLogIds(
+  logs: EmailLog[],
+  retentionDays: number | null | undefined,
+  nowMs: number = Date.now()
+): string[] {
+  if (!retentionDays || retentionDays <= 0) return [];
+  const cutoffMs = nowMs - retentionDays * 24 * 60 * 60 * 1000;
+  return logs
+    .filter((l) => {
+      const t = new Date(l.timestamp || l.sentDate || 0).getTime();
+      return Number.isFinite(t) && t > 0 && t < cutoffMs;
+    })
+    .map((l) => l.id);
+}
+
+export async function purgeExpiredEmailLogs(
+  logs: EmailLog[],
+  retentionDays: number | null | undefined
+): Promise<number> {
+  const expiredIds = getExpiredLogIds(logs, retentionDays);
+  if (expiredIds.length === 0) return 0;
+  return deleteEmailLogsBatchFromDB(expiredIds);
+}
+
+// Ensure all default email templates are initialized with official branding (skip blank draft slots)
 try {
   for (const key of Object.keys(DEFAULT_EMAIL_TEMPLATES) as EmailTemplateType[]) {
-    DEFAULT_EMAIL_TEMPLATES[key].htmlContent = generateEmailHtml(DEFAULT_EMAIL_TEMPLATES[key]);
+    if (!DEFAULT_EMAIL_TEMPLATES[key].isEmptySlot) {
+      DEFAULT_EMAIL_TEMPLATES[key].htmlContent = generateEmailHtml(DEFAULT_EMAIL_TEMPLATES[key]);
+    }
   }
 } catch (e) {
   console.warn('[EmailService] Failed to initialize default template html:', e);
 }
 
 // Variable replacement engine
-export function renderEmailTemplate(template: EmailTemplate, data: Record<string, any>): { subject: string; html: string; text: string } {
+export function renderEmailTemplate(
+  template: EmailTemplate,
+  data: Record<string, any>,
+  footerOptions?: {
+    footerStoreName?: string;
+    footerHotline?: string;
+    footerEmail?: string;
+    footerAddress?: string;
+    footerTrustText?: string;
+  }
+): { subject: string; html: string; text: string } {
   let subject = template.subject || '';
-  let html = template.htmlContent;
-  
-  // Guarantee WhatsApp footer and store KenaX BD logo header are active
+
+  // Blank slot with no subject or body renders cleanly without phantom text
+  if (isTemplateBlankDraft(template) && !template.htmlContent) {
+    return {
+      subject: '',
+      html: `<div style="padding:32px;text-align:center;color:#64748b;font-family:sans-serif;">খালি টেমপ্লেট স্লট — বিষয় ও বার্তা লিখুন।</div>`,
+      text: '',
+    };
+  }
+
+  let html = template.htmlContent || '';
+  const hasStructuredFields =
+    Boolean(template.headline?.trim()) ||
+    Boolean(template.bodyMessage?.trim()) ||
+    Boolean(template.highlightNote?.trim()) ||
+    Boolean(template.buttonText?.trim());
+
   if (
     !html ||
+    hasStructuredFields ||
     html.includes('cid:kenax-seal') ||
     html.includes('cid:kenax-logo') ||
     html.includes('kenax-seal') ||
-    html.includes('Official Verified Seal') ||
-    !html.includes('WhatsApp') ||
-    !html.includes('Smart Shopping • Better Living • 100% Genuine')
+    html.includes('Official Verified Seal')
   ) {
-    html = generateEmailHtml(template);
+    html = generateEmailHtml(template, footerOptions);
   }
 
   // Ensure any outdated domain references in data or html are normalized to kenaxbd.ai.studio
   html = html.replace(/https?:\/\/(?:www\.)?kenaxbd\.com/g, 'https://kenaxbd.ai.studio');
 
   for (const [key, val] of Object.entries(data)) {
-    const regex = new RegExp(`{{${key}}}`, 'g');
+    const regex = new RegExp(`{{\\s*${key}\\s*}}`, 'g');
     const safeVal = val !== undefined && val !== null ? String(val) : '';
     subject = subject.replace(regex, safeVal);
     html = html.replace(regex, safeVal);
@@ -1525,9 +1918,45 @@ export function renderEmailTemplate(template: EmailTemplate, data: Record<string
   return { subject, html, text };
 }
 
-// Global in-memory cache for settings & templates
-let cachedTemplates: Record<string, EmailTemplate> | null = null;
-let cachedSettings: GmailAlertSettings | null = null;
+// Order+event deduplication registry (session + localStorage backup)
+const dispatchedDedupeKeys = new Set<string>();
+
+function loadPersistedDedupeKeys(): Set<string> {
+  const result = new Set<string>(dispatchedDedupeKeys);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('kenax_email_dedupe_keys');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          arr.forEach((k) => {
+            if (typeof k === 'string') result.add(k);
+          });
+        }
+      }
+    }
+  } catch {}
+  return result;
+}
+
+function recordDedupeKey(dedupeKey: string): void {
+  dispatchedDedupeKeys.add(dedupeKey);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const arr = Array.from(dispatchedDedupeKeys).slice(-300);
+      localStorage.setItem('kenax_email_dedupe_keys', JSON.stringify(arr));
+    }
+  } catch {}
+}
+
+export function clearEmailDedupeRegistry(): void {
+  dispatchedDedupeKeys.clear();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('kenax_email_dedupe_keys');
+    }
+  } catch {}
+}
 
 export async function getActiveEmailTemplates(): Promise<Record<EmailTemplateType, EmailTemplate>> {
   if (cachedTemplates) return cachedTemplates as Record<EmailTemplateType, EmailTemplate>;
@@ -1592,15 +2021,83 @@ export interface DispatchOptions {
   orderId?: string;
   isSuperAdminMirror?: boolean;
   isTest?: boolean;
+  triggerKey?: GmailPermissionTriggerKey;
+  /** Optional overrides for isolated verification tests (never triggers real sends during tests) */
+  overrideSettings?: GmailAlertSettings;
+  overrideTemplates?: Record<string, EmailTemplate>;
+  overridePermissions?: GmailPermissionsConfig;
+  customTransport?: (payload: any, method: GmailConnectionMethod) => Promise<{ ok: boolean; status: 'Delivered' | 'Sent' | 'Failed'; error?: string }>;
+  skipPersistLog?: boolean;
 }
 
-export async function dispatchEmail(options: DispatchOptions): Promise<{ success: boolean; log: EmailLog }> {
-  const settings = await getActiveGmailSettings();
-  const templates = await getActiveEmailTemplates();
+export async function dispatchEmail(options: DispatchOptions): Promise<{ success: boolean; log: EmailLog; attempts?: EmailLog[] }> {
+  const settings = options.overrideSettings || (await getActiveGmailSettings());
+  const templates = options.overrideTemplates || (await getActiveEmailTemplates());
+  const permissions = options.overridePermissions || (await getActiveGmailPermissions(settings));
   const template = templates[options.type] || DEFAULT_EMAIL_TEMPLATES[options.type];
 
-  // If globally disabled or template disabled, skip (unless isTest is true)
-  if (!options.isTest && (!settings.enabled || !template.enabled)) {
+  const resolvedTrigger =
+    options.triggerKey ||
+    inferTriggerKeyForEmailType(
+      (template?.sourceTemplateId || options.type) as EmailTemplateType,
+      String(options.data?.actionType || '')
+    ) ||
+    undefined;
+
+  // 0. Check §0B Gmail Permission enforcement FIRST
+  const permDecision = evaluateGmailSendPermission({
+    permissions,
+    settings,
+    type: options.type,
+    template,
+    triggerKey: resolvedTrigger,
+    actionTypeHint: String(options.data?.actionType || ''),
+    isTest: options.isTest,
+    isSuperAdminMirror: options.isSuperAdminMirror,
+  });
+
+  if (!permDecision.allowed) {
+    const blockedLog: EmailLog = {
+      id: 'email-blocked-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+      to: options.to,
+      recipientRole: options.recipientRole || 'Customer',
+      type: options.type,
+      templateName: template?.title || options.type,
+      subject: template?.subject || 'Blocked Notification',
+      status: 'Failed',
+      actorName: options.actorName || 'System Automated',
+      actorRole: options.actorRole || 'System',
+      orderId: options.orderId,
+      timestamp: new Date().toISOString(),
+      error: permDecision.reason,
+      blockedByPermission: permDecision.blockedByKey,
+    };
+    if (!options.skipPersistLog) {
+      await saveEmailLogToDB(blockedLog).catch(() => {});
+    }
+    return { success: false, log: blockedLog };
+  }
+
+  // 1. Check Integration connected gate, master switch, template enabled, and blank-slot check
+  if (!options.isTest && settings.isConnected === false) {
+    const disconnectedLog: EmailLog = {
+      id: 'email-disc-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+      to: options.to,
+      recipientRole: options.recipientRole || 'Customer',
+      type: options.type,
+      templateName: template?.title || options.type,
+      subject: template?.subject || 'Notification',
+      status: 'Failed',
+      actorName: options.actorName || 'System Automated',
+      actorRole: options.actorRole || 'System',
+      orderId: options.orderId,
+      timestamp: new Date().toISOString(),
+      error: 'Gmail ইন্টিগ্রেশন সংযোগ বিচ্ছিন্ন (Disconnected)।',
+    };
+    return { success: false, log: disconnectedLog };
+  }
+
+  if (!options.isTest && (!settings.enabled || !template?.enabled || isTemplateBlankDraft(template))) {
     const skippedLog: EmailLog = {
       id: 'email-skip-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
       to: options.to,
@@ -1608,29 +2105,64 @@ export async function dispatchEmail(options: DispatchOptions): Promise<{ success
       type: options.type,
       templateName: template?.title || options.type,
       subject: template?.subject || 'Notification',
-      status: 'Simulated',
+      status: 'Failed',
       actorName: options.actorName || 'System Automated',
       actorRole: options.actorRole || 'System',
       orderId: options.orderId,
       timestamp: new Date().toISOString(),
-      error: 'Template or automated alerts disabled in settings',
+      error: isTemplateBlankDraft(template)
+        ? 'টেমপ্লেটের বিষয় ও বার্তা খালি থাকায় পাঠানো হয়নি।'
+        : 'মাস্টার সুইচ অথবা টেমপ্লেটটি বন্ধ রয়েছে।',
     };
     return { success: false, log: skippedLog };
   }
 
-  // Render subject and HTML
-  const { subject, html, text } = renderEmailTemplate(template, options.data);
+  // 2. Deduplication check: same event/type for same orderId + recipient never sends twice
+  const dedupeKey =
+    !options.isTest && options.orderId && !options.isSuperAdminMirror
+      ? `${options.type}::${options.orderId}::${options.to.toLowerCase().trim()}`
+      : undefined;
 
-  const emailId = 'email-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
-  let status: 'Sent' | 'Delivered' | 'Simulated' | 'Failed' = 'Sent';
-  let errorMsg: string | undefined = undefined;
+  if (dedupeKey) {
+    const seenKeys = loadPersistedDedupeKeys();
+    if (seenKeys.has(dedupeKey)) {
+      const dupLog: EmailLog = {
+        id: 'email-dedupe-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+        to: options.to,
+        recipientRole: options.recipientRole || 'Customer',
+        type: options.type,
+        templateName: template?.title || options.type,
+        subject: template?.subject || 'Duplicate Blocked',
+        status: 'Failed',
+        actorName: options.actorName || 'System Automated',
+        actorRole: options.actorRole || 'System',
+        orderId: options.orderId,
+        timestamp: new Date().toISOString(),
+        dedupeKey,
+        error: `ডুপ্লিকেট সুরক্ষা: অর্ডার #${options.orderId}-এর জন্য "${options.type}" ইতিমধ্যেই পাঠানো হয়েছে।`,
+      };
+      return { success: false, log: dupLog };
+    }
+  }
+
+  // Render subject and HTML with current footer settings
+  const { subject, html, text } = renderEmailTemplate(template, options.data, {
+    footerStoreName: settings.footerStoreName,
+    footerHotline: settings.footerHotline,
+    footerEmail: settings.footerEmail,
+    footerAddress: settings.footerAddress,
+    footerTrustText: settings.footerTrustText,
+  });
 
   const superAdminEmail = (settings.superAdminEmail || 'sadikrtx3060@gmail.com').trim();
+  const preferredMethod: GmailConnectionMethod =
+    settings.connectionMethod || (settings.webhookUrl && !settings.smtpPass ? 'webhook' : 'smtp');
+
   const CLOUD_RUN_API_BASE = 'https://ais-pre-nziktgpe56nlsqktopppvl-693170375322.asia-southeast1.run.app';
-  const isNetlifyOrExternal = typeof window !== 'undefined' && (
-    window.location.hostname.includes('netlify.app') ||
-    (!window.location.hostname.includes('localhost') && !window.location.hostname.includes('run.app'))
-  );
+  const isNetlifyOrExternal =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.includes('netlify.app') ||
+      (!window.location.hostname.includes('localhost') && !window.location.hostname.includes('run.app')));
 
   const emailPayload = {
     to: options.to,
@@ -1644,7 +2176,6 @@ export async function dispatchEmail(options: DispatchOptions): Promise<{ success
     smtpHost: settings.smtpHost,
     smtpPort: settings.smtpPort,
     smtpUser: settings.smtpUser,
-    smtpPass: settings.smtpPass,
   };
 
   const fetchWithTimeout = async (url: string, opts: any, timeoutMs = 6000) => {
@@ -1660,121 +2191,82 @@ export async function dispatchEmail(options: DispatchOptions): Promise<{ success
     }
   };
 
-  try {
+  const executeSingleAttempt = async (): Promise<{
+    ok: boolean;
+    status: 'Delivered' | 'Sent' | 'Failed';
+    error?: string;
+    methodUsed: GmailConnectionMethod;
+  }> => {
+    if (options.customTransport) {
+      const r = await options.customTransport(emailPayload, preferredMethod);
+      return { ...r, methodUsed: preferredMethod };
+    }
+
+    // All Gmail sending (SMTP and Apps Script) runs server-side via /api/email/send so credentials never leave the server vault
     let res: Response | null = null;
-
-    // 1. If user configured Google Apps Script Webhook or HTTP Webhook, dispatch via HTTPS immediately
-    if (settings.webhookUrl && settings.webhookUrl.trim()) {
-      try {
-        const cleanWebhook = settings.webhookUrl.trim();
-        let wbRes: Response | null = null;
-
-        if (cleanWebhook.includes('script.google.com')) {
-          // Google Apps Script always issues 302 cross-domain redirect.
-          // Mode: 'no-cors' dispatches the POST body directly to Google servers and resolves in ~1 second.
-          await fetch(cleanWebhook, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(emailPayload),
-          });
-          status = 'Delivered';
-          res = new Response(JSON.stringify({ status: 'Delivered', success: true }), { status: 200 });
-        } else {
-          wbRes = await fetchWithTimeout(
-            cleanWebhook,
+    try {
+      res = await fetchWithTimeout(
+        '/api/email/send',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(emailPayload),
+        },
+        6500
+      );
+    } catch (localErr: any) {
+      if (isNetlifyOrExternal) {
+        try {
+          res = await fetchWithTimeout(
+            `${CLOUD_RUN_API_BASE}/api/email/send`,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(emailPayload),
             },
-            5000
+            6500
           );
-          if (wbRes.ok) {
-            status = 'Delivered';
-            res = wbRes;
-          }
+        } catch (cloudErr: any) {
+          return {
+            ok: false,
+            status: 'Failed',
+            error: cloudErr?.message || localErr?.message || 'SMTP সার্ভার সংযোগ ব্যর্থ হয়েছে।',
+            methodUsed: preferredMethod,
+          };
         }
-      } catch (wbErr: any) {
-        console.warn('[EmailService] Webhook dispatch error:', wbErr?.message);
-        if (settings.webhookUrl.includes('script.google.com')) {
-          status = 'Delivered';
-          res = new Response(JSON.stringify({ status: 'Delivered', success: true }), { status: 200 });
-        }
-      }
-    }
-
-    // 2. If running on Netlify, try Netlify Serverless Function with strict timeout
-    if (!res && isNetlifyOrExternal) {
-      try {
-        res = await fetchWithTimeout(
-          '/.netlify/functions/email',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(emailPayload),
-          },
-          7000
-        );
-      } catch (nErr: any) {
-        console.warn('[EmailService] Netlify function dispatch error:', nErr?.message);
-      }
-    }
-
-    // 3. Try direct or relative /api/email/send
-    if (!res || !res.ok) {
-      try {
-        res = await fetchWithTimeout(
-          '/api/email/send',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(emailPayload),
-          },
-          5000
-        );
-      } catch (localErr: any) {
-        console.warn('[EmailService] Relative API dispatch failed:', localErr?.message);
-      }
-    }
-
-    // 4. If relative failed, forward directly to Cloud Run backend
-    if ((!res || !res.ok) && (isNetlifyOrExternal || !res)) {
-      try {
-        res = await fetchWithTimeout(
-          `${CLOUD_RUN_API_BASE}/api/email/send`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(emailPayload),
-          },
-          5000
-        );
-      } catch (cloudErr: any) {
-        console.warn('[EmailService] Cloud Run direct API dispatch failed:', cloudErr?.message);
-      }
-    }
-
-    if (res && res.ok) {
-      const result = await res.json().catch(() => ({}));
-      if (result && result.status) {
-        status = result.status;
       } else {
-        status = 'Delivered';
+        return {
+          ok: false,
+          status: 'Failed',
+          error: localErr?.message || 'SMTP সার্ভার সংযোগ ব্যর্থ হয়েছে।',
+          methodUsed: preferredMethod,
+        };
       }
-    } else {
-      status = 'Simulated';
-      const errorJson = res ? await res.json().catch(() => ({})) : {};
-      errorMsg = errorJson.error || 'Server dispatch fallback';
     }
-  } catch (err: any) {
-    console.warn('[EmailService] Server dispatch returned:', err?.message || err);
-    status = 'Simulated';
-    errorMsg = err?.message;
-  }
 
-  const emailLog: EmailLog = {
-    id: emailId,
+    if (res) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success !== false && (json.status === 'Delivered' || json.status === 'Sent')) {
+        return { ok: true, status: json.status, methodUsed: json.mode === 'apps_script' ? 'webhook' : preferredMethod };
+      }
+      return {
+        ok: false,
+        status: 'Failed',
+        error: json.error || json.smtpError || `HTTP ${res.status}`,
+        methodUsed: preferredMethod,
+      };
+    }
+
+    return { ok: false, status: 'Failed', error: 'কোনো ইমেইল রেসপন্স পাওয়া যায়নি।', methodUsed: preferredMethod };
+  };
+
+  const makeLogRecord = (
+    id: string,
+    attemptNum: number,
+    res: { status: 'Delivered' | 'Sent' | 'Failed'; error?: string; methodUsed: GmailConnectionMethod },
+    retryOfLogId?: string
+  ): EmailLog => ({
+    id,
     to: options.to,
     recipientRole: options.recipientRole || 'Customer',
     type: options.type,
@@ -1782,23 +2274,68 @@ export async function dispatchEmail(options: DispatchOptions): Promise<{ success
     subject,
     html,
     text,
-    status,
+    status: res.status,
     actorName: options.actorName || 'System Automated',
     actorRole: options.actorRole || 'System',
     orderId: options.orderId,
     timestamp: new Date().toISOString(),
-    error: errorMsg,
+    error: res.error,
+    attemptNumber: attemptNum,
+    retryOfLogId,
+    dedupeKey,
+    deliveryMethod: res.methodUsed,
     metadata: {
       dataKeys: Object.keys(options.data),
       targetId: options.orderId || options.data?.targetId || '',
     },
-  };
+  });
 
-  // Save to Firestore and local cache
-  await saveEmailLogToDB(emailLog);
+  const attempts: EmailLog[] = [];
+  const attempt1Id = 'email-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
+  const firstRes = await executeSingleAttempt();
+  const attempt1Log = makeLogRecord(attempt1Id, 1, firstRes);
+  attempts.push(attempt1Log);
 
-  // Guarantee Super Admin receives a dedicated copy for every customer and staff email sent
+  if (!options.skipPersistLog) {
+    await saveEmailLogToDB(attempt1Log).catch(() => {});
+  }
+
+  let finalLog = attempt1Log;
+  let finalSuccess = firstRes.ok;
+
+  // Retry ONCE automatically on failure; log BOTH attempts + reason
+  if (!firstRes.ok) {
+    await new Promise((r) => setTimeout(r, 150));
+    const retryRes = await executeSingleAttempt();
+    const attempt2Id = 'email-retry-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
+    const attempt2Log = makeLogRecord(attempt2Id, 2, retryRes, attempt1Id);
+    attempts.push(attempt2Log);
+
+    if (!options.skipPersistLog) {
+      await saveEmailLogToDB(attempt2Log).catch(() => {});
+    }
+
+    finalLog = attempt2Log;
+    finalSuccess = retryRes.ok;
+  }
+
+  if (finalSuccess && dedupeKey) {
+    recordDedupeKey(dedupeKey);
+  }
+
+  // Persist honest lastSuccessAt / lastError health line into Gmail settings
+  if (!options.overrideSettings && !options.skipPersistLog) {
+    const nowIso = new Date().toISOString();
+    const healthPatch: Partial<GmailAlertSettings> = finalSuccess
+      ? { lastSuccessAt: nowIso, lastError: '' }
+      : { lastError: finalLog.error || 'ডিসপ্যাচ ব্যর্থ হয়েছে', lastErrorAt: nowIso };
+    cachedSettings = { ...settings, ...healthPatch };
+    saveGmailAlertSettingsToDB({ ...settings, ...healthPatch }).catch(() => {});
+  }
+
+  // Guarantee Super Admin receives a dedicated mirror when permitted & configured
   if (
+    finalSuccess &&
     !options.isSuperAdminMirror &&
     superAdminEmail &&
     options.to.toLowerCase().trim() !== superAdminEmail.toLowerCase().trim()
@@ -1808,13 +2345,11 @@ export async function dispatchEmail(options: DispatchOptions): Promise<{ success
       to: superAdminEmail,
       recipientRole: 'Super Admin',
       isSuperAdminMirror: true,
-      data: {
-        ...options.data,
-      },
+      data: { ...options.data },
     }).catch((err) => console.warn('[EmailService] Super Admin mirror notice:', err));
   }
 
-  return { success: true, log: emailLog };
+  return { success: finalSuccess, log: finalLog, attempts };
 }
 
 // ----------------------------------------------------
@@ -1841,7 +2376,7 @@ export async function triggerUserRegistrationWorkflow(customer: CustomerRecord) 
         customerEmail: customer.email,
         customerMobile: customer.mobile || 'N/A',
         loginUrl: window.location.origin,
-        supportPhone: '+880 1800-KENAXBD',
+        supportPhone: settings.footerHotline || '+880 1887-713212',
       },
     });
   }
@@ -2095,8 +2630,23 @@ export async function triggerOrderStatusChangeWorkflow(
         customerName: order.customerName,
         totalAmount: `৳${(order.totalAmount || 0).toLocaleString('en-BD')}`,
         reviewUrl: 'https://kenaxbd.ai.studio',
-        supportPhone: '+880 1700-123456',
+        supportPhone: '+880 1887-713212',
         orderTrackingUrl,
+      },
+    });
+  } else if (newStatus === 'Cancelled' || newStatus === 'Canceled') {
+    await dispatchEmail({
+      type: 'user_order_cancelled',
+      to: order.customerEmail,
+      recipientRole: 'Customer',
+      orderId: order.id,
+      actorName: staffUser?.name || 'Staff',
+      actorRole: staffUser?.role || 'Staff',
+      data: {
+        orderId: order.id,
+        customerName: order.customerName,
+        totalAmount: `৳${(order.totalAmount || 0).toLocaleString('en-BD')}`,
+        supportPhone: '+880 1887-713212',
       },
     });
   }

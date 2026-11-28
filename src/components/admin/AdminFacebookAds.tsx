@@ -1,1045 +1,3110 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import type {
+  SiteSettings,
+  Product,
+  Order,
+  UserRole,
+  MetaPixelSettings,
+  MetaPixelEventToggles,
+  ActivityLog,
+} from '../../types/index.ts';
 import {
-  Target,
   CheckCircle2,
-  AlertCircle,
+  AlertTriangle,
+  XCircle,
   Copy,
-  ExternalLink,
-  RefreshCw,
-  Sparkles,
-  Zap,
-  Globe,
-  Sliders,
   Check,
-  Eye,
-  EyeOff,
-  ShoppingBag,
-  ShoppingCart,
-  Code,
-  ShieldCheck,
-  TrendingUp,
-  DollarSign,
-  Plus,
-  Trash2,
+  Save,
+  RefreshCw,
+  ExternalLink,
+  Lock,
+  Play,
+  Rss,
+  FileJson,
   Activity,
-  ArrowRight,
+  TrendingUp,
+  Search,
+  Download,
+  BookOpen,
+  Megaphone,
+  History,
+  Trash2,
+  Link2,
+  Sliders,
+  Sparkles,
+  ChevronRight,
+  ShieldCheck,
+  Package,
 } from 'lucide-react';
 import {
-  AdvertiserSettings,
-  CampaignAdSpend,
-  Order,
-  Product,
-  SiteSettings,
-  UserRole,
-} from '../../types';
-import {
-  getRecentEventLogs,
-  sendManualTestEvent,
   subscribeToEventLogs,
-  TrackedEventLog,
   clearEventLogs,
-} from '../../utils/pixelTracker';
-import { useLanguage } from '../../context/LanguageContext';
-import { SaasBarChart, SaasDonutChart, SaasLineAreaChart, CollapsibleAnalyticsPanel } from './charts/AdminCharts';
+  sendManualTestEvent,
+  type TrackedEventLog,
+} from '../../utils/pixelTracker.ts';
+import { getRecordedCampaignVisits } from '../../utils/attribution.ts';
+import { isTestOrderRecord } from './customers/customersUtils.ts';
+import {
+  computeStoreSalesSummary,
+  deduplicateOrdersById,
+  isCancelledOrSpamOrder,
+  isNonRevenueOrder,
+  getOrderSubtotalAmount,
+} from '../../utils/salesAnalytics.ts';
+import { getActivityLogsFromDB } from '../../lib/firebase.ts';
+import { useLanguage } from '../../context/LanguageContext.tsx';
+import { fetchIntegrationsSummary, INTEGRATIONS_UPDATED_EVENT } from '../../lib/integrationsApiClient.ts';
 
 interface AdminFacebookAdsProps {
   siteSettings: SiteSettings;
-  onUpdateSettings: (newSettings: Partial<SiteSettings> | SiteSettings) => Promise<void> | void;
-  products?: Product[];
-  orders?: Order[];
-  currentRole: UserRole;
-  onRecordAudit?: (action: string, module: string, target: string, details: string) => void;
+  onUpdateSettings: (newSettings: SiteSettings) => Promise<void> | void;
+  products: Product[];
+  orders: Order[];
+  currentRole?: UserRole;
+  onRecordAudit?: (action: string, module: string, targetId?: string, details?: string) => void;
+  onNavigateToIntegration?: () => void;
 }
+
+interface ServerEventLogItem {
+  id: string;
+  eventName: string;
+  eventId: string;
+  orderId?: string;
+  status: 'sent' | 'failed' | 'skipped' | 'simulated';
+  responseCode?: number;
+  eventsReceived?: number;
+  errorMessage?: string;
+  payloadSummary?: {
+    eventName: string;
+    value?: number;
+    currency?: string;
+    testCode?: string;
+  };
+  sentAt?: string;
+  timestamp?: string;
+  testEventCode?: string;
+}
+
+interface UnifiedMetaEventLog {
+  id: string;
+  eventId?: string;
+  eventName: string;
+  timestamp: string;
+  source: 'browser' | 'server' | 'both';
+  status: 'sent' | 'simulated' | 'failed' | 'skipped' | 'disabled';
+  amount?: number;
+  currency?: string;
+  orderId?: string;
+  errorMessage?: string;
+  isTest?: boolean;
+}
+
+type UiMode = 'simple' | 'advanced';
+type TrendRangePreset = 'all' | 'today' | '7d' | '30d' | 'month' | 'custom';
+
+const UI_MODE_STORAGE_KEY = 'kenax_fb_ads_ui_mode';
+
+const DEFAULT_META_EVENTS: MetaPixelEventToggles = {
+  pageView: true,
+  viewContent: true,
+  addToCart: true,
+  initiateCheckout: true,
+  purchase: true,
+  search: true,
+  contact: true,
+};
+
+const EVENT_DEFINITIONS: Array<{
+  key: keyof MetaPixelEventToggles;
+  metaName: string;
+  bnTrigger: string;
+  enTrigger: string;
+}> = [
+  {
+    key: 'pageView',
+    metaName: 'PageView',
+    bnTrigger: 'কেউ যেকোনো পেজ খুললে',
+    enTrigger: 'When anyone opens any page',
+  },
+  {
+    key: 'viewContent',
+    metaName: 'ViewContent',
+    bnTrigger: 'কেউ পণ্যের পেজ দেখলে',
+    enTrigger: 'When anyone views a product page',
+  },
+  {
+    key: 'search',
+    metaName: 'Search',
+    bnTrigger: 'কেউ দোকানে পণ্য খুঁজলে',
+    enTrigger: 'When anyone searches for a product',
+  },
+  {
+    key: 'addToCart',
+    metaName: 'AddToCart',
+    bnTrigger: 'কেউ কার্টে পণ্য রাখলে',
+    enTrigger: 'When anyone adds a product to cart',
+  },
+  {
+    key: 'initiateCheckout',
+    metaName: 'InitiateCheckout',
+    bnTrigger: 'কেউ অর্ডার ফর্ম খুললে',
+    enTrigger: 'When anyone opens the checkout form',
+  },
+  {
+    key: 'purchase',
+    metaName: 'Purchase',
+    bnTrigger: 'কেউ অর্ডার করলে',
+    enTrigger: 'When anyone places an order',
+  },
+  {
+    key: 'contact',
+    metaName: 'Contact',
+    bnTrigger: 'কেউ হোয়াটসঅ্যাপ বা কলে যোগাযোগ করলে',
+    enTrigger: 'When anyone contacts via WhatsApp or call',
+  },
+];
+
+function toBanglaDigits(input: string | number): string {
+  const str = String(input);
+  const map: Record<string, string> = {
+    '0': '০',
+    '1': '১',
+    '2': '২',
+    '3': '৩',
+    '4': '৪',
+    '5': '৫',
+    '6': '৬',
+    '7': '৭',
+    '8': '৮',
+    '9': '৯',
+  };
+  return str.replace(/[0-9]/g, (d) => map[d] || d);
+}
+
+function formatNumber(val: number, isBn: boolean): string {
+  const formatted = Math.round(val).toLocaleString('en-IN');
+  return isBn ? toBanglaDigits(formatted) : formatted;
+}
+
+function formatBdt(val: number, isBn: boolean): string {
+  return `৳${formatNumber(val, isBn)}`;
+}
+
+function formatDateTime(iso?: string, isBn: boolean = true): string {
+  if (!iso) return isBn ? 'কখনো না' : 'Never';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(isBn ? 'bn-BD' : 'en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function isValidPixelIdFormat(value: string): boolean {
+  const trimmed = value.trim();
+  return /^\d{15,16}$/.test(trimmed);
+}
+
+function normalizeEventName(rawName: string): string {
+  return rawName.replace(/^Test:\s*/i, '').trim();
+}
+
+interface ToggleSwitchProps {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  ariaLabel: string;
+}
+
+const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
+  checked,
+  onChange,
+  disabled = false,
+  ariaLabel,
+}) => {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onChange(!checked);
+      }}
+      className={`relative inline-flex min-h-[44px] min-w-[52px] items-center justify-center rounded-full focus:outline-none ${
+        disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+      }`}
+    >
+      <span
+        className={`inline-flex h-7 w-12 items-center rounded-full p-1 transition-colors duration-200 ${
+          checked ? 'bg-[#0F766E]' : 'bg-slate-300'
+        }`}
+      >
+        <span
+          className={`h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+            checked ? 'translate-x-5' : 'translate-x-0'
+          }`}
+        />
+      </span>
+    </button>
+  );
+};
+
+interface DualAxisTrendChartProps {
+  data: Array<{
+    dateKey: string;
+    label: string;
+    grossRevenue: number;
+    netRevenue: number;
+    ordersCount: number;
+  }>;
+  isBn: boolean;
+}
+
+const DualAxisTrendChart: React.FC<DualAxisTrendChartProps> = ({ data, isBn }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const maxRev = useMemo(() => {
+    const m = Math.max(0, ...data.map((d) => d.netRevenue));
+    return m > 0 ? m : 1000;
+  }, [data]);
+
+  const maxOrders = useMemo(() => {
+    const m = Math.max(0, ...data.map((d) => d.ordersCount));
+    return m > 0 ? m : 5;
+  }, [data]);
+
+  const width = 760;
+  const height = 240;
+  const padLeft = 64;
+  const padRight = 48;
+  const padTop = 20;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const getX = (i: number) => {
+    if (data.length <= 1) return padLeft + plotW / 2;
+    return padLeft + (i / (data.length - 1)) * plotW;
+  };
+
+  const getRevY = (val: number) => {
+    return padTop + plotH - Math.min(1, Math.max(0, val / maxRev)) * plotH;
+  };
+
+  const getOrdY = (count: number) => {
+    return padTop + plotH - Math.min(1, Math.max(0, count / maxOrders)) * plotH;
+  };
+
+  const linePoints = data.map((d, i) => `${getX(i)},${getRevY(d.netRevenue)}`).join(' ');
+  const areaPoints =
+    data.length > 0
+      ? `${getX(0)},${padTop + plotH} ${linePoints} ${getX(data.length - 1)},${padTop + plotH}`
+      : '';
+
+  const revTicks = [0, Math.round(maxRev * 0.5), Math.round(maxRev)];
+  const ordTicks = [0, Math.max(1, Math.round(maxOrders * 0.5)), Math.round(maxOrders)];
+
+  return (
+    <div className="relative w-full">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs">
+        <div className="flex items-center gap-4">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E]">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#0F766E]" />
+            {isBn ? 'নিট বিক্রি (৳ — বাম স্কেল)' : 'Net Sales (৳ — Left axis)'}
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600">
+            <span className="h-2.5 w-2.5 rounded-sm bg-slate-300" />
+            {isBn ? 'অর্ডার সংখ্যা (ডান স্কেল ও বার)' : 'Order Count (Right axis & bars)'}
+          </span>
+        </div>
+        {hoverIdx !== null && data[hoverIdx] && (
+          <div className="rounded-lg bg-slate-900 text-white px-3 py-1 text-xs font-medium">
+            {data[hoverIdx].label}:{' '}
+            <strong>{formatBdt(data[hoverIdx].netRevenue, isBn)}</strong> ·{' '}
+            <strong>
+              {formatNumber(data[hoverIdx].ordersCount, isBn)}
+              {isBn ? 'টি অর্ডার' : ' orders'}
+            </strong>
+          </div>
+        )}
+      </div>
+
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-64 overflow-visible select-none"
+        role="img"
+        aria-label={isBn ? 'স্টোর বিক্রি ও অর্ডার ট্রেন্ড চার্ট' : 'Store sales and orders trend chart'}
+      >
+        {/* Horizontal grid lines & Left (৳) / Right (Orders) axis labels */}
+        {[0, 0.5, 1].map((ratio, idx) => {
+          const y = padTop + plotH - ratio * plotH;
+          const revVal = revTicks[idx];
+          const ordVal = ordTicks[idx];
+          return (
+            <g key={ratio}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                className="stroke-[#E2E8F0] dark:stroke-[#24324A]"
+                strokeDasharray="3 3"
+              />
+              {/* Left Y-axis: ৳ Revenue */}
+              <text
+                x={padLeft - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="fill-[#0F766E] dark:fill-teal-400 text-[10px] font-semibold"
+              >
+                {formatBdt(revVal, isBn)}
+              </text>
+              {/* Right Y-axis: Order count */}
+              <text
+                x={width - padRight + 8}
+                y={y + 4}
+                textAnchor="start"
+                className="fill-slate-500 dark:fill-slate-400 text-[10px] font-semibold"
+              >
+                {formatNumber(ordVal, isBn)}
+                {isBn ? 'টি' : ''}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Order Count Bars + Data Labels */}
+        {data.map((d, i) => {
+          const cx = getX(i);
+          const barW = Math.min(22, Math.max(8, plotW / Math.max(data.length * 2, 4)));
+          const barTop = getOrdY(d.ordersCount);
+          const barH = Math.max(0, padTop + plotH - barTop);
+          return (
+            <g key={`bar-${d.dateKey}`}>
+              <rect
+                x={cx - barW / 2}
+                y={barTop}
+                width={barW}
+                height={barH}
+                rx={3}
+                className={hoverIdx === i ? 'fill-[#94A3B8] dark:fill-slate-400' : 'fill-[#CBD5E1] dark:fill-slate-600'}
+                opacity={0.75}
+              />
+              {d.ordersCount > 0 && (
+                <text
+                  x={cx}
+                  y={Math.max(padTop + 10, barTop - 4)}
+                  textAnchor="middle"
+                  className="fill-slate-600 dark:fill-slate-300 text-[9px] font-bold"
+                >
+                  {formatNumber(d.ordersCount, isBn)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {/* Deep Teal Revenue Area & Line */}
+        {data.length > 1 && (
+          <>
+            <polygon points={areaPoints} className="fill-[#0F766E] dark:fill-teal-400" fillOpacity={0.14} />
+            <polyline
+              fill="none"
+              className="stroke-[#0F766E] dark:stroke-teal-400"
+              strokeWidth={2.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={linePoints}
+            />
+          </>
+        )}
+
+        {/* Revenue Points & X-axis Date Labels */}
+        {data.map((d, i) => {
+          const cx = getX(i);
+          const cy = getRevY(d.netRevenue);
+          const showXLabel =
+            data.length <= 10 || i === 0 || i === data.length - 1 || i % Math.ceil(data.length / 7) === 0;
+          return (
+            <g
+              key={`pt-${d.dateKey}`}
+              onMouseEnter={() => setHoverIdx(i)}
+              onMouseLeave={() => setHoverIdx(null)}
+              className="cursor-pointer"
+            >
+              <circle
+                cx={cx}
+                cy={cy}
+                r={hoverIdx === i ? 5 : 3.5}
+                className="fill-[#0F766E] dark:fill-teal-400 stroke-white dark:stroke-[#111827]"
+                strokeWidth={1.5}
+              />
+              {showXLabel && (
+                <text
+                  x={cx}
+                  y={height - 10}
+                  textAnchor="middle"
+                  className="fill-slate-600 dark:fill-slate-400 text-[10px]"
+                >
+                  {d.label}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+};
 
 export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   siteSettings,
   onUpdateSettings,
-  products = [],
-  orders = [],
-  currentRole,
+  products,
+  orders,
   onRecordAudit,
+  onNavigateToIntegration,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
+  const t = (bn: string, en: string) => (isBn ? bn : en);
 
-  const [advertiserState, setAdvertiserState] = useState<AdvertiserSettings>(() => {
-    return (
-      siteSettings.advertiserSettings || {
-        meta: {
-          enabled: true,
-          pixelId: '',
-          capiToken: '',
-          testEventCode: '',
-          enableAdvancedMatching: true,
-          events: {
-            pageView: true,
-            viewContent: true,
-            addToCart: true,
-            initiateCheckout: true,
-            purchase: true,
-            search: true,
-            contact: true,
-          },
-        },
-        adSpends: [],
-        savedUTMs: [],
-      }
-    );
+  // Self-contained status message banner
+  const [feedbackToast, setFeedbackToast] = useState<{
+    message: string;
+    tone: 'success' | 'error';
+  } | null>(null);
+
+  const showNotice = (message: string, tone: 'success' | 'error' = 'success') => {
+    setFeedbackToast({ message, tone });
+    setTimeout(() => {
+      setFeedbackToast((prev) => (prev?.message === message ? null : prev));
+    }, 3500);
+  };
+
+  // Persistent UI Mode (Simple by default; never stored in business settings)
+  const [uiMode, setUiMode] = useState<UiMode>(() => {
+    if (typeof window === 'undefined') return 'simple';
+    try {
+      const saved = localStorage.getItem(UI_MODE_STORAGE_KEY);
+      if (saved === 'advanced' || saved === 'simple') return saved;
+    } catch {}
+    return 'simple';
+  });
+
+  const handleModeChange = (nextMode: UiMode) => {
+    setUiMode(nextMode);
+    try {
+      localStorage.setItem(UI_MODE_STORAGE_KEY, nextMode);
+    } catch {}
+  };
+
+  // Saved Meta settings from siteSettings
+  const savedMeta: MetaPixelSettings = useMemo(() => {
+    const raw = siteSettings.advertiserSettings?.meta;
+    return {
+      enabled: raw?.enabled ?? true,
+      pixelId: raw?.pixelId ?? '',
+      additionalPixelIds: raw?.additionalPixelIds ?? [],
+      testEventCode: raw?.testEventCode ?? '',
+      datasetId: raw?.datasetId ?? '',
+      domainVerification: raw?.domainVerification ?? '',
+      enableAdvancedMatching: raw?.enableAdvancedMatching ?? true,
+      events: {
+        pageView: raw?.events?.pageView ?? DEFAULT_META_EVENTS.pageView,
+        viewContent: raw?.events?.viewContent ?? DEFAULT_META_EVENTS.viewContent,
+        addToCart: raw?.events?.addToCart ?? DEFAULT_META_EVENTS.addToCart,
+        initiateCheckout: raw?.events?.initiateCheckout ?? DEFAULT_META_EVENTS.initiateCheckout,
+        purchase: raw?.events?.purchase ?? DEFAULT_META_EVENTS.purchase,
+        search: raw?.events?.search ?? DEFAULT_META_EVENTS.search,
+        contact: raw?.events?.contact ?? DEFAULT_META_EVENTS.contact,
+      },
+      catalogFeedEnabled: raw?.catalogFeedEnabled ?? true,
+      catalogUpdateFrequency: raw?.catalogUpdateFrequency ?? 'hourly',
+      catalogBrandFallback: raw?.catalogBrandFallback ?? 'KenaX BD',
+      apiVersion: raw?.apiVersion ?? 'v19.0',
+      status: raw?.status,
+      lastCapiEventAt: raw?.lastCapiEventAt,
+      lastCatalogSyncAt: raw?.lastCatalogSyncAt,
+    };
+  }, [siteSettings.advertiserSettings?.meta]);
+
+  // Form draft state initialized from saved settings (never reads/stores raw CAPI token in client state)
+  const [draftMeta, setDraftMeta] = useState<MetaPixelSettings>(savedMeta);
+  const [vaultCapiMeta, setVaultCapiMeta] = useState<{ configured: boolean; last4: string; status: string }>({
+    configured: false,
+    last4: '',
+    status: 'not_connected',
+  });
+  const [isSaving, setIsSaving] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [justSavedSuccess, setJustSavedSuccess] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Sync masked vault status from Integration Hub
+  useEffect(() => {
+    let active = true;
+    const loadVaultMeta = async () => {
+      try {
+        const res = await fetchIntegrationsSummary();
+        const metaItem = res.integrations?.find((i) => i.id === 'meta_ads');
+        if (active && metaItem) {
+          const cm = metaItem.secretMeta?.capiToken;
+          setVaultCapiMeta({
+            configured: Boolean(cm?.configured),
+            last4: cm?.last4 || '',
+            status: metaItem.disconnected ? 'disconnected' : metaItem.status,
+          });
+        }
+      } catch {}
+    };
+    loadVaultMeta();
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, loadVaultMeta);
+    return () => {
+      active = false;
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, loadVaultMeta);
+    };
+  }, []);
+
+  // Sync draft when external settings update
+  useEffect(() => {
+    setDraftMeta(savedMeta);
+  }, [savedMeta]);
+
+  // Connection state derived strictly from SAVED settings + Server Vault status
+  const savedPixelTrimmed = (savedMeta.pixelId || '').trim();
+  const savedPixelValid = isValidPixelIdFormat(savedPixelTrimmed);
+  const savedHasToken = vaultCapiMeta.configured && vaultCapiMeta.status !== 'disconnected';
+
+  // Draft validation
+  const draftPixelTrimmed = (draftMeta.pixelId || '').trim();
+  const draftPixelIsEmpty = draftPixelTrimmed.length === 0;
+  const draftPixelIsValid = isValidPixelIdFormat(draftPixelTrimmed);
+
+  // Step guide open step (1, 2, or 3 — one step open at a time)
+  const [activeStep, setActiveStep] = useState<1 | 2 | 3>(() => {
+    if (!savedPixelValid) return 1;
+    if (!savedHasToken) return 2;
+    return 3;
   });
 
   useEffect(() => {
-    if (siteSettings.advertiserSettings) {
-      setAdvertiserState(siteSettings.advertiserSettings);
+    if (!savedPixelValid && !draftPixelIsValid) {
+      setActiveStep(1);
     }
-  }, [siteSettings.advertiserSettings]);
+  }, [savedPixelValid, draftPixelIsValid]);
 
-  const [metaServerStatus, setMetaServerStatus] = useState<{
-    status: 'connected' | 'not_configured' | 'error';
-    enabled: boolean;
-    pixelId: string;
-    hasToken: boolean;
-    testMode: boolean;
-    testEventCode: string | null;
-    apiVersion: string;
-    lastEventAt: string | null;
-    lastEventStatus: string | null;
-    totalLogsCount: number;
-  } | null>(null);
+  // Dirty check for Smart Save button
+  const isDirty = useMemo(() => {
+    const savedEvents = savedMeta.events || DEFAULT_META_EVENTS;
+    const draftEvents = draftMeta.events || DEFAULT_META_EVENTS;
+    return (
+      Boolean(draftMeta.enabled) !== Boolean(savedMeta.enabled) ||
+      (draftMeta.pixelId || '').trim() !== (savedMeta.pixelId || '').trim() ||
+      (draftMeta.testEventCode || '').trim() !== (savedMeta.testEventCode || '').trim() ||
+      Boolean(draftMeta.enableAdvancedMatching) !== Boolean(savedMeta.enableAdvancedMatching) ||
+      Boolean(draftEvents.pageView) !== Boolean(savedEvents.pageView) ||
+      Boolean(draftEvents.viewContent) !== Boolean(savedEvents.viewContent) ||
+      Boolean(draftEvents.addToCart) !== Boolean(savedEvents.addToCart) ||
+      Boolean(draftEvents.initiateCheckout) !== Boolean(savedEvents.initiateCheckout) ||
+      Boolean(draftEvents.purchase) !== Boolean(savedEvents.purchase) ||
+      Boolean(draftEvents.search) !== Boolean(savedEvents.search) ||
+      Boolean(draftEvents.contact) !== Boolean(savedEvents.contact)
+    );
+  }, [draftMeta, savedMeta]);
 
-  const [catalogHealth, setCatalogHealth] = useState<{
-    totalEligibleProducts: number;
-    inStockCount: number;
-    outOfStockCount: number;
-    catalogXmlUrl: string;
-    catalogJsonUrl: string;
-    currency: string;
-  } | null>(null);
+  // Event logs: Browser + Server CAPI merged into ONE unified log
+  const [browserLogs, setBrowserLogs] = useState<TrackedEventLog[]>([]);
+  const [serverLogs, setServerLogs] = useState<ServerEventLogItem[]>([]);
+  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+  const [selectedEventFilter, setSelectedEventFilter] = useState<string>('ALL');
+  const [isSendingTestEvent, setIsSendingTestEvent] = useState<string | null>(null);
 
-  const [isCheckingMetaStatus, setIsCheckingMetaStatus] = useState(false);
-  const [showCapiToken, setShowCapiToken] = useState(false);
-  const [metaServerLogs, setMetaServerLogs] = useState<any[]>([]);
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const connectSectionRef = useRef<HTMLDivElement | null>(null);
+  const eventLogSectionRef = useRef<HTMLDivElement | null>(null);
 
-  const [testEventStatus, setTestEventStatus] = useState<{
-    running?: boolean;
-    success?: boolean;
-    message?: string;
-  }>({});
+  useEffect(() => {
+    const unsubscribe = subscribeToEventLogs((logs) => {
+      setBrowserLogs(logs.filter((l) => l.platform === 'meta' || l.platform === 'all'));
+    });
+    return unsubscribe;
+  }, []);
 
-  const checkLiveMetaStatus = async () => {
-    setIsCheckingMetaStatus(true);
+  const fetchServerLogs = async () => {
+    setIsLoadingLogs(true);
     try {
-      const res = await fetch('/api/meta/status');
+      const res = await fetch('/api/meta/logs');
       if (res.ok) {
         const data = await res.json();
-        setMetaServerStatus(data);
-      }
-    } catch {}
-
-    try {
-      const catRes = await fetch('/api/meta/catalog/status');
-      if (catRes.ok) {
-        const catData = await catRes.json();
-        setCatalogHealth(catData);
-      }
-    } catch {}
-
-    try {
-      const logsRes = await fetch('/api/meta/logs');
-      if (logsRes.ok) {
-        const logsData = await logsRes.json();
-        if (Array.isArray(logsData.logs)) {
-          setMetaServerLogs(logsData.logs);
+        if (Array.isArray(data)) {
+          setServerLogs(data);
+        } else if (data && Array.isArray(data.logs)) {
+          setServerLogs(data.logs);
         }
       }
-    } catch {}
-
-    setIsCheckingMetaStatus(false);
+    } catch {
+      // Quietly ignore if server endpoint is unreachable
+    } finally {
+      setIsLoadingLogs(false);
+    }
   };
 
   useEffect(() => {
-    checkLiveMetaStatus();
+    fetchServerLogs();
   }, []);
 
+  // Merge browserLogs and serverLogs by eventId (or standalone entry)
+  const unifiedLogs: UnifiedMetaEventLog[] = useMemo(() => {
+    const map = new Map<string, UnifiedMetaEventLog>();
+
+    for (const b of browserLogs) {
+      const key = b.eventId || `b-${b.id}`;
+      const rawVal = b.payload?.value !== undefined ? Number(b.payload.value) : undefined;
+      const amount = rawVal !== undefined && Number.isFinite(rawVal) ? rawVal : undefined;
+      const hasServerPair = b.capiStatus === 'sent';
+      map.set(key, {
+        id: b.id,
+        eventId: b.eventId,
+        eventName: normalizeEventName(b.eventName),
+        timestamp: b.timestamp,
+        source: hasServerPair ? 'both' : 'browser',
+        status: b.status,
+        amount,
+        currency: b.payload?.currency || 'BDT',
+        orderId: b.payload?.order_id,
+        errorMessage: b.errorMessage,
+        isTest: Boolean(b.channel?.toLowerCase().includes('test') || b.eventName.startsWith('Test:')),
+      });
+    }
+
+    for (const s of serverLogs) {
+      const key = s.eventId || `s-${s.id}`;
+      const existing = map.get(key);
+      const rawVal =
+        s.payloadSummary?.value !== undefined ? Number(s.payloadSummary.value) : undefined;
+      const amount = rawVal !== undefined && Number.isFinite(rawVal) ? rawVal : undefined;
+      const ts = s.sentAt || s.timestamp || new Date().toISOString();
+
+      if (existing) {
+        existing.source = 'both';
+        if (existing.amount === undefined && amount !== undefined) {
+          existing.amount = amount;
+        }
+        if (s.status === 'failed' && existing.status !== 'failed') {
+          existing.errorMessage = s.errorMessage || existing.errorMessage;
+        }
+      } else {
+        map.set(key, {
+          id: s.id,
+          eventId: s.eventId,
+          eventName: normalizeEventName(s.eventName || s.payloadSummary?.eventName || 'Event'),
+          timestamp: ts,
+          source: 'server',
+          status: s.status,
+          amount,
+          currency: s.payloadSummary?.currency || 'BDT',
+          orderId: s.orderId,
+          errorMessage: s.errorMessage,
+          isTest: Boolean(s.testEventCode || s.payloadSummary?.testCode || s.orderId?.startsWith('TEST-')),
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+  }, [browserLogs, serverLogs]);
+
+  // Latest event & 7-day count
+  const latestEvent = unifiedLogs.length > 0 ? unifiedLogs[0] : null;
+  const last7DaysEventsCount = useMemo(() => {
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return unifiedLogs.filter((e) => {
+      const tMs = new Date(e.timestamp).getTime();
+      return !Number.isFinite(tMs) || tMs >= cutoff;
+    }).length;
+  }, [unifiedLogs]);
+
+  // Per-event statistics (A1 & A2)
+  const perEventStats = useMemo(() => {
+    const stats: Record<
+      string,
+      {
+        total: number;
+        browserCount: number;
+        serverCount: number;
+        lastTimestamp?: string;
+      }
+    > = {};
+
+    for (const def of EVENT_DEFINITIONS) {
+      stats[def.metaName] = {
+        total: 0,
+        browserCount: 0,
+        serverCount: 0,
+        lastTimestamp: undefined,
+      };
+    }
+
+    for (const log of unifiedLogs) {
+      const bucket = stats[log.eventName] || {
+        total: 0,
+        browserCount: 0,
+        serverCount: 0,
+        lastTimestamp: undefined,
+      };
+      bucket.total += 1;
+      if (log.source === 'browser') {
+        bucket.browserCount += 1;
+      } else if (log.source === 'server') {
+        bucket.serverCount += 1;
+      } else {
+        bucket.browserCount += 1;
+        bucket.serverCount += 1;
+      }
+      if (!bucket.lastTimestamp) {
+        bucket.lastTimestamp = log.timestamp;
+      }
+      stats[log.eventName] = bucket;
+    }
+
+    return stats;
+  }, [unifiedLogs]);
+
+  // Catalog Feed Eligibility & Exclusions (Section 3a & A3)
+  const catalogEvaluation = useMemo(() => {
+    const activeProducts = (Array.isArray(products) ? products : []).filter(
+      (p) => p && !p.isDeleted
+    );
+    const eligible: Product[] = [];
+    const excluded: Array<{ product: Product; reasonsBn: string[]; reasonsEn: string[] }> = [];
+
+    for (const p of activeProducts) {
+      const reasonsBn: string[] = [];
+      const reasonsEn: string[] = [];
+
+      if (p.isHidden) {
+        reasonsBn.push('পণ্যটি লুকানো (Hidden) আছে');
+        reasonsEn.push('Product is hidden');
+      }
+      if (!p.name || !String(p.name).trim()) {
+        reasonsBn.push('পণ্যের নাম দেওয়া নেই');
+        reasonsEn.push('Missing product name');
+      }
+      if (!(Number(p.price) > 0)) {
+        reasonsBn.push('দাম দেওয়া নেই');
+        reasonsEn.push('Missing or zero price');
+      }
+      const hasImage = Boolean(
+        (Array.isArray(p.images) && p.images.some((img) => img && String(img).trim())) ||
+          (p.image && String(p.image).trim())
+      );
+      if (!hasImage) {
+        reasonsBn.push('ছবি দেওয়া নেই');
+        reasonsEn.push('Missing product image');
+      }
+
+      if (reasonsBn.length === 0) {
+        eligible.push(p);
+      } else {
+        excluded.push({ product: p, reasonsBn, reasonsEn });
+      }
+    }
+
+    return { eligible, excluded };
+  }, [products]);
+
+  const [feedPreviewSearch, setFeedPreviewSearch] = useState('');
+  const filteredEligibleProducts = useMemo(() => {
+    const q = feedPreviewSearch.trim().toLowerCase();
+    if (!q) return catalogEvaluation.eligible;
+    return catalogEvaluation.eligible.filter(
+      (p) =>
+        (p.name && p.name.toLowerCase().includes(q)) ||
+        (p.category && p.category.toLowerCase().includes(q)) ||
+        (p.sku && p.sku.toLowerCase().includes(q))
+    );
+  }, [catalogEvaluation.eligible, feedPreviewSearch]);
+
+  const baseUrl =
+    typeof window !== 'undefined' ? window.location.origin : 'https://kenaxbd.com';
+  const xmlFeedUrl = `${baseUrl}/api/meta/catalog.xml`;
+  const jsonFeedUrl = `${baseUrl}/api/meta/catalog.json`;
+
   const handleCopyText = (text: string, key: string) => {
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 2500);
-    } catch {}
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  const handleSaveSettings = async () => {
+  // Activity Log History for this tab (Addendum 2 — A6)
+  const [tabActivityLogs, setTabActivityLogs] = useState<ActivityLog[]>([]);
+  useEffect(() => {
+    let mounted = true;
+    getActivityLogsFromDB(60)
+      .then((logs) => {
+        if (!mounted) return;
+        const matched = logs.filter(
+          (l) =>
+            l.module === 'facebook-ads' ||
+            (l.action && l.action.toLowerCase().includes('meta ads')) ||
+            (l.action && l.action.toLowerCase().includes('facebook ads'))
+        );
+        setTabActivityLogs(matched.slice(0, 8));
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [lastSavedAt]);
+
+  // Smart Save handler
+  const handleSave = async () => {
+    if (!isDirty || isSaving) return;
+
+    if (!draftPixelIsEmpty && !draftPixelIsValid) {
+      showNotice(
+        t(
+          'সঠিক Pixel ID দিন — এটি ১৫ বা ১৬ সংখ্যার হতে হবে।',
+          'Please enter a valid 15–16 digit Pixel ID.'
+        ),
+        'error'
+      );
+      return;
+    }
+
     setIsSaving(true);
     try {
+      const cleanedMeta: MetaPixelSettings = {
+        ...savedMeta,
+        ...draftMeta,
+        pixelId: draftPixelTrimmed,
+        testEventCode: (draftMeta.testEventCode || '').trim(),
+        status: draftPixelIsValid ? 'connected' : 'not_configured',
+      };
+      delete (cleanedMeta as any).capiToken;
+
       const updatedSettings: SiteSettings = {
         ...siteSettings,
-        advertiserSettings: advertiserState,
+        advertiserSettings: {
+          ...(siteSettings.advertiserSettings || {}),
+          meta: cleanedMeta,
+        },
       };
+
+      // Describe which fields changed without EVER including any token value
+      const changedFields: string[] = [];
+      if (cleanedMeta.pixelId !== savedMeta.pixelId) {
+        changedFields.push(
+          cleanedMeta.pixelId
+            ? `Pixel ID (${cleanedMeta.pixelId})`
+            : 'Pixel ID মুছে ফেলা হয়েছে'
+        );
+      }
+      if ((cleanedMeta.testEventCode || '') !== (savedMeta.testEventCode || '')) {
+        changedFields.push('Test Event Code পরিবর্তন হয়েছে');
+      }
+      if (Boolean(cleanedMeta.enabled) !== Boolean(savedMeta.enabled)) {
+        changedFields.push(
+          cleanedMeta.enabled ? 'মাস্টার ট্র্যাকিং চালু' : 'মাস্টার ট্র্যাকিং বন্ধ'
+        );
+      }
+      if (
+        Boolean(cleanedMeta.enableAdvancedMatching) !==
+        Boolean(savedMeta.enableAdvancedMatching)
+      ) {
+        changedFields.push('Advanced Matching পরিবর্তন হয়েছে');
+      }
+      const sEv = savedMeta.events || DEFAULT_META_EVENTS;
+      const cEv = cleanedMeta.events || DEFAULT_META_EVENTS;
+      const evChanged = (Object.keys(DEFAULT_META_EVENTS) as Array<keyof MetaPixelEventToggles>).some(
+        (k) => Boolean(sEv[k]) !== Boolean(cEv[k])
+      );
+      if (evChanged) {
+        changedFields.push('ইভেন্ট টগল পরিবর্তন হয়েছে');
+      }
 
       await onUpdateSettings(updatedSettings);
 
-      setSaveSuccessMsg(
-        isBn
-          ? 'ফেসবুক অ্যাডস সেটিংস সফলভাবে সংরক্ষিত হয়েছে!'
-          : 'Facebook Ads settings successfully saved!'
-      );
-      setTimeout(() => setSaveSuccessMsg(null), 4000);
-
-      checkLiveMetaStatus();
+      const nowIso = new Date().toISOString();
+      setLastSavedAt(nowIso);
+      setJustSavedSuccess(true);
+      setTimeout(() => setJustSavedSuccess(false), 3500);
 
       if (onRecordAudit) {
         onRecordAudit(
-          'Facebook Ads Settings Updated',
-          'marketing',
+          'Meta Ads Settings Updated',
           'facebook-ads',
-          `Updated Meta Pixel ID (${advertiserState.meta?.pixelId || 'none'}), CAPI status`
+          cleanedMeta.pixelId || 'not_configured',
+          changedFields.length > 0 ? changedFields.join(', ') : 'ফেসবুক অ্যাডস সেটিংস সেভ করা হয়েছে'
         );
       }
-    } catch (err: any) {
-      alert(err.message || 'Failed to save settings');
+
+      if (isValidPixelIdFormat(cleanedMeta.pixelId)) {
+        if (!savedHasToken) {
+          setActiveStep(2);
+        } else {
+          setActiveStep(3);
+        }
+      }
+
+      showNotice(
+        t('ফেসবুক অ্যাডস সেটিংস সেভ হয়েছে', 'Facebook Ads settings saved'),
+        'success'
+      );
+    } catch {
+      showNotice(
+        t('সেটিংস সেভ করতে সমস্যা হয়েছে', 'Failed to save settings'),
+        'error'
+      );
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleTriggerTestEvent = async (
-    eventName: 'PageView' | 'ViewContent' | 'AddToCart' | 'InitiateCheckout' | 'Purchase'
-  ) => {
-    setTestEventStatus({ running: true });
+  // Safe Owner Disconnect (Section 1e — double confirmation)
+  const [disconnectStep, setDisconnectStep] = useState<0 | 1 | 2>(0);
+  const handleConfirmDisconnect = async () => {
+    setIsSaving(true);
     try {
-      const payload: Record<string, any> = {
-        test_timestamp: new Date().toISOString(),
-        test_mode: true,
+      const clearedMeta: MetaPixelSettings = {
+        ...savedMeta,
+        ...draftMeta,
+        pixelId: '',
+        testEventCode: '',
+        status: 'not_configured',
       };
-
-      if (eventName === 'Purchase') {
-        payload.value = 1500;
-        payload.currency = 'BDT';
-        payload.order_id = `TEST-ORD-${Date.now().toString(36).toUpperCase()}`;
-        payload.num_items = 1;
-        payload.content_name = products[0]?.name || 'Test Product';
-        payload.content_ids = [products[0]?.id || 'prod_test'];
-      } else if (eventName === 'AddToCart' || eventName === 'ViewContent') {
-        payload.value = 1200;
-        payload.currency = 'BDT';
-        payload.content_name = products[0]?.name || 'Test Product';
-        payload.content_ids = [products[0]?.id || 'prod_test'];
-      }
-
-      const res = await sendManualTestEvent(eventName, payload, {
+      delete (clearedMeta as any).capiToken;
+      const updatedSettings: SiteSettings = {
         ...siteSettings,
-        advertiserSettings: advertiserState,
-      });
-
-      setTestEventStatus({
-        running: false,
-        success: res.success,
-        message: res.message,
-      });
-
-      checkLiveMetaStatus();
-
-      setTimeout(() => {
-        setTestEventStatus({ running: false });
-      }, 5000);
-    } catch (err: any) {
-      setTestEventStatus({
-        running: false,
-        success: false,
-        message: err.message,
-      });
+        advertiserSettings: {
+          ...(siteSettings.advertiserSettings || {}),
+          meta: clearedMeta,
+        },
+      };
+      await onUpdateSettings(updatedSettings);
+      setDraftMeta(clearedMeta);
+      setDisconnectStep(0);
+      setActiveStep(1);
+      const nowIso = new Date().toISOString();
+      setLastSavedAt(nowIso);
+      if (onRecordAudit) {
+        onRecordAudit(
+          'Meta Ads Disconnected',
+          'facebook-ads',
+          'disconnected',
+          'Pixel ID ও টোকেন সংযোগ বিচ্ছিন্ন করা হয়েছে'
+        );
+      }
+      showNotice(
+        t(
+          'পিক্সেল ও CAPI সংযোগ বিচ্ছিন্ন করা হয়েছে',
+          'Pixel and CAPI disconnected'
+        ),
+        'success'
+      );
+    } catch {
+      showNotice(
+        t('সংযোগ বিচ্ছিন্ন করতে সমস্যা হয়েছে', 'Failed to disconnect'),
+        'error'
+      );
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const handleClearMetaLogs = async () => {
+  // Manual Test Event Firing (Step 3 — only fired when owner clicks button)
+  const handleFireTestEvent = async (
+    eventName: 'PageView' | 'ViewContent' | 'AddToCart' | 'InitiateCheckout' | 'Purchase'
+  ) => {
+    if (!savedPixelValid) {
+      showNotice(
+        t(
+          'টেস্ট ইভেন্ট পাঠাতে আগে ১ নম্বর ধাপে Pixel ID বসিয়ে সেভ করুন।',
+          'Save a valid Pixel ID in Step 1 before sending a test event.'
+        ),
+        'error'
+      );
+      return;
+    }
+
+    setIsSendingTestEvent(eventName);
     try {
-      await fetch('/api/meta/logs', { method: 'DELETE' });
-      setMetaServerLogs([]);
-      checkLiveMetaStatus();
-    } catch {}
+      const firstProduct = products[0];
+      const payload: Record<string, any> = {
+        content_name: firstProduct?.name || 'KenaX Test Product',
+        content_ids: [firstProduct?.id || 'TEST-SKU-01'],
+        content_type: 'product',
+        value: Number(firstProduct?.price) || 1250,
+        currency: 'BDT',
+      };
+
+      const res = await sendManualTestEvent(eventName, payload, siteSettings);
+      await fetchServerLogs();
+
+      if (res.success) {
+        showNotice(
+          t(
+            `${eventName} টেস্ট ইভেন্ট সফলভাবে পাঠানো হয়েছে`,
+            `${eventName} test event sent successfully`
+          ),
+          'success'
+        );
+      } else {
+        showNotice(
+          t(
+            `${eventName} ব্রাউজার টেস্ট রেকর্ড হয়েছে (${res.message})`,
+            `${eventName} test recorded (${res.message})`
+          ),
+          'success'
+        );
+      }
+    } catch {
+      showNotice(
+        t('টেস্ট ইভেন্ট পাঠাতে সমস্যা হয়েছে', 'Failed to send test event'),
+        'error'
+      );
+    } finally {
+      setIsSendingTestEvent(null);
+    }
   };
 
-  const isMetaActive = Boolean(advertiserState.meta?.enabled && advertiserState.meta?.pixelId);
-  const isCapiActive = Boolean(isMetaActive && advertiserState.meta?.capiToken);
+  // Trend & Campaign Filtering (Section 3c & Section 7)
+  const [excludeTestOrders, setExcludeTestOrders] = useState<boolean>(true);
+  const [trendRange, setTrendRange] = useState<TrendRangePreset>('30d');
+  const [customStartDate, setCustomStartDate] = useState<string>('');
+  const [customEndDate, setCustomEndDate] = useState<string>('');
 
-  const metaChartsData = React.useMemo(() => {
-    const inStock =
-      catalogHealth?.inStockCount ??
-      products.filter((p) => (p.stock ?? 0) > 0).length;
-    const outOfStock =
-      catalogHealth?.outOfStockCount ??
-      Math.max(0, products.length - inStock);
+  const deduplicatedAllOrders = useMemo(() => deduplicateOrdersById(orders || []), [orders]);
 
-    const feedSlices = [
-      { label: isBn ? 'স্টকে আছে (ফিড প্রস্তুত)' : 'In Stock (Feed Ready)', value: inStock, color: '#059669' },
-      { label: isBn ? 'স্টক আউট' : 'Out of Stock', value: outOfStock, color: '#E11D48' },
-    ];
+  const detectedTestOrdersCount = useMemo(() => {
+    return deduplicatedAllOrders.filter((o) => isTestOrderRecord(o)).length;
+  }, [deduplicatedAllOrders]);
 
-    const metaAttributedOrders = orders.filter((o) => {
-      const src = `${o.orderSource || ''} ${(o as any).utmSource || ''} ${(o as any).adNetwork || ''}`.toLowerCase();
-      return src.includes('facebook') || src.includes('meta') || src.includes('fb') || src.includes('instagram');
-    });
-    const sourceOrders = metaAttributedOrders.length > 0 ? metaAttributedOrders : orders;
+  const ordersAfterTestFilter = useMemo(() => {
+    if (!excludeTestOrders) return deduplicatedAllOrders;
+    return deduplicatedAllOrders.filter((o) => !isTestOrderRecord(o));
+  }, [deduplicatedAllOrders, excludeTestOrders]);
 
-    const dailyMap = new Map<string, { label: string; ts: number; revenue: number; count: number }>();
-    sourceOrders.forEach((o) => {
-      const dt = o.createdAt ? new Date(o.createdAt) : null;
-      if (!dt || isNaN(dt.getTime())) return;
-      const key = dt.toISOString().slice(0, 10);
-      const label = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-      const prev = dailyMap.get(key) || { label, ts: dt.getTime(), revenue: 0, count: 0 };
-      if (o.orderStatus !== 'Cancelled') prev.revenue += o.totalAmount || 0;
-      prev.count += 1;
-      dailyMap.set(key, prev);
-    });
+  // Date range boundary calculation
+  const dateRangeBounds = useMemo(() => {
+    const now = new Date();
+    const endOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      23,
+      59,
+      59,
+      999
+    );
 
-    const conversionTrend = Array.from(dailyMap.values())
-      .sort((a, b) => a.ts - b.ts)
-      .slice(-8)
-      .map((d) => ({
-        label: d.label,
-        primary: d.revenue,
-        secondary: d.count,
-      }));
-
-    const eventMap = new Map<string, number>();
-    metaServerLogs.forEach((log) => {
-      const name = log.event_name || log.event || 'Event';
-      eventMap.set(name, (eventMap.get(name) || 0) + 1);
-    });
-    const eventBars = Array.from(eventMap.entries())
-      .map(([label, value]) => ({ label, value }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 6);
-
+    if (trendRange === 'today') {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      return {
+        startMs: start.getTime(),
+        endMs: endOfToday.getTime(),
+        labelBn: 'আজ',
+        labelEn: 'Today',
+      };
+    }
+    if (trendRange === '7d') {
+      const start = new Date(endOfToday.getTime() - 6 * 24 * 60 * 60 * 1000);
+      start.setHours(0, 0, 0, 0);
+      return {
+        startMs: start.getTime(),
+        endMs: endOfToday.getTime(),
+        labelBn: 'গত ৭ দিন',
+        labelEn: 'Last 7 Days',
+      };
+    }
+    if (trendRange === '30d') {
+      const start = new Date(endOfToday.getTime() - 29 * 24 * 60 * 60 * 1000);
+      start.setHours(0, 0, 0, 0);
+      return {
+        startMs: start.getTime(),
+        endMs: endOfToday.getTime(),
+        labelBn: 'গত ৩০ দিন',
+        labelEn: 'Last 30 Days',
+      };
+    }
+    if (trendRange === 'month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      return {
+        startMs: start.getTime(),
+        endMs: endOfToday.getTime(),
+        labelBn: 'এই মাস',
+        labelEn: 'This Month',
+      };
+    }
+    if (trendRange === 'custom' && (customStartDate || customEndDate)) {
+      const startMs = customStartDate
+        ? new Date(`${customStartDate}T00:00:00`).getTime()
+        : 0;
+      const endMs = customEndDate
+        ? new Date(`${customEndDate}T23:59:59.999`).getTime()
+        : endOfToday.getTime();
+      return {
+        startMs: Number.isFinite(startMs) ? startMs : 0,
+        endMs: Number.isFinite(endMs) ? endMs : endOfToday.getTime(),
+        labelBn: `${customStartDate || '...'} থেকে ${customEndDate || '...'}`,
+        labelEn: `${customStartDate || '...'} to ${customEndDate || '...'}`,
+      };
+    }
     return {
-      feedSlices,
-      conversionTrend,
-      eventBars,
-      hasChannelOrders: metaAttributedOrders.length > 0,
+      startMs: 0,
+      endMs: Number.MAX_SAFE_INTEGER,
+      labelBn: 'সব সময়',
+      labelEn: 'All Time',
     };
-  }, [catalogHealth, products, orders, metaServerLogs, isBn]);
+  }, [trendRange, customStartDate, customEndDate]);
+
+  const dateFilteredOrders = useMemo(() => {
+    return ordersAfterTestFilter.filter((o) => {
+      if (!o.createdAt) return trendRange === 'all';
+      const ms = new Date(o.createdAt).getTime();
+      if (!Number.isFinite(ms)) return trendRange === 'all';
+      return ms >= dateRangeBounds.startMs && ms <= dateRangeBounds.endMs;
+    });
+  }, [ordersAfterTestFilter, dateRangeBounds, trendRange]);
+
+  // Compute Gross & Net revenue the exact same way Report & Analytics does
+  const salesSummary = useMemo(() => {
+    return computeStoreSalesSummary(dateFilteredOrders);
+  }, [dateFilteredOrders]);
+
+  // Daily series for the Store Trend Chart (Section 3c)
+  const trendChartData = useMemo(() => {
+    const byDate = new Map<
+      string,
+      { dateKey: string; label: string; grossRevenue: number; netRevenue: number; ordersCount: number }
+    >();
+
+    if (trendRange === '7d' || trendRange === '30d') {
+      const daysCount = trendRange === '7d' ? 7 : 14;
+      const now = new Date();
+      for (let i = daysCount - 1; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+          d.getDate()
+        ).padStart(2, '0')}`;
+        const label = d.toLocaleDateString(isBn ? 'bn-BD' : 'en-US', {
+          month: 'short',
+          day: 'numeric',
+        });
+        byDate.set(key, {
+          dateKey: key,
+          label,
+          grossRevenue: 0,
+          netRevenue: 0,
+          ordersCount: 0,
+        });
+      }
+    }
+
+    for (const order of dateFilteredOrders) {
+      if (isCancelledOrSpamOrder(order)) continue;
+      const d = order.createdAt ? new Date(order.createdAt) : null;
+      if (!d || Number.isNaN(d.getTime())) continue;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      const label = d.toLocaleDateString(isBn ? 'bn-BD' : 'en-US', {
+        month: 'short',
+        day: 'numeric',
+      });
+      const existing = byDate.get(key) || {
+        dateKey: key,
+        label,
+        grossRevenue: 0,
+        netRevenue: 0,
+        ordersCount: 0,
+      };
+      const subtotal = getOrderSubtotalAmount(order);
+      const delivery = Number(order.deliveryCharge || 0);
+      const gross = Number(order.totalAmount ?? subtotal + delivery);
+
+      existing.ordersCount += 1;
+      existing.grossRevenue += gross;
+      if (!isNonRevenueOrder(order)) {
+        existing.netRevenue += subtotal;
+      }
+      byDate.set(key, existing);
+    }
+
+    return Array.from(byDate.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  }, [dateFilteredOrders, trendRange, isBn]);
+
+  // Campaign Tracking Table Data (Section 7 & U4)
+  const campaignRows = useMemo(() => {
+    const visits = getRecordedCampaignVisits();
+    const map = new Map<
+      string,
+      {
+        campaignKey: string;
+        displayName: string;
+        isUnknown: boolean;
+        visits: number;
+        orders: number;
+        revenue: number;
+      }
+    >();
+
+    const UNKNOWN_KEY = '__unknown__';
+    const ensureRow = (rawCampaign?: string) => {
+      const cleaned = (rawCampaign || '').trim();
+      const isUnknown =
+        !cleaned ||
+        cleaned.toLowerCase() === 'none' ||
+        cleaned.toLowerCase() === 'direct' ||
+        cleaned.toLowerCase() === '(not set)' ||
+        cleaned === UNKNOWN_KEY;
+      const key = isUnknown ? UNKNOWN_KEY : cleaned;
+      let row = map.get(key);
+      if (!row) {
+        row = {
+          campaignKey: key,
+          displayName: isUnknown
+            ? t('অজানা (চিহ্ন ছাড়া)', 'Unknown (no UTM mark)')
+            : cleaned,
+          isUnknown,
+          visits: 0,
+          orders: 0,
+          revenue: 0,
+        };
+        map.set(key, row);
+      }
+      return row;
+    };
+
+    ensureRow(UNKNOWN_KEY);
+
+    for (const v of visits) {
+      const row = ensureRow(v.campaign);
+      row.visits += 1;
+    }
+
+    for (const order of ordersAfterTestFilter) {
+      if (isCancelledOrSpamOrder(order)) continue;
+      const campFromOrder =
+        order.attribution?.lastTouch?.utm_campaign ||
+        order.attribution?.firstTouch?.utm_campaign ||
+        undefined;
+      const row = ensureRow(campFromOrder);
+      row.orders += 1;
+      if (!isNonRevenueOrder(order)) {
+        row.revenue += getOrderSubtotalAmount(order);
+      }
+    }
+
+    const allRows = Array.from(map.values());
+    const namedRows = allRows
+      .filter((r) => !r.isUnknown)
+      .sort((a, b) => b.revenue - a.revenue || b.orders - a.orders || b.visits - a.visits);
+    const unknownRow = allRows.find((r) => r.isUnknown)!;
+
+    return [...namedRows, unknownRow];
+  }, [ordersAfterTestFilter, isBn]);
+
+  // CSV Export for Event Log (Addendum 2 — A5)
+  const handleExportLogsCsv = () => {
+    if (unifiedLogs.length === 0) return;
+    const headers = ['Date/Time', 'Event Type', 'Source', 'Status', 'Amount (BDT)'];
+    const escapeCsv = (val: string | number | undefined) => {
+      if (val === undefined || val === null) return '';
+      const s = String(val).replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const rows = unifiedLogs.map((l) => [
+      escapeCsv(l.timestamp),
+      escapeCsv(l.eventName),
+      escapeCsv(
+        l.source === 'both'
+          ? 'Browser + Server CAPI'
+          : l.source === 'server'
+          ? 'Server CAPI'
+          : 'Browser Pixel'
+      ),
+      escapeCsv(l.status),
+      escapeCsv(l.amount !== undefined ? l.amount : ''),
+    ]);
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `kenax-meta-events-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Filtered event logs for Section 3b
+  const filteredEventLogs = useMemo(() => {
+    if (selectedEventFilter === 'ALL') return unifiedLogs;
+    return unifiedLogs.filter((l) => l.eventName === selectedEventFilter);
+  }, [unifiedLogs, selectedEventFilter]);
+
+  // S-A. One-line Health Sentence (Simple mode top banner)
+  const simpleHealthBanner = useMemo(() => {
+    if (!savedPixelValid) {
+      return {
+        tone: 'red' as const,
+        text: t(
+          'এখনো পিক্সেল সংযুক্ত করা হয়নি — নিচের ১ নম্বর ধাপে আপনার Pixel ID বসিয়ে সেভ করুন।',
+          'Pixel is not connected yet — enter your Pixel ID in Step 1 below and save.'
+        ),
+      };
+    }
+    if (!savedMeta.enabled) {
+      return {
+        tone: 'amber' as const,
+        text: t(
+          'ট্র্যাকিং বন্ধ আছে — মেটার কাছে ইভেন্ট পাঠাতে নিচের ট্র্যাকিং সুইচটি চালু করুন।',
+          'Tracking is turned off — turn on the master tracking switch below to send events.'
+        ),
+      };
+    }
+    if (!savedHasToken) {
+      return {
+        tone: 'amber' as const,
+        text: t(
+          'একটা ধাপ বাকি আছে: CAPI টোকেন (সার্ভার থেকে অর্ডার ভেরিফাই করতে ২ নম্বর ধাপে টোকেন দিন)।',
+          'One step remaining: add your CAPI token in Step 2 for server order verification.'
+        ),
+      };
+    }
+    if (unifiedLogs.length === 0) {
+      return {
+        tone: 'amber' as const,
+        text: t(
+          'পিক্সেল ও CAPI টোকেন বসানো হয়েছে — এবার ৩ নম্বর ধাপে একটি টেস্ট ইভেন্ট পাঠিয়ে যাচাই করুন।',
+          'Pixel and CAPI token are saved — now send a test event in Step 3 to verify.'
+        ),
+      };
+    }
+    return {
+      tone: 'green' as const,
+      text: t(
+        'সব ঠিকঠাক চলছে — ব্রাউজার পিক্সেল ও সার্ভার CAPI সক্রিয় আছে।',
+        'Everything is working properly — Browser Pixel and Server CAPI are active.'
+      ),
+    };
+  }, [savedPixelValid, savedMeta.enabled, savedHasToken, unifiedLogs.length, isBn]);
+
+  // S-C. Storefront Pixel Check
+  const isPixelInstalledOnStorefront = Boolean(savedMeta.enabled && savedPixelValid);
+
+  // Browser Pixel & Server CAPI status chips when connected (Section 1a)
+  const browserPixelChipActive = Boolean(savedMeta.enabled && savedPixelValid);
+  const serverCapiChipActive = Boolean(savedMeta.enabled && savedPixelValid && savedHasToken);
 
   return (
-    <div className="space-y-6">
-      {/* 1. Header Bar */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-sky-500 text-white flex items-center justify-center shadow-md shadow-blue-600/30">
-            <Target className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-              <span>{isBn ? 'ফেসবুক অ্যাডস ও পিক্সেল হাব' : 'Facebook Ads & Pixel Hub'}</span>
-              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-200 dark:border-blue-900">
-                {isBn ? 'মেটা পিক্সেল ও সার্ভার এপিআই' : 'Meta Pixel & Conversions API'}
-              </span>
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isBn
-                ? 'ব্রাউজার পিক্সেল, সার্ভার-সাইড কনভার্সন এপিআই (CAPI) ও প্রোডাক্ট ক্যাটালগ ফিড কনফিগারেশন'
-                : 'Configure browser pixel, server-side Conversions API (CAPI), and product catalog feeds'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {saveSuccessMsg && (
-            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4" />
-              {saveSuccessMsg}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={handleSaveSettings}
-            disabled={isSaving}
-            className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm shadow-md shadow-blue-600/20 active:scale-95 transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
-          >
-            {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-            <span>{isSaving ? (isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...') : (isBn ? 'সেটিংস সংরক্ষণ করুন' : 'Save Changes')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 2. Live Server Status & Diagnostics Banner */}
-      <div className="bg-gradient-to-br from-slate-900 via-blue-950/50 to-slate-900 rounded-3xl p-6 border border-blue-900/40 text-white shadow-lg space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <div className="min-h-screen bg-[#FFF9EC] text-slate-900 pb-24 sm:pb-12">
+      <div className="mx-auto max-w-5xl px-3 sm:px-6 pt-4 sm:pt-6 space-y-6">
+        {/* TOP BAR: Page Heading (H1) + Simple/Advanced Switch + Smart Save Button */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-white border border-slate-200/80 rounded-2xl p-4 sm:px-6 shadow-sm">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
-              <ShieldCheck className="w-5 h-5" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0F766E]/10 text-[#0F766E]">
+              <Megaphone className="h-5 w-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-black tracking-tight text-white">
-                  {isBn ? 'লাইভ মেটা ট্র্যাকিং স্ট্যাটাস ও সার্ভার ডায়াগনস্টিকস' : 'Live Meta Tracking Status & Server Diagnostics'}
-                </h3>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              {t('ফেসবুক অ্যাডস', 'Facebook Ads')}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3">
+            {/* Segmented Mode Control: সিম্পল / অ্যাডভান্সড */}
+            <div
+              role="tablist"
+              aria-label={t('ভিউ মোড', 'View Mode')}
+              className="inline-flex items-center rounded-full bg-slate-100 p-1 border border-slate-200"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={uiMode === 'simple'}
+                onClick={() => handleModeChange('simple')}
+                className={`min-h-[38px] px-4 py-1.5 rounded-full text-sm font-semibold transition-all cursor-pointer ${
+                  uiMode === 'simple'
+                    ? 'bg-[#0F766E] text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                {t('সিম্পল', 'Simple')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={uiMode === 'advanced'}
+                onClick={() => handleModeChange('advanced')}
+                className={`min-h-[38px] px-4 py-1.5 rounded-full text-sm font-semibold transition-all cursor-pointer ${
+                  uiMode === 'advanced'
+                    ? 'bg-[#0F766E] text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                {t('অ্যাডভান্সড', 'Advanced')}
+              </button>
+            </div>
+
+            {/* Desktop Smart Save Button */}
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={!isDirty || isSaving}
+              className={`hidden sm:inline-flex min-h-[44px] items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold transition-all ${
+                isDirty && !isSaving
+                  ? 'bg-[#0F766E] text-white shadow-sm hover:bg-[#0d655e] cursor-pointer'
+                  : justSavedSuccess
+                  ? 'bg-emerald-700 text-white cursor-default'
+                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+              }`}
+            >
+              {isSaving ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : justSavedSuccess ? (
+                <Check className="h-4 w-4" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              <span>
+                {isSaving
+                  ? t('সেভ হচ্ছে...', 'Saving...')
+                  : justSavedSuccess
+                  ? t('সেভ হয়েছে', 'Saved')
+                  : isDirty
+                  ? t('সেভ করুন', 'Save')
+                  : t('পরিবর্তন হয়নি', 'No changes')}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Feedback Notice */}
+        {feedbackToast && (
+          <div
+            className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-semibold ${
+              feedbackToast.tone === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            {feedbackToast.tone === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+            ) : (
+              <XCircle className="h-4 w-4 shrink-0 text-rose-700" />
+            )}
+            <span>{feedbackToast.message}</span>
+          </div>
+        )}
+
+        {/* S-A. ONE-LINE HEALTH SENTENCE (Simple Mode Only) */}
+        {uiMode === 'simple' && (
+          <div
+            className={`flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-sm font-medium ${
+              simpleHealthBanner.tone === 'green'
+                ? 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
+                : simpleHealthBanner.tone === 'amber'
+                ? 'bg-amber-50/90 border-[#F2A007]/40 text-amber-950'
+                : 'bg-rose-50/90 border-rose-200 text-rose-900'
+            }`}
+          >
+            {simpleHealthBanner.tone === 'green' ? (
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+            ) : simpleHealthBanner.tone === 'amber' ? (
+              <AlertTriangle className="h-5 w-5 shrink-0 text-[#F2A007]" />
+            ) : (
+              <XCircle className="h-5 w-5 shrink-0 text-rose-700" />
+            )}
+            <span>{simpleHealthBanner.text}</span>
+          </div>
+        )}
+
+        {/* ===================================================================
+            SECTION 1: সংযোগ (CONNECTING MADE EASY — ONE CARD)
+           =================================================================== */}
+        <section
+          ref={connectSectionRef}
+          className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-5"
+        >
+          {/* Section Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+                <Link2 className="h-4 w-4" />
+              </span>
+              <h2 className="text-lg font-bold text-slate-900">
+                {t('সংযোগ', 'Connection')}
+              </h2>
+            </div>
+
+            {uiMode === 'advanced' && (
+              <div className="text-xs font-medium text-slate-500">
+                {lastSavedAt
+                  ? `${t('শেষ সেভ:', 'Last saved:')} ${formatDateTime(lastSavedAt, isBn)}`
+                  : t('শেষ সেভ: এই সেশনে পরিবর্তন করা হয়নি', 'Last saved: No changes in this session')}
+              </div>
+            )}
+          </div>
+
+          {/* 1(a) ONE HONEST SUMMARY LINE */}
+          <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 sm:p-4 space-y-2.5">
+            <p className="text-sm font-medium text-slate-800 leading-relaxed">
+              <span>
+                {t('পিক্সেল:', 'Pixel:')}{' '}
+                <strong className={savedPixelValid ? 'text-emerald-800' : 'text-rose-700'}>
+                  {savedPixelValid ? savedPixelTrimmed : t('সেট করা নেই', 'Not set')}
+                </strong>
+              </span>
+              <span className="mx-2 text-slate-400">·</span>
+              <span>
+                {t('CAPI টোকেন:', 'CAPI Token:')}{' '}
+                <strong className={savedHasToken ? 'text-emerald-800' : 'text-amber-800'}>
+                  {savedHasToken
+                    ? t('সংযুক্ত', 'Connected')
+                    : t('সেট করা নেই', 'Not set')}
+                </strong>
+              </span>
+              <span className="mx-2 text-slate-400">·</span>
+              <span>
+                {t('ফিড:', 'Feed:')}{' '}
+                <strong className="text-slate-900">
+                  {formatNumber(catalogEvaluation.eligible.length, isBn)}
+                  {t('টি পণ্য', ' products')}
+                </strong>
+              </span>
+              <span className="mx-2 text-slate-400">·</span>
+              <span>
+                {t('সর্বশেষ ইভেন্ট:', 'Last event:')}{' '}
+                <strong className="text-slate-900">
+                  {latestEvent
+                    ? `${latestEvent.eventName} (${formatDateTime(latestEvent.timestamp, isBn)})`
+                    : t('কখনো না', 'Never')}
+                </strong>
+              </span>
+            </p>
+
+            {/* Connected status chips + Simple mode glanceable facts (S-B & S-C) */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {savedPixelValid && (
+                <>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border ${
+                      browserPixelChipActive
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        browserPixelChipActive ? 'bg-emerald-600' : 'bg-rose-600'
+                      }`}
+                    />
+                    {browserPixelChipActive
+                      ? t('ব্রাউজার পিক্সেল: চালু', 'Browser Pixel: On')
+                      : t('ব্রাউজার পিক্সেল: বন্ধ', 'Browser Pixel: Off')}
+                  </span>
+
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border ${
+                      serverCapiChipActive
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        serverCapiChipActive ? 'bg-emerald-600' : 'bg-[#F2A007]'
+                      }`}
+                    />
+                    {serverCapiChipActive
+                      ? t('সার্ভার CAPI: চালু', 'Server CAPI: On')
+                      : t('সার্ভার CAPI: বন্ধ', 'Server CAPI: Off')}
+                  </span>
+                </>
+              )}
+
+              {/* S-C. Storefront Pixel Check in Simple */}
+              {uiMode === 'simple' && (
                 <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                    isMetaActive
-                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                      : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border ${
+                    isPixelInstalledOnStorefront
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-slate-100 border-slate-200 text-slate-700'
                   }`}
                 >
-                  {isMetaActive ? (isBn ? 'সক্রিয়' : 'Active') : (isBn ? 'সংযুক্ত নয়' : 'Not Connected')}
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {isPixelInstalledOnStorefront
+                    ? t('স্টোরে পিক্সেল বসানো আছে', 'Pixel installed on store')
+                    : t('স্টোরে পিক্সেল বসানো নেই', 'Pixel not installed on store')}
                 </span>
-                {isCapiActive && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                    {isBn ? 'সার্ভার এপিআই যুক্ত' : 'Server CAPI Active'}
+              )}
+
+              {/* S-B. Proof-of-Life Count in Simple */}
+              {uiMode === 'simple' && (
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700">
+                  <Activity className="h-3.5 w-3.5 text-[#0F766E]" />
+                  {last7DaysEventsCount > 0
+                    ? t(
+                        `গত ৭ দিনে ইভেন্ট গেছে: ${formatNumber(last7DaysEventsCount, true)}টি`,
+                        `Events in last 7 days: ${last7DaysEventsCount}`
+                      )
+                    : t('এখনো কোনো ইভেন্ট যায়নি', 'No events sent yet')}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* 1(b) THREE-STEP GUIDE — ONE STEP OPEN AT A TIME */}
+          <div className="space-y-3">
+            {/* STEP 1: ১. Pixel ID বসান */}
+            <div className="rounded-xl border border-slate-200 overflow-hidden">
+              {activeStep !== 1 && savedPixelValid ? (
+                <div className="flex items-center justify-between gap-3 bg-emerald-50/50 px-4 py-3">
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                    <span>
+                      {t('১. Pixel ID বসান', '1. Enter Pixel ID')} —{' '}
+                      <span className="font-mono">{savedPixelTrimmed}</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(1)}
+                    className="min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
+                  >
+                    {t('পরিবর্তন', 'Edit')}
+                  </button>
+                </div>
+              ) : (
+                <div className="p-4 space-y-3 bg-white">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0F766E] text-xs font-bold text-white">
+                        {t('১', '1')}
+                      </span>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {t('Pixel ID বসান', 'Enter Pixel ID')}
+                      </h3>
+                    </div>
+                    <a
+                      href="https://business.facebook.com/events_manager2"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0F766E]/30 bg-[#0F766E]/5 px-3.5 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10"
+                    >
+                      <span>{t('Meta Events Manager খুলুন', 'Open Meta Events Manager')}</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="relative">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={draftMeta.pixelId || ''}
+                        onChange={(e) =>
+                          setDraftMeta((prev) => ({ ...prev, pixelId: e.target.value }))
+                        }
+                        placeholder={t('১৫ বা ১৬ সংখ্যার Pixel ID লিখুন', 'Enter 15 or 16 digit Pixel ID')}
+                        className={`w-full min-h-[44px] rounded-xl border px-3.5 py-2.5 pr-10 text-sm font-mono text-slate-900 focus:outline-none ${
+                          draftPixelIsEmpty
+                            ? 'border-slate-300 focus:border-[#0F766E]'
+                            : draftPixelIsValid
+                            ? 'border-emerald-600 bg-emerald-50/20 focus:border-emerald-700'
+                            : 'border-rose-500 bg-rose-50/20 focus:border-rose-600'
+                        }`}
+                      />
+                      {!draftPixelIsEmpty && (
+                        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center">
+                          {draftPixelIsValid ? (
+                            <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                          ) : (
+                            <XCircle className="h-5 w-5 text-rose-600" />
+                          )}
+                        </span>
+                      )}
+                    </div>
+
+                    {!draftPixelIsEmpty && !draftPixelIsValid && (
+                      <p className="text-xs font-medium text-rose-700">
+                        {t(
+                          'Pixel ID অবশ্যই ১৫ বা ১৬ সংখ্যার ইংরেজি নম্বর হতে হবে (কোনো অক্ষর বা স্পেস ছাড়া)।',
+                          'Pixel ID must be a 15 or 16 digit number without letters or spaces.'
+                        )}
+                      </p>
+                    )}
+
+                    <p className="text-xs text-slate-600">
+                      {t(
+                        'Meta Events Manager → Data Sources → আপনার পিক্সেলের নামের নিচে ১৫–১৬ সংখ্যার আইডিটি পাবেন।',
+                        'Find the 15–16 digit ID under your Pixel name in Meta Events Manager → Data Sources.'
+                      )}
+                    </p>
+                  </div>
+
+                  {draftPixelIsValid && (
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setActiveStep(2)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#0F766E]/10 px-4 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/20 cursor-pointer"
+                      >
+                        <span>{t('পরবর্তী ধাপ: CAPI টোকেন', 'Next step: CAPI Token')}</span>
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* STEP 2: ২. CAPI টোকেন দিন */}
+            <div className="rounded-xl border border-slate-200 overflow-hidden">
+              {!savedPixelValid && !draftPixelIsValid ? (
+                <div className="flex items-center justify-between gap-3 bg-slate-50 px-4 py-3 text-slate-500">
+                  <div className="flex items-center gap-2.5 text-sm font-medium">
+                    <Lock className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span>{t('২. CAPI টোকেন দিন', '2. Add CAPI Token')}</span>
+                  </div>
+                  <span className="text-xs text-slate-500">
+                    {t('আগে ১ নম্বর ধাপ সম্পন্ন করুন', 'Complete Step 1 first')}
+                  </span>
+                </div>
+              ) : activeStep !== 2 && savedHasToken ? (
+                <div className="flex items-center justify-between gap-3 bg-emerald-50/50 px-4 py-3">
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                    <span>
+                      {t('২. CAPI টোকেন দিন — টোকেন সংযুক্ত আছে', '2. Add CAPI Token — Connected')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(2)}
+                    className="min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
+                  >
+                    {t('পরিবর্তন', 'Edit')}
+                  </button>
+                </div>
+              ) : activeStep !== 2 ? (
+                <div className="flex items-center justify-between gap-3 bg-white px-4 py-3">
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-800">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-700">
+                      {t('২', '2')}
+                    </span>
+                    <span>{t('CAPI টোকেন দিন', 'Add CAPI Token')}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(2)}
+                    className="min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
+                  >
+                    {t('খুলুন', 'Open')}
+                  </button>
+                </div>
+              ) : (
+                <div className="p-4 space-y-4 bg-white">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0F766E] text-xs font-bold text-white">
+                        {t('২', '2')}
+                      </span>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {t('CAPI টোকেন দিন', 'Add CAPI Token')}
+                      </h3>
+                    </div>
+                  </div>
+
+                  {/* Server Vault Masked Status (Raw secret never enters browser UI) */}
+                  <div className="rounded-xl border border-slate-200 bg-[#FFF9EC] p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                        <ShieldCheck className="h-4 w-4 text-[#0F766E] shrink-0" />
+                        <span>
+                          {vaultCapiMeta.configured
+                            ? t(
+                                `সার্ভার ভল্টে সুরক্ষিত (${vaultCapiMeta.last4 ? `••••${vaultCapiMeta.last4}` : 'সংরক্ষিত'})`,
+                                `Protected in Server Vault (${vaultCapiMeta.last4 ? `••••${vaultCapiMeta.last4}` : 'Saved'})`
+                              )
+                            : t('সার্ভার ভল্টে CAPI টোকেন এখনো যুক্ত করা হয়নি', 'CAPI token is not configured in Server Vault yet')}
+                        </span>
+                      </div>
+                      {onNavigateToIntegration && (
+                        <button
+                          type="button"
+                          onClick={onNavigateToIntegration}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold cursor-pointer"
+                        >
+                          <span>{t('SYSTEM → ইন্টিগ্রেশন-এ যান', 'Go to SYSTEM → Integration')}</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      {t(
+                        'নিরাপত্তার জন্য CAPI Access Token ব্রাউজারে দেখানো বা সংরক্ষণ করা হয় না। টোকেন যোগ বা বদলাতে SYSTEM → ইন্টিগ্রেশন ব্যবহার করুন।',
+                        'For security, CAPI Access Tokens are stored strictly in the server vault. Use SYSTEM → Integration to connect or rotate keys.'
+                      )}
+                    </p>
+                  </div>
+
+                  {/* Test Event Code field */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      {t('Test Event Code (ঐচ্ছিক — টেস্ট করার জন্য)', 'Test Event Code (Optional — for testing)')}
+                    </label>
+                    <input
+                      type="text"
+                      value={draftMeta.testEventCode || ''}
+                      onChange={(e) =>
+                        setDraftMeta((prev) => ({ ...prev, testEventCode: e.target.value }))
+                      }
+                      placeholder="TEST12345"
+                      className="w-full sm:max-w-xs min-h-[44px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                    />
+                    {uiMode === 'advanced' && (
+                      <p className="text-xs text-slate-600">
+                        {t(
+                          'Events Manager → Test Events ট্যাবে TEST12345 ধরণের কোডটি পাবেন। লাইভ বিজ্ঞাপন চালানোর সময় ঘরটি খালি রাখুন।',
+                          'Found in Events Manager → Test Events tab. Leave empty during regular live campaigns.'
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(3)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#0F766E]/10 px-4 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/20 cursor-pointer"
+                    >
+                      <span>{t('পরবর্তী ধাপ: টেস্ট ইভেন্ট যাচাই', 'Next step: Verify Test Event')}</span>
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* STEP 3: ৩. টেস্ট ইভেন্ট পাঠিয়ে যাচাই করুন */}
+            <div className="rounded-xl border border-slate-200 overflow-hidden">
+              {!savedPixelValid ? (
+                <div className="flex items-center justify-between gap-3 bg-slate-50 px-4 py-3 text-slate-500">
+                  <div className="flex items-center gap-2.5 text-sm font-medium">
+                    <Lock className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span>
+                      {t('৩. টেস্ট ইভেন্ট পাঠিয়ে যাচাই করুন', '3. Send Test Event to Verify')}
+                    </span>
+                  </div>
+                  <span className="text-xs text-slate-500">
+                    {t('আগে Pixel ID সেভ করুন', 'Save Pixel ID first')}
+                  </span>
+                </div>
+              ) : activeStep !== 3 ? (
+                <div className="flex items-center justify-between gap-3 bg-white px-4 py-3">
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-800">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-700">
+                      {t('৩', '3')}
+                    </span>
+                    <span>
+                      {t('টেস্ট ইভেন্ট পাঠিয়ে যাচাই করুন', 'Send Test Event to Verify')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(3)}
+                    className="min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
+                  >
+                    {t('খুলুন', 'Open')}
+                  </button>
+                </div>
+              ) : (
+                <div className="p-4 space-y-3.5 bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0F766E] text-xs font-bold text-white">
+                        {t('৩', '3')}
+                      </span>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {t('টেস্ট ইভেন্ট পাঠিয়ে যাচাই করুন', 'Send Test Event to Verify')}
+                      </h3>
+                    </div>
+
+                    {/* Last Test Outcome from the event log */}
+                    <div className="text-xs font-semibold">
+                      {latestEvent ? (
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 border ${
+                            latestEvent.status === 'failed'
+                              ? 'bg-rose-50 border-rose-200 text-rose-800'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          }`}
+                        >
+                          {latestEvent.status === 'failed' ? (
+                            <XCircle className="h-3.5 w-3.5" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {latestEvent.status === 'failed'
+                              ? t('সর্বশেষ ফলাফল: ব্যর্থ', 'Last outcome: Failed')
+                              : t('সর্বশেষ ফলাফল: সফল', 'Last outcome: Success')}{' '}
+                            · {latestEvent.eventName} ({formatDateTime(latestEvent.timestamp, isBn)})
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 border border-slate-200 px-2.5 py-1 text-slate-700">
+                          {t('এখনো টেস্ট করা হয়নি', 'Not tested yet')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Test event buttons */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      ['PageView', 'ViewContent', 'AddToCart', 'InitiateCheckout', 'Purchase'] as const
+                    ).map((evName) => (
+                      <button
+                        key={evName}
+                        type="button"
+                        disabled={isSendingTestEvent !== null}
+                        onClick={() => handleFireTestEvent(evName)}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#0d655e] disabled:opacity-50 cursor-pointer"
+                      >
+                        {isSendingTestEvent === evName ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {t(`${evName} টেস্ট পাঠান`, `Test ${evName}`)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {uiMode === 'advanced' && latestEvent && (
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700">
+                      <span>
+                        {t('উৎস:', 'Source:')}{' '}
+                        <strong>
+                          {latestEvent.source === 'both'
+                            ? t('ব্রাউজার + সার্ভার CAPI', 'Browser + Server CAPI')
+                            : latestEvent.source === 'server'
+                            ? t('সার্ভার CAPI', 'Server CAPI')
+                            : t('ব্রাউজার পিক্সেল', 'Browser Pixel')}
+                        </strong>
+                      </span>
+                      {latestEvent.eventId && (
+                        <>
+                          <span className="mx-2 text-slate-400">·</span>
+                          <span>
+                            Event ID: <code className="font-mono">{latestEvent.eventId}</code>
+                          </span>
+                        </>
+                      )}
+                      {latestEvent.errorMessage && (
+                        <p className="mt-1 text-rose-700 font-medium">
+                          {t('ত্রুটি:', 'Error:')} {latestEvent.errorMessage}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 1(e) SAFE OWNER DISCONNECT — Advanced Mode Only, behind double confirmation */}
+          {uiMode === 'advanced' && (savedPixelValid || savedHasToken) && (
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              {disconnectStep === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDisconnectStep(1)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{t('সংযোগ বিচ্ছিন্ন করুন', 'Disconnect Pixel & CAPI')}</span>
+                </button>
+              )}
+
+              {disconnectStep === 1 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 border border-[#F2A007]/40 px-3.5 py-2.5 text-xs text-amber-950 w-full justify-between">
+                  <span>
+                    {t(
+                      'সতর্কতা (ধাপ ১/২): সংযোগ বিচ্ছিন্ন করলে আপনার স্টোর থেকে মেটার কাছে সব ইভেন্ট ও ট্র্যাকিং পাঠানো বন্ধ হয়ে যাবে। আপনি কি এগোতে চান?',
+                      'Warning (Step 1/2): Disconnecting will stop all event tracking to Meta. Continue?'
+                    )}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDisconnectStep(2)}
+                      className="min-h-[36px] rounded-lg bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                    >
+                      {t('হ্যাঁ, পরবর্তী ধাপ', 'Yes, next step')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDisconnectStep(0)}
+                      className="min-h-[36px] rounded-lg bg-white border border-slate-300 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      {t('বাতিল', 'Cancel')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {disconnectStep === 2 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-950 w-full justify-between">
+                  <span className="font-semibold">
+                    {t(
+                      'চূড়ান্ত নিশ্চিতকরণ (ধাপ ২/২): Pixel ID ও CAPI টোকেন মুছে ফেলা হবে এবং ট্র্যাকিং তাৎক্ষণিক বন্ধ হবে। নিশ্চিত করুন:',
+                      'Final Confirmation (Step 2/2): Pixel ID and CAPI token will be cleared and tracking will stop immediately.'
+                    )}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleConfirmDisconnect}
+                      disabled={isSaving}
+                      className="min-h-[36px] rounded-lg bg-rose-700 px-3.5 py-1 font-semibold text-white hover:bg-rose-800 cursor-pointer"
+                    >
+                      {t('চূড়ান্তভাবে বিচ্ছিন্ন করুন', 'Confirm Disconnect')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDisconnectStep(0)}
+                      className="min-h-[36px] rounded-lg bg-white border border-slate-300 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      {t('ফিরে যান', 'Go back')}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* ===================================================================
+            SECTION 2: ট্র্যাকিং (TRACKING MADE EASY — ONE CARD)
+           =================================================================== */}
+        <section className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-5">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+              <Sliders className="h-4 w-4" />
+            </span>
+            <h2 className="text-lg font-bold text-slate-900">
+              {t('ট্র্যাকিং', 'Tracking')}
+            </h2>
+          </div>
+
+          {/* 1(c) LOCKED STATE NOTICE WHEN NO PIXEL ID IS SAVED */}
+          {!savedPixelValid && (
+            <div className="flex items-center gap-2.5 rounded-xl bg-amber-50/90 border border-[#F2A007]/40 px-4 py-3 text-sm font-medium text-amber-950">
+              <Lock className="h-4 w-4 shrink-0 text-[#F2A007]" />
+              <span>
+                {t(
+                  'সংযুক্ত নয় — পিক্সেল আইডি না দেওয়া পর্যন্ত কোনো ইভেন্ট পাঠানো হবে না।',
+                  'Not connected — no events will be sent until a Pixel ID is saved.'
+                )}
+              </span>
+            </div>
+          )}
+
+          {/* Master Tracking Toggle (Shown in BOTH Simple and Advanced) */}
+          <div className="flex items-center justify-between gap-4 rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3.5">
+            <div>
+              <div className="text-sm font-bold text-slate-900">
+                {t('ফেসবুক ট্র্যাকিং চালু / বন্ধ', 'Facebook Tracking On / Off')}
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {t(
+                  'চালু থাকলে স্টোরের ভিজিট ও অর্ডারের তথ্য মেটার কাছে পাঠানো হবে।',
+                  'When turned on, store visits and orders are sent to Meta.'
+                )}
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={Boolean(draftMeta.enabled)}
+              disabled={!savedPixelValid}
+              onChange={(next) =>
+                setDraftMeta((prev) => ({ ...prev, enabled: next }))
+              }
+              ariaLabel={t('ফেসবুক ট্র্যাকিং চালু বা বন্ধ', 'Toggle Facebook Tracking')}
+            />
+          </div>
+
+          {/* 7 Individual Event Toggles + Advanced Matching (Shown in ADVANCED Mode Only) */}
+          {uiMode === 'advanced' && (
+            <div className="space-y-4">
+              <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200/80 overflow-hidden">
+                {EVENT_DEFINITIONS.map((ev) => {
+                  const isChecked = Boolean(
+                    (draftMeta.events || DEFAULT_META_EVENTS)[ev.key]
+                  );
+                  const stat = perEventStats[ev.metaName] || {
+                    total: 0,
+                    browserCount: 0,
+                    serverCount: 0,
+                    lastTimestamp: undefined,
+                  };
+                  const showSilentChip = isChecked && stat.total === 0;
+
+                  return (
+                    <div
+                      key={ev.key}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white px-4 py-3.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {/* U1. Everyday Bangla trigger label FIRST, English Meta term beside it */}
+                          <span className="text-sm font-bold text-slate-900">
+                            {isBn ? ev.bnTrigger : ev.enTrigger}
+                          </span>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">
+                            {ev.metaName}
+                          </span>
+
+                          {/* 1(d) Purchase "সার্ভার ভেরিফাইড অর্ডার" ONLY when a CAPI token is saved */}
+                          {ev.key === 'purchase' && savedHasToken && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+                              <ShieldCheck className="h-3 w-3" />
+                              {t('সার্ভার ভেরিফাইড অর্ডার', 'Server Verified Order')}
+                            </span>
+                          )}
+
+                          {/* A4. Silent-Event Chip when toggle is ON and log count is 0 */}
+                          {showSilentChip && (
+                            <span className="inline-flex items-center rounded-md bg-amber-50 border border-[#F2A007]/40 px-2 py-0.5 text-xs font-medium text-amber-900">
+                              {t('এখনো একটাও যায়নি', 'None sent yet')}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* A1 & A2. Per-event last-fired + Browser vs Server split (only when entries exist) */}
+                        {stat.total > 0 && (
+                          <p className="text-xs text-slate-600">
+                            <span>
+                              {t('শেষ:', 'Last:')}{' '}
+                              <strong>{formatDateTime(stat.lastTimestamp, isBn)}</strong>
+                            </span>
+                            <span className="mx-1.5 text-slate-400">·</span>
+                            <span>
+                              {t('মোট', 'Total')}{' '}
+                              <strong>
+                                {formatNumber(stat.total, isBn)} {t('বার', 'times')}
+                              </strong>
+                            </span>
+                            <span className="mx-1.5 text-slate-400">·</span>
+                            <span>
+                              {t('ব্রাউজার', 'Browser')}{' '}
+                              <strong>{formatNumber(stat.browserCount, isBn)}</strong>
+                              {' · '}
+                              {t('সার্ভার', 'Server')}{' '}
+                              <strong>{formatNumber(stat.serverCount, isBn)}</strong>
+                            </span>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="self-end sm:self-center">
+                        <ToggleSwitch
+                          checked={isChecked}
+                          disabled={!savedPixelValid}
+                          onChange={(next) =>
+                            setDraftMeta((prev) => ({
+                              ...prev,
+                              events: {
+                                ...(prev.events || DEFAULT_META_EVENTS),
+                                [ev.key]: next,
+                              },
+                            }))
+                          }
+                          ariaLabel={`${ev.metaName} toggle`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 1(f) Advanced Matching Toggle Row with Truthfully Completed Help Sentence */}
+              <div className="flex items-center justify-between gap-4 rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3.5">
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-slate-900">
+                    {t('অ্যাডভান্সড ম্যাচিং', 'Advanced Matching')}
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {t(
+                      'চেকআউট ও অর্ডারের সময় কাস্টমারের মোবাইল নম্বর, ইমেইল, নাম ও শহর নিরাপদ SHA-256 হ্যাশ আকারে সার্ভার CAPI ইভেন্টে মেটার কাছে পাঠানো হয়, যা অর্ডারের সাথে বিজ্ঞাপনের মিল খুঁজতে সাহায্য করে।',
+                      'During checkout and order events, customer phone, email, name, and city are hashed with SHA-256 and sent with Server CAPI events to help Meta match orders to ads.'
+                    )}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(draftMeta.enableAdvancedMatching)}
+                  disabled={!savedPixelValid}
+                  onChange={(next) =>
+                    setDraftMeta((prev) => ({
+                      ...prev,
+                      enableAdvancedMatching: next,
+                    }))
+                  }
+                  ariaLabel={t('অ্যাডভান্সড ম্যাচিং চালু বা বন্ধ', 'Toggle Advanced Matching')}
+                />
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* ===================================================================
+            SECTION 3: ফিড ও ইভেন্ট লগ
+           =================================================================== */}
+        <section className="space-y-6">
+          {/* 3(a) ক্যাটালগ ফিড */}
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+                  <Rss className="h-4 w-4" />
+                </span>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {t('ক্যাটালগ ফিড', 'Catalog Feed')}
+                </h2>
+              </div>
+
+              {/* ONE stat line: ফিডে পণ্য: Nটি + S-E Feed Warning Line */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 border border-slate-200 px-3 py-1 text-xs font-bold text-slate-800">
+                  <Package className="h-3.5 w-3.5 text-[#0F766E]" />
+                  {t('ফিডে পণ্য:', 'Products in feed:')}{' '}
+                  {formatNumber(catalogEvaluation.eligible.length, isBn)}
+                  {t('টি', '')}
+                </span>
+
+                {catalogEvaluation.excluded.length > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 border border-[#F2A007]/40 px-2.5 py-1 text-xs font-semibold text-amber-900">
+                    <AlertTriangle className="h-3.5 w-3.5 text-[#F2A007]" />
+                    {t(
+                      `${formatNumber(catalogEvaluation.excluded.length, true)}টি পণ্য ফিডে যাচ্ছে না`,
+                      `${catalogEvaluation.excluded.length} products excluded from feed`
+                    )}
                   </span>
                 )}
               </div>
-              <p className="text-xs text-blue-200/70 mt-0.5">
-                {isBn
-                  ? 'ডুয়াল ট্র্যাকিং (ব্রাউজার + সার্ভার), অটোমেটিক ডিডুপ্লিকেশন ও অ্যাডভান্সড ম্যাচিং'
-                  : 'Dual tracking (Browser + Server), automatic deduplication & advanced customer matching'}
-              </p>
             </div>
+
+            {/* Two Feed URLs (XML + JSON) with copy confirmation "কপি হয়েছে" */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {/* XML Feed */}
+              <div className="rounded-xl border border-slate-200 p-3.5 space-y-2 bg-slate-50/60">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Rss className="h-3.5 w-3.5 text-[#0F766E]" />
+                    {t('XML ক্যাটালগ ফিড লিংক', 'XML Catalog Feed URL')}
+                  </span>
+                  <a
+                    href={xmlFeedUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline"
+                  >
+                    <span>{t('খুলুন', 'Open')}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={xmlFeedUrl}
+                    className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-mono text-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(xmlFeedUrl, 'xml')}
+                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-[#0F766E] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0d655e] cursor-pointer"
+                  >
+                    {copiedKey === 'xml' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        <span>{t('কপি হয়েছে', 'Copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>{t('কপি করুন', 'Copy')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* JSON Feed */}
+              <div className="rounded-xl border border-slate-200 p-3.5 space-y-2 bg-slate-50/60">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <FileJson className="h-3.5 w-3.5 text-[#0F766E]" />
+                    {t('JSON ক্যাটালগ ফিড লিংক', 'JSON Catalog Feed URL')}
+                  </span>
+                  <a
+                    href={jsonFeedUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline"
+                  >
+                    <span>{t('খুলুন', 'Open')}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={jsonFeedUrl}
+                    className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-mono text-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(jsonFeedUrl, 'json')}
+                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-[#0F766E] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0d655e] cursor-pointer"
+                  >
+                    {copiedKey === 'json' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        <span>{t('কপি হয়েছে', 'Copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>{t('কপি করুন', 'Copy')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Commerce Manager functional setup steps */}
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 text-xs text-slate-700 space-y-1.5">
+              <div className="font-bold text-slate-900">
+                {t('Meta Commerce Manager-এ ফিড যুক্ত করার নিয়ম:', 'How to add this feed in Meta Commerce Manager:')}
+              </div>
+              <ol className="list-decimal list-inside space-y-1 text-slate-700">
+                <li>
+                  {t(
+                    'Meta Commerce Manager → Catalog → Data Sources → Add Items → Data Feed নির্বাচন করুন।',
+                    'Go to Meta Commerce Manager → Catalog → Data Sources → Add Items → Data Feed.'
+                  )}
+                </li>
+                <li>
+                  {t(
+                    'উপরের XML ফিড লিংকটি কপি করে URL ঘরে পেস্ট করুন।',
+                    'Copy the XML Feed URL above and paste it into the feed URL field.'
+                  )}
+                </li>
+                <li>
+                  {t(
+                    'মেটা যখনই এই লিংকটি কল করবে, স্টোরের বর্তমান পণ্য তালিকা থেকে সরাসরি ফিড তৈরি হবে।',
+                    'Whenever Meta fetches this URL, the feed is generated on demand from your current product catalog.'
+                  )}
+                </li>
+              </ol>
+            </div>
+
+            {/* ADVANCED MODE ONLY: Excluded products list (3a) + Searchable Feed Preview List (A3) */}
+            {uiMode === 'advanced' && (
+              <div className="space-y-4 pt-2 border-t border-slate-100">
+                {/* Excluded products with reasons */}
+                <div className="space-y-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {t('ফিড থেকে বাদ পড়া পণ্য', 'Products Excluded from Feed')}
+                  </h3>
+                  {catalogEvaluation.excluded.length === 0 ? (
+                    <p className="text-xs text-emerald-800 bg-emerald-50/70 border border-emerald-200 rounded-xl px-3.5 py-2.5 font-medium">
+                      {t(
+                        'সব পণ্যই ফিডের উপযুক্ত — দাম বা ছবির অভাবে কোনো পণ্য বাদ পড়েনি।',
+                        'All active products are eligible for the feed — none are excluded.'
+                      )}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-200 rounded-xl border border-amber-200 bg-amber-50/40 overflow-hidden">
+                      {catalogEvaluation.excluded.map(({ product, reasonsBn, reasonsEn }) => (
+                        <div
+                          key={product.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                        >
+                          <span className="font-semibold text-slate-900">
+                            {product.name || product.id}
+                          </span>
+                          <span className="rounded-md bg-amber-100 px-2 py-0.5 font-medium text-amber-950">
+                            {isBn ? reasonsBn.join(', ') : reasonsEn.join(', ')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* A3. Searchable Feed Preview List */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {t('ফিডে থাকা পণ্যের প্রিভিউ', 'Feed Product Preview')}
+                    </h3>
+                    <div className="relative w-full sm:w-64">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        type="text"
+                        value={feedPreviewSearch}
+                        onChange={(e) => setFeedPreviewSearch(e.target.value)}
+                        placeholder={t('পণ্যের নাম খুঁজুন...', 'Search products in feed...')}
+                        className="w-full min-h-[38px] rounded-xl border border-slate-200 pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                    {filteredEligibleProducts.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-500">
+                        {t(
+                          'খোঁজা নামের সাথে কোনো পণ্য মেলেনি — অন্য নাম লিখে খুঁজুন।',
+                          'No matching products in feed — try a different search term.'
+                        )}
+                      </div>
+                    ) : (
+                      filteredEligibleProducts.map((p) => {
+                        const inStock = Number(p.stock) > 0;
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-semibold text-slate-900">
+                                {p.name}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span className="font-bold text-slate-900">
+                                {formatBdt(Number(p.price) || 0, isBn)}
+                              </span>
+                              <span
+                                className={`rounded-md px-2 py-0.5 font-semibold ${
+                                  inStock
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-rose-50 text-rose-800 border border-rose-200'
+                                }`}
+                              >
+                                {inStock
+                                  ? t('স্টকে আছে', 'In stock')
+                                  : t('স্টক শেষ', 'Out of stock')}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={checkLiveMetaStatus}
-              disabled={isCheckingMetaStatus}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white border border-white/10 transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isCheckingMetaStatus ? 'animate-spin' : ''}`} />
-              <span>{isCheckingMetaStatus ? (isBn ? 'যাচাই হচ্ছে...' : 'Checking...') : (isBn ? 'স্ট্যাটাস রিফ্রেশ' : 'Refresh Status')}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Quick Diagnostic Stats Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-          <div className="bg-slate-800/80 backdrop-blur-xs p-3.5 rounded-2xl border border-blue-900/30">
-            <span className="text-[11px] font-medium text-slate-400">{isBn ? 'মেটা পিক্সেল আইডি' : 'Meta Pixel ID'}</span>
-            <p className="text-sm font-black text-white font-mono mt-0.5 truncate">
-              {advertiserState.meta?.pixelId || (isBn ? 'সেট করা নেই' : 'Not configured')}
-            </p>
-          </div>
-
-          <div className="bg-slate-800/80 backdrop-blur-xs p-3.5 rounded-2xl border border-blue-900/30">
-            <span className="text-[11px] font-medium text-slate-400">{isBn ? 'সার্ভার এপিআই টোকেন' : 'Conversions API Token'}</span>
-            <p className="text-sm font-black text-white mt-0.5 flex items-center gap-1.5">
-              {advertiserState.meta?.capiToken ? (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                  <span>{isBn ? 'সংযুক্ত' : 'Configured'}</span>
-                </>
-              ) : (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-amber-400" />
-                  <span>{isBn ? 'দেওয়া হয়নি' : 'Not set'}</span>
-                </>
-              )}
-            </p>
-          </div>
-
-          <div className="bg-slate-800/80 backdrop-blur-xs p-3.5 rounded-2xl border border-blue-900/30">
-            <span className="text-[11px] font-medium text-slate-400">{isBn ? 'ক্যাটালগ প্রোডাক্ট ফিড' : 'Catalog Product Feed'}</span>
-            <p className="text-sm font-black text-white mt-0.5">
-              {catalogHealth?.totalEligibleProducts || products.length} {isBn ? 'টি পণ্য যুক্ত' : 'products'}
-            </p>
-          </div>
-
-          <div className="bg-slate-800/80 backdrop-blur-xs p-3.5 rounded-2xl border border-blue-900/30">
-            <span className="text-[11px] font-medium text-slate-400">{isBn ? 'মোট সার্ভার ইভেন্ট লগ' : 'Server Event Logs'}</span>
-            <p className="text-sm font-black text-white mt-0.5">
-              {metaServerLogs.length} {isBn ? 'টি সংরক্ষিত' : 'logged'}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <CollapsibleAnalyticsPanel
-        title={isBn ? 'মেটা ক্যাটালগ, CAPI সিগন্যাল ও কনভার্সন গ্রাফ' : 'Meta Catalog, CAPI Signals & Revenue Analytics'}
-        defaultOpen={true}
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <SaasDonutChart
-            title={isBn ? 'মেটা ক্যাটালগ স্টক স্বাস্থ্য' : 'Meta Catalog Feed Health'}
-            subtitle={isBn ? 'ইন-স্টক বনাম স্টক-আউট পণ্য' : 'In-stock eligible vs out-of-stock SKUs'}
-            data={metaChartsData.feedSlices}
-            centerLabel={isBn ? 'মোট পণ্য' : 'Feed SKUs'}
-          />
-          <SaasLineAreaChart
-            title={
-              metaChartsData.hasChannelOrders
-                ? isBn ? 'মেটা অ্যাডস থেকে আসা অর্ডার ও আয়' : 'Meta Attributed Orders & Revenue'
-                : isBn ? 'স্টোর কনভার্সন ও আয় ট্রেন্ড' : 'Storewide Conversion Trend'
-            }
-            subtitle={isBn ? 'দৈনিক অর্ডার ও বিক্রয় ট্রেন্ড' : 'Daily order volume & revenue'}
-            data={metaChartsData.conversionTrend}
-            primaryLabel={isBn ? 'আয় (৳)' : 'Revenue (৳)'}
-            secondaryLabel={isBn ? 'অর্ডার' : 'Orders'}
-            primaryFormat="currency"
-            secondaryFormat="number"
-            primaryColor="#2563EB"
-            secondaryColor="#059669"
-          />
-          <SaasBarChart
-            title={isBn ? 'CAPI সার্ভার ইভেন্ট লগ' : 'CAPI Server Event Breakdown'}
-            subtitle={isBn ? 'সার্ভার-সাইড মেটা ইভেন্ট বিভাজন' : 'Live events sent to Meta Conversions API'}
-            data={metaChartsData.eventBars}
-            barColor="#2563EB"
-            emptyText={isBn ? 'এখনও কোনো CAPI ইভেন্ট লগ নেই' : 'Send a test event or wait for live traffic'}
-          />
-        </div>
-      </CollapsibleAnalyticsPanel>
-
-      {/* 3. Core Meta Configuration Form */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h4 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-blue-600" />
-              <span>{isBn ? 'মেটা পিক্সেল ও কনভার্সন এপিআই কনফিগারেশন' : 'Meta Pixel & Conversions API Configuration'}</span>
-            </h4>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isBn
-                ? 'ফেসবুক ইভেন্টস ম্যানেজার থেকে প্রাপ্ত পিক্সেল আইডি ও এক্সেস টোকেন প্রবেশ করান'
-                : 'Enter your Meta Pixel ID and Conversions API Access Token from Events Manager'}
-            </p>
-          </div>
-
-          <label className="flex items-center gap-2.5 cursor-pointer select-none">
-            <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-              {advertiserState.meta?.enabled
-                ? (isBn ? 'ফেসবুক ট্র্যাকিং সক্রিয়' : 'Facebook Tracking Enabled')
-                : (isBn ? 'ফেসবুক ট্র্যাকিং বন্ধ' : 'Facebook Tracking Disabled')}
-            </span>
-            <input
-              type="checkbox"
-              checked={Boolean(advertiserState.meta?.enabled)}
-              onChange={(e) =>
-                setAdvertiserState((prev) => ({
-                  ...prev,
-                  meta: {
-                    ...(prev.meta || { pixelId: '' }),
-                    enabled: e.target.checked,
-                  },
-                }))
-              }
-              className="w-5 h-5 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
-            />
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {/* Primary Pixel ID */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-              {isBn ? 'মেটা পিক্সেল আইডি (Meta Pixel ID) *' : 'Meta Pixel ID *'}
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                value={advertiserState.meta?.pixelId || ''}
-                onChange={(e) =>
-                  setAdvertiserState((prev) => ({
-                    ...prev,
-                    meta: {
-                      ...(prev.meta || { enabled: true }),
-                      pixelId: e.target.value.trim(),
-                    },
-                  }))
-                }
-                placeholder="e.g. 123456789012345"
-                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-              />
-              {advertiserState.meta?.pixelId && (
+          {/* S-D. ONE CONTEXTUAL NEXT-ACTION BUTTON AT THE BOTTOM OF SIMPLE MODE */}
+          {uiMode === 'simple' && (
+            <div className="flex justify-center pt-1">
+              {!savedPixelValid ? (
                 <button
                   type="button"
-                  onClick={() => handleCopyText(advertiserState.meta?.pixelId || '', 'meta_pixel_id')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white"
-                  title="Copy Pixel ID"
+                  onClick={() => {
+                    setActiveStep(1);
+                    connectSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-full bg-[#0F766E] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#0d655e] cursor-pointer"
                 >
-                  {copiedKey === 'meta_pixel_id' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                  <Link2 className="h-4 w-4" />
+                  <span>{t('কানেক্ট করুন', 'Connect Now')}</span>
+                </button>
+              ) : unifiedLogs.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveStep(3);
+                    connectSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-full bg-[#0F766E] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#0d655e] cursor-pointer"
+                >
+                  <Play className="h-4 w-4" />
+                  <span>{t('টেস্ট ইভেন্ট পাঠান', 'Send Test Event')}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleModeChange('advanced');
+                    setTimeout(() => {
+                      eventLogSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                    }, 80);
+                  }}
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-full bg-[#0F766E] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#0d655e] cursor-pointer"
+                >
+                  <Activity className="h-4 w-4" />
+                  <span>{t('ইভেন্ট লগ দেখুন', 'View Event Log')}</span>
                 </button>
               )}
             </div>
-            <span className="block text-[11px] text-slate-400 mt-1">
-              {isBn
-                ? 'মেটা ইভেন্টস ম্যানেজার থেকে প্রাপ্ত ১৫-১৬ সংখ্যার পিক্সেল আইডি দিন।'
-                : 'Enter your 15-16 digit Meta Pixel ID from Events Manager.'}
-            </span>
-          </div>
-
-          {/* CAPI Token */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                {isBn ? 'মেটা কনভার্সন এপিআই অ্যাক্সেস টোকেন (CAPI Token)' : 'Conversions API Access Token (System User)'}
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowCapiToken(!showCapiToken)}
-                className="text-[11px] text-blue-600 dark:text-blue-400 font-bold hover:underline flex items-center gap-1 cursor-pointer"
-              >
-                {showCapiToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>{showCapiToken ? (isBn ? 'লুকান' : 'Hide') : (isBn ? 'দেখান' : 'Show')}</span>
-              </button>
-            </div>
-            <input
-              type={showCapiToken ? 'text' : 'password'}
-              value={advertiserState.meta?.capiToken || ''}
-              onChange={(e) =>
-                setAdvertiserState((prev) => ({
-                  ...prev,
-                  meta: {
-                    ...(prev.meta || { enabled: true, pixelId: '' }),
-                    capiToken: e.target.value.trim(),
-                  },
-                }))
-              }
-              placeholder="e.g. EAAB..."
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-            <span className="block text-[11px] text-slate-400 mt-1">
-              {isBn
-                ? 'ইভেন্টস ম্যানেজার > সেটিংস > জেনারেট অ্যাক্সেস টোকেন থেকে টোকেন কপি করুন।'
-                : 'Generate your access token from Meta Events Manager > Settings > Conversions API.'}
-            </span>
-          </div>
-
-          {/* Test Event Code */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-              {isBn ? 'টেস্ট ইভেন্ট কোড (ঐচ্ছিক / লাইভ ডিবাগিংয়ের জন্য)' : 'Test Event Code (Optional / For Live Testing)'}
-            </label>
-            <input
-              type="text"
-              value={advertiserState.meta?.testEventCode || ''}
-              onChange={(e) =>
-                setAdvertiserState((prev) => ({
-                  ...prev,
-                  meta: {
-                    ...(prev.meta || { enabled: true, pixelId: '' }),
-                    testEventCode: e.target.value.trim(),
-                  },
-                }))
-              }
-              placeholder="e.g. TEST12345"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-            <span className="block text-[11px] text-slate-400 mt-1">
-              {isBn
-                ? 'ইভেন্টস ম্যানেজার > টেস্ট ইভেন্টস ট্যাব থেকে প্রাপ্ত কোডটি এখানে দিন। লাইভ অর্ডারে এটি লাগবে না।'
-                : 'Enter code from Events Manager > Test Events tab. Leave blank for live production orders.'}
-            </span>
-          </div>
-
-          {/* Advanced Matching */}
-          <div className="flex flex-col justify-center">
-            <div className="p-4 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/40 space-y-2">
-              <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={advertiserState.meta?.enableAdvancedMatching !== false}
-                  onChange={(e) =>
-                    setAdvertiserState((prev) => ({
-                      ...prev,
-                      meta: {
-                        ...(prev.meta || { enabled: true, pixelId: '' }),
-                        enableAdvancedMatching: e.target.checked,
-                      },
-                    }))
-                  }
-                  className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
-                />
-                <span className="text-xs font-bold text-slate-900 dark:text-white">
-                  {isBn ? 'অ্যাডভান্সড ম্যাচিং সক্রিয় করুন (ফোন ও ইমেইল হ্যাশ)' : 'Enable Advanced Matching (SHA-256)'}
-                </span>
-              </label>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-6.5">
-                {isBn
-                  ? 'চেকআউট প্রক্রিয়ায় কাস্টমারের মোবাইল নম্বর ও ইমেল নিরাপদ SHA-256 হ্যাশ আকারে মেটাতে পাঠানো হয়, যা ম্যাচ রেট বৃদ্ধি করে।'
-                  : 'Customer phone and email are securely hashed using SHA-256 to increase Meta event match quality.'}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Granular Event Toggles */}
-        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-          <h5 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
-            {isBn ? 'সক্রিয় কনভার্সন ইভেন্টসমূহ (Pixel & CAPI)' : 'Active Conversion Events (Pixel & CAPI)'}
-          </h5>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {[
-              { key: 'pageView', label: isBn ? 'PageView (সব পেজ)' : 'PageView (All Pages)', desc: isBn ? 'সাইট ব্রাউজিং' : 'Page navigation' },
-              { key: 'viewContent', label: isBn ? 'ViewContent (পণ্য ভিউ)' : 'ViewContent (Product)', desc: isBn ? 'প্রোডাক্ট দর্শন' : 'Product view' },
-              { key: 'search', label: isBn ? 'Search (অনুসন্ধান)' : 'Search (Queries)', desc: isBn ? 'সার্চ কুয়েরি' : 'Search queries' },
-              { key: 'addToCart', label: isBn ? 'AddToCart (কার্ট যুক্ত)' : 'AddToCart (Cart)', desc: isBn ? 'কার্ট অ্যাকশন' : 'Add to cart' },
-              { key: 'initiateCheckout', label: isBn ? 'InitiateCheckout (চেকআউট শুরু)' : 'InitiateCheckout', desc: isBn ? 'অর্ডার ফর্ম খোলা' : 'Checkout started' },
-              { key: 'purchase', label: isBn ? 'Purchase (সফল অর্ডার)' : 'Purchase (Completed Order)', desc: isBn ? 'সার্ভার ভেরিফাইড অর্ডার' : 'Verified orders' },
-              { key: 'contact', label: isBn ? 'Contact / Lead (যোগাযোগ)' : 'Contact / Lead', desc: isBn ? 'হোয়াটসঅ্যাপ ও কল' : 'WhatsApp & Calls' },
-            ].map((ev) => {
-              const isChecked = advertiserState.meta?.events?.[ev.key as keyof typeof advertiserState.meta.events] !== false;
-              return (
-                <label
-                  key={ev.key}
-                  className={`p-3 rounded-2xl border cursor-pointer select-none transition-all ${
-                    isChecked
-                      ? 'bg-blue-50/50 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/50'
-                      : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 opacity-60'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white">{ev.label}</span>
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={(e) =>
-                        setAdvertiserState((prev) => ({
-                          ...prev,
-                          meta: {
-                            ...(prev.meta || { enabled: true, pixelId: '' }),
-                            events: {
-                              pageView: true,
-                              viewContent: true,
-                              addToCart: true,
-                              initiateCheckout: true,
-                              purchase: true,
-                              search: true,
-                              contact: true,
-                              ...(prev.meta?.events || {}),
-                              [ev.key]: e.target.checked,
-                            },
-                          },
-                        }))
-                      }
-                      className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
-                    />
-                  </div>
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400">{ev.desc}</p>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Meta Product Catalog Feeds (XML & JSON) */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h4 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <ShoppingBag className="w-4 h-4 text-indigo-600" />
-              <span>{isBn ? 'মেটা প্রোডাক্ট ক্যাটালগ ফিড (Facebook Dynamic Ads)' : 'Meta Product Catalog Feeds (Dynamic Ads)'}</span>
-            </h4>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isBn
-                ? 'ফেসবুক কমার্স ম্যানেজার ও ইনস্টাগ্রাম শপে অটোমেটিক প্রোডাক্ট সিঙ্কের জন্য লাইভ ফিড URL'
-                : 'Live dynamic product feed URLs for Meta Commerce Manager and Instagram Shopping'}
-            </p>
-          </div>
-
-          <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
-            {catalogHealth?.totalEligibleProducts || products.length} {isBn ? 'টি পণ্য ফিডে প্রস্তুত' : 'Eligible Products'}
-          </span>
-        </div>
-
-        {/* XML & JSON Feed Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* XML RSS 2.0 Feed */}
-          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-                <Code className="w-3.5 h-3.5 text-blue-600" />
-                <span>{isBn ? 'মেটা ক্যাটালগ এক্সএমএল ফিড (সুপারিশকৃত)' : 'Meta Catalog XML Feed (Recommended)'}</span>
-              </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-300">
-                RSS 2.0 / BDT
-              </span>
-            </div>
-            <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-700 dark:text-slate-300 break-all select-all">
-              {typeof window !== 'undefined' ? `${window.location.origin}/api/meta/catalog.xml` : 'https://kenaxbd.com/api/meta/catalog.xml'}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const url = typeof window !== 'undefined' ? `${window.location.origin}/api/meta/catalog.xml` : 'https://kenaxbd.com/api/meta/catalog.xml';
-                  handleCopyText(url, 'fb_xml_feed');
-                }}
-                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                {copiedKey === 'fb_xml_feed' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedKey === 'fb_xml_feed' ? (isBn ? 'কপি হয়েছে!' : 'Copied!') : (isBn ? 'এক্সএমএল লিংক কপি করুন' : 'Copy XML Link')}</span>
-              </button>
-              <a
-                href="/api/meta/catalog.xml"
-                target="_blank"
-                rel="noreferrer"
-                className="p-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-300 transition-colors"
-                title="Open XML Feed"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-
-          {/* JSON Feed */}
-          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-                <Code className="w-3.5 h-3.5 text-indigo-600" />
-                <span>{isBn ? 'মেটা ক্যাটালগ জেএসন ফিড' : 'Meta Catalog JSON Feed'}</span>
-              </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">
-                JSON API
-              </span>
-            </div>
-            <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-700 dark:text-slate-300 break-all select-all">
-              {typeof window !== 'undefined' ? `${window.location.origin}/api/meta/catalog.json` : 'https://kenaxbd.com/api/meta/catalog.json'}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const url = typeof window !== 'undefined' ? `${window.location.origin}/api/meta/catalog.json` : 'https://kenaxbd.com/api/meta/catalog.json';
-                  handleCopyText(url, 'fb_json_feed');
-                }}
-                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                {copiedKey === 'fb_json_feed' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedKey === 'fb_json_feed' ? (isBn ? 'কপি হয়েছে!' : 'Copied!') : (isBn ? 'জেএসন লিংক কপি করুন' : 'Copy JSON Link')}</span>
-              </button>
-              <a
-                href="/api/meta/catalog.json"
-                target="_blank"
-                rel="noreferrer"
-                className="p-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-300 transition-colors"
-                title="Open JSON Feed"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-        </div>
-
-        {/* Step-by-Step Setup Guide */}
-        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
-          <h5 className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            <span>{isBn ? 'মেটা কমার্স ম্যানেজারে ক্যাটালগ সেটআপ করার নিয়মাবলী' : 'How to Setup Product Catalog in Meta Commerce Manager'}</span>
-          </h5>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1">
-              <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-black text-[11px] flex items-center justify-center">১</span>
-              <p className="font-bold text-slate-900 dark:text-white text-[11px]">
-                {isBn ? 'কমার্স ম্যানেজার খুলুন' : 'Open Commerce Manager'}
-              </p>
-              <p className="text-slate-500 dark:text-slate-400 text-[10px]">
-                {isBn ? 'ফেসবুক বিজনেস সুইট থেকে ক্যাটালগ অপশনে যান।' : 'Navigate to Catalog > Data Sources in Commerce Manager.'}
-              </p>
-            </div>
-            <div className="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1">
-              <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-black text-[11px] flex items-center justify-center">২</span>
-              <p className="font-bold text-slate-900 dark:text-white text-[11px]">
-                {isBn ? 'ডাটা ফিড সিলেক্ট করুন' : 'Select Data Feed'}
-              </p>
-              <p className="text-slate-500 dark:text-slate-400 text-[10px]">
-                {isBn ? '"Data Feed Schedule" বেছে নিন।' : 'Choose "Data Feed" and "Scheduled Feed".'}
-              </p>
-            </div>
-            <div className="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1">
-              <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-black text-[11px] flex items-center justify-center">৩</span>
-              <p className="font-bold text-slate-900 dark:text-white text-[11px]">
-                {isBn ? 'ফিড URL দিন' : 'Paste Feed URL'}
-              </p>
-              <p className="text-slate-500 dark:text-slate-400 text-[10px]">
-                {isBn ? 'উপরের XML লিংকটি পেস্ট করুন।' : 'Paste the XML Catalog URL from above.'}
-              </p>
-            </div>
-            <div className="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1">
-              <span className="w-5 h-5 rounded-full bg-emerald-600 text-white font-black text-[11px] flex items-center justify-center">✓</span>
-              <p className="font-bold text-slate-900 dark:text-white text-[11px]">
-                {isBn ? 'অটো-সিঙ্ক সক্রিয়' : 'Automatic Sync Active'}
-              </p>
-              <p className="text-slate-500 dark:text-slate-400 text-[10px]">
-                {isBn ? 'প্রতি ঘণ্টায় নতুন পণ্য স্বয়ংক্রিয়ভাবে মেটাতে আপডেট হবে।' : 'Products will update hourly automatically.'}
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. Live Test Event Simulator */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h4 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Zap className="w-4 h-4 text-blue-600" />
-              <span>{isBn ? 'লাইভ মেটা টেস্ট ইভেন্ট সিমুলেটর' : 'Live Meta Test Event Simulator'}</span>
-            </h4>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isBn
-                ? 'ব্রাউজার পিক্সেল ও সার্ভার CAPI একসাথে ট্র্যাকিং যাচাই করার জন্য টেস্ট ইভেন্ট পাঠান'
-                : 'Dispatch real-time test events to verify dual browser and server delivery'}
-            </p>
-          </div>
-
-          {testEventStatus.message && (
-            <span
-              className={`text-xs font-bold px-3 py-1 rounded-xl flex items-center gap-1.5 ${
-                testEventStatus.success
-                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                  : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-              }`}
-            >
-              {testEventStatus.success ? <Check className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
-              <span>{testEventStatus.message}</span>
-            </span>
           )}
-        </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-          <button
-            type="button"
-            onClick={() => handleTriggerTestEvent('PageView')}
-            disabled={testEventStatus.running}
-            className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/30 hover:border-blue-300 font-bold text-xs text-slate-800 dark:text-slate-200 transition-all cursor-pointer flex flex-col items-center gap-1 disabled:opacity-50"
-          >
-            <Eye className="w-4 h-4 text-blue-600" />
-            <span>{isBn ? 'টেস্ট PageView' : 'Test PageView'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleTriggerTestEvent('ViewContent')}
-            disabled={testEventStatus.running}
-            className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/30 hover:border-blue-300 font-bold text-xs text-slate-800 dark:text-slate-200 transition-all cursor-pointer flex flex-col items-center gap-1 disabled:opacity-50"
-          >
-            <ShoppingBag className="w-4 h-4 text-blue-600" />
-            <span>{isBn ? 'টেস্ট ViewContent' : 'Test ViewContent'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleTriggerTestEvent('AddToCart')}
-            disabled={testEventStatus.running}
-            className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/30 hover:border-blue-300 font-bold text-xs text-slate-800 dark:text-slate-200 transition-all cursor-pointer flex flex-col items-center gap-1 disabled:opacity-50"
-          >
-            <ShoppingCart className="w-4 h-4 text-blue-600" />
-            <span>{isBn ? 'টেস্ট AddToCart' : 'Test AddToCart'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleTriggerTestEvent('InitiateCheckout')}
-            disabled={testEventStatus.running}
-            className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/30 hover:border-blue-300 font-bold text-xs text-slate-800 dark:text-slate-200 transition-all cursor-pointer flex flex-col items-center gap-1 disabled:opacity-50"
-          >
-            <ArrowRight className="w-4 h-4 text-blue-600" />
-            <span>{isBn ? 'টেস্ট Checkout' : 'Test Checkout'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleTriggerTestEvent('Purchase')}
-            disabled={testEventStatus.running}
-            className="p-3 rounded-2xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100 font-bold text-xs text-blue-900 dark:text-blue-100 transition-all cursor-pointer flex flex-col items-center gap-1 disabled:opacity-50"
-          >
-            <DollarSign className="w-4 h-4 text-blue-600" />
-            <span>{isBn ? 'টেস্ট Purchase (CAPI)' : 'Test Purchase (CAPI)'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 6. Real-Time Meta Event Logs Stream */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
-          <h4 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-            <Code className="w-4 h-4 text-blue-600" />
-            <span>
-              {isBn ? 'সাম্প্রতিক মেটা সার্ভার ও ব্রাউজার ইভেন্ট লগ' : 'Recent Meta Server & Browser Event Logs'} ({metaServerLogs.length})
-            </span>
-          </h4>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={checkLiveMetaStatus}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>{isBn ? 'রিফ্রেশ' : 'Refresh'}</span>
-            </button>
-            {metaServerLogs.length > 0 && (
-              <button
-                type="button"
-                onClick={handleClearMetaLogs}
-                className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 hover:bg-rose-100 text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+          {/* =================================================================
+              ADVANCED MODE ONLY SECTIONS:
+              3(b) ইভেন্ট লগ + A5 CSV Export
+              Section 7 ক্যাম্পেইন ট্র্যাকিং (UTM)
+              3(c) ট্রেন্ড (Store Revenue & Orders Chart)
+              A6 Settings-Change History
+              U2 শব্দের মানে (Glossary)
+             ================================================================= */}
+          {uiMode === 'advanced' && (
+            <>
+              {/* 3(b) ইভেন্ট লগ (ONE unified log for the whole tab) */}
+              <div
+                ref={eventLogSectionRef}
+                className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isBn ? 'লগ মুছুন' : 'Clear Logs'}</span>
-              </button>
-            )}
-          </div>
-        </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+                      <Activity className="h-4 w-4" />
+                    </span>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      {t('ইভেন্ট লগ', 'Event Log')}
+                    </h2>
+                  </div>
 
-        {metaServerLogs.length === 0 ? (
-          <div className="p-8 text-center text-slate-400 text-xs rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-            <Activity className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-            <p className="font-bold text-slate-600 dark:text-slate-400">
-              {isBn ? 'কোনো মেটা ইভেন্ট লগ এখনও নেই' : 'No Meta event logs recorded yet'}
-            </p>
-            <p className="text-[11px] mt-0.5">
-              {isBn ? 'উপরের বাটনগুলো চেপে টেস্ট ইভেন্ট পাঠিয়ে যাচাই করুন।' : 'Click the test buttons above to simulate live events.'}
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto max-h-[350px] overflow-y-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] font-black text-slate-400 uppercase">
-                <tr>
-                  <th className="py-2.5 px-3">{isBn ? 'ইভেন্ট নাম' : 'Event Name'}</th>
-                  <th className="py-2.5 px-3">{isBn ? 'স্ট্যাটাস' : 'Status'}</th>
-                  <th className="py-2.5 px-3">{isBn ? 'ডিডুপ্লিকেশন আইডি' : 'Deduplication ID'}</th>
-                  <th className="py-2.5 px-3">{isBn ? 'সময়' : 'Timestamp'}</th>
-                  <th className="py-2.5 px-3">{isBn ? 'বিস্তারিত / রেসপন্স' : 'Details / Response'}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
-                {metaServerLogs.slice(0, 30).map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white font-sans">
-                      {log.eventName}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                          log.status === 'sent'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                            : log.status === 'simulated'
-                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                            : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={fetchServerLogs}
+                      disabled={isLoadingLogs}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isLoadingLogs ? 'animate-spin' : ''}`}
+                      />
+                      <span>{t('রিফ্রেশ', 'Refresh')}</span>
+                    </button>
+
+                    {/* A5. CSV Export */}
+                    {unifiedLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleExportLogsCsv}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#0F766E] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0d655e] cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>{t('CSV ডাউনলোড', 'Export CSV')}</span>
+                      </button>
+                    )}
+
+                    {unifiedLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearEventLogs();
+                          showNotice(
+                            t('ব্রাউজার ইভেন্ট লগ পরিষ্কার করা হয়েছে', 'Browser event log cleared'),
+                            'success'
+                          );
+                        }}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{t('লগ মুছুন', 'Clear')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {unifiedLogs.length === 0 ? (
+                  /* U5. Honest Bangla Empty State pointing to the one action that changes it */
+                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center text-sm text-slate-600">
+                    {t(
+                      'এখনো কোনো ইভেন্ট লগ নেই — পিক্সেল সংযুক্ত করে উপরের ৩ নম্বর ধাপ থেকে টেস্ট ইভেন্ট পাঠালে এখানে দেখা যাবে।',
+                      'No event logs yet — connect your Pixel and send a test event in Step 3 above to see events here.'
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Per-event-type breakdown (counts by type, browser vs server) */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {EVENT_DEFINITIONS.filter(
+                        (d) => (perEventStats[d.metaName]?.total || 0) > 0
+                      ).map((d) => {
+                        const st = perEventStats[d.metaName];
+                        return (
+                          <div
+                            key={d.key}
+                            className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-mono text-xs font-bold text-slate-800">
+                                {d.metaName}
+                              </span>
+                              <span className="text-sm font-bold text-[#0F766E]">
+                                {formatNumber(st.total, isBn)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600">
+                              {t('ব্রাউজার', 'Browser')} {formatNumber(st.browserCount, isBn)} ·{' '}
+                              {t('সার্ভার', 'Server')} {formatNumber(st.serverCount, isBn)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Filter chips by event type */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEventFilter('ALL')}
+                        className={`min-h-[36px] rounded-full px-3.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                          selectedEventFilter === 'ALL'
+                            ? 'bg-[#0F766E] text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
-                        {log.status}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 text-[11px]">
-                      {log.eventId}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-500 text-[11px]">
-                      {new Date(log.timestamp).toLocaleTimeString()}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 font-sans text-[11px] max-w-[250px] truncate">
-                      {log.details || log.error || 'Delivered'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                        {t('সব ইভেন্ট', 'All')} ({formatNumber(unifiedLogs.length, isBn)})
+                      </button>
+                      {EVENT_DEFINITIONS.map((d) => {
+                        const count = perEventStats[d.metaName]?.total || 0;
+                        if (count === 0) return null;
+                        return (
+                          <button
+                            key={d.key}
+                            type="button"
+                            onClick={() => setSelectedEventFilter(d.metaName)}
+                            className={`min-h-[36px] rounded-full px-3.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                              selectedEventFilter === d.metaName
+                                ? 'bg-[#0F766E] text-white'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            {d.metaName} ({formatNumber(count, isBn)})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Event log list */}
+                    <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 overflow-hidden">
+                      {filteredEventLogs.slice(0, 50).map((log) => {
+                        const isSuccess =
+                          log.status === 'sent' || log.status === 'simulated';
+                        const isFailed = log.status === 'failed';
+                        return (
+                          <div
+                            key={`${log.id}-${log.source}`}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white px-4 py-3 text-xs"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-sm font-bold text-slate-900">
+                                  {log.eventName}
+                                </span>
+                                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                                  {log.source === 'both'
+                                    ? t('ব্রাউজার + সার্ভার CAPI', 'Browser + Server CAPI')
+                                    : log.source === 'server'
+                                    ? t('সার্ভার CAPI', 'Server CAPI')
+                                    : t('ব্রাউজার পিক্সেল', 'Browser Pixel')}
+                                </span>
+
+                                {log.eventName === 'Purchase' &&
+                                  log.amount !== undefined &&
+                                  log.amount > 0 && (
+                                    <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 font-bold text-emerald-900">
+                                      {formatBdt(log.amount, isBn)}
+                                    </span>
+                                  )}
+                              </div>
+
+                              {/* U3. One-line plain explanation alongside status */}
+                              <p className="text-slate-600">
+                                {isSuccess
+                                  ? t(
+                                      'ইভেন্টটি সফলভাবে রেকর্ড ও পাঠানো হয়েছে।',
+                                      'Event was recorded and sent successfully.'
+                                    )
+                                  : isFailed
+                                  ? log.errorMessage ||
+                                    t(
+                                      'ইভেন্ট পাঠাতে ব্যর্থ হয়েছে — টোকেন বা সংযোগ যাচাই করুন।',
+                                      'Failed to send event — check token or connection.'
+                                    )
+                                  : t(
+                                      'পিক্সেল সংযুক্ত না থাকায় ইভেন্টটি স্কিপ করা হয়েছে।',
+                                      'Event was skipped because Pixel was not connected.'
+                                    )}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2.5 self-end sm:self-center shrink-0">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold border ${
+                                  isSuccess
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : isFailed
+                                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                                }`}
+                              >
+                                {isSuccess
+                                  ? t('সফল', 'Sent')
+                                  : isFailed
+                                  ? t('ব্যর্থ', 'Failed')
+                                  : t('স্কিপড', 'Skipped')}
+                              </span>
+                              <span className="text-slate-500">
+                                {formatDateTime(log.timestamp, isBn)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* SECTION 7 & U4: ক্যাম্পেইন ট্র্যাকিং (UTM Campaign Table) */}
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+                    <Sparkles className="h-4 w-4" />
+                  </span>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    {t('ক্যাম্পেইন ট্র্যাকিং', 'Campaign Tracking')}
+                  </h2>
+                </div>
+
+                {/* U4. Self-explaining functional line + shop-own data notice */}
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {t(
+                    "ক্যাম্পেইন চেনা যায় বিজ্ঞাপনের লিংকের চিহ্ন দিয়ে (utm_campaign) — লিংকে চিহ্ন না থাকলে 'অজানা' সারিতে যাবে। এটি আপনার দোকানের নিজস্ব ভিজিট ও অর্ডারের হিসাব (মেটার অ্যাড খরচ বা ROAS নয়)।",
+                    "Campaigns are identified by the UTM link mark (utm_campaign) — links without a mark appear under 'Unknown'. This table shows your store's own visits and orders only."
+                  )}
+                </p>
+
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
+                        <th className="py-3 px-4">{t('ক্যাম্পেইন', 'Campaign')}</th>
+                        <th className="py-3 px-4 text-right">{t('এসেছে', 'Visits')}</th>
+                        <th className="py-3 px-4 text-right">{t('অর্ডার', 'Orders')}</th>
+                        <th className="py-3 px-4 text-right">{t('বিক্রি', 'Sales')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 text-sm">
+                      {campaignRows.map((row) => (
+                        <tr
+                          key={row.campaignKey}
+                          className={row.isUnknown ? 'bg-slate-50/50 text-slate-700' : 'bg-white'}
+                        >
+                          <td className="py-3 px-4 font-semibold text-slate-900">
+                            {row.displayName}
+                          </td>
+                          <td className="py-3 px-4 text-right font-medium text-slate-700">
+                            {formatNumber(row.visits, isBn)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-semibold text-slate-900">
+                            {formatNumber(row.orders, isBn)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-bold text-[#0F766E]">
+                            {formatBdt(row.revenue, isBn)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 3(c) ট্রেন্ড (Store Trend Chart — Fixed Dual-Axis + Gross/Net Totals + Test Order Filter) */}
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+                      <TrendingUp className="h-4 w-4" />
+                    </span>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      {t('ট্রেন্ড', 'Store Trend')}
+                    </h2>
+                  </div>
+
+                  {/* Date-Range Selector consistent with other admin tabs */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', bn: 'সব সময়', en: 'All Time' },
+                        { id: 'today', bn: 'আজ', en: 'Today' },
+                        { id: '7d', bn: 'গত ৭ দিন', en: 'Last 7 Days' },
+                        { id: '30d', bn: 'গত ৩০ দিন', en: 'Last 30 Days' },
+                        { id: 'month', bn: 'এই মাস', en: 'This Month' },
+                        { id: 'custom', bn: 'কাস্টম', en: 'Custom' },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setTrendRange(preset.id)}
+                        className={`min-h-[36px] rounded-full px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                          trendRange === preset.id
+                            ? 'bg-[#0F766E] text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        {isBn ? preset.bn : preset.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {trendRange === 'custom' && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 border border-slate-200 p-3">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-700">{t('শুরু:', 'From:')}</span>
+                      <input
+                        type="date"
+                        value={customStartDate}
+                        onChange={(e) => setCustomStartDate(e.target.value)}
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-700">{t('শেষ:', 'To:')}</span>
+                      <input
+                        type="date"
+                        value={customEndDate}
+                        onChange={(e) => setCustomEndDate(e.target.value)}
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Visible Totals Line + "টেস্ট অর্ডার বাদ দিন" Toggle */}
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3">
+                  <div className="text-sm font-medium text-slate-800 leading-relaxed">
+                    <span>
+                      {t('মোট আয় (গ্রস):', 'Gross Revenue:')}{' '}
+                      <strong className="text-slate-900">
+                        {formatBdt(salesSummary.grossSales, isBn)}
+                      </strong>
+                    </span>
+                    <span className="mx-2 text-slate-400">·</span>
+                    <span>
+                      {t('নিট:', 'Net:')}{' '}
+                      <strong className="text-[#0F766E]">
+                        {formatBdt(salesSummary.netProductSales, isBn)}
+                      </strong>
+                    </span>
+                    <span className="mx-2 text-slate-400">·</span>
+                    <span>
+                      {t('অর্ডার:', 'Orders:')}{' '}
+                      <strong className="text-slate-900">
+                        {formatNumber(salesSummary.validOrdersCount, isBn)}
+                      </strong>
+                    </span>
+                    <span className="mx-2 text-slate-400">·</span>
+                    <span className="text-slate-600">
+                      {isBn ? dateRangeBounds.labelBn : dateRangeBounds.labelEn}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3 self-end md:self-center">
+                    <div className="text-right">
+                      <div className="text-xs font-bold text-slate-800">
+                        {t('টেস্ট অর্ডার বাদ দিন', 'Exclude Test Orders')}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {excludeTestOrders
+                          ? t(
+                              `${formatNumber(detectedTestOrdersCount, true)}টি টেস্ট অর্ডার বাদ দেওয়া হয়েছে`,
+                              `${detectedTestOrdersCount} test orders excluded`
+                            )
+                          : t(
+                              `${formatNumber(detectedTestOrdersCount, true)}টি টেস্ট অর্ডারসহ হিসাব`,
+                              `Including ${detectedTestOrdersCount} test orders`
+                            )}
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      checked={excludeTestOrders}
+                      onChange={setExcludeTestOrders}
+                      ariaLabel={t('টেস্ট অর্ডার বাদ দিন', 'Exclude test orders')}
+                    />
+                  </div>
+                </div>
+
+                {/* Fixed Dual-Axis Store Trend Chart */}
+                {trendChartData.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
+                    {t(
+                      'নির্বাচিত সময়ের মধ্যে কোনো অর্ডার নেই — অন্য তারিখ নির্বাচন করুন।',
+                      'No orders in the selected date range — choose a wider range.'
+                    )}
+                  </div>
+                ) : (
+                  <DualAxisTrendChart data={trendChartData} isBn={isBn} />
+                )}
+              </div>
+
+              {/* A6. CONDITIONAL SETTINGS-CHANGE HISTORY (from Activity Log for this tab) */}
+              {tabActivityLogs.length > 0 && (
+                <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+                      <History className="h-4 w-4" />
+                    </span>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      {t('সেটিংস পরিবর্তনের ইতিহাস', 'Settings Change History')}
+                    </h2>
+                  </div>
+
+                  <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 overflow-hidden">
+                    {tabActivityLogs.map((log) => {
+                      const safeDetails = (log.details || log.action || '').replace(
+                        /EAA[A-Za-z0-9]+/g,
+                        'টোকেন পরিবর্তন হয়েছে'
+                      );
+                      return (
+                        <div
+                          key={log.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs bg-white"
+                        >
+                          <div className="space-y-0.5">
+                            <span className="font-semibold text-slate-900">{safeDetails}</span>
+                            <span className="block text-slate-500">
+                              {log.staffName || log.staffEmail || 'Admin'}
+                            </span>
+                          </div>
+                          <span className="text-slate-500">
+                            {formatDateTime(log.timestamp, isBn)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* U2. "শব্দের মানে" (Glossary in Advanced mode — plain Bangla for non-technical owner) */}
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-sm space-y-3.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]">
+                    <BookOpen className="h-4 w-4" />
+                  </span>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    {t('শব্দের মানে', 'What These Terms Mean')}
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700">
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                    <strong className="text-slate-900">{t('পিক্সেল:', 'Pixel:')}</strong>{' '}
+                    {t(
+                      'দোকানে বসানো ছোট্ট গোয়েন্দা — কাস্টমার ব্রাউজারে কোন পেজ দেখল বা কার্টে কী রাখল, তা মেটাকে জানায়।',
+                      'A small browser tracker installed on your store that tells Meta which pages visitors view and add to cart.'
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                    <strong className="text-slate-900">{t('সার্ভার ট্র্যাকিং:', 'Server Tracking (CAPI):')}</strong>{' '}
+                    {t(
+                      'ব্রাউজারে অ্যাড-ব্লকার থাকলেও আপনার সার্ভার থেকে সরাসরি মেটার কাছে অর্ডারের নিশ্চিত খবর পাঠানোর মাধ্যম।',
+                      'Direct server-to-Meta connection that reliably reports orders even when browser ad-blockers are active.'
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                    <strong className="text-slate-900">{t('ক্যাটালগ ফিড:', 'Catalog Feed:')}</strong>{' '}
+                    {t(
+                      'আপনার দোকানের সব পণ্যের নাম, ছবি, দাম ও স্টকের অটোমেটিক তালিকা — যা দিয়ে মেটা ক্যাটালগ বিজ্ঞাপন দেখায়।',
+                      'An automatic product list (title, image, price, stock) that Meta uses to run dynamic catalog ads.'
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                    <strong className="text-slate-900">{t('ইভেন্ট:', 'Event:')}</strong>{' '}
+                    {t(
+                      'দোকানে কাস্টমারের একেকটি কাজ — যেমন পণ্য দেখা, কার্টে রাখা, বা অর্ডার করা।',
+                      'A specific customer action in your store, such as viewing a product, adding to cart, or placing an order.'
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                    <strong className="text-slate-900">{t('টেস্ট ইভেন্ট:', 'Test Event:')}</strong>{' '}
+                    {t(
+                      'আসল অর্ডার ছাড়াই সংযোগ ঠিকমতো কাজ করছে কি না তা মেটাতে পরীক্ষা করে দেখার পরীক্ষামূলক সিগন্যাল।',
+                      'A sample signal sent to Meta Events Manager to verify your connection works without placing a real order.'
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                    <strong className="text-slate-900">
+                      {t('ক্যাম্পেইনের চিহ্ন (UTM):', 'Campaign Mark (UTM):')}
+                    </strong>{' '}
+                    {t(
+                      'বিজ্ঞাপনের লিংকের শেষে থাকা নাম (utm_campaign), যা দেখে বোঝা যায় কোন বিজ্ঞাপন থেকে কাস্টমার এসে অর্ডার করেছে।',
+                      'A tag at the end of your ad link (utm_campaign) that identifies which specific ad brought a visitor or order.'
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      {/* MOBILE STICKY SMART SAVE BAR */}
+      <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-lg">
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={!isDirty || isSaving}
+          className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition-all ${
+            isDirty && !isSaving
+              ? 'bg-[#0F766E] text-white shadow-sm cursor-pointer'
+              : justSavedSuccess
+              ? 'bg-emerald-700 text-white cursor-default'
+              : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+          }`}
+        >
+          {isSaving ? (
+            <RefreshCw className="h-4 w-4 animate-spin" />
+          ) : justSavedSuccess ? (
+            <Check className="h-4 w-4" />
+          ) : (
+            <Save className="h-4 w-4" />
+          )}
+          <span>
+            {isSaving
+              ? t('সেভ হচ্ছে...', 'Saving...')
+              : justSavedSuccess
+              ? t('সেভ হয়েছে', 'Saved')
+              : isDirty
+              ? t('সেভ করুন', 'Save')
+              : t('পরিবর্তন হয়নি', 'No changes')}
+          </span>
+        </button>
       </div>
     </div>
   );

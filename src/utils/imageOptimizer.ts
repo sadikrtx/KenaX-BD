@@ -3,7 +3,7 @@ const loadedImageUrls = new Set<string>();
 const pendingPreloads = new Map<string, Promise<void>>();
 
 export const NEUTRAL_PRODUCT_PLACEHOLDER =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400' viewBox='0 0 400 400'%3E%3Crect width='100%25' height='100%25' fill='%23f1f5f9'/%3E%3Cg fill='none' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' transform='translate(170, 160)'%3E%3Crect width='60' height='60' rx='8'/%3E%3Ccircle cx='20' cy='20' r='6'/%3E%3Cpath d='M60 42l-18-18-24 24'/%3E%3C/g%3E%3Ctext x='200' y='245' text-anchor='middle' font-family='system-ui, -apple-system, sans-serif' font-size='13' font-weight='600' fill='%2394a3b8'%3ENo Image%3C/text%3E%3C/svg%3E";
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400' viewBox='0 0 400 400'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%230f172a'/%3E%3Cstop offset='100%25' stop-color='%231e293b'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='400' height='400' fill='url(%23bg)'/%3E%3Ccircle cx='330' cy='70' r='90' fill='%2338bdf8' fill-opacity='0.08'/%3E%3Ccircle cx='70' cy='340' r='100' fill='%230284c7' fill-opacity='0.08'/%3E%3Cg transform='translate(166,136)'%3E%3Crect width='68' height='68' rx='18' fill='%230284c7' fill-opacity='0.18' stroke='%2338bdf8' stroke-opacity='0.45' stroke-width='2'/%3E%3Cpath d='M22 28h24l-2 22H24l-2-22z' fill='none' stroke='%2338bdf8' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M28 28v-4a6 6 0 0 1 12 0v4' fill='none' stroke='%23e0f2fe' stroke-width='2.5' stroke-linecap='round'/%3E%3C/g%3E%3Ctext x='200' y='242' text-anchor='middle' font-family='system-ui,-apple-system,Segoe UI,sans-serif' font-size='26' font-weight='900' letter-spacing='0.5' fill='%23ffffff'%3EKena%3Ctspan fill='%2338bdf8'%3EX%3C/tspan%3E BD%3C/text%3E%3C/svg%3E";
 
 export function extractGoogleDriveFileId(url?: string): string | null {
   if (!url || typeof url !== 'string' || !url.trim()) return null;
@@ -171,40 +171,45 @@ export function preloadImage(url?: string, width = 400): Promise<void> {
   return promise;
 }
 
+let activeThumbnailPreloadCancel: (() => void) | null = null;
+
 /**
- * Preload a batch of product thumbnail images gently in the background for zero-latency page transitions without network blocking
+ * Preload ONLY the top above-the-fold product thumbnails (max 4) gently during idle time.
+ * Below-the-fold product images rely on native `<img loading="lazy">` so `/` boot never floods the network.
  */
-export function preloadProductThumbnailBatch(products: Array<{ images?: string[]; colors?: Array<{ imageUrl?: string }> }>): void {
-  if (!Array.isArray(products) || products.length === 0) return;
+export function preloadProductThumbnailBatch(
+  products: Array<{ images?: string[]; colors?: Array<{ imageUrl?: string }> }>
+): void {
+  if (activeThumbnailPreloadCancel) {
+    activeThumbnailPreloadCancel();
+    activeThumbnailPreloadCancel = null;
+  }
+  if (!Array.isArray(products) || products.length === 0 || typeof window === 'undefined') return;
 
-  // Preload top visible products first (8 items)
-  const firstBatch = products.slice(0, 8);
-  firstBatch.forEach((p) => {
-    const firstImg = p.images?.[0];
-    if (firstImg) preloadImage(firstImg, 360);
-  });
-
-  // Stagger remaining products in non-blocking batches of 4 during idle frames
-  const scheduleIdle =
-    typeof window !== 'undefined' && 'requestIdleCallback' in window
-      ? (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback
-      : (cb: () => void) => setTimeout(cb, 200);
-
-  scheduleIdle(() => {
-    let index = 8;
-    const interval = setInterval(() => {
-      if (index >= products.length) {
-        clearInterval(interval);
-        return;
+  const topVisible = products.slice(0, 4);
+  const run = () => {
+    activeThumbnailPreloadCancel = null;
+    topVisible.forEach((p) => {
+      const firstImg = p.images?.[0];
+      if (firstImg && !firstImg.startsWith('data:') && !firstImg.startsWith('media://')) {
+        preloadImage(firstImg, 360);
       }
-      const chunk = products.slice(index, index + 4);
-      chunk.forEach((p) => {
-        const firstImg = p.images?.[0];
-        if (firstImg) preloadImage(firstImg, 360);
-      });
-      index += 4;
-    }, 120);
-  });
+    });
+  };
+
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (handle: number) => void;
+  };
+  if (typeof win.requestIdleCallback === 'function') {
+    const id = win.requestIdleCallback(run, { timeout: 1200 });
+    activeThumbnailPreloadCancel = () => {
+      win.cancelIdleCallback?.(id);
+    };
+  } else {
+    const id = win.setTimeout(run, 300);
+    activeThumbnailPreloadCancel = () => win.clearTimeout(id);
+  }
 }
 
 export function isImagePreloaded(url?: string, width = 400): boolean {

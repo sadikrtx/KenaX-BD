@@ -1,0 +1,75 @@
+# KenaX BD — Order Page Additions + New IP Management Tab — AI Studio Prompt
+Dictated by Sadik, voice call 2026-11-23 ~18:48–18:53. Serial position (21), after (20) Brands.
+Status: READY — HELD in the serial. Do NOT send out of turn.
+
+---
+
+## PROMPT TEXT (send verbatim)
+
+You are improving the KenaX BD admin in two connected parts: (A) additions to the Order Details page (the page that opens when an order is clicked), and (B) a brand-new IP Management tab. Work carefully on the existing codebase. Do NOT change any existing data, do NOT rename existing collections or settings keys, and do NOT break anything the Order Page rebuild already does (status rules, page lock, timeline, prints). All admin UI text in Bangla. Design language: Deep Teal / Marigold / Warm Ivory, clean, no subtitles, fully responsive on mobile and desktop.
+
+### STEP 0 — Read first, report briefly
+Find: the Order Details page component and everything it renders (customer card, delivery section, fraud-check area, courier assignment, status controls); how an order stores its customer fields, delivery charge and zone; whether orders store the customer's IP address today (they may not — say so plainly); and how the storefront checkout creates an order. Report what you found in 5–8 lines before changing anything.
+
+### PART A — Order Details page additions
+
+**A1. Customer information is editable on this page.**
+The customer card gets an Edit action: name, phone, email and address become editable inline (or in a clean edit panel on the same page — no navigation away). Save validates the phone number format. Every customer-info edit writes one Order Timeline entry: who changed what (field name + old → new, phone numbers masked in the entry). The order's stored customer fields are what get updated; do NOT silently rewrite the customer's other orders.
+
+**A2. Delivery charge shows its SOURCE.**
+In the delivery section, the delivery charge line must show where the charge came from: the zone name (e.g. "ঢাকার ভেতরে") and that zone's current rate from the single zone source in Delivery settings, e.g. "ডেলিভারি চার্জ — ঢাকার ভেতরে (জোন রেট ৳৬০): ৳৬০". If the charged amount differs from the current zone rate (an older order, or a manually edited charge), show both honestly: the charged amount big, and under it "জোন রেট এখন ৳X" — never present an unexplained number. All money figures on the page (product total, discount, delivery, grand total, paid, due) stay visible together in one clean summary.
+
+**A3. Delivery note.**
+The delivery section has an "add note" for delivery instructions (e.g. "সন্ধ্যার পর ডেলিভারি দেবেন"). It saves onto the order, shows in the delivery section, and is included on the packing slip print.
+
+**A4. A clear "কুরিয়ারে পাঠান" action.**
+The delivery section carries one obvious primary action "কুরিয়ারে পাঠান" for sending this parcel to the assigned courier (creating the consignment). Rules: it is enabled only when a courier is assigned AND that courier's connection is verified (the same verified-connection rule as the Delivery & Couriers tab); otherwise it is disabled with the Bangla reason written under it ("আগে কুরিয়ার নির্ধারণ করুন" / "এই কুরিয়ারের সংযোগ যাচাই হয়নি"). Creating a consignment always asks for one confirmation first, and the returned tracking ID is stored on the order and shown in the delivery section with a copy button. Never auto-send anything.
+
+**A5. Make the courier-selection pop-up BEAUTIFUL.**
+Clicking "কুরিয়ার নির্ধারণ" opens a pop-up today and its box looks bad. Keep the pop-up, redesign it properly: courier cards (name, logo/initial chip, that courier's success rate if the data exists, the zone delivery charge for this order), the suggested courier for this order's zone marked "প্রস্তাবিত", selected state clearly highlighted, one confirm button. On mobile it becomes a bottom sheet. Deep Teal / Marigold / Warm Ivory, generous spacing, 44px touch targets.
+
+**A6. Fraud check: NO pop-up, result lives on the page.**
+The Courier Fraud Checker result on this page must NOT open in a pop-up. The check runs and its result (risk band + one-line করণীয় + per-courier figures, same presentation as the Fraud Checker page) appears INLINE inside the fraud-check area of this page, automatically, and stays there. Running a fraud check must NOT write anything into the Order Timeline.
+
+**A7. Status controls — smart, stage-aware, permission-gated.**
+- Status is changed from this page, and ONLY by staff whose role includes the order-status permission. Staff without it see the current status read-only with a small note "স্ট্যাটাস বদলানোর অনুমতি নেই".
+- The main flow is: Pending → Confirmed → Processing → Packed → Shipped → Delivered.
+- Arrange the controls SMARTLY by stage: show only the actions that make sense at the current stage, in the position where the eye expects them; hide everything else instead of showing a pile of statuses.
+- "বাতিল করুন" (Cancel) sits at the TOP area of the page next to "কনফার্ম করুন" from the very start (while the order is Pending it can be confirmed or cancelled right there), and stays available until Shipped per the existing rules. Cancelling asks for a NOTE (the note is mandatory) and the note lands in the timeline.
+- The existing "কনফার্ম করুন / হোল্ড করুন / বাতিল করুন" trio stays as it is.
+- "ডেলিভারি ব্যর্থ" (Delivery Failed) appears as an option only once the parcel is out for delivery (after Shipped).
+- "রিটার্ন" (Return) appears ONLY after the order is Delivered — never before, in no menu, in no disabled state.
+- All the Order Page rebuild's existing transition rules keep applying exactly (forward-only, Super Admin correction exception with mandatory reason, stock effects exactly once, Delivered locked except the Return flow).
+
+**A8. IP address on the order page.**
+The customer area of the page shows the IP address the order was placed from (see B1 for capture). Beside it, a "ব্লক করুন" action (with confirmation) that adds that IP to the block list in the IP Management tab, pre-filling the customer name from this order. If an older order has no IP stored, show "IP পাওয়া যায়নি" — never invent one.
+
+**A9. Overall.**
+Make the whole page noticeably smarter and more beautiful than it is now: the stage-appropriate next step is always obvious, irrelevant options stay out of sight, and the layout is clean on a 360px phone and on desktop alike.
+
+**A10. Delivered asks about the money — THREE clear options.**
+When a COD order is marked Delivered, the confirmation step asks "টাকা সংগ্রহ হয়েছে?" with exactly THREE options:
+(i) "হ্যাঁ — সম্পূর্ণ টাকা হাতে পেয়েছি" → the order's payment becomes fully Paid, due ৳০.
+(ii) "টাকা কুরিয়ারের কাছে জমা আছে" → the customer HAS paid, but the courier is holding the money and will settle it to the shop later. The order becomes Delivered and shows the state "কুরিয়ারের কাছে জমা ৳X" (X = the collected amount) in the money summary — this is NOT customer due and NOT yet shop money; it is a receivable from that courier, recorded in the shared courier-settlement ledger (see the Delivery & Couriers rebuild's courier-held money হিসাব — same data model; do not invent a second one). When the settlement for this order is recorded there, this order's state updates automatically to settled/Paid.
+(iii) "না — বকেয়া থাকবে" → the order still becomes Delivered, carrying a clear visible "বকেয়া ৳X" due flag (X = the unpaid amount) in the money summary and in the orders list; the flag clears only when the due is later recorded as collected on this page (a "বকেয়া সংগ্রহ করুন" action in the money summary, writing a timeline entry).
+The three states (Paid / courier-held / customer-due) must look visibly different from each other everywhere they appear. Never mark a due or courier-held order as fully Paid silently.
+
+### PART B — IP capture + new "IP ব্যবস্থাপনা" tab
+
+**B1. Capture the IP on new orders.**
+At storefront checkout, capture the customer's public IP address (a lightweight IP lookup; if the lookup fails, the order still completes with the IP left empty — checkout must never break because of this) and store it on the order document as `customerIp`. Do not change checkout's look or flow in any other way.
+
+**B2. The tab.**
+A new sidebar tab named "IP ব্যবস্থাপনা" (Super Admin only), clean UI in the same design language, with three areas:
+1. **ব্লক তালিকা (Block list)** — every blocked entry in a clean table/cards: IP address, the name written with it (customer/user name if given), reason/note, who blocked it, when. Search by IP or name. Each row: "আনব্লক করুন" (unblock) and "মুছে ফেলুন" (delete the entry) — both with confirmation. Unblock keeps the entry visible in a separate "আনব্লক করা" history state or removes it from the active list while keeping an Activity Log entry — pick ONE behaviour, implement it consistently, and state which in your report.
+2. **ম্যানুয়ালি ব্লক করুন (Block manually)** — a simple form: IP address (validated IPv4/IPv6 format), optional name (কোন customer/user-এর জন্য), optional reason note → "ব্লক করুন" button. Blocking an IP that is already blocked shows a warning instead of a duplicate. Blocking from the order page (A8) lands here too, in the same list — ONE single block list for the whole store.
+3. **নিয়ম (Rules)** — a rules area INSIDE this tab where the blocking rules/conditions are written and managed: list of rules, each can be added, edited and deleted (title + description in Bangla). Seed it with exactly these two rules written in Bangla: (i) "ব্লক করা IP থেকে কোনো অর্ডার নেওয়া হবে না" (ii) "ব্লক শুধু Super Admin করতে ও তুলতে পারবেন". The owner will add more rules later, so the rules list must be stored as data (a Firestore collection/document), not hard-coded text.
+
+**B3. What blocking DOES (enforcement).**
+At storefront checkout, before an order is created, the customer's IP is checked against the active block list. A blocked IP cannot place the order: checkout stops with a polite Bangla message ("দুঃখিত, এই মুহূর্তে আপনার অর্ডারটি নেওয়া যাচ্ছে না। প্রয়োজনে আমাদের সাথে যোগাযোগ করুন।") that does NOT say "you are blocked" in an accusing way and does NOT reveal the rule details. In your build report, state exactly what you enforced and where; if any part of enforcement is not technically possible in this codebase, say so plainly instead of pretending.
+
+**B4. Safety.**
+Nobody can block the store's own currently-signed-in Super Admin IP from the manual form without a strong warning confirmation (show "এটি সম্ভবত আপনার নিজের IP" when the entered IP equals the IP shown on the current admin's own latest order/session if known — if it cannot be known, still show a generic double-confirmation for every block). Every block/unblock/delete writes an Activity Log entry.
+
+### Testing & report
+Test on the existing test orders: edit a customer field and see the timeline entry; check the delivery charge source line against the zone rates; open the courier pop-up on a 360px viewport; run the fraud check and confirm no pop-up opens and nothing enters the timeline; as a staff role WITHOUT the status permission confirm the status is read-only; confirm Return is invisible before Delivered and visible after; cancel a Pending test order with a note; block a test IP manually, confirm it appears in the list, try ordering from that state if testable, unblock it, delete an entry. Report: (1) what you found in Step 0, (2) per item A1–A10 and B1–B4 what you built, (3) the unblock behaviour you chose in B2, (4) exactly what B3 enforcement does, (5) TypeScript check result, build result, and your test results with numbers. Never print credentials or full phone numbers in the report.

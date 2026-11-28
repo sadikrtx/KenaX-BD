@@ -1,6 +1,36 @@
-export type UserRole = 'super_admin' | 'manager' | 'admin' | 'moderator' | 'customer';
+export type SystemUserRole = 'super_admin' | 'manager' | 'admin' | 'moderator' | 'customer';
+export type UserRole = SystemUserRole | (string & {});
 
-export type StorageProvider = 'GOOGLE_DRIVE' | 'FIREBASE' | 'EXTERNAL';
+export interface RoleDefinition {
+  id: string;
+  name: string;
+  nameBn: string;
+  description?: string;
+  colorKey: 'teal' | 'cyan' | 'slate' | 'amber';
+  isSystem: boolean;
+  isLocked?: boolean;
+  permissions: string[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CustomRolePermissionDef {
+  id: string;
+  name: string;
+  nameBn: string;
+  areaGroupId: string;
+  description?: string;
+  createdAt?: string;
+  createdBy?: string;
+}
+
+export interface RolePermissionsConfig {
+  version: number;
+  roles: RoleDefinition[];
+  customPermissions?: CustomRolePermissionDef[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
 
 export type ProductType = 'own' | 'dropshipping' | 'aliexpress' | 'alibaba';
 
@@ -32,9 +62,61 @@ export interface ProductHighlight {
   active: boolean; // true = visible, false = hidden/deactivated
 }
 
+export type VariantTypeKind = 'text' | 'color' | 'measurement';
+
+export interface VariantLibraryValue {
+  id: string;
+  label: string;
+  unit?: string;
+  colorHex?: string;
+  order: number;
+}
+
+export interface VariantLibraryType {
+  id: string;
+  name: string;
+  kind: VariantTypeKind;
+  unit?: string;
+  isActive: boolean;
+  values: VariantLibraryValue[];
+  order: number;
+  isDefaultStarter?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface BrandRecord {
+  id: string;
+  name: string;
+  logoUrl?: string;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProductVariantAxisValue {
+  id?: string;
+  label: string;
+  unit?: string;
+  colorHex?: string;
+  imageUrl?: string;
+}
+
+export interface ProductVariantAxis {
+  typeId: string;
+  typeName: string;
+  kind: VariantTypeKind;
+  unit?: string;
+  values: ProductVariantAxisValue[];
+}
+
 export interface ProductVariant {
   id: string;
-  name: string; // e.g. "8GB / 256GB" or "Black" or "Size 42"
+  name: string; // e.g. "XL · লাল · 1 কেজি" or legacy "Black / XL"
+  attributes?: Record<string, string>; // e.g. { "সাইজ": "XL", "রং": "লাল", "ওজন": "1 কেজি" }
+  size?: string;
+  color?: string;
+  priceOverride?: number;
   priceModifier?: number;
   stock: number;
   sku: string;
@@ -52,6 +134,7 @@ export interface Product {
   subSubcategory?: string; // Child subcategory (3rd tier)
   childSubcategory?: string; // Alias for subSubcategory
   brand: string;
+  brandId?: string;
   price: number; // in ৳ BDT
   originalPrice: number; // in ৳ BDT
   compareAtPrice?: number;
@@ -59,15 +142,25 @@ export interface Product {
   discountPercent?: number;
   stock: number;
   stockStatus?: 'in_stock' | 'out_of_stock' | 'upcoming';
+  stockVerified?: boolean;
+  stockVerifiedAt?: string;
+  stockVerifiedBy?: string;
+  damagedStock?: number;
+  lostStock?: number;
+  lastSupplierId?: string;
+  lastSupplierName?: string;
+  lastStockUpdatedAt?: string;
   sku: string;
   images: string[];
   videoUrl?: string;
+  videoSourceType?: 'upload' | 'link';
   shortDescription?: string;
   description: string;
   specifications?: Record<string, string>;
   productType: ProductType;
   supplierId?: string;
   supplierName?: string;
+  supplierProductUrl?: string;
   supplierUrl?: string;
   supplierSku?: string;
   // Own stock sourcing details (purchase address, vendor contact phone, vendor name, memo)
@@ -103,16 +196,27 @@ export interface Product {
   minResellerRetailPrice?: number; // Minimum price reseller can sell at (e.g. ৳1200)
   resellerCommissionRate?: number; // Estimated profit % or commission
   // Variations & Color-linked images
+  variationAxes?: ProductVariantAxis[];
   variations?: ProductVariationOption[];
   colors?: ColorVariation[];
   sizes?: string[];
   variants?: ProductVariant[];
   videoAspectRatio?: 'auto' | '9:16' | '16:9' | '1:1' | '4:3';
   keyHighlights?: ProductHighlight[];
+  /** @deprecated Legacy per-product landingPage field superseded by dedicated /landingPages collection. */
   landingPage?: LandingPageConfig;
-  // File & Media Storage Provider (Google Drive vs Firebase vs External)
-  storageProvider?: StorageProvider;
-  storagePath?: string;
+  // Product Editor page optional fields (backward-compatible)
+  status?: 'published' | 'draft' | 'hidden' | 'archived';
+  publishStatus?: 'draft' | 'published';
+  unit?: string; // e.g. 'পিস' | 'সেট' | 'জোড়া' | 'বক্স'
+  lowStockThreshold?: number;
+  weightKg?: number;
+  freeDelivery?: boolean;
+  isPreOrder?: boolean;
+  preOrderDate?: string;
+  imageAlts?: Record<string, string>;
+  seoTitle?: string;
+  seoDescription?: string;
   [key: string]: any;
 }
 
@@ -220,11 +324,33 @@ export interface LandingPageConfig {
   updatedAt?: string;
 }
 
+export type CategoryDisplayStyle = 'circle' | 'box' | 'icon';
+
+export interface CategoryTreeNode {
+  id: string;
+  name: string;
+  banglaName?: string;
+  slug?: string;
+  icon?: string;
+  featuredImage?: string;
+  displayStyle?: CategoryDisplayStyle;
+  hidden?: boolean;
+  isFeatured?: boolean;
+  children?: CategoryTreeNode[];
+}
+
 export interface SubCategoryItem {
   id: string;
   name: string;
+  banglaName?: string;
+  slug?: string;
   icon?: string;
+  featuredImage?: string;
+  displayStyle?: CategoryDisplayStyle;
+  hidden?: boolean;
+  isFeatured?: boolean;
   subSubcategories?: string[];
+  children?: CategoryTreeNode[];
 }
 
 export interface Category {
@@ -235,15 +361,22 @@ export interface Category {
   icon: string;
   itemCount: number;
   featuredImage?: string;
+  displayStyle?: CategoryDisplayStyle;
+  hidden?: boolean;
+  isFeatured?: boolean;
   subcategories?: (string | SubCategoryItem)[];
   priority?: number;
 }
 
+export type CategoryItem = Category;
+
 export interface Supplier {
   id: string;
   name: string; // Business name
+  email?: string; // Email address
   websiteUrl?: string; // Website link
   facebookUrl?: string; // Facebook page link
+  messengerUrl?: string; // Messenger chat link
   tiktokUrl?: string; // TikTok link
   whatsapp?: string; // WhatsApp number or personal number
   personalPhone?: string; // Personal phone
@@ -264,6 +397,11 @@ export interface SourcingLocation {
   address: string; // Shop / Market physical address
   phone: string; // Contact phone number
   secondaryPhone?: string; // Alternative contact / WhatsApp
+  email?: string; // Email address
+  websiteUrl?: string; // Website URL
+  facebookUrl?: string; // Facebook page/profile link
+  whatsapp?: string; // WhatsApp number
+  messengerUrl?: string; // Messenger link
   contactPerson?: string; // Shop owner / Manager name
   memo?: string; // Sourcing notes / purchase terms / pricing agreements
   productCategories?: string; // Categories / products sourced from here
@@ -332,6 +470,7 @@ export interface PaymentGatewayConfig {
   isEnabled: boolean;
   qrCodeUrl?: string;
   assignedTo?: PaymentAssignedCategory; // Where to show: 'all' | 'full' | 'delivery_only' | 'cod'
+  accountHolderName?: string;
   isCustom?: boolean;
 }
 
@@ -354,6 +493,8 @@ export interface OrderItem {
   image?: string;
   sku?: string;
   variant?: string;
+  variantId?: string;
+  variantAttributes?: Record<string, string>;
   selectedColor?: string;
   selectedSize?: string;
   selectedVariation?: string;
@@ -367,11 +508,71 @@ export interface OrderItem {
   supplierId?: string;
 }
 
+export type ManualOrderSourceChannel =
+  | 'whatsapp'
+  | 'messenger'
+  | 'facebook'
+  | 'phone_call'
+  | 'website'
+  | 'walk_in'
+  | 'other';
+
+export interface OrderPaymentRecord {
+  id: string;
+  type: 'payment' | 'refund';
+  amount: number;
+  method: PaymentMethod;
+  senderNumber?: string;
+  transactionId?: string;
+  note?: string;
+  recordedBy: string;
+  recordedById?: string;
+  recordedByRole?: string;
+  recordedAt: string;
+}
+
+export type OrderTimelineEventType =
+  | 'status'
+  | 'correction'
+  | 'payment'
+  | 'refund'
+  | 'discount'
+  | 'adjustment'
+  | 'edit'
+  | 'courier'
+  | 'fraud_check'
+  | 'call_log'
+  | 'note'
+  | 'takeover'
+  | 'created'
+  | 'return';
+
 export interface OrderTimelineEvent {
+  id?: string;
   status: OrderStatus;
   timestamp: string;
   note?: string;
   updatedBy?: string;
+  staffId?: string;
+  staffRole?: string;
+  eventType?: OrderTimelineEventType;
+  isCorrection?: boolean;
+  fromStatus?: string;
+  toStatus?: string;
+  amount?: number;
+  diffSummary?: string;
+}
+
+export interface OrderPresenceRecord {
+  orderId: string;
+  staffId: string;
+  staffName: string;
+  staffRole: string;
+  sessionId: string;
+  openedAt: string;
+  lastHeartbeatAt: string;
+  inEditMode: boolean;
+  hasUnsavedChanges: boolean;
 }
 
 export interface Order {
@@ -399,12 +600,15 @@ export interface Order {
   deliveryInstructions?: string;
   customerDivision?: string;
   deliveryAddress?: string;
+  deliveryZoneName?: string;
+  deliveryChargeSource?: string;
   
   items: OrderItem[];
   subtotal: number;
   deliveryCharge: number;
   discount: number;
   discountAmount?: number;
+  discountReason?: string;
   couponCode?: string;
   totalAmount: number; // in ৳ BDT
   
@@ -412,10 +616,15 @@ export interface Order {
   paymentMethod: PaymentMethod;
   paymentOptionType?: PaymentOptionType; // 'cod' | 'full' | 'delivery_only'
   paymentStatus: PaymentStatus;
+  receivingNumber?: string;
+  payverifyPaymentId?: string;
+  payverifySyncedAt?: string;
   senderMobileNumber?: string;
   transactionId?: string;
   paidAmount?: number;
   dueAmount?: number;
+  refundedAmount?: number;
+  paymentRecords?: OrderPaymentRecord[];
   paymentVerifiedAt?: string;
   advancePaidVerified?: boolean;
   createdAtServer?: any;
@@ -423,14 +632,32 @@ export interface Order {
   
   // Shipping & Courier
   orderStatus: OrderStatus;
+  holdPreviousStatus?: OrderStatus;
+  orderVersion?: number;
+  returnReason?: string;
   isFakeOrder?: boolean;
   isIncompleteOrder?: boolean;
   incompleteReason?: string;
   missingFields?: string[];
-  courierName?: string; // Steadfast, Pathao, RedX, eCourier, Paperfly
+  courierName?: string; // Steadfast, Pathao, RedX, Carrybee, or custom courier
   courierOrderId?: string;
+  courierConsignmentId?: string;
   trackingNumber?: string;
   trackingUrl?: string;
+  courierTrackingUrl?: string;
+  courierStatus?: string;
+  courierBookedAt?: string;
+  courierLastSyncedAt?: string;
+  courierBookingError?: string;
+  courierBookingFailedCourier?: string;
+  courierBookingFailedAt?: string;
+  courierTrackingEvents?: Array<{
+    status: string;
+    labelBn?: string;
+    timestamp?: string;
+    note?: string;
+    source?: 'courier_api' | 'webhook' | 'app';
+  }>;
   estimatedDelivery?: string;
   
   timeline: OrderTimelineEvent[];
@@ -441,8 +668,18 @@ export interface Order {
   updatedAt: string;
   
   // Staff attribution fields for order creation & processing
-  orderSource?: 'chatbot' | 'manual' | string;
+  orderSource?: 'chatbot' | 'manual' | 'landing_page' | string;
+  orderSourceChannel?: ManualOrderSourceChannel;
+  orderSourceCustomText?: string;
+  landingPageId?: string;
+  landingPageSlug?: string;
+  landingPageName?: string;
   isAiBotOrder?: boolean;
+  botId?: string;
+  botName?: string;
+  botConversationId?: string;
+  isTest?: boolean;
+  isTestOrder?: boolean;
   createdByStaffId?: string;
   createdByStaffName?: string;
   isV2Order?: boolean;
@@ -549,6 +786,16 @@ export interface Order {
   // Inventory & Stock Control Fields
   stockDeducted?: boolean;
   stockDeductedAt?: string;
+  stockLifecycleState?:
+    | 'none'
+    | 'reserved'
+    | 'deducted'
+    | 'released'
+    | 'returned_to_stock'
+    | 'returned_damaged';
+  returnStockDisposition?: 'restocked' | 'damaged';
+  returnStockHandledAt?: string;
+  returnStockHandledBy?: string;
 
   // Extended Order Management Dashboard Fields
   siteOrderNumber?: string;
@@ -574,6 +821,12 @@ export interface Order {
     riskLevel: string;
     checkedAt: string;
   };
+  /** A3: Delivery note shown in Delivery card and Packing Slip */
+  deliveryNote?: string;
+  /** A10: Distinct COD settlement state upon Delivered ('paid' | 'courier_held' | 'customer_due') */
+  codCollectionState?: 'paid' | 'courier_held' | 'customer_due';
+  /** Amount held by courier awaiting settlement in Courier Khata */
+  courierHeldAmount?: number;
   [key: string]: any;
 }
 
@@ -674,6 +927,9 @@ export interface Review {
   customerName: string;
   userName?: string;
   customerEmail?: string;
+  orderId?: string;
+  customerId?: string;
+  customerKey?: string;
   rating: number;
   comment: string;
   photos?: string[];
@@ -681,6 +937,37 @@ export interface Review {
   status: 'approved' | 'pending' | 'rejected' | 'hidden';
   createdAt: string;
   isDemo?: boolean;
+  isAdminAdded?: boolean;
+  source?: 'customer' | 'admin_manual' | string;
+  sellerReply?: string;
+  sellerReplyAt?: string;
+  sellerReplyBy?: string;
+  hideReason?: string;
+  isFeatured?: boolean;
+  moderatedBy?: string;
+  moderatedByRole?: string;
+  moderatedAt?: string;
+  moderatedAction?: 'approved' | 'hidden' | 'rejected' | 'edited';
+}
+
+export interface CourierInvoiceRecord {
+  id: string;
+  courierId: string;
+  courierName: string;
+  settlementId?: string;
+  settlementRef?: string;
+  settlementTrxId?: string;
+  invoiceDate: string;
+  note?: string;
+  fileName: string;
+  mimeType: string;
+  fileSize?: number;
+  fileSizeBytes?: number;
+  dataUrl: string;
+  isChunked?: boolean;
+  totalChunks?: number;
+  uploadedBy?: string;
+  createdAt: string;
 }
 
 export type EmailTemplateType =
@@ -691,6 +978,8 @@ export type EmailTemplateType =
   | 'user_order_processing'
   | 'user_order_picked'
   | 'user_order_delivered'
+  | 'user_order_cancelled'
+  | 'user_abandoned_cart'
   | 'staff_new_user_registered'
   | 'staff_cart_wishlist_alert'
   | 'staff_new_order_alert'
@@ -708,6 +997,11 @@ export interface EmailTemplate {
   sampleData?: Record<string, string>;
   htmlContent?: string;
   enabled?: boolean;
+  isEmptySlot?: boolean;
+  isCustomDuplicate?: boolean;
+  sourceTemplateId?: string;
+  createdAt?: string;
+  updatedAt?: string;
   
   // Customizable structured content fields (directly editable by admin)
   headline?: string;
@@ -742,6 +1036,11 @@ export interface EmailLog {
   sentDate?: string;
   error?: string;
   errorMessage?: string;
+  attemptNumber?: number;
+  retryOfLogId?: string;
+  dedupeKey?: string;
+  blockedByPermission?: string;
+  deliveryMethod?: 'smtp' | 'webhook';
   metadata?: Record<string, any>;
 }
 
@@ -909,26 +1208,48 @@ export interface SEOSettings {
   metaTitle?: string;
   metaDescription?: string;
   metaKeywords?: string;
+  canonicalUrl?: string;
   ogTitle?: string;
   ogDescription?: string;
   ogImage?: string;
   ogType?: string;
+  ogUrl?: string;
+  ogSiteName?: string;
+  ogLocale?: string;
+  ogImageAlt?: string;
   twitterCard?: string;
+  twitterTitle?: string;
+  twitterDescription?: string;
+  twitterImage?: string;
   googleSiteVerification?: string;
-  canonicalUrl?: string;
+  robotsIndex?: boolean;
+  robotsFollow?: boolean;
   robotsTxtContent?: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface NavItem {
   id: string;
   label: string;
-  targetView: string; // 'home', 'shop', 'tag:Flash Sale', 'tag:New Arrivals', 'tag:Deals', 'tag:Mobile', 'tag:Xiaomi', etc.
+  targetView: string; // 'home', 'shop', 'category:<name>', 'product:<id>', 'tag:<name>', 'custom:<url>', etc.
   priority: number;
   isHot?: boolean;
+  badgeType?: 'none' | 'new' | 'hot';
   badgeText?: string;
   badgeColor?: string;
   enabled: boolean;
 }
+
+export type PromoGridLayoutType = 'classic_1_2' | 'three_equal' | 'two_equal';
+
+export type PromoCardDestinationType =
+  | 'home'
+  | 'shop'
+  | 'category'
+  | 'product'
+  | 'custom'
+  | 'none';
 
 export interface PromoBannerItem {
   id: string;
@@ -937,21 +1258,28 @@ export interface PromoBannerItem {
   badgeColor?: 'sky' | 'rose' | 'amber' | 'emerald' | 'purple' | 'blue' | 'indigo' | string;
   title: string;
   highlightText?: string;
+  discountLine?: string;
   subtitle?: string;
   description?: string;
-  
+
   // Media & Background Image
   backgroundImage?: string;
   mobileBackgroundImage?: string;
+  focalPoint?: { x: number; y: number };
   gradientTheme?: string;
   overlayOpacity?: number; // 0-100%
 
-  // Visibility & Device Targeting
+  // Visibility, Schedule & Device Targeting
   enabled?: boolean; // Overall active/deactivate
+  scheduleStartAt?: string;
+  scheduleEndAt?: string;
   showOnDesktop?: boolean; // Show on Desktop
   showOnMobile?: boolean; // Show on Mobile
 
-  // Action Button
+  // Click Destination & Legacy Action Button
+  destinationType?: PromoCardDestinationType;
+  destinationValue?: string;
+  destinationLabel?: string;
   buttonText?: string;
   buttonLink?: string;
   buttonVariant?: 'primary' | 'secondary' | 'dark' | 'whatsapp' | 'emerald' | 'amber' | 'outline';
@@ -990,11 +1318,13 @@ export interface PromoGridPlacementSettings {
 
 export interface PromoGridSettings {
   enabled?: boolean;
+  layout?: PromoGridLayoutType;
   showOnDesktop?: boolean;
   showOnMobile?: boolean;
   sectionTitle?: string;
   banners?: PromoBannerItem[];
   placements?: PromoGridPlacementSettings;
+  updatedAt?: string;
 }
 
 export interface HomeTabCustomLabels {
@@ -1009,12 +1339,49 @@ export interface HomeTabCustomLabels {
   hiddenTabs?: string[];
 }
 
+export interface HomeSliderSectionConfig {
+  enabled?: boolean;
+  title?: string;
+  tabLabels?: Record<string, string>;
+  hiddenTabs?: string[];
+}
+
+export interface HomeSliderSectionsSettings {
+  section1?: HomeSliderSectionConfig;
+  section2?: HomeSliderSectionConfig;
+  showRecentlyViewedOnHome?: boolean;
+}
+
+export type InvoicePrintTemplate = 'classic' | 'brand' | 'minimal';
+
+export type OrderPrintDocumentType =
+  | 'invoice'
+  | 'half_invoice'
+  | 'packing_slip'
+  | 'shipping_label'
+  | 'thermal_receipt'
+  | 'handover_manifest';
+
+export interface StoreDayHours {
+  day: 'saturday' | 'sunday' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday';
+  labelBn: string;
+  labelEn: string;
+  isOpen: boolean;
+  openTime: string; // HH:mm
+  closeTime: string; // HH:mm
+}
+
 export interface WebsiteSettings {
   id?: string;
   siteName: string;
+  siteNameBn?: string;
+  siteNameEn?: string;
   tagline?: string;
   bengaliTagline?: string;
   phone?: string;
+  primaryPhoneLabel?: 'call' | 'whatsapp';
+  secondaryPhone?: string;
+  secondaryPhoneLabel?: 'call' | 'whatsapp';
   email?: string;
   address?: string;
   insideDhakaDeliveryCharge?: number;
@@ -1024,11 +1391,19 @@ export interface WebsiteSettings {
   deliveryInsideDhaka?: number;
   deliveryOutsideDhaka?: number;
   announcementBarText?: string;
+  announcementBarEnabled?: boolean;
+  announcementBarStyle?: 'normal' | 'urgent';
+  announcementBarBgColor?: string;
+  announcementStartAt?: string;
+  announcementEndAt?: string;
+  showHeaderTrustStrip?: boolean;
+  showHeaderOpenStatusPill?: boolean;
+  showTrustBadgesStrip?: boolean;
+  productThumbnailPosition?: 'bottom' | 'left';
   freeDeliveryThreshold?: number;
   bkashNumber?: string;
   nagadNumber?: string;
   rocketNumber?: string;
-  sheetsSyncEnabled?: boolean;
   emailNotificationsEnabled?: boolean;
   heroBanners?: HeroBannerItem[];
   heroFeatures?: HeroFeatureTag[];
@@ -1042,75 +1417,31 @@ export interface WebsiteSettings {
   refundPolicy?: string;
   faqs?: FAQItem[];
   customLogo?: string;
+  customDarkLogo?: string;
+  faviconUrl?: string;
+  shareImageUrl?: string;
+  weeklyHours?: StoreDayHours[];
+  footerAboutLine?: string;
+  footerShowBkash?: boolean;
+  footerShowNagad?: boolean;
+  footerShowCod?: boolean;
+  tradeLicenceNumber?: string;
+  showQrContactCard?: boolean;
+  storeProfileUpdatedAt?: string;
+  storeProfilePreviousSnapshot?: Record<string, any>;
   seoSettings?: SEOSettings;
-  tagCollectionBanners?: Record<string, TagCollectionSlide[]>;
   navigationItems?: NavItem[];
+  headerStyle?: HeaderStyle;
   homeTabs?: HomeTabCustomLabels;
+  homeSliderSections?: HomeSliderSectionsSettings;
+  printTemplate?: InvoicePrintTemplate;
+  categoryDisplayStyle?: CategoryDisplayStyle;
+  heroTransition?: 'fade' | 'slide' | 'zoom';
+  heroRotationSeconds?: number;
   [key: string]: any;
 }
 
-export interface TagCollectionButton {
-  id: string;
-  text: string;
-  link: string; // 'shop', 'trending', 'whatsapp', or custom url
-  variant?: 'primary' | 'secondary' | 'emerald' | 'whatsapp' | 'outline';
-}
-
-export interface TagCollectionStat {
-  id: string;
-  label: string;
-  value: string;
-}
-
-export interface TagCollectionSlide {
-  id: string;
-  badge?: string; // e.g. "FLASH SALE" or "NEW ARRIVALS"
-  title: string; // e.g. "Flash Sale Collection"
-  subtitle?: string;
-  description?: string; // e.g. "Explore authentic items tagged under Flash Sale..."
-  bengaliText?: string;
-  itemCountText?: string; // e.g. "14 Items Available" (Stat #1)
-  stockStatusText?: string; // e.g. "100% Verified Stock" (Stat #2)
-  
-  // Media & Background Image (Custom uploaded image URL or gradient theme)
-  backgroundImage?: string; // High-resolution custom background image URL / Base64 Data URL
-  mobileBackgroundImage?: string; // Optional mobile specific background image
-  gradientTheme?: string; // e.g. "none" | "from-rose-600 via-red-600 to-amber-600"
-  overlayOpacity?: number; // 0-100% dark overlay for readable text over background image
-  
-  // Banner Height & Size Customization (Desktop vs Mobile)
-  desktopHeight?: 'compact' | 'standard' | 'tall' | 'extra_tall' | 'custom';
-  desktopCustomHeight?: number; // e.g. 150-600 px
-  mobileHeight?: 'compact' | 'standard' | 'tall' | 'extra_tall' | 'hd_16_9' | 'custom';
-  mobileCustomHeight?: number; // e.g. 100-400 px
-  
-  // Position, Spacing & Alignment Controls (X, Y, Top, Bottom, Left, Right)
-  paddingTop?: number; // Top padding in px (0-150px)
-  paddingBottom?: number; // Bottom padding in px (0-150px)
-  paddingLeft?: number; // Left padding in px (0-150px)
-  paddingRight?: number; // Right padding in px (0-150px)
-  containerMaxWidth?: number; // Max width percentage (30-100%)
-  backgroundMode?: 'image' | 'gradient'; // 'image' or 'gradient'
-  horizontalAlign?: 'left' | 'center' | 'right';
-  verticalAlign?: 'top' | 'center' | 'bottom';
-  offsetX?: number; // Fine offset X percentage (-50% to +50%)
-  offsetY?: number; // Fine offset Y percentage (-50% to +50%)
-  textColor?: string; // 'white' | 'slate-900' | 'amber-300' etc.
-
-  // Action / Navigation Buttons inside banner slide
-  buttons?: TagCollectionButton[];
-
-  // Visibility toggles (Admin can delete / hide specific text elements)
-  showBadge?: boolean;
-  showTitle?: boolean;
-  showSubtitle?: boolean;
-  showDescription?: boolean;
-  showBengaliText?: boolean;
-  showStats?: boolean;
-  showStat1?: boolean;
-  showStat2?: boolean;
-  customStats?: TagCollectionStat[];
-}
+export type HeaderStyle = 'classic' | 'fimon';
 
 export interface HeroBannerButton {
   id: string;
@@ -1126,26 +1457,62 @@ export interface HeroBannerBadge {
   color?: string; // e.g. 'sky', 'emerald', 'amber', 'rose', 'purple'
 }
 
+export type HeroSlideType = 'image_only' | 'text_over_image' | 'text_beside_image';
+
+export type HeroTextPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'center-left'
+  | 'center-center'
+  | 'center-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
 export interface HeroBannerItem {
   id: string;
-  badge: string; // legacy fallback badge
+  badge: string; // legacy fallback badge / optional short chip text
   badges?: HeroBannerBadge[]; // per-slide custom badges array
   title: string;
   subtitle: string;
   description?: string;
   bengali?: string;
-  buttonText: string; // legacy primary button text
+  buttonText: string; // primary button text (optional; if empty, no button shown)
+  buttonLink?: string; // unified destination target ('home', 'shop', 'category:<name>', 'product:<id>', 'tag:<name>', 'custom:<url>')
   buttons?: HeroBannerButton[]; // per-slide custom action buttons array
   theme?: string;
-  image: string; // Desktop View Image
-  mobileImage?: string; // Mobile View Image
+  image: string; // Desktop View Image (recommended 1600x700)
+  mobileImage?: string; // Mobile View Image (recommended 900x1200)
   mediaType?: 'image' | 'video' | 'youtube'; // Type of background media
   videoUrl?: string; // Direct video file Data URL or MP4/WebM URL
   youtubeUrl?: string; // YouTube video link or ID
   soundEnabled?: boolean; // Admin choice to enable video sound/audio
   videoDurationSeconds?: number; // Custom duration in seconds for video slides before advancing
-  overlayOpacity?: number; // 0 to 100 overlay opacity percentage (0 = no dark gradient, 100% full image opacity)
+  overlayOpacity?: number; // 0 to 100 overlay darkness percentage
   contentAlignment?: 'left' | 'center' | 'right'; // Slide text & button alignment (left, center, right)
+
+  // Prompt A (v5) Hero Slides Rebuild fields (100% backwards-compatible)
+  enabled?: boolean; // Active switch (default true for existing slides)
+  order?: number; // Explicit 1-based or 0-based order
+  slideType?: HeroSlideType; // 'image_only' | 'text_over_image' | 'text_beside_image'
+  focalPoint?: { x: number; y: number }; // 0-100 percentage coordinates for mobile focal crop
+  textPosition?: HeroTextPosition; // 3x3 placement pad for 'text_over_image'
+  panelSide?: 'left' | 'right'; // For 'text_beside_image'
+  panelColor?: string; // Hex color for 'text_beside_image' panel (e.g. '#FAF6F0', '#0E6B5C')
+  sampledPanelColor?: string; // Auto-sampled dominant harmony color from image (U6)
+  textColorMode?: 'light' | 'dark'; // U1: 'light' (সাদা) or 'dark' (গাঢ়)
+  buttonStyle?: 'filled' | 'outline' | 'link'; // U2: 'filled' (ভরা), 'outline' (আউটলাইন), 'link' (সাধারণ লিংক)
+  durationSeconds?: number; // Per-slide rotation duration in seconds (default 5)
+  startDate?: string; // Optional ISO/datetime-local start schedule
+  endDate?: string; // Optional ISO/datetime-local end schedule
+  kenBurns?: boolean; // U4: subtle slow zoom effect (default false)
+  viewsCount?: number; // U7: honest storefront slide view counter (starts at 0 from rebuild)
+  clicksCount?: number; // U7: honest storefront button click counter (starts at 0 from rebuild)
+  compressionInfo?: {
+    desktop?: { beforeKb: number; afterKb: number; width: number; height: number };
+    mobile?: { beforeKb: number; afterKb: number; width: number; height: number };
+  };
 }
 
 export type HeroBannerSlide = HeroBannerItem;
@@ -1174,26 +1541,55 @@ export const DEFAULT_HERO_BANNERS: HeroBannerItem[] = [
   },
   {
     id: 'slide-2',
-    badge: 'Special Eid & Festival Deals',
-    title: 'Mega Gadget Fest',
-    subtitle: 'Up to 40% Off',
-    description: 'Authentic gadgets delivered nationwide at best prices.',
-    bengali: 'সেরা গ্যাজেট ও ইলেকট্রনিক্স ডিল বিশেষ ছাড়ে।',
-    buttonText: 'Explore Gadgets',
+    badge: 'Curated Collection',
+    title: 'Everyday Fashion & Home',
+    subtitle: 'Quality Essentials',
+    description: 'Handpicked apparel and home essentials delivered nationwide with Cash on Delivery.',
+    bengali: 'ফ্যাশন ও হোম এসেনশিয়ালস দেশজুড়ে দ্রুত ক্যাশ অন ডেলিভারিতে।',
+    buttonText: 'Explore Collection',
     theme: 'from-indigo-900 via-slate-900 to-sky-950',
-    image: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1600&auto=format&fit=crop&q=85',
-    mobileImage: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=800&auto=format&fit=crop&q=85',
+    image: 'https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1600&auto=format&fit=crop&q=85',
+    mobileImage: 'https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=800&auto=format&fit=crop&q=85',
     mediaType: 'image',
     badges: [
-      { id: 'b-3', text: '⚡ Limited Offer', icon: 'zap', color: 'amber' },
-      { id: 'b-4', text: '⭐ 100% Original', icon: 'shield', color: 'emerald' },
+      { id: 'b-3', text: '✨ Fresh Arrivals', icon: 'zap', color: 'amber' },
+      { id: 'b-4', text: '⭐ Quality Checked', icon: 'shield', color: 'emerald' },
     ],
     buttons: [
-      { id: 'btn-3', text: 'Explore Gadgets', link: 'shop', variant: 'primary' },
-      { id: 'btn-4', text: 'Hot Deals', link: 'flash-sale', variant: 'secondary' },
+      { id: 'btn-3', text: 'Explore Collection', link: 'shop', variant: 'primary' },
+      { id: 'btn-4', text: 'New Arrivals', link: 'new-arrivals', variant: 'secondary' },
     ],
   },
 ];
+
+export type MidPromoLayoutType =
+  | 'text_over_image'
+  | 'image_beside'
+  | 'text_only'
+  | 'image_only';
+
+export type MidPromoTextPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'center-left'
+  | 'center-center'
+  | 'center-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export type MidPromoTextAlign = 'left' | 'center' | 'right';
+
+export type MidPromoDestinationType =
+  | 'home'
+  | 'shop'
+  | 'category'
+  | 'product'
+  | 'custom'
+  | 'none';
+
+export type MidPromoDeviceTarget = 'all' | 'desktop' | 'mobile';
 
 export interface FlashSaleBannerSettings {
   badge: string;
@@ -1204,7 +1600,29 @@ export interface FlashSaleBannerSettings {
   buttonText: string;
   buttonLink?: string;
   image?: string;
+  mobileImage?: string;
   enabled?: boolean;
+  // Rebuilt Mid Promo Banner fields (single shared object)
+  layout?: MidPromoLayoutType;
+  overlayOpacity?: number; // 0-100
+  textPosition?: MidPromoTextPosition;
+  textAlign?: MidPromoTextAlign;
+  panelSide?: 'image_left' | 'image_right';
+  panelTheme?: 'warm_ivory' | 'deep_teal';
+  bgPreset?: 'deep_teal' | 'marigold' | 'warm_ivory' | 'custom';
+  customBgColor?: string;
+  textColorPreset?: 'white' | 'dark';
+  focalPoint?: { x: number; y: number }; // 0-100 percentages
+  couponCode?: string;
+  destinationType?: MidPromoDestinationType;
+  destinationValue?: string;
+  destinationLabel?: string;
+  countdownEnabled?: boolean;
+  countdownEndAt?: string;
+  scheduleStartAt?: string;
+  scheduleEndAt?: string;
+  deviceTarget?: MidPromoDeviceTarget;
+  updatedAt?: string;
 }
 
 export interface FAQItem {
@@ -1252,12 +1670,34 @@ export const DEFAULT_HERO_SIDE_BANNER: HeroSideBannerSettings = {
   bgImage: '',
 };
 
+export type MaintenanceOperatingMode = 'full' | 'order_only';
+
 export interface MaintenanceModeSettings {
   enabled: boolean;
+  /** (ক) 'full' = পূর্ণ বন্ধ (whole storefront shows maintenance page); (খ) 'order_only' = শুধু অর্ডার বন্ধ (customers browse, checkout blocked with notice) */
+  mode?: MaintenanceOperatingMode;
   title?: string;
   message?: string;
   bengaliMessage?: string;
+  /** Whether the title/message is the initial polite Bangla suggestion (marked as a suggestion, never forced) */
+  isSuggestedText?: boolean;
+  /** Optional "আশা করা যায় ফিরবে" ISO date-time string for live countdown */
+  expectedReturnAt?: string;
+  /** Legacy estimated end time text (migrated gracefully) */
   estimatedEndTime?: string;
+  /** Optional scheduled start ISO date-time — maintenance turns ON automatically at this time */
+  scheduleStart?: string;
+  /** Optional scheduled end ISO date-time — maintenance turns OFF automatically at this time (also used by AA2 one-tap duration chips) */
+  scheduleEnd?: string;
+  /** Stored record of when maintenance was turned ON (never invented) */
+  activatedAt?: string;
+  /** Stored record of who turned maintenance ON (never invented) */
+  activatedBy?: string;
+  /** AA6: Live visit counter while current maintenance session is ON */
+  currentSessionVisitCount?: number;
+  /** AA6: Stored visit count from the last completed maintenance session ("গতবার M জন এসে এই পেজ দেখেছেন") */
+  lastSessionVisitCount?: number;
+  /** Legacy contact fields (ignored for rendering — customer page strictly uses Store Profile phone + WhatsApp) */
   contactPhone?: string;
   contactWhatsApp?: string;
   contactEmail?: string;
@@ -1271,47 +1711,45 @@ export interface StorePolicy {
   titleBn?: string;
   content: string;
   active: boolean;
+  /** Published or draft status (synced with `active`: published === active:true, draft === active:false) */
+  status?: 'published' | 'draft';
+  /** Whether to show this policy link in the storefront footer (defaults to true) */
+  showInFooter?: boolean;
+  /** Z1: Admin-only internal note ("কেন এই পলিসি / কার জন্য") — never shown on the storefront */
+  internalNote?: string;
+  /** Z3: Staff/admin name or email who last saved this policy */
+  lastEditedBy?: string;
   badgeText?: string;
   iconName?: string;
   order: number;
   updatedAt?: string;
 }
 
-export interface CustomOrderStepName {
-  title: string;
-  descBn?: string;
-}
-
-export const DEFAULT_ORDER_STEP_NAMES: Record<string, CustomOrderStepName> = {
-  Pending: { title: 'Pending', descBn: 'অর্ডার জমা' },
-  'Payment Verification': { title: 'Payment Check', descBn: 'পেমেন্ট যাচাই' },
-  Confirmed: { title: 'Confirmed', descBn: 'অর্ডার কনফার্মড' },
-  Processing: { title: 'Processing', descBn: 'প্রসেসিং করা হচ্ছে' },
-  Packed: { title: 'Packed / Picked', descBn: 'প্যাকিং/পিকড সম্পন্ন' },
-  Shipped: { title: 'Shipped', descBn: 'কুরিয়ার শিপড' },
-  'Out for Delivery': { title: 'Out for Delivery', descBn: 'ডেলিভারির পথে' },
-  Delivered: { title: 'Delivered', descBn: 'ডেলিভারি সম্পন্ন' },
-  Completed: { title: 'Completed', descBn: 'অর্ডার কমপ্লিট' },
-  Cancelled: { title: 'Cancelled', descBn: 'অর্ডার বাতিল' },
-  Returned: { title: 'Returned', descBn: 'অর্ডার রিটার্ন' },
-};
-
 export interface SiteSettings {
   id?: string;
   siteName: string;
+  siteNameBn?: string;
+  siteNameEn?: string;
   tagline?: string;
   insideDhakaDeliveryFee: number;
   outsideDhakaDeliveryFee: number;
   insideDhakaDeliveryCharge?: number;
   outsideDhakaDeliveryCharge?: number;
-  sheetsSyncEnabled?: boolean;
-  googleSpreadsheetId?: string;
-  googleSpreadsheetUrl?: string;
-  autoSyncGoogleSheets?: boolean;
-  googleSheetsLastSyncedAt?: string;
   emailNotificationsEnabled?: boolean;
   announcementBarText: string;
+  announcementBarEnabled?: boolean;
+  announcementBarStyle?: 'normal' | 'urgent';
+  announcementBarBgColor?: string;
+  announcementStartAt?: string;
+  announcementEndAt?: string;
+  showHeaderTrustStrip?: boolean;
+  showHeaderOpenStatusPill?: boolean;
+  showTrustBadgesStrip?: boolean;
+  productThumbnailPosition?: 'bottom' | 'left';
   phone?: string;
+  primaryPhoneLabel?: 'call' | 'whatsapp';
+  secondaryPhone?: string;
+  secondaryPhoneLabel?: 'call' | 'whatsapp';
   email?: string;
   address?: string;
   bengaliTagline?: string;
@@ -1327,16 +1765,27 @@ export interface SiteSettings {
   enableCOD?: boolean;
   autoConfirmOrders?: boolean;
   paymentGateways?: PaymentGatewayConfig[];
+  paymentGatewaysUpdatedAt?: string;
   enableCod?: boolean;
   enableFullPayment?: boolean;
   enableDeliveryOnlyPayment?: boolean;
-  // Landing Page Payment Controls
-  lpEnableCod?: boolean;
-  lpEnableDeliveryAdvance?: boolean;
-  lpEnableFullAdvance?: boolean;
   paymentInstructionsNotice?: string;
   customLogo?: string;
+  customDarkLogo?: string;
+  faviconUrl?: string;
+  shareImageUrl?: string;
+  weeklyHours?: StoreDayHours[];
+  footerAboutLine?: string;
+  footerShowBkash?: boolean;
+  footerShowNagad?: boolean;
+  footerShowCod?: boolean;
+  tradeLicenceNumber?: string;
+  showQrContactCard?: boolean;
+  storeProfileUpdatedAt?: string;
+  storeProfilePreviousSnapshot?: Record<string, any>;
   heroBanners?: HeroBannerItem[];
+  heroTransition?: 'fade' | 'slide' | 'zoom';
+  heroRotationSeconds?: number;
   heroFeatures?: HeroFeatureTag[];
   heroSideBanner?: HeroSideBannerSettings;
   codBannerImage?: string;
@@ -1368,17 +1817,38 @@ export interface SiteSettings {
   messengerLink?: string;
   whatsappNumber?: string;
   telegramBotUsername?: string;
+  facebookUrl?: string;
+  instagramUrl?: string;
+  youtubeUrl?: string;
+  tiktokUrl?: string;
+  footerNote?: string;
+  copyrightText?: string;
+  ourStory?: string;
+  aboutTrustLines?: {
+    authentic?: string;
+    cod?: string;
+    nationwide?: string;
+    returnExchange?: string;
+  };
   // KenaX AI Bot & Channel Numbers Configuration
   aiBotEnabled?: boolean;
   aiBotName?: string;
   aiBotWelcomeMessage?: string;
   aiBotPrompt?: string;
   aiBotAllowOrdering?: boolean;
+  aiBotShowExactStock?: boolean;
+  aiBotWorkingHours?: ChatBotWorkingHoursConfig;
+  aiBotFallbackMessage?: string;
+  aiBotOrderFlow?: ChatBotOrderFlowConfig;
+  aiBotActiveBrainId?: string;
+  aiBotProfiles?: Record<string, ChatBotProfileConfig>;
+  aiBotPromptLastSavedAt?: string;
   officialWhatsAppAgentNumber?: string;
   whatsappSuperAdminNumber?: string;
   chatBotRules?: ChatBotRule[];
-  customOrderStepNames?: Record<string, CustomOrderStepName>;
   homeTabs?: HomeTabCustomLabels;
+  homeSliderSections?: HomeSliderSectionsSettings;
+  printTemplate?: InvoicePrintTemplate;
   advertiserSettings?: AdvertiserSettings;
   // Courier Fraud & Integration Settings
   steadfastApiKey?: string;
@@ -1396,34 +1866,9 @@ export interface SiteSettings {
   deliveryZones?: DeliveryZoneItem[];
   orderSecuritySettings?: OrderSecuritySettings;
   offerPopup?: OfferPopupSettings;
-  // Cloud Storage & Google Drive Marketplace File Settings
-  storageSettings?: StorageSettingsConfig;
+  categoryDisplayStyle?: CategoryDisplayStyle;
   [key: string]: any;
 }
-
-export interface StorageSettingsConfig {
-  googleDriveEnabled: boolean;
-  cloudSellerUploadEnabled?: boolean;
-  cloudResellerUploadEnabled?: boolean;
-  allowedSellerPlans: string[]; // e.g. ['premium', 'standard']
-  allowedResellerPlans: string[]; // e.g. ['premium', 'standard']
-  individualSellerOverrides: Record<string, boolean>; // e.g. { 'seller-123': true }
-  individualResellerOverrides: Record<string, boolean>; // e.g. { 'reseller-456': false }
-  maxFileSizeMB: number; // default: 5
-  allowedFileTypes: string[]; // default: ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-}
-
-export const DEFAULT_STORAGE_SETTINGS: StorageSettingsConfig = {
-  googleDriveEnabled: true,
-  cloudSellerUploadEnabled: false,
-  cloudResellerUploadEnabled: false,
-  allowedSellerPlans: ['premium'],
-  allowedResellerPlans: ['premium'],
-  individualSellerOverrides: {},
-  individualResellerOverrides: {},
-  maxFileSizeMB: 5,
-  allowedFileTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-};
 
 export interface OrderSecuritySettings {
   mobileNumberVerification: boolean;
@@ -1440,6 +1885,13 @@ export interface OrderSecuritySettings {
   minOrderAmount?: number;
   maxOrderQuantity?: number;
   autoConfirmVerifiedOrders?: boolean;
+  codMaxLimit?: number;
+  codExtraCharge?: number;
+  autoCancelUnconfirmedHours?: number;
+  orderNumberPrefix?: string;
+  invoiceFooterText?: string;
+  stockBehaviorMode?: 'on_delivery' | 'on_placement' | 'manual';
+  lastSavedAt?: string;
 }
 
 export const DEFAULT_ORDER_SECURITY_SETTINGS: OrderSecuritySettings = {
@@ -1457,6 +1909,12 @@ export const DEFAULT_ORDER_SECURITY_SETTINGS: OrderSecuritySettings = {
   minOrderAmount: 0,
   maxOrderQuantity: 10,
   autoConfirmVerifiedOrders: false,
+  codMaxLimit: 0,
+  codExtraCharge: 0,
+  autoCancelUnconfirmedHours: 0,
+  orderNumberPrefix: 'KB',
+  invoiceFooterText: '',
+  stockBehaviorMode: 'on_delivery',
 };
 
 export interface DeliveryZoneItem {
@@ -1467,16 +1925,31 @@ export interface DeliveryZoneItem {
   isDefault?: boolean;
 }
 
+export interface CustomCourierConfig {
+  id: string;
+  name: string;
+  apiBaseUrl?: string;
+  apiKey?: string;
+  secretKey?: string;
+  webhookUrl?: string;
+  webhookSecret?: string;
+  trackingUrlPattern?: string;
+  enabled?: boolean;
+}
+
 export interface CourierCredentialsSettings {
   // SteadFast
   steadfastUrl?: string;
+  steadfastBaseUrl?: string;
   steadfastApiKey?: string;
   steadfastSecretKey?: string;
   steadfastWebhookToken?: string;
+  steadfastWebhookSecret?: string;
   steadfastEnabled?: boolean;
 
   // Pathao
   pathaoUrl?: string;
+  pathaoBaseUrl?: string;
   pathaoClientId?: string;
   pathaoClientSecret?: string;
   pathaoUsername?: string;
@@ -1488,17 +1961,43 @@ export interface CourierCredentialsSettings {
 
   // Redx
   redxUrl?: string;
+  redxBaseUrl?: string;
   redxAccessToken?: string;
+  redxApiToken?: string;
   redxStoreId?: string;
   redxEnabled?: boolean;
 
   // Carrybee
   carrybeeUrl?: string;
+  carrybeeBaseUrl?: string;
+  carrybeeApiKey?: string;
   carrybeeClientId?: string;
   carrybeeClientSecret?: string;
   carrybeeClientContext?: string;
   carrybeeStoreId?: string;
   carrybeeEnabled?: boolean;
+
+  // Masked Hub presence flags (zero raw secrets exposed to client)
+  hasSteadfastKeys?: boolean;
+  hasPathaoKeys?: boolean;
+  hasRedxToken?: boolean;
+  hasCarrybeeKeys?: boolean;
+
+  // Custom Couriers & Shared Setup/Verification State
+  customCourierNames?: string[];
+  customCouriers?: CustomCourierConfig[];
+  verifications?: Record<
+    string,
+    {
+      status: 'untested' | 'success' | 'failed';
+      checkedAt?: string;
+      message?: string;
+      httpStatus?: number;
+    }
+  >;
+  zoneDefaultCouriers?: Record<string, string>;
+  subDhakaAreas?: string[];
+  khataData?: any;
 }
 
 export type OfferHighlightType =
@@ -1531,6 +2030,17 @@ export interface OfferSlideItem {
   customHighlightSubtitle?: string;
   customHighlightSubtitleEn?: string;
   hotlineNumber?: string;
+  // Schedule (optional start/end date-times)
+  startDate?: string;
+  endDate?: string;
+  // Free Delivery Optional Terms
+  freeDeliveryMinOrder?: number | '';
+  freeDeliveryTerms?: string;
+  // P3 Page Targeting
+  pageTarget?: 'all' | 'home' | 'shop' | 'specific_product';
+  // P5 Honest Aggregate View & Click Tracking (starting at 0 from rebuild onward)
+  viewsCount?: number;
+  clicksCount?: number;
   // CTA Action
   buttonText: string;
   buttonTextEn?: string;
@@ -1538,11 +2048,16 @@ export interface OfferSlideItem {
   actionTarget?: string;
 }
 
+export type OfferPopupTriggerType = 'delay' | 'scroll_50' | 'exit_intent';
+export type OfferPopupFrequencyType = 'once_per_session' | 'once_per_day' | 'once_per_week' | 'always';
+
 export interface OfferPopupSettings {
   enabled: boolean;
   delaySeconds: number; // e.g. 2, 2.5, 3, 5
-  autoSlideInterval?: number; // e.g. 4 seconds
+  autoSlideInterval?: number; // e.g. 4.5 seconds
   showOncePerSession?: boolean;
+  triggerType?: OfferPopupTriggerType; // P2: 'delay' (default), 'scroll_50', 'exit_intent'
+  frequency?: OfferPopupFrequencyType; // 'once_per_session' | 'once_per_day' | 'once_per_week' | 'always'
   slides?: OfferSlideItem[];
   badgeText?: string;
   badgeTextEn?: string;
@@ -1645,6 +2160,15 @@ export const DEFAULT_OFFER_POPUP_SETTINGS: OfferPopupSettings = {
   actionTarget: '',
 };
 
+export interface CourierBreakdownItem {
+  courier: string;
+  totalOrders: number;
+  deliveredOrders: number;
+  cancelledOrders: number;
+  successRate: number;
+  cancelledRate: number;
+}
+
 export interface CourierFraudReport {
   phone: string;
   totalOrders: number;
@@ -1652,9 +2176,11 @@ export interface CourierFraudReport {
   cancelledOrders: number;
   returnedOrders?: number;
   successRate: number; // percentage (0 to 100)
+  cancelledRate?: number; // percentage (0 to 100)
   riskLevel: 'safe' | 'moderate' | 'high_risk' | 'unknown';
   riskReason?: string;
   courierSource?: string;
+  courierBreakdown?: CourierBreakdownItem[];
   checkedAt: string;
   rawDetails?: any;
 }
@@ -1697,7 +2223,160 @@ export interface ChatBotRule {
   actionData?: ChatBotRuleActionData;
   triggerCount?: number;
   lastTriggeredAt?: string;
-  category?: 'Orders' | 'Delivery' | 'Payment' | 'Support' | 'Discount' | 'General';
+  category?: 'Orders' | 'Delivery' | 'Payment' | 'Support' | 'Discount' | 'General' | string;
+}
+
+export type AiBrainProvider = 'gemini_builtin' | 'gemini_api' | 'openai' | 'openai_compatible';
+export type AiBrainConnectionMethod = 'server_env' | 'api_key' | 'custom_endpoint';
+
+export interface AiBrainConfig {
+  id: string;
+  name: string;
+  provider: AiBrainProvider;
+  connectionMethod: AiBrainConnectionMethod;
+  model: string;
+  baseUrl?: string;
+  isConnected: boolean;
+  hasKey: boolean;
+  maskedKey?: string;
+  isBuiltIn?: boolean;
+  lastTestedAt?: string;
+  lastTestOk?: boolean;
+  lastTestMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatBotProfileConfig {
+  brainId: string;
+  personaPrompt?: string;
+  allowOrdering: boolean;
+  greeting?: string;
+  updatedAt?: string;
+}
+
+export interface ChatBotWorkingHoursConfig {
+  enabled: boolean;
+  startTime: string; // "09:00"
+  endTime: string; // "23:00"
+  offHoursMessage: string;
+}
+
+export interface ChatBotOrderFlowConfig {
+  askNamePrompt: string;
+  askPhonePrompt: string;
+  askAddressPrompt: string;
+  confirmSummaryPrompt: string;
+  completedPrompt: string;
+}
+
+export type ChatBotRetentionPeriod = '1h' | '6h' | '1d' | '7d' | '30d';
+
+export interface ChatBotRetentionConfig {
+  autoDeleteEnabled: boolean;
+  autoDeletePeriod: ChatBotRetentionPeriod;
+  memoryRetentionDays: number;
+  lastCleanupAt?: string;
+  lastCleanupRemovedCount?: number;
+}
+
+export interface ChatBotMessage {
+  id: string;
+  sender: 'customer' | 'bot' | 'staff';
+  text: string;
+  timestamp: string;
+  staffName?: string;
+  ruleMatchedId?: string;
+  ruleMatchedName?: string;
+  guardrailTriggered?: boolean;
+  savedQaId?: string;
+  suggestedProductIds?: string[];
+}
+
+export interface ChatBotSessionMemory {
+  viewedProductIds?: string[];
+  viewedProductNames?: string[];
+  selectedProductId?: string;
+  selectedProductName?: string;
+  selectedProductPrice?: number;
+  selectedVariant?: string;
+  collectedName?: string;
+  collectedPhone?: string;
+  collectedAddress?: string;
+  orderStep?: 'idle' | 'ask_name' | 'ask_phone' | 'ask_address' | 'confirm' | 'completed';
+}
+
+export type ChatBotOutcome = 'ordered' | 'inquiry' | 'agent_handoff' | 'unanswered';
+
+export interface ChatBotConversation {
+  id: string;
+  visitorIp: string;
+  customerPhone?: string;
+  customerName?: string;
+  customerAddress?: string;
+  botId: string;
+  botName: string;
+  outcome: ChatBotOutcome;
+  orderId?: string;
+  humanTakeover: boolean;
+  takenOverBy?: string;
+  takenOverAt?: string;
+  isTest?: boolean;
+  messages: ChatBotMessage[];
+  sessionMemory: ChatBotSessionMemory;
+  createdAt: string;
+  updatedAt: string;
+  isRepeatIp?: boolean;
+  isBlockedIp?: boolean;
+}
+
+export interface ChatBotCustomerMemory {
+  phone: string;
+  name?: string;
+  address?: string;
+  lastBotId?: string;
+  pastOrderIds: string[];
+  lastSeenAt: string;
+  updatedAt: string;
+  isTest?: boolean;
+}
+
+export interface ChatBotUnansweredItem {
+  id: string;
+  question: string;
+  conversationId?: string;
+  botId?: string;
+  botName?: string;
+  visitorIp?: string;
+  createdAt: string;
+  status: 'open' | 'resolved';
+  resolvedPairId?: string;
+  isTest?: boolean;
+}
+
+export interface ChatBotSavedQA {
+  id: string;
+  question: string;
+  reply: string;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatBotRuleStat {
+  ruleId: string;
+  hitCount: number;
+  lastTriggeredAt?: string;
+}
+
+export interface ChatBotDailyAggregate {
+  date: string; // YYYY-MM-DD (Asia/Dhaka)
+  botId: string;
+  botName: string;
+  conversations: number;
+  orders: number;
+  unanswered: number;
+  agentHandoffs: number;
 }
 
 export interface StaffUser {
@@ -1715,12 +2394,37 @@ export interface StaffUser {
   permissions: string[];
   phone?: string;
   avatar?: string;
+  ownerNote?: string;
   lastLogin?: string;
   createdAt: string;
   updatedAt?: string;
   createdBy?: string;
   loginAt?: string;
   expiresAt?: string;
+}
+
+export type ActivityLogEntityType =
+  | 'order'
+  | 'product'
+  | 'staff'
+  | 'setting'
+  | 'money'
+  | 'integration'
+  | 'maintenance'
+  | 'permission'
+  | 'auth'
+  | 'customer'
+  | 'coupon'
+  | 'review'
+  | 'system';
+
+export interface ActivityLogTombstoneMeta {
+  deletedCount: number;
+  mode: 'auto' | 'manual_expired' | 'manual_all';
+  retentionDays: number | null;
+  deletedBy: string;
+  deletedByEmail?: string;
+  deletedAt: string;
 }
 
 export interface ActivityLog {
@@ -1743,13 +2447,23 @@ export interface ActivityLog {
     | 'Settings'
     | 'Auth'
     | 'Integration'
+    | 'Accounting'
+    | 'Costs'
+    | 'Maintenance'
+    | 'Permissions'
+    | 'System'
     | string;
   targetId: string;
   orderId?: string;
   productId?: string;
+  entityType?: ActivityLogEntityType;
+  entityId?: string;
+  entityLabel?: string;
   fromStatus?: string;
   toStatus?: string;
   source?: 'admin' | 'muse_integration' | 'system' | string;
+  before?: Record<string, any> | string | number | boolean | null;
+  after?: Record<string, any> | string | number | boolean | null;
   previousData?: any;
   newData?: any;
   details: string;
@@ -1757,19 +2471,49 @@ export interface ActivityLog {
   ip?: string;
   ipAddress?: string;
   device?: string;
+  isTombstone?: boolean;
+  tombstoneMeta?: ActivityLogTombstoneMeta;
 }
+
+export type ActivityLogRetentionDays = 0 | 7 | 10 | 30;
+
+export interface ActivityLogRetentionSettings {
+  retentionDays: ActivityLogRetentionDays;
+  lastAutoCleanupAt?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+  updatedByEmail?: string;
+}
+
+export type StockMovementType =
+  | 'stock_in'
+  | 'sale_delivery'
+  | 'damage'
+  | 'lost'
+  | 'return_to_stock'
+  | 'verification_correction'
+  | 'order_reserved'
+  | 'order_cancelled_release'
+  | 'manual_adjustment';
 
 export interface StockLog {
   id: string;
   productId: string;
   productName: string;
   sku: string;
+  variantId?: string;
+  variantName?: string;
+  movementType?: StockMovementType;
   staffId?: string;
   staffName: string;
   staffRole: string;
   previousStock: number;
   newStock: number;
   quantityChanged: number;
+  damagedQty?: number;
+  supplierId?: string;
+  supplierName?: string;
+  isVerification?: boolean;
   reason: string;
   orderId?: string;
   timestamp: string;
@@ -1796,6 +2540,8 @@ export interface PanelPurchaseInfo {
   domainOrSubdomain?: string;
 }
 
+export type CustomerManualTag = 'vip' | 'regular' | 'caution';
+
 export interface CustomerRecord {
   id: string;
   name: string;
@@ -1810,6 +2556,7 @@ export interface CustomerRecord {
   isBlocked: boolean;
   status?: string;
   blockReason?: string;
+  manualTag?: CustomerManualTag | '';
   registeredAt: string;
   createdAt?: string;
   savedAddresses?: any[];
@@ -1822,6 +2569,19 @@ export interface CustomerRecord {
   isV2Account?: boolean;
   telegramChatId?: string;
   telegramUsername?: string;
+}
+
+export interface CustomerStaffNote {
+  id: string;
+  identityKey: string;
+  normalizedPhone?: string;
+  customerEmail?: string;
+  text: string;
+  authorId: string;
+  authorName: string;
+  authorRole?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface CartActivityItem {
@@ -1882,6 +2642,17 @@ export type SMSEventType =
   | 'payment_received'
   | 'order_cancelled';
 
+export type SMSTriggerId =
+  | 'admin_new_order'
+  | 'customer_order_placed'
+  | 'customer_order_confirmed'
+  | 'customer_order_shipped'
+  | 'customer_out_for_delivery'
+  | 'customer_order_delivered'
+  | 'customer_payment_verified'
+  | 'customer_order_cancelled'
+  | 'customer_review_request';
+
 export interface SMSTemplate {
   id: SMSEventType;
   title: string;
@@ -1889,6 +2660,12 @@ export interface SMSTemplate {
   enabled: boolean;
   messageText: string;
   variables: string[];
+}
+
+export interface SMSQuietHoursConfig {
+  enabled: boolean;
+  startHour: string; // HH:mm e.g. '22:00'
+  endHour: string;   // HH:mm e.g. '08:00'
 }
 
 export interface SMSSettings {
@@ -1905,21 +2682,118 @@ export interface SMSSettings {
   notifyCustomerOnShipped: boolean;
   notifyCustomerOnDelivered: boolean;
   notifyCustomerOnPayment: boolean;
+  notifyCustomerOnOutForDelivery?: boolean;
+  notifyCustomerOnCancelled?: boolean;
+  notifyCustomerOnReviewRequest?: boolean;
+  /** Explicit per-trigger template mapping (resolves orphan templates cleanly) */
+  triggerTemplateMap?: Partial<Record<SMSTriggerId, SMSEventType | 'none'>>;
+  /** Optional per-SMS part rate in BDT (null/undefined = rate not set) */
+  perSmsRateBdt?: number | null;
+  /** Monthly cost cap in BDT or parts (when reached, customer SMS pause; admin alerts keep sending) */
+  monthlyCapBdt?: number | null;
+  monthlyCapParts?: number | null;
+  /** Low-balance alert threshold in BDT */
+  lowBalanceThresholdBdt?: number | null;
+  /** Customer-only quiet hours (admin alerts ignore this window) */
+  customerQuietHours?: SMSQuietHoursConfig;
   templates?: Record<SMSEventType, SMSTemplate>;
 }
+
+export type SMSLogStatus =
+  | 'sent'
+  | 'failed'
+  | 'queued'
+  | 'balance_blocked'
+  | 'cap_paused'
+  | 'permission_blocked'
+  | 'simulated';
 
 export interface SMSLog {
   id: string;
   recipientPhone: string;
+  maskedPhone?: string;
   recipientName?: string;
   orderId?: string;
-  eventType: SMSEventType | 'test_sms' | 'custom';
+  eventType: SMSEventType | 'test_sms' | 'custom' | 'admin_alert' | 'review_request';
+  templateLabelBn?: string;
   message: string;
-  status: 'sent' | 'failed' | 'queued' | 'simulated';
+  parts?: number;
+  chars?: number;
+  encoding?: 'GSM-7' | 'Unicode';
+  estimatedCostBdt?: number | null;
+  status: SMSLogStatus;
   provider: string;
   responseMessage?: string;
+  isTest?: boolean;
+  isManual?: boolean;
+  isAdminAlert?: boolean;
+  attemptCount?: number;
+  retryAttempted?: boolean;
+  retryReason?: string;
   timestamp: string;
 }
+
+export type SMSPermissionKey =
+  | 'customerOrderPlaced'
+  | 'customerOrderConfirmed'
+  | 'customerOrderShipped'
+  | 'customerOrderDelivered'
+  | 'customerOrderCancelled'
+  | 'adminAlertSms'
+  | 'reviewRequestSms'
+  | 'paymentVerificationSms'
+  | 'testSms'
+  | 'manualQuickSms';
+
+export interface SMSPermissionsConfig {
+  customerOrderPlaced: boolean;
+  customerOrderConfirmed: boolean;
+  customerOrderShipped: boolean;
+  customerOrderDelivered: boolean;
+  customerOrderCancelled: boolean;
+  adminAlertSms: boolean;
+  reviewRequestSms: boolean;
+  paymentVerificationSms: boolean;
+  testSms: boolean;
+  manualQuickSms: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface SMSBalanceSnapshot {
+  provider: SMSServiceProvider;
+  providerNameBn: string;
+  supportsBalanceApi: boolean;
+  balanceBdt: number | null;
+  perSmsRateBdt: number | null;
+  estimatedSmsRemaining: number | null;
+  lastCheckedAt: string | null;
+  lastError?: string | null;
+  rawResponse?: string;
+  rechargeGuideBn?: string;
+  rechargeUrl?: string;
+}
+
+export interface SMSMonthlyTally {
+  monthKey: string; // YYYY-MM
+  totalParts: number;
+  customerParts: number;
+  adminParts: number;
+  estimatedCostBdt: number | null;
+  capReached: boolean;
+  capReasonBn?: string | null;
+}
+
+export interface SMSLogRetentionConfig {
+  autoDeleteEnabled: boolean;
+  retentionDays: 7 | 14 | 30 | 60;
+  lastCleanupAt?: string | null;
+  lastDeletedCount?: number;
+}
+
+export type GmailConnectionMethod = 'smtp' | 'webhook';
+
+export type GmailDerivedStatus = 'not_connected' | 'partial' | 'unverified' | 'connected';
 
 export interface GmailAlertSettings {
   enabled: boolean;
@@ -1931,16 +2805,57 @@ export interface GmailAlertSettings {
   smtpPort?: number;
   smtpUser?: string;
   smtpPass?: string;
-  webhookUrl?: string; // Google Apps Script Webhook or HTTP Webhook for Netlify
+  webhookUrl?: string; // Google Apps Script Webhook or HTTP Webhook
+  connectionMethod?: GmailConnectionMethod;
+  isConnected?: boolean;
+  smtpVerifiedAt?: string;
+  lastSuccessAt?: string;
+  lastError?: string;
+  lastErrorAt?: string;
   notifyOnUserRegister: boolean;
   notifyOnAddToCart: boolean;
   notifyOnWishlist: boolean;
   notifyOnNewOrder: boolean;
   notifyOnStaffAudit: boolean;
+  footerStoreName?: string;
   footerHotline?: string;
   footerEmail?: string;
   footerAddress?: string;
   footerTrustText?: string;
+  logRetentionDays?: number | null; // null or 0 = never (OFF)
+  lastAutoPurgeAt?: string;
+}
+
+export type GmailPermissionTriggerKey =
+  | 'notifyOnUserRegister'
+  | 'notifyOnNewOrder'
+  | 'notifyOnAddToCart'
+  | 'notifyOnWishlist'
+  | 'notifyOnStaffAudit'
+  | 'super_admin_audit'
+  | 'order_status_change'
+  | 'test_email'
+  | 'edit_template';
+
+export interface GmailPermissionItem {
+  id: string;
+  key: string;
+  labelBn: string;
+  iconName: string;
+  order: number;
+  enabled: boolean;
+  isBuiltIn: boolean;
+  triggerKey: GmailPermissionTriggerKey;
+  templateId?: string;
+  enforcedBy: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface GmailPermissionsConfig {
+  items: GmailPermissionItem[];
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export type ExpenseCategory =
@@ -1965,8 +2880,12 @@ export interface ExpenseRecord {
   courier?: string; // e.g. "Steadfast", "Pathao", "RedX", "Paperfly", "Sundarban", "In-House Rider"
   location?: string; // e.g. "Inside Dhaka - Dhanmondi", "Chattogram Hub"
   orderId?: string; // linked order reference if any
+  reference?: string; // optional receipt / invoice / order reference
   note?: string; // admin side note / remarks
   paymentMethod?: string; // Cash, bKash, Bank Transfer, etc.
+  isRecurring?: boolean; // optional recurring expense flag
+  recurringPeriod?: 'monthly' | 'weekly'; // optional recurring cadence
+  receiptPhotoUrl?: string; // optional compressed receipt image data URL
   recordedBy: string; // staff name
   recordedByRole?: string; // staff role
   createdAt: string;
@@ -1992,6 +2911,7 @@ export interface OtherProfitRecord {
   sourceCategory: OtherProfitSource | string;
   sourceOrigin: string; // কোথা থেকে আসছে: vendor/partner/platform name
   sourceHistory?: string; // হিস্ট্রি ও প্রেক্ষাপট: detailed origin description/breakdown
+  reference?: string; // optional receipt / transaction reference
   date: string; // YYYY-MM-DD
   paymentMethod?: string; // bKash, Nagad, Rocket, Bank Transfer, Cash, etc.
   receivedBy: string; // staff name
@@ -2056,6 +2976,8 @@ export interface WhatsAppMessageRecord {
   readAt?: string;
   readBy?: string;
   updatedAt?: string;
+  deliveryMode?: 'cloud_api' | 'direct_link' | 'internal';
+  templateId?: string;
 }
 
 export interface WhatsAppConversation {
@@ -2087,6 +3009,23 @@ export type WhatsAppEventType =
   | 'cart_recovery'
   | 'marketing_broadcast';
 
+export type OrderStatusMappingKey =
+  | 'new_order'
+  | 'confirmed'
+  | 'packed'
+  | 'shipped'
+  | 'delivered'
+  | 'delivery_failed'
+  | 'cancelled'
+  | 'returned'
+  | 'payment_due';
+
+export interface WebhookRetentionConfig {
+  autoDeleteEnabled: boolean;
+  retentionDays: number;
+  lastCleanupAt: string | null;
+}
+
 export interface WhatsAppTemplate {
   id: WhatsAppEventType;
   title: string;
@@ -2095,6 +3034,8 @@ export interface WhatsAppTemplate {
   enabled: boolean;
   message: string;
   variables: string[];
+  metaApprovalStatus?: 'approved' | 'draft';
+  metaTemplateName?: string;
 }
 
 export interface WhatsAppSettings {
@@ -2114,6 +3055,8 @@ export interface WhatsAppSettings {
   autoSendOnPayment: boolean;
   autoSendOnPaymentUpdate?: boolean;
   autoSendToPinnedAdmin?: boolean;
+  statusTemplateMap?: Partial<Record<OrderStatusMappingKey, WhatsAppEventType | 'none'>>;
+  webhookRetention?: WebhookRetentionConfig;
   templates: Record<WhatsAppEventType, WhatsAppTemplate>;
 }
 
@@ -2130,13 +3073,32 @@ export type TelegramEventType =
   | 'channel_discount_alert'
   | 'channel_coupon_alert'
   | 'super_admin_discount_coupon_activity'
-  | 'admin_fake_order_alert';
+  | 'admin_fake_order_alert'
+  | 'low_stock_alert'
+  | 'high_risk_fraud_order'
+  | 'courier_dues_summary'
+  | 'daily_sales_summary'
+  | 'delivery_failed_alert'
+  | 'bad_rating_review'
+  | 'incomplete_order_alert'
+  | 'chatbot_unanswered'
+  | 'large_order_alert'
+  | 'return_request_alert';
+
+export type TelegramAlertGroupKey =
+  | 'new_order'
+  | 'customer_status'
+  | 'staff_activity'
+  | 'public_channel'
+  | 'smart_alerts'
+  | 'finance_summary'
+  | 'stock_ops';
 
 export interface TelegramTemplate {
   id: TelegramEventType;
   title: string;
   banglaTitle: string;
-  recipientType: 'admin' | 'super_admin' | 'staff' | 'customer';
+  recipientType: 'admin' | 'super_admin' | 'staff' | 'customer' | 'channel';
   enabled: boolean;
   message: string;
   variables: string[];
@@ -2145,27 +3107,124 @@ export interface TelegramTemplate {
 export interface TelegramLog {
   id: string;
   timestamp: string;
-  eventType: TelegramEventType;
+  eventType: TelegramEventType | 'channel_broadcast' | 'morning_briefing' | 'two_way_command';
   recipientChatId: string;
-  recipientType: 'admin' | 'super_admin' | 'staff' | 'customer';
+  maskedDestination?: string;
+  recipientType: 'admin' | 'super_admin' | 'staff' | 'customer' | 'channel';
   recipientName?: string;
   orderId?: string;
-  status: 'sent' | 'failed';
+  status: 'sent' | 'failed' | 'queued';
   errorMessage?: string;
   messagePreview: string;
+  isTest?: boolean;
+  retryCount?: number;
+  nextRetryAt?: string | null;
+  queuedReason?: string;
+  pinnedMessageId?: number;
+}
+
+export interface TelegramLogRetentionConfig {
+  autoDeleteEnabled: boolean;
+  retentionDays: 3 | 7 | 14 | 30;
+  lastCleanupAt?: string | null;
+  lastDeletedCount?: number;
+}
+
+export interface TelegramQuietHoursConfig {
+  enabled: boolean;
+  startHour: string; // HH:mm e.g. '23:00'
+  endHour: string;   // HH:mm e.g. '08:00'
+}
+
+export interface TelegramStaffChatLink {
+  staffId: string;
+  staffName: string;
+  staffEmail?: string;
+  staffRole: UserRole;
+  chatId: string;
+  linkedAt: string;
+  approvedBy?: string;
+}
+
+export type TelegramPermissionKey =
+  | 'viewOrders'
+  | 'viewTodaySales'
+  | 'viewStock'
+  | 'statusConfirm'
+  | 'statusPacked'
+  | 'statusShipped'
+  | 'statusDeliveredPayment'
+  | 'statusCancel'
+  | 'channelBroadcast'
+  | 'testSend';
+
+export interface TelegramPermissionsConfig {
+  viewOrders: boolean;
+  viewTodaySales: boolean;
+  viewStock: boolean;
+  statusConfirm: boolean;
+  statusPacked: boolean;
+  statusShipped: boolean;
+  statusDeliveredPayment: boolean;
+  statusCancel: boolean;
+  channelBroadcast: boolean;
+  testSend: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type TelegramBroadcastApprovalStatus =
+  | 'pending_owner_approval'
+  | 'approved'
+  | 'returned'
+  | 'discarded'
+  | 'posted';
+
+export interface ScheduledTelegramBroadcast {
+  id: string;
+  title?: string;
+  messageHtml: string;
+  photoUrl?: string;
+  scheduledAt?: string | null; // ISO timestamp or null for immediate on approval
+  status: TelegramBroadcastApprovalStatus;
+  createdBy: string;
+  createdAt: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  postedAt?: string;
+  ownerNote?: string;
+  channelId?: string;
+  ownerMessageId?: number;
+}
+
+export interface TelegramRetryQueueItem {
+  id: string;
+  eventType: TelegramEventType;
+  recipientChatId: string;
+  recipientType: 'admin' | 'super_admin' | 'staff' | 'customer' | 'channel';
+  recipientName?: string;
+  orderId?: string;
+  text: string;
+  photoUrl?: string;
+  pinMessage?: boolean;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt: string;
+  createdAt: string;
+  lastError?: string;
 }
 
 export interface TelegramBotSettings {
   enabled: boolean;
   botToken: string;
   botUsername?: string;
-  superAdminChatId: string; // sadikrtx3060 / super admin chatId
-  adminChatIds: string[]; // admin, manager, moderator chat or channel IDs
-  moderatorChatIds?: string[];
-  channelId?: string; // Telegram Channel ID (e.g. @kenaxbd_channel or -100xxxxxxxxxx)
+  superAdminChatId: string; // super admin / owner chatId (synced from Integration)
+  adminChatIds: string[]; // admin, manager chat IDs (synced from Integration)
+  moderatorChatIds?: string[]; // moderator/staff chat IDs (synced from Integration)
+  channelId?: string; // Telegram Channel ID (synced from Integration)
   channelUsername?: string;
-  
-  // Feature Toggles
+
+  // Existing 18 Migrated Feature Toggles
   notifyAdminOnNewOrder: boolean;
   notifyStaffOnNewOrder: boolean;
   notifyAdminOnUserRegister: boolean;
@@ -2173,7 +3232,6 @@ export interface TelegramBotSettings {
   notifySuperAdminOnStaffActivity: boolean;
   notifyCustomerOnStatusUpdate: boolean;
 
-  // Telegram Channel & Product / Discount / Coupon Broadcasts
   postNewProductsToChannel?: boolean;
   postDiscountsToChannel?: boolean;
   postCouponsToChannel?: boolean;
@@ -2191,13 +3249,31 @@ export interface TelegramBotSettings {
     refunded: boolean;
   };
 
-  // Telegram Mini App Integration Settings
-  telegramMiniAppEnabled?: boolean;
-  telegramMiniAppButtonTitle?: string;
-  telegramMiniAppAutoFill?: boolean;
-  telegramMiniAppHaptics?: boolean;
-  telegramMiniAppThemeSync?: boolean;
-  telegramMiniAppTrackOrderButton?: boolean;
+  // 10 Owner-Approved New Alert Toggles (ALL start OFF)
+  notifyLowStockAlert?: boolean;
+  notifyHighRiskFraudOrder?: boolean;
+  notifyCourierDuesSummary?: boolean;
+  notifyDailySalesSummary?: boolean;
+  notifyDeliveryFailedAlert?: boolean;
+  notifyBadRatingReview?: boolean;
+  notifyIncompleteOrderAlert?: boolean;
+  notifyChatbotUnanswered?: boolean;
+  notifyLargeOrderAlert?: boolean;
+  notifyReturnRequestAlert?: boolean;
+
+  // Configurable thresholds & schedules
+  largeOrderThreshold?: number;
+  dailySummaryTime?: string; // HH:mm e.g. '22:00'
+  pinDailySalesSummary?: boolean;
+  morningBriefingEnabled?: boolean;
+  morningBriefingTime?: string; // HH:mm e.g. '09:00'
+  newOrderSendProductPhoto?: boolean;
+
+  // Round-2 Extras: Per-Chat Routing, Quiet Hours, Consecutive Failure Alert, Staff Chat Links
+  chatRouting?: Record<string, TelegramAlertGroupKey[]>;
+  quietHours?: TelegramQuietHoursConfig;
+  failureWarningThreshold?: number;
+  staffChatLinks?: TelegramStaffChatLink[];
 
   templates: Record<TelegramEventType, TelegramTemplate>;
 }
@@ -2218,7 +3294,532 @@ export interface ProductHistoryEntry {
 export interface NewsletterSubscriber {
   id: string;
   email: string;
+  name?: string;
   subscribedAt: string;
   source?: string;
   status: 'active' | 'unsubscribed';
 }
+
+export interface SubscriberEmailTemplate {
+  id: string;
+  name: string;
+  subject: string;
+  body: string;
+  createdAt: string;
+  updatedAt?: string;
+  createdBy?: string;
+}
+
+export interface SubscriberCampaignRecord {
+  id: string;
+  subject: string;
+  bodyPreview: string;
+  recipientCount: number;
+  excludedUnsubscribed: number;
+  deliveredCount: number;
+  simulatedCount: number;
+  failedCount: number;
+  status: 'delivered' | 'partial' | 'blocked_simulated' | 'failed';
+  blockerNote?: string;
+  mode?: 'all' | 'single' | 'test';
+  createdAt: string;
+  sentBy?: string;
+}
+
+// ============================================================================
+// SUPER-ADMIN ACCOUNTING MODULE TYPES (Dedicated Collections — 100% Separate from Costs & Expenses)
+// ============================================================================
+
+export type AccountingPeriodPreset = 'this_month' | 'last_month' | 'this_year' | 'custom';
+
+export interface AccountingPartner {
+  id: string;
+  name: string;
+  phone: string;
+  photoUrl?: string;
+  joinedDate: string; // YYYY-MM-DD
+  status: 'active' | 'inactive';
+  note?: string;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type AccountingInvestmentType = 'deposit' | 'withdrawal';
+
+export interface AccountingInvestment {
+  id: string;
+  partnerId: string;
+  partnerName: string;
+  /** Positive for capital deposit, negative for capital withdrawal/return */
+  amount: number;
+  entryType: AccountingInvestmentType;
+  date: string; // YYYY-MM-DD
+  note?: string;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AccountingSpend {
+  id: string;
+  spenderType: 'partner' | 'business';
+  /** Partner ID when spenderType === 'partner', or 'business' for non-partner spend */
+  partnerId: string;
+  spenderName: string;
+  amount: number;
+  category: string;
+  purpose: string;
+  date: string; // YYYY-MM-DD
+  recipient?: string;
+  paymentMethod?: string;
+  reference?: string;
+  isRecurring?: boolean;
+  recurringPeriod?: 'monthly' | 'weekly';
+  receiptPhotoUrl?: string;
+  migratedFromExpenseId?: string;
+  note?: string;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type AccountingIncomeKind = 'manual' | 'order_adjustment';
+
+export interface AccountingIncome {
+  id: string;
+  entryKind: AccountingIncomeKind;
+  sourceName: string;
+  title?: string;
+  sourceOrigin?: string;
+  paymentMethod?: string;
+  reference?: string;
+  migratedFromProfitId?: string;
+  /** Positive for manual income; positive or negative non-zero for order_adjustment */
+  amount: number;
+  date: string; // YYYY-MM-DD
+  note?: string;
+  /** Present when entryKind === 'order_adjustment' */
+  linkedOrderId?: string;
+  linkedOrderOriginalTotal?: number;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type AccountingProfitRuleType = 'investment' | 'work' | 'combined' | 'fixed' | 'equal';
+
+export interface AccountingProfitRule {
+  id: string;
+  name: string;
+  ruleType: AccountingProfitRuleType;
+  isBuiltIn: boolean;
+  isActive: boolean;
+  /** Used when ruleType === 'combined' (0–100) */
+  investmentWeight?: number;
+  /** Used when ruleType === 'combined' (0–100) */
+  workWeight?: number;
+  /** Partner ID -> percentage (0–100) for 'work', 'combined' (work portion), or 'fixed' */
+  partnerShares?: Record<string, number>;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AccountingDistributionAllocation {
+  partnerId: string;
+  partnerName: string;
+  sharePercent: number;
+  amount: number;
+}
+
+export interface AccountingDistribution {
+  id: string;
+  date: string; // YYYY-MM-DD
+  periodLabel: string;
+  periodPreset: AccountingPeriodPreset;
+  ruleId: string;
+  ruleName: string;
+  totalProfitPool: number;
+  roundingRemainder: number;
+  allocations: AccountingDistributionAllocation[];
+  note?: string;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+}
+
+export interface AccountingActivity {
+  id: string;
+  action: 'add' | 'edit' | 'delete' | 'activate_rule' | 'distribute';
+  entityType:
+    | 'partner'
+    | 'investment'
+    | 'spend'
+    | 'income'
+    | 'order_adjustment'
+    | 'profit_rule'
+    | 'distribution';
+  entityId: string;
+  summary: string;
+  amount?: number;
+  staffName: string;
+  staffEmail?: string;
+  staffRole: string;
+  timestamp: string;
+}
+
+// ============================================================================
+// IP MANAGEMENT & STORE BLOCK LIST (Super Admin Only)
+// ============================================================================
+
+export interface BlockedIpEntry {
+  id: string;
+  ip: string;
+  customerName?: string;
+  reason?: string;
+  status: 'blocked' | 'unblocked';
+  blockedBy: string;
+  blockedById?: string;
+  blockedAt: string;
+  unblockedBy?: string;
+  unblockedAt?: string;
+  sourceOrderId?: string;
+  updatedAt?: string;
+}
+
+export interface IpBlockingRule {
+  id: string;
+  title: string;
+  description: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: string;
+}
+
+// ============================================================================
+// DEDICATED LANDING PAGES & SALES FUNNEL + INCOMPLETE ORDERS SYSTEM
+// ============================================================================
+
+export type LandingPageStatus = 'draft' | 'active' | 'closed';
+
+export type LandingPageTemplateId =
+  | 'classic_teal'
+  | 'bold_hero'
+  | 'editorial_warm'
+  | 'minimal_card';
+
+export type LandingPageSectionKey =
+  | 'hero'
+  | 'pricing'
+  | 'features'
+  | 'why_us'
+  | 'qa'
+  | 'how_to_order'
+  | 'trust'
+  | 'reviews'
+  | 'similar'
+  | 'order_form';
+
+export interface LandingPageStandaloneVariant {
+  id: string;
+  label: string;
+  price?: number;
+  stock?: number;
+}
+
+export interface LandingPageStandaloneProduct {
+  name: string;
+  banglaName?: string;
+  description: string;
+  photos: string[];
+  price: number;
+  oldPrice?: number;
+  variants: LandingPageStandaloneVariant[];
+  stockText?: string;
+}
+
+export interface LandingPageFeatureItem {
+  id: string;
+  title: string;
+  detail?: string;
+}
+
+export interface LandingPageQaItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+export interface LandingPageHowToStep {
+  id: string;
+  title: string;
+  detail: string;
+}
+
+export type LandingPageTrustFactId = 'cod' | 'nationwide' | 'easy_return';
+
+export interface LandingPageReviewItem {
+  id: string;
+  mode: 'text' | 'image' | 'text_image';
+  name: string;
+  comment?: string;
+  rating?: number;
+  imageUrl?: string;
+}
+
+export interface LandingPageRecord {
+  id: string;
+  name: string;
+  slug: string;
+  status: LandingPageStatus;
+  productSource: 'store' | 'standalone';
+  productId?: string;
+  standaloneProduct?: LandingPageStandaloneProduct;
+  promotedFromStandaloneAt?: string;
+  promotedProductId?: string;
+  templateId: LandingPageTemplateId;
+  themeColor: string;
+  sectionOrder: LandingPageSectionKey[];
+  sectionsEnabled: Record<LandingPageSectionKey, boolean>;
+  hero: {
+    headline: string;
+    supportLine: string;
+    badgeText?: string;
+    galleryImages: string[];
+    videoUrl?: string;
+    videoSourceType?: 'upload' | 'link';
+  };
+  pricing: {
+    price?: number;
+    oldPrice?: number;
+    bundleDiscount?: {
+      enabled: boolean;
+      minQty: number;
+      discountPercent: number;
+      labelBn?: string;
+    };
+    countdownEndAt?: string;
+    countdownTitle?: string;
+    stockMessageOverride?: string;
+  };
+  features: LandingPageFeatureItem[];
+  whyChooseUs: string[];
+  qaItems: LandingPageQaItem[];
+  howToOrderSteps: LandingPageHowToStep[];
+  trustFacts: LandingPageTrustFactId[];
+  reviews: LandingPageReviewItem[];
+  similarProducts: {
+    enabled: boolean;
+    title?: string;
+    productIds: string[];
+  };
+  delivery: {
+    mode: 'zones' | 'free';
+    freeNote?: string;
+  };
+  payment: {
+    mode: 'cod_only' | 'store_gateways';
+  };
+  share: {
+    title?: string;
+    imageUrl?: string;
+  };
+  tracking: {
+    facebook: boolean;
+    tiktok: boolean;
+    google: boolean;
+  };
+  viewsCount: number;
+  viewsCountStartedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type IncompleteOrderProgressStage =
+  | 'name_only'
+  | 'phone_reached'
+  | 'address_reached';
+
+export type IncompleteOrderStatus =
+  | 'abandoned'
+  | 'converted_later'
+  | 'converted_manual';
+
+export interface IncompleteOrderRecord {
+  id: string;
+  sessionKey: string;
+  customerName: string;
+  customerMobile: string;
+  normalizedPhone?: string;
+  fullAddress: string;
+  division?: string;
+  district?: string;
+  upazila?: string;
+  zoneId?: string;
+  sourceType: 'store' | 'landing_page';
+  landingPageId?: string;
+  landingPageSlug?: string;
+  landingPageName: string;
+  productId?: string;
+  productName?: string;
+  variantSummary?: string;
+  quantity?: number;
+  estimatedTotal?: number;
+  items?: OrderItem[];
+  customerIp?: string;
+  progressStage: IncompleteOrderProgressStage;
+  status: IncompleteOrderStatus;
+  convertedOrderId?: string;
+  convertedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ==========================================
+// STAFF PERFORMANCE, ATTENDANCE & LEAVE TYPES
+// ==========================================
+
+export interface StaffPerformanceScoreWeights {
+  deliveryRate: number;
+  attendanceRate: number;
+  targetProgress: number;
+}
+
+export interface StaffPerformanceAlertsConfig {
+  pendingThresholdEnabled: boolean;
+  pendingThresholdCount: number;
+  successDropEnabled: boolean;
+  successDropPct: number;
+  absentAlertEnabled: boolean;
+}
+
+export interface StaffPerformanceSettings {
+  id: string;
+  weeklyOffDay: number; // 0 = Sun ... 5 = Fri (default) ... 6 = Sat
+  workStartTime: string; // "HH:mm" in Asia/Dhaka, e.g. "10:00"
+  absentAlertCutoffTime: string; // "HH:mm" in Asia/Dhaka, e.g. "12:00"
+  scoreWeights: StaffPerformanceScoreWeights;
+  alerts: StaffPerformanceAlertsConfig;
+  lastAlertFiredByKey?: Record<string, string>; // key -> Dhaka YYYY-MM-DD
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface StaffPraiseWarningEntry {
+  id: string;
+  type: 'praise' | 'warning';
+  text: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
+  createdBy: string;
+}
+
+export type StaffBonusRuleType = 'none' | 'per_delivered_order' | 'revenue_percent';
+
+export interface StaffPerformanceMemberConfig {
+  id: string; // normalized staffKey (e.g., email lower or id)
+  staffKey: string;
+  staffId?: string;
+  email?: string;
+  monthlyOrderTarget?: number | null;
+  monthlyRevenueTarget?: number | null;
+  bonusType?: StaffBonusRuleType;
+  bonusValue?: number | null;
+  monthlyBaseSalary?: number | null; // Super Admin only; omitted from report if null/unset
+  praiseWarningLogs?: StaffPraiseWarningEntry[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type StaffAttendanceStatus =
+  | 'present'
+  | 'absent'
+  | 'leave'
+  | 'weekly_off'
+  | 'half_day';
+
+export type StaffAttendanceSource =
+  | 'auto_login'
+  | 'self_checkin'
+  | 'owner_override'
+  | 'leave_approved'
+  | 'weekly_off_auto';
+
+export interface StaffAttendanceRecord {
+  id: string; // `${safeStaffKey}__${dateKey}`
+  staffKey: string;
+  staffId?: string;
+  staffEmail?: string;
+  staffName: string;
+  dateKey: string; // YYYY-MM-DD in Asia/Dhaka
+  status: StaffAttendanceStatus;
+  source: StaffAttendanceSource;
+  checkInTimeIso?: string;
+  isLate?: boolean;
+  lateMinutes?: number;
+  leaveRequestId?: string;
+  note?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type StaffLeaveRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface StaffLeaveRequest {
+  id: string;
+  staffKey: string;
+  staffId: string;
+  staffEmail: string;
+  staffName: string;
+  fromDate: string; // YYYY-MM-DD
+  toDate: string; // YYYY-MM-DD
+  reason: string;
+  status: StaffLeaveRequestStatus;
+  decidedBy?: string;
+  decidedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffSalaryHistoryEntry {
+  id: string;
+  date: string; // ISO string
+  previousSalary: number | null;
+  newSalary: number | null;
+  changedBy: string;
+  changedById?: string;
+}
+
+export interface StaffSalaryDeduction {
+  id: string;
+  monthKey: string; // YYYY-MM
+  amount: number;
+  note: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface StaffSalaryRecord {
+  id: string; // safe doc id of staffKey
+  staffKey: string;
+  staffId?: string;
+  staffName?: string;
+  email?: string;
+  monthlySalary: number | null;
+  history: StaffSalaryHistoryEntry[];
+  deductions: StaffSalaryDeduction[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+

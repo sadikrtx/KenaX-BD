@@ -1,1978 +1,2396 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mail,
   Send,
-  History,
-  Settings as SettingsIcon,
-  CheckCircle2,
-  AlertTriangle,
-  Eye,
-  RefreshCw,
   Search,
-  Code,
-  Smartphone,
-  Monitor,
-  RotateCcw,
-  Sparkles,
-  Shield,
-  User,
-  ShoppingBag,
-  ExternalLink,
-  ChevronRight,
-  Info,
-  Check,
-  X,
-  Sliders,
-  FileText,
+  CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
   Copy,
-  Layers,
-  EyeOff,
-  Key,
-  Lock,
+  Eye,
+  Monitor,
+  Smartphone,
+  Trash2,
+  Download,
+  RefreshCw,
   Loader2,
+  X,
+  Zap,
+  Clock,
+  ShieldCheck,
+  Users,
+  Crown,
+  UserCheck,
+  ExternalLink,
+  Check,
+  Plus,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import {
+import type {
+  CustomerRecord,
   EmailLog,
   EmailTemplate,
-  EmailTemplateType,
   GmailAlertSettings,
-  UserRole,
-  StaffUser,
+  GmailPermissionsConfig,
   Order,
-  CustomerRecord,
-} from '../../types';
+  StaffUser,
+  UserRole,
+} from '../../types/index.ts';
 import {
-  DEFAULT_EMAIL_TEMPLATES,
-  DEFAULT_GMAIL_SETTINGS,
-  getActiveEmailTemplates,
-  getActiveGmailSettings,
-  renderEmailTemplate,
-  generateEmailHtml,
-  dispatchEmail,
-  invalidateEmailCache,
-} from '../../lib/emailService';
-import {
+  deleteEmailLogsBatchFromDB,
   getEmailLogsFromDB,
   saveEmailTemplatesToDB,
   saveGmailAlertSettingsToDB,
   subscribeToEmailLogs,
 } from '../../lib/firebase';
 import {
-  SaasDonutChart,
-  SaasBarChart,
-  SaasLineAreaChart,
-  CollapsibleAnalyticsPanel,
-  SAAS_CHART_COLORS,
-} from './charts/AdminCharts';
+  chipsToTokens,
+  DEFAULT_EMAIL_TEMPLATES,
+  DEFAULT_GMAIL_SETTINGS,
+  deriveGmailConnectionState,
+  dispatchEmail,
+  EMAIL_VARIABLE_CHIPS,
+  getActiveEmailTemplates,
+  getActiveGmailSettings,
+  getChipForVariable,
+  getCorrectedFooterValues,
+  getExpiredLogIds,
+  getTemplateDisplayName,
+  getTodaySentCount,
+  GMAIL_CONNECTION_UPDATED_EVENT,
+  hasLegacyFooterPlaceholders,
+  invalidateEmailCache,
+  isGmailSidebarTabVisible,
+  isTemplateBlankDraft,
+  purgeExpiredEmailLogs,
+  renderEmailTemplate,
+  tokensToChips,
+} from '../../lib/emailService';
+import {
+  buildDefaultGmailPermissions,
+  canEditGmailTemplates,
+  canSendGmailTestEmail,
+  getActiveGmailPermissions,
+  getTriggersForTemplate,
+  GMAIL_PERMISSIONS_UPDATED_EVENT,
+  GMAIL_TRIGGER_DEFINITIONS,
+} from '../../lib/gmailPermissions';
 
 interface AdminGmailAlertsProps {
   currentRole: UserRole;
   currentStaff?: StaffUser | null;
-  orders: Order[];
-  customers: CustomerRecord[];
+  orders?: Order[];
+  customers?: CustomerRecord[];
+  onRecordAudit?: (
+    action: string,
+    module: string,
+    targetId: string,
+    details: string,
+    meta?: any
+  ) => void;
+  onNavigateToIntegration?: () => void;
+}
+
+type SubView = 'templates' | 'triggers' | 'logs' | 'footer';
+type AudienceFilter = 'all' | 'user' | 'staff' | 'super_admin';
+
+function maskEmailAddress(email?: string): string {
+  const clean = String(email || '').trim();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 1) return clean || '—';
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx);
+  if (local.length <= 3) return `${local[0]}***${domain}`;
+  return `${local.slice(0, 2)}***${local.slice(-1)}${domain}`;
+}
+
+function formatDateBn(iso?: string): string {
+  if (!iso) return '—';
+  try {
+    return new Date(iso).toLocaleString('bn-BD', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function getAudienceMeta(category?: string): {
+  key: 'user' | 'staff' | 'super_admin';
+  labelBn: string;
+  badgeCls: string;
+  chartColor: string;
+} {
+  if (category === 'staff') {
+    return {
+      key: 'staff',
+      labelBn: 'স্টাফ',
+      badgeCls: 'bg-slate-100 text-slate-800 border-slate-300',
+      chartColor: '#334155',
+    };
+  }
+  if (category === 'super_admin') {
+    return {
+      key: 'super_admin',
+      labelBn: 'সুপার অ্যাডমিন',
+      badgeCls: 'bg-[#F2A007]/15 text-[#92400e] border-[#F2A007]/35',
+      chartColor: '#F2A007',
+    };
+  }
+  return {
+    key: 'user',
+    labelBn: 'কাস্টমার',
+    badgeCls: 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25',
+    chartColor: '#0F766E',
+  };
 }
 
 export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
   currentRole,
   currentStaff,
-  orders,
-  customers,
+  onRecordAudit,
+  onNavigateToIntegration,
 }) => {
-  // Main Navigation Tabs
-  const [activeTab, setActiveTab] = useState<'templates' | 'logs' | 'settings'>('templates');
+  const isStrictSuperAdmin = currentRole === 'super_admin';
 
-  // Templates state
-  const [templates, setTemplates] = useState<Record<EmailTemplateType, EmailTemplate>>(DEFAULT_EMAIL_TEMPLATES);
-  const [selectedTemplateId, setSelectedTemplateId] = useState<EmailTemplateType>('user_welcome');
-  const [editingTemplate, setEditingTemplate] = useState<EmailTemplate>(DEFAULT_EMAIL_TEMPLATES.user_welcome);
-  const [templateFilterCategory, setTemplateFilterCategory] = useState<'all' | 'user' | 'staff' | 'super_admin'>('all');
-  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
-  const [isSavingTemplate, setIsSavingTemplate] = useState(false);
-  const [templateSaveSuccess, setTemplateSaveSuccess] = useState(false);
-  const [copiedVariable, setCopiedVariable] = useState<string | null>(null);
-
-  // Active focused field for visual insertion
-  const [lastFocusedField, setLastFocusedField] = useState<
-    'subject' | 'headline' | 'bodyMessage' | 'highlightNote' | 'buttonText' | 'buttonUrl' | 'footerNote'
-  >('bodyMessage');
-
-  // Test Email State
-  const [testEmailAddress, setTestEmailAddress] = useState('sadikrtx3060@gmail.com');
-  const [isSendingTest, setIsSendingTest] = useState(false);
-  const [testEmailResult, setTestEmailResult] = useState<{ status: 'success' | 'error'; message: string } | null>(null);
-
-  // Gmail SMTP Settings State
+  // Core data state
+  const [loading, setLoading] = useState(true);
+  const [subView, setSubView] = useState<SubView>('templates');
   const [settings, setSettings] = useState<GmailAlertSettings>(DEFAULT_GMAIL_SETTINGS);
-  const [isSavingSettings, setIsSavingSettings] = useState(false);
-  const [settingsSaveSuccess, setSettingsSaveSuccess] = useState(false);
-  const [showSmtpPass, setShowSmtpPass] = useState(false);
-  const [isTestingSmtp, setIsTestingSmtp] = useState(false);
-  const [smtpTestResult, setSmtpTestResult] = useState<{ success: boolean; message: string } | null>(null);
-
-  // Email Logs State
+  const [rawDbSettings, setRawDbSettings] = useState<GmailAlertSettings | null>(null);
+  const [templates, setTemplates] = useState<Record<string, EmailTemplate>>(DEFAULT_EMAIL_TEMPLATES);
   const [logs, setLogs] = useState<EmailLog[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [logFilterRole, setLogFilterRole] = useState<string>('all');
-  const [logFilterType, setLogFilterType] = useState<string>('all');
-  const [logFilterStatus, setLogFilterStatus] = useState<string>('all');
-  const [selectedLogForModal, setSelectedLogForModal] = useState<EmailLog | null>(null);
-  const [isRefreshingLogs, setIsRefreshingLogs] = useState(false);
+  const [permissions, setPermissions] = useState<GmailPermissionsConfig>(() =>
+    buildDefaultGmailPermissions(DEFAULT_GMAIL_SETTINGS)
+  );
+  const [toast, setToast] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
-  // Load initial templates, settings and logs
-  useEffect(() => {
-    async function loadData() {
-      const loadedTemplates = await getActiveEmailTemplates();
-      setTemplates(loadedTemplates);
-      setEditingTemplate(loadedTemplates[selectedTemplateId] || DEFAULT_EMAIL_TEMPLATES[selectedTemplateId]);
+  // §1 Templates View filters
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [audienceFilter, setAudienceFilter] = useState<AudienceFilter>('all');
 
-      const loadedSettings = await getActiveGmailSettings();
-      if (!loadedSettings.webhookUrl) {
-        loadedSettings.webhookUrl = 'https://script.google.com/macros/s/AKfycbz-561X29AU3IfkMxvjh__Wi6F9U0NteYNFIg7B2RpD8V5pbAvNoSVFP2Nu35NdP5HjXA/exec';
-      }
-      setSettings(loadedSettings);
+  // §3 Template Editor state (stores Bangla [chip] strings while editing; converts back on save)
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editSubjectChip, setEditSubjectChip] = useState('');
+  const [editHeadlineChip, setEditHeadlineChip] = useState('');
+  const [editBodyChip, setEditBodyChip] = useState('');
+  const [editHighlightChip, setEditHighlightChip] = useState('');
+  const [editButtonTextChip, setEditButtonTextChip] = useState('');
+  const [editButtonUrlChip, setEditButtonUrlChip] = useState('');
+  const [editFooterNoteChip, setEditFooterNoteChip] = useState('');
+  const [editEnabled, setEditEnabled] = useState(true);
+  const [activeChipField, setActiveChipField] = useState<
+    'subject' | 'headline' | 'body' | 'highlight' | 'footerNote'
+  >('body');
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
 
-      const loadedLogs = await getEmailLogsFromDB();
-      setLogs(loadedLogs);
-    }
-    loadData();
+  // Create New Template Modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newTplName, setNewTplName] = useState('');
+  const [newTplCategory, setNewTplCategory] = useState<'user' | 'staff' | 'super_admin'>('user');
+  const [creatingTpl, setCreatingTpl] = useState(false);
 
-    // Subscribe to real-time email logs
-    const unsubscribe = subscribeToEmailLogs((freshLogs) => {
-      setLogs(freshLogs);
-    });
+  // Editor Test-Send Modal
+  const [showTestConfirm, setShowTestConfirm] = useState(false);
+  const [sendingTest, setSendingTest] = useState(false);
 
-    return () => unsubscribe();
+  // §4 Activity Logs filters & retention
+  const [logSearch, setLogSearch] = useState('');
+  const [logRoleFilter, setLogRoleFilter] = useState<string>('all');
+  const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
+  const [previewLog, setPreviewLog] = useState<EmailLog | null>(null);
+  const [retentionMode, setRetentionMode] = useState<'never' | '7' | '10' | '30' | 'custom'>('never');
+  const [customRetentionDays, setCustomRetentionDays] = useState<number>(14);
+  const [savingRetention, setSavingRetention] = useState(false);
+  const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [purging, setPurging] = useState(false);
+
+  // §5 Email Footer Editor state
+  const [footerStoreName, setFooterStoreName] = useState('KenaX BD');
+  const [footerHotline, setFooterHotline] = useState('+880 1887-713212');
+  const [footerEmail, setFooterEmail] = useState('kenaxbd@gmail.com');
+  const [footerAddress, setFooterAddress] = useState('Tangail, Bangladesh');
+  const [footerTrustText, setFooterTrustText] = useState(
+    DEFAULT_GMAIL_SETTINGS.footerTrustText || ''
+  );
+  const [footerError, setFooterError] = useState<string | null>(null);
+  const [savingFooter, setSavingFooter] = useState(false);
+
+  const autoPurgeRanRef = useRef(false);
+
+  const notify = useCallback((tone: 'success' | 'error', text: string) => {
+    setToast({ tone, text });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.text === text ? null : curr));
+    }, 4500);
   }, []);
 
-  // When selected template changes, update the editing draft
-  useEffect(() => {
-    if (templates[selectedTemplateId]) {
-      setEditingTemplate({ ...templates[selectedTemplateId] });
-      setTemplateSaveSuccess(false);
-    }
-  }, [selectedTemplateId, templates]);
-
-  // Update a visual text field and automatically synchronize htmlContent
-  const updateVisualField = (
-    field: 'subject' | 'headline' | 'bodyMessage' | 'highlightNote' | 'buttonText' | 'buttonUrl' | 'footerNote',
-    value: string
-  ) => {
-    const updated: EmailTemplate = {
-      ...editingTemplate,
-      [field]: value,
-    };
-    // Re-generate HTML content from the new structured fields
-    updated.htmlContent = generateEmailHtml(updated);
-    setEditingTemplate(updated);
-  };
-
-  // Insert variable into active field
-  const handleInsertVariable = (variable: string) => {
-    const tag = `{{${variable}}}`;
-    const currentVal = (editingTemplate[lastFocusedField] as string) || '';
-    const newVal = currentVal ? `${currentVal} ${tag}` : tag;
-    updateVisualField(lastFocusedField, newVal);
-
-    // Trigger copy feedback
-    setCopiedVariable(tag);
-    setTimeout(() => setCopiedVariable(null), 2500);
-  };
-
-  // Handle Save Template
-  const handleSaveTemplate = async () => {
-    setIsSavingTemplate(true);
+  const hydrateAll = useCallback(async () => {
+    setLoading(true);
     try {
-      const updated = {
-        ...templates,
-        [editingTemplate.id]: editingTemplate,
-      };
-      setTemplates(updated);
-      await saveEmailTemplatesToDB(updated);
       invalidateEmailCache();
-      setTemplateSaveSuccess(true);
-      setTimeout(() => setTemplateSaveSuccess(false), 4000);
-    } catch (err) {
-      console.error('Failed to save template:', err);
+      const [loadedSettings, loadedTemplates, loadedLogs] = await Promise.all([
+        getActiveGmailSettings(),
+        getActiveEmailTemplates(),
+        getEmailLogsFromDB(250).catch(() => [] as EmailLog[]),
+      ]);
+      const loadedPerms = await getActiveGmailPermissions(loadedSettings);
+
+      setRawDbSettings(loadedSettings);
+      setSettings(loadedSettings);
+      setTemplates(loadedTemplates);
+      setLogs(loadedLogs);
+      setPermissions(loadedPerms);
+
+      // Footer defaults/prefill (using corrected F1 values if Firestore still held old placeholders)
+      const prefill = getCorrectedFooterValues(loadedSettings);
+      setFooterStoreName(prefill.footerStoreName);
+      setFooterHotline(prefill.footerHotline);
+      setFooterEmail(prefill.footerEmail);
+      setFooterAddress(prefill.footerAddress);
+      setFooterTrustText(prefill.footerTrustText);
+
+      // Retention mode
+      const rDays = loadedSettings.logRetentionDays;
+      if (!rDays || rDays <= 0) {
+        setRetentionMode('never');
+      } else if (rDays === 7 || rDays === 10 || rDays === 30) {
+        setRetentionMode(String(rDays) as '7' | '10' | '30');
+      } else {
+        setRetentionMode('custom');
+        setCustomRetentionDays(rDays);
+      }
+
+      // Run retention auto-delete once per mount ONLY if owner chose > 0 days
+      if (!autoPurgeRanRef.current && rDays && rDays > 0 && isStrictSuperAdmin && loadedLogs.length > 0) {
+        autoPurgeRanRef.current = true;
+        purgeExpiredEmailLogs(loadedLogs, rDays)
+          .then(async (deletedCount) => {
+            if (deletedCount > 0) {
+              const refreshed = await getEmailLogsFromDB(250).catch(() => loadedLogs);
+              setLogs(refreshed);
+            }
+          })
+          .catch(() => {});
+      }
+    } catch (err: any) {
+      notify('error', err?.message || 'Gmail ডেটা লোড করা যায়নি।');
     } finally {
-      setIsSavingTemplate(false);
+      setLoading(false);
+    }
+  }, [isStrictSuperAdmin, notify]);
+
+  useEffect(() => {
+    hydrateAll();
+    const unsubLogs = subscribeToEmailLogs((liveLogs) => {
+      setLogs(liveLogs);
+    }, 250);
+
+    const handleSync = () => {
+      hydrateAll();
+    };
+    window.addEventListener(GMAIL_CONNECTION_UPDATED_EVENT, handleSync);
+    window.addEventListener(GMAIL_PERMISSIONS_UPDATED_EVENT, handleSync);
+    return () => {
+      unsubLogs();
+      window.removeEventListener(GMAIL_CONNECTION_UPDATED_EVENT, handleSync);
+      window.removeEventListener(GMAIL_PERMISSIONS_UPDATED_EVENT, handleSync);
+    };
+  }, [hydrateAll]);
+
+  // Visibility & Permission derivations
+  const isTabActiveInIntegration = useMemo(
+    () => isGmailSidebarTabVisible(settings),
+    [settings]
+  );
+  const connectionInfo = useMemo(
+    () => deriveGmailConnectionState(settings, logs),
+    [settings, logs]
+  );
+  const canEdit = useMemo(() => canEditGmailTemplates(permissions), [permissions]);
+  const canSendTest = useMemo(() => canSendGmailTestEmail(permissions), [permissions]);
+
+  // All template items + 100% computed counts
+  const allTemplateList = useMemo(() => {
+    const merged: Record<string, EmailTemplate> = { ...DEFAULT_EMAIL_TEMPLATES, ...templates };
+    return Object.values(merged);
+  }, [templates]);
+
+  const audienceCounts = useMemo(() => {
+    let user = 0;
+    let staff = 0;
+    let superAdmin = 0;
+    for (const t of allTemplateList) {
+      const cat = getAudienceMeta(t.category).key;
+      if (cat === 'staff') staff++;
+      else if (cat === 'super_admin') superAdmin++;
+      else user++;
+    }
+    return {
+      total: allTemplateList.length,
+      user,
+      staff,
+      superAdmin,
+    };
+  }, [allTemplateList]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return allTemplateList.filter((t) => {
+      const aud = getAudienceMeta(t.category).key;
+      if (audienceFilter !== 'all' && aud !== audienceFilter) return false;
+      if (!q) return true;
+      const disp = getTemplateDisplayName(t).toLowerCase();
+      return (
+        disp.includes(q) ||
+        (t.title || '').toLowerCase().includes(q) ||
+        (t.subject || '').toLowerCase().includes(q) ||
+        t.id.toLowerCase().includes(q)
+      );
+    });
+  }, [allTemplateList, audienceFilter, templateSearch]);
+
+  const groupedTemplates = useMemo(() => {
+    return {
+      user: filteredTemplates.filter((t) => getAudienceMeta(t.category).key === 'user'),
+      staff: filteredTemplates.filter((t) => getAudienceMeta(t.category).key === 'staff'),
+      super_admin: filteredTemplates.filter(
+        (t) => getAudienceMeta(t.category).key === 'super_admin'
+      ),
+    };
+  }, [filteredTemplates]);
+
+  const orphanTemplates = useMemo(
+    () => allTemplateList.filter((t) => getTriggersForTemplate(t.id, t).length === 0),
+    [allTemplateList]
+  );
+
+  // §3 Open template in editor (converting stored {{vars}} -> Bangla [chips] losslessly)
+  const openEditor = (tpl: EmailTemplate) => {
+    setEditingId(tpl.id);
+    setEditTitle(getTemplateDisplayName(tpl));
+    setEditSubjectChip(tokensToChips(tpl.subject || '', tpl.variables));
+    setEditHeadlineChip(tokensToChips(tpl.headline || '', tpl.variables));
+    setEditBodyChip(tokensToChips(tpl.bodyMessage || '', tpl.variables));
+    setEditHighlightChip(tokensToChips(tpl.highlightNote || '', tpl.variables));
+    setEditButtonTextChip(tokensToChips(tpl.buttonText || '', tpl.variables));
+    setEditButtonUrlChip(tokensToChips(tpl.buttonUrl || '', tpl.variables));
+    setEditFooterNoteChip(tokensToChips(tpl.footerNote || '', tpl.variables));
+    setEditEnabled(tpl.enabled !== false);
+    setActiveChipField('body');
+    setShowAdvancedOptions(false);
+  };
+
+  const editingTemplate = editingId ? templates[editingId] || DEFAULT_EMAIL_TEMPLATES[editingId] : null;
+
+  // Insert Bangla chip into active editor field
+  const insertBanglaChip = (chipLabel: string) => {
+    if (!canEdit) return;
+    const appendChip = (prev: string) => (prev ? `${prev} ${chipLabel}` : chipLabel);
+    if (activeChipField === 'subject') setEditSubjectChip(appendChip);
+    else if (activeChipField === 'headline') setEditHeadlineChip(appendChip);
+    else if (activeChipField === 'highlight') setEditHighlightChip(appendChip);
+    else if (activeChipField === 'footerNote') setEditFooterNoteChip(appendChip);
+    else setEditBodyChip(appendChip);
+  };
+
+  const editorAvailableChips = useMemo(() => {
+    if (!editingTemplate) return [];
+    const fromTemplateVars = (editingTemplate.variables || []).map((v) => ({
+      key: v,
+      chipLabel: getChipForVariable(v),
+    }));
+    const commonExtras = [
+      { key: 'customerName', chipLabel: '[কাস্টমারের নাম]' },
+      { key: 'orderId', chipLabel: '[অর্ডার নম্বর]' },
+      { key: 'totalAmount', chipLabel: '[মোট টাকা]' },
+      { key: 'supportPhone', chipLabel: '[সাপোর্ট নম্বর]' },
+    ];
+    const seen = new Set<string>();
+    const list: { key: string; chipLabel: string }[] = [];
+    for (const item of [...fromTemplateVars, ...commonExtras, ...EMAIL_VARIABLE_CHIPS.slice(0, 8)]) {
+      if (!seen.has(item.chipLabel)) {
+        seen.add(item.chipLabel);
+        list.push(item);
+      }
+    }
+    return list.slice(0, 12);
+  }, [editingTemplate]);
+
+  // Live preview rendered HTML (chips converted back to {{tokens}} + sampleData + live §5 footer)
+  const livePreviewOutput = useMemo(() => {
+    if (!editingTemplate) return { subject: '', html: '', text: '' };
+    const vars = editingTemplate.variables;
+    const draftTpl: EmailTemplate = {
+      ...editingTemplate,
+      subject: chipsToTokens(editSubjectChip, vars),
+      headline: chipsToTokens(editHeadlineChip, vars),
+      bodyMessage: chipsToTokens(editBodyChip, vars),
+      highlightNote: chipsToTokens(editHighlightChip, vars),
+      buttonText: chipsToTokens(editButtonTextChip, vars),
+      buttonUrl: chipsToTokens(editButtonUrlChip, vars),
+      footerNote: chipsToTokens(editFooterNoteChip, vars),
+      enabled: editEnabled,
+      htmlContent: undefined,
+    };
+    const sample = {
+      ...(editingTemplate.sampleData || {}),
+      storeName: footerStoreName,
+      supportPhone: footerHotline,
+    };
+    return renderEmailTemplate(draftTpl, sample, {
+      footerStoreName,
+      footerHotline,
+      footerEmail,
+      footerAddress,
+      footerTrustText,
+    });
+  }, [
+    editingTemplate,
+    editSubjectChip,
+    editHeadlineChip,
+    editBodyChip,
+    editHighlightChip,
+    editButtonTextChip,
+    editButtonUrlChip,
+    editFooterNoteChip,
+    editEnabled,
+    footerStoreName,
+    footerHotline,
+    footerEmail,
+    footerAddress,
+    footerTrustText,
+  ]);
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTemplate || !canEdit) return;
+    setSavingTemplate(true);
+    try {
+      const vars = editingTemplate.variables;
+      const convertedSubject = chipsToTokens(editSubjectChip, vars);
+      const convertedHeadline = chipsToTokens(editHeadlineChip, vars);
+      const convertedBody = chipsToTokens(editBodyChip, vars);
+      const convertedHighlight = chipsToTokens(editHighlightChip, vars);
+      const convertedBtnText = chipsToTokens(editButtonTextChip, vars);
+      const convertedBtnUrl = chipsToTokens(editButtonUrlChip, vars);
+      const convertedFooter = chipsToTokens(editFooterNoteChip, vars);
+
+      const updatedTpl: EmailTemplate = {
+        ...editingTemplate,
+        title: editingTemplate.isCustomDuplicate ? editTitle.trim() || editingTemplate.title : editingTemplate.title,
+        subject: convertedSubject,
+        headline: convertedHeadline,
+        bodyMessage: convertedBody,
+        highlightNote: convertedHighlight,
+        buttonText: convertedBtnText,
+        buttonUrl: convertedBtnUrl,
+        footerNote: convertedFooter,
+        enabled: editEnabled,
+        isEmptySlot: !convertedSubject.trim() && !convertedBody.trim() && !convertedHeadline.trim(),
+        updatedAt: new Date().toISOString(),
+        htmlContent: undefined,
+      };
+      // Regenerate cached static htmlContent cleanly if not blank
+      if (!isTemplateBlankDraft(updatedTpl)) {
+        updatedTpl.htmlContent = renderEmailTemplate(updatedTpl, {}, {
+          footerStoreName,
+          footerHotline,
+          footerEmail,
+          footerAddress,
+          footerTrustText,
+        }).html;
+      }
+
+      const nextAll = { ...templates, [updatedTpl.id]: updatedTpl };
+      await saveEmailTemplatesToDB(nextAll);
+      invalidateEmailCache();
+      setTemplates(nextAll);
+      onRecordAudit?.(
+        'Email Template Saved',
+        'Gmail Alerts',
+        updatedTpl.id,
+        `টেমপ্লেট "${getTemplateDisplayName(updatedTpl)}" সংরক্ষণ করা হয়েছে`
+      );
+      notify('success', 'টেমপ্লেট সফলভাবে সংরক্ষিত হয়েছে।');
+      setEditingId(null);
+    } catch (err: any) {
+      notify('error', err?.message || 'টেমপ্লেট সংরক্ষণ ব্যর্থ হয়েছে।');
+    } finally {
+      setSavingTemplate(false);
     }
   };
 
-  // Handle Reset to Default Template
-  const handleResetTemplate = () => {
-    const defaultTpl = DEFAULT_EMAIL_TEMPLATES[selectedTemplateId];
-    if (defaultTpl) {
-      setEditingTemplate({ ...defaultTpl });
+  const handleToggleTemplateEnabled = async (tpl: EmailTemplate) => {
+    if (!canEdit) {
+      notify('error', 'Permissions ট্যাবে "টেমপ্লেট সম্পাদনা" পারমিশন বন্ধ রয়েছে।');
+      return;
+    }
+    try {
+      const nextTpl: EmailTemplate = {
+        ...tpl,
+        enabled: !tpl.enabled,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextAll = { ...templates, [tpl.id]: nextTpl };
+      await saveEmailTemplatesToDB(nextAll);
+      invalidateEmailCache();
+      setTemplates(nextAll);
+      notify('success', `"${getTemplateDisplayName(tpl)}" ${nextTpl.enabled ? 'চালু' : 'বন্ধ'} হয়েছে।`);
+    } catch (err: any) {
+      notify('error', err?.message || 'স্ট্যাটাস পরিবর্তন করা যায়নি।');
     }
   };
 
-  // Handle Send Test Email
-  const handleSendTestEmail = async () => {
-    if (!testEmailAddress || !testEmailAddress.includes('@')) {
-      setTestEmailResult({ status: 'error', message: 'Please enter a valid email address.' });
+  const handleDuplicateTemplate = async (tpl: EmailTemplate) => {
+    if (!canEdit) {
+      notify('error', 'Permissions ট্যাবে "টেমপ্লেট সম্পাদনা" পারমিশন বন্ধ রয়েছে।');
+      return;
+    }
+    try {
+      const newId = `${tpl.sourceTemplateId || tpl.id}_copy_${Date.now().toString(36)}`;
+      const dup: EmailTemplate = {
+        ...tpl,
+        id: newId,
+        title: `${getTemplateDisplayName(tpl)} (কপি)`,
+        banglaTitle: `${getTemplateDisplayName(tpl)} (কপি)`,
+        isCustomDuplicate: true,
+        sourceTemplateId: tpl.sourceTemplateId || tpl.id,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextAll = { ...templates, [newId]: dup };
+      await saveEmailTemplatesToDB(nextAll);
+      invalidateEmailCache();
+      setTemplates(nextAll);
+      onRecordAudit?.(
+        'Email Template Duplicated',
+        'Gmail Alerts',
+        newId,
+        `"${getTemplateDisplayName(tpl)}"-এর কপি তৈরি করা হয়েছে`
+      );
+      notify('success', 'টেমপ্লেটের নতুন কপি তৈরি হয়েছে।');
+      openEditor(dup);
+    } catch (err: any) {
+      notify('error', err?.message || 'ডুপ্লিকেট করা যায়নি।');
+    }
+  };
+
+  const handleCreateTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) {
+      notify('error', 'Permissions ট্যাবে "টেমপ্লেট সম্পাদনা" পারমিশন বন্ধ রয়েছে।');
+      return;
+    }
+    const cleanName = newTplName.trim();
+    if (!cleanName) return;
+    setCreatingTpl(true);
+    try {
+      const newId = `custom_tpl_${Date.now()}`;
+      const baseSample = DEFAULT_EMAIL_TEMPLATES.user_order_placed?.sampleData || {
+        customerName: 'মোঃ রহিম উদ্দিন',
+        orderId: 'KB-404120',
+        totalAmount: '৳১,৪৫০',
+        supportPhone: footerHotline || '+880 1887-713212',
+      };
+      const newTpl: EmailTemplate = {
+        id: newId,
+        title: cleanName,
+        banglaTitle: cleanName,
+        category: newTplCategory,
+        subject: `${cleanName} — {{storeName}}`,
+        headline: 'প্রিয় {{customerName}},',
+        bodyMessage: 'আপনার অনুরোধকৃত তথ্য নিচে দেওয়া হলো।',
+        highlightNote: '',
+        buttonText: 'বিস্তারিত দেখুন',
+        buttonUrl: 'https://kenaxbd.ai.studio',
+        footerNote: 'সহায়তার জন্য যোগাযোগ করুন: {{supportPhone}}',
+        variables: ['customerName', 'orderId', 'totalAmount', 'supportPhone'],
+        sampleData: { ...baseSample },
+        enabled: true,
+        isCustomDuplicate: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextAll = { ...templates, [newId]: newTpl };
+      await saveEmailTemplatesToDB(nextAll);
+      invalidateEmailCache();
+      setTemplates(nextAll);
+      onRecordAudit?.(
+        'Email Template Created',
+        'Gmail Alerts',
+        newId,
+        `নতুন টেমপ্লেট "${cleanName}" তৈরি করা হয়েছে`
+      );
+      setShowCreateModal(false);
+      setNewTplName('');
+      setNewTplCategory('user');
+      notify('success', 'নতুন টেমপ্লেট তৈরি হয়েছে।');
+      openEditor(newTpl);
+    } catch (err: any) {
+      notify('error', err?.message || 'নতুন টেমপ্লেট তৈরি করা যায়নি।');
+    } finally {
+      setCreatingTpl(false);
+    }
+  };
+
+  const handleConfirmEditorTestSend = async () => {
+    if (!editingTemplate || !canSendTest) return;
+    const recipient = (settings.superAdminEmail || currentStaff?.email || '').trim();
+    if (!recipient) {
+      notify('error', 'মালিকের ইমেইল ঠিকানা পাওয়া যায়নি।');
+      setShowTestConfirm(false);
+      return;
+    }
+    setSendingTest(true);
+    try {
+      const vars = editingTemplate.variables;
+      const draftTpl: EmailTemplate = {
+        ...editingTemplate,
+        subject: chipsToTokens(editSubjectChip, vars) || `[Test] ${getTemplateDisplayName(editingTemplate)}`,
+        headline: chipsToTokens(editHeadlineChip, vars),
+        bodyMessage: chipsToTokens(editBodyChip, vars),
+        highlightNote: chipsToTokens(editHighlightChip, vars),
+        buttonText: chipsToTokens(editButtonTextChip, vars),
+        buttonUrl: chipsToTokens(editButtonUrlChip, vars),
+        footerNote: chipsToTokens(editFooterNoteChip, vars),
+        enabled: true,
+        htmlContent: undefined,
+      };
+      const res = await dispatchEmail({
+        type: editingTemplate.id,
+        to: recipient,
+        recipientRole: 'Super Admin',
+        data: { ...(editingTemplate.sampleData || {}), storeName: footerStoreName, supportPhone: footerHotline },
+        actorName: currentStaff?.name || 'Owner',
+        actorRole: currentRole,
+        isTest: true,
+        overrideTemplates: { ...templates, [editingTemplate.id]: draftTpl },
+      });
+      setShowTestConfirm(false);
+      if (res.success) {
+        notify('success', `${recipient}-এ টেস্ট ইমেইল পাঠানো হয়েছে।`);
+      } else {
+        notify('error', res.log.error || 'টেস্ট ইমেইল পাঠানো ব্যর্থ হয়েছে।');
+      }
+    } catch (err: any) {
+      setShowTestConfirm(false);
+      notify('error', err?.message || 'টেস্ট ইমেইল পাঠানো যায়নি।');
+    } finally {
+      setSendingTest(false);
+    }
+  };
+
+  // Toggle global master switch cleanly
+  const handleToggleMasterSwitch = async () => {
+    try {
+      const nextSettings: GmailAlertSettings = {
+        ...settings,
+        enabled: !settings.enabled,
+      };
+      await saveGmailAlertSettingsToDB(nextSettings);
+      invalidateEmailCache();
+      setSettings(nextSettings);
+      onRecordAudit?.(
+        'Gmail Master Switch Updated',
+        'Gmail Alerts',
+        'master-switch',
+        `অটোমেটেড ইমেইল ${nextSettings.enabled ? 'চালু' : 'বন্ধ'} করা হয়েছে`
+      );
+      notify('success', `অটোমেটেড ইমেইল ${nextSettings.enabled ? 'চালু' : 'বন্ধ'} হয়েছে।`);
+    } catch (err: any) {
+      notify('error', err?.message || 'সেটিংস পরিবর্তন করা যায়নি।');
+    }
+  };
+
+  // §4 Activity Log computed stats & chart data
+  const hasAnySimulatedLogs = useMemo(
+    () => logs.some((l) => l.status === 'Simulated'),
+    [logs]
+  );
+
+  const todaySentCount = useMemo(() => getTodaySentCount(logs), [logs]);
+
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    return logs.filter((l) => {
+      if (logRoleFilter !== 'all') {
+        const role = (l.recipientRole || '').toLowerCase();
+        if (logRoleFilter === 'Customer' && role !== 'customer') return false;
+        if (logRoleFilter === 'Super Admin' && role !== 'super admin') return false;
+        if (logRoleFilter === 'Staff' && (role === 'customer' || role === 'super admin'))
+          return false;
+      }
+      if (logStatusFilter !== 'all' && l.status !== logStatusFilter) return false;
+      if (!q) return true;
+      return (
+        (l.to || l.recipient || '').toLowerCase().includes(q) ||
+        (l.subject || '').toLowerCase().includes(q) ||
+        (l.templateName || '').toLowerCase().includes(q) ||
+        (l.orderId || '').toLowerCase().includes(q) ||
+        (l.error || l.errorMessage || '').toLowerCase().includes(q)
+      );
+    });
+  }, [logs, logSearch, logRoleFilter, logStatusFilter]);
+
+  const logAnalytics = useMemo(() => {
+    const total = logs.length;
+    const delivered = logs.filter((l) => l.status === 'Delivered' || l.status === 'Sent').length;
+    const failed = logs.filter((l) => l.status === 'Failed').length;
+    const customer = logs.filter((l) => (l.recipientRole || '').toLowerCase() === 'customer').length;
+    const superAdmin = logs.filter((l) => (l.recipientRole || '').toLowerCase() === 'super admin').length;
+    const staff = Math.max(0, total - customer - superAdmin);
+
+    // Last 7 days daily bar chart
+    const dayBuckets: { label: string; count: number }[] = [];
+    const now = new Date();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const key = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' });
+      const count = logs.filter((l) => {
+        const raw = l.timestamp || l.sentDate || '';
+        return raw.slice(0, 10) === key;
+      }).length;
+      dayBuckets.push({ label, count });
+    }
+    const maxDay = Math.max(1, ...dayBuckets.map((b) => b.count));
+
+    return {
+      total,
+      delivered,
+      failed,
+      deliveredPct: total > 0 ? Math.round((delivered / total) * 100) : 0,
+      failedPct: total > 0 ? Math.round((failed / total) * 100) : 0,
+      customer,
+      staff,
+      superAdmin,
+      dayBuckets,
+      maxDay,
+    };
+  }, [logs]);
+
+  // §4 Retention calculations
+  const activeRetentionDays = useMemo(() => {
+    if (retentionMode === 'never') return 0;
+    if (retentionMode === 'custom') return Math.max(1, Number(customRetentionDays) || 1);
+    return Number(retentionMode);
+  }, [retentionMode, customRetentionDays]);
+
+  const expiredIdsPreview = useMemo(
+    () => getExpiredLogIds(logs, activeRetentionDays),
+    [logs, activeRetentionDays]
+  );
+
+  const exportLogsJson = () => {
+    const blob = new Blob([JSON.stringify(logs, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kenax-email-logs-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportLogsCsv = () => {
+    const header = ['id', 'timestamp', 'recipient_masked', 'role', 'template', 'subject', 'status', 'error'];
+    const rows = logs.map((l) =>
+      [
+        l.id,
+        l.timestamp || l.sentDate || '',
+        maskEmailAddress(l.to || l.recipient),
+        l.recipientRole || '',
+        l.templateName || l.type || '',
+        (l.subject || '').replace(/"/g, '""'),
+        l.status,
+        (l.error || l.errorMessage || '').replace(/"/g, '""'),
+      ]
+        .map((c) => `"${c}"`)
+        .join(',')
+    );
+    const csv = [header.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kenax-email-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSaveRetention = async () => {
+    if (!isStrictSuperAdmin) return;
+    setSavingRetention(true);
+    try {
+      const daysVal = activeRetentionDays > 0 ? activeRetentionDays : null;
+      const updated: GmailAlertSettings = {
+        ...settings,
+        logRetentionDays: daysVal,
+      };
+      await saveGmailAlertSettingsToDB(updated);
+      invalidateEmailCache();
+      setSettings(updated);
+      if (daysVal && expiredIdsPreview.length > 0) {
+        await deleteEmailLogsBatchFromDB(expiredIdsPreview);
+        const fresh = await getEmailLogsFromDB(250).catch(() => []);
+        setLogs(fresh);
+      }
+      onRecordAudit?.(
+        'Email Log Retention Updated',
+        'Gmail Alerts',
+        'retention',
+        daysVal
+          ? `${daysVal} দিনের পুরনো লগ অটো-ডিলিট চালু করা হয়েছে`
+          : 'লগ অটো-ডিলিট বন্ধ (কখনো নয়) রাখা হয়েছে'
+      );
+      notify('success', daysVal ? `${daysVal} দিন রিটেনশন সেভ হয়েছে।` : 'অটো-ডিলিট বন্ধ (কখনো নয়) সেভ হয়েছে।');
+    } catch (err: any) {
+      notify('error', err?.message || 'রিটেনশন সেটিংস সেভ করা যায়নি।');
+    } finally {
+      setSavingRetention(false);
+    }
+  };
+
+  const handleManualPurgeAllOld = async (mode: 'expired' | 'all') => {
+    if (!isStrictSuperAdmin) return;
+    setPurging(true);
+    try {
+      const targetIds = mode === 'expired' ? expiredIdsPreview : logs.map((l) => l.id);
+      if (targetIds.length > 0) {
+        await deleteEmailLogsBatchFromDB(targetIds);
+        const fresh = await getEmailLogsFromDB(250).catch(() => []);
+        setLogs(fresh);
+        onRecordAudit?.(
+          'Email Logs Purged',
+          'Gmail Alerts',
+          'purge',
+          `${targetIds.length}টি ইমেইল লগ স্থায়ীভাবে মুছে ফেলা হয়েছে`
+        );
+        notify('success', `${targetIds.length}টি লগ মুছে ফেলা হয়েছে।`);
+      } else {
+        notify('error', 'মুছে ফেলার মতো কোনো লগ পাওয়া যায়নি।');
+      }
+      setShowPurgeConfirm(false);
+    } catch (err: any) {
+      notify('error', err?.message || 'লগ মুছে ফেলা যায়নি।');
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  // §5 Email Footer save handler with format validation
+  const handleSaveFooter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) {
+      setFooterError('Permissions ট্যাবে "টেমপ্লেট সম্পাদনা" পারমিশন বন্ধ রয়েছে।');
+      return;
+    }
+    setFooterError(null);
+    const cleanPhone = footerHotline.trim();
+    const cleanEmail = footerEmail.trim();
+    const cleanStore = footerStoreName.trim() || 'KenaX BD';
+    const cleanAddr = footerAddress.trim();
+
+    if (cleanPhone && !/^[+\d\s()\-/]{6,40}$/.test(cleanPhone)) {
+      setFooterError('ফোন নম্বরটি সঠিক ফরম্যাটে দিন (যেমন: +880 1887-713212)।');
+      return;
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFooterError('সঠিক ইমেইল ঠিকানা দিন (যেমন: kenaxbd@gmail.com)।');
       return;
     }
 
-    setIsSendingTest(true);
-    setTestEmailResult(null);
-
+    setSavingFooter(true);
     try {
-      const res = await dispatchEmail({
-        type: editingTemplate.id,
-        to: testEmailAddress,
-        recipientRole:
-          editingTemplate.category === 'super_admin'
-            ? 'Super Admin'
-            : editingTemplate.category === 'staff'
-            ? 'Admin'
-            : 'Customer',
-        data: editingTemplate.sampleData,
-        actorName: currentStaff?.name || 'Admin Tester',
-        actorRole: currentRole,
-        orderId: editingTemplate.sampleData?.orderId || 'TEST-998',
-        isTest: true,
-      });
-
-      if (res.success) {
-        setTestEmailResult({
-          status: 'success',
-          message: `Email successfully dispatched (${res.log.status}) to ${testEmailAddress}! Saved to activity logs.`,
-        });
-      } else {
-        setTestEmailResult({
-          status: 'error',
-          message: res.log.error || 'Failed to dispatch email.',
-        });
-      }
-    } catch (err: any) {
-      setTestEmailResult({
-        status: 'error',
-        message: err?.message || 'Server communication failed.',
-      });
-    } finally {
-      setIsSendingTest(false);
-      setTimeout(() => setTestEmailResult(null), 6000);
-    }
-  };
-
-  // Handle Save Settings
-  const handleSaveSettings = async () => {
-    setIsSavingSettings(true);
-    try {
-      await saveGmailAlertSettingsToDB(settings);
+      const updated: GmailAlertSettings = {
+        ...settings,
+        footerStoreName: cleanStore,
+        footerHotline: cleanPhone,
+        footerEmail: cleanEmail,
+        footerAddress: cleanAddr,
+        footerTrustText: footerTrustText.trim(),
+      };
+      await saveGmailAlertSettingsToDB(updated);
       invalidateEmailCache();
-      setSettingsSaveSuccess(true);
-      setTimeout(() => setSettingsSaveSuccess(false), 3000);
-    } catch (err) {
-      console.error('Failed to save settings:', err);
-    } finally {
-      setIsSavingSettings(false);
-    }
-  };
-
-  // Handle Test Live SMTP Connection
-  const handleTestSmtpConnection = async () => {
-    setIsTestingSmtp(true);
-    setSmtpTestResult(null);
-    try {
-      await saveGmailAlertSettingsToDB(settings);
-      invalidateEmailCache();
-
-      const res = await dispatchEmail({
-        type: 'staff_new_order_alert',
-        to: settings.superAdminEmail || 'sadikrtx3060@gmail.com',
-        recipientRole: 'Super Admin',
-        isTest: true,
-        data: {
-          orderId: `LIVE-TEST-${Date.now().toString().slice(-4)}`,
-          customerName: 'KenaX Live Test Customer',
-          customerMobile: '+880 1700-000000',
-          totalAmount: '৳1,500',
-          paymentMethod: 'Cash on Delivery',
-          deliveryZone: 'Dhaka City (Live Test)',
-          itemsList: '1x KenaX BD Live Test Item',
-          adminOrderUrl: window.location.href,
-        },
-      });
-
-      if (res.success && (res.log.status === 'Delivered' || res.log.status === 'Sent' || res.log.status === 'Simulated')) {
-        setSmtpTestResult({
-          success: true,
-          message: `✅ লাইভ টেস্ট ইমেইল সফলভাবে পাঠানো হয়েছে! আপনার ইনবক্স (${settings.superAdminEmail || 'sadikrtx3060@gmail.com'}) চেক করুন।`,
-        });
-        setTimeout(() => {
-          setSmtpTestResult(null);
-        }, 6000);
-      } else {
-        setSmtpTestResult({
-          success: false,
-          message: `⚠️ ইমেইল পাঠানো যায়নি: ${res.log.error || 'Webhook URL ঠিক আছে কিনা চেক করুন'}`,
-        });
-      }
+      setSettings(updated);
+      setRawDbSettings(updated);
+      onRecordAudit?.(
+        'Email Footer Updated',
+        'Gmail Alerts',
+        'footer',
+        `ইমেইল ফুটার আপডেট: ${cleanStore} | ${cleanPhone} | ${cleanEmail}`
+      );
+      notify('success', 'ইমেইল ফুটার সফলভাবে সংরক্ষিত হয়েছে।');
     } catch (err: any) {
-      setSmtpTestResult({
-        success: false,
-        message: `সমস্যা: ${err?.message || 'Error occurred'}`,
-      });
+      setFooterError(err?.message || 'ইমেইল ফুটার সেভ করা যায়নি।');
     } finally {
-      setIsTestingSmtp(false);
+      setSavingFooter(false);
     }
   };
 
-  // Handle Refresh Logs
-  const handleRefreshLogs = async () => {
-    setIsRefreshingLogs(true);
-    const fresh = await getEmailLogsFromDB();
-    setLogs(fresh);
-    setTimeout(() => setIsRefreshingLogs(false), 400);
-  };
+  if (loading) {
+    return (
+      <div className="p-8 flex items-center justify-center gap-2 text-sm text-slate-600">
+        <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
+        <span>লোড হচ্ছে...</span>
+      </div>
+    );
+  }
 
-  // Render live preview for currently edited template
-  const previewRender = renderEmailTemplate(editingTemplate, editingTemplate.sampleData);
-  const previewHtmlForBrowser = useMemo(() => {
-    return previewRender.html || '';
-  }, [previewRender.html]);
-
-  // Filtered Templates List
-  const filteredTemplateList: EmailTemplate[] = (Object.values(templates) as EmailTemplate[]).filter((tpl) => {
-    if (templateFilterCategory === 'all') return true;
-    return tpl.category === templateFilterCategory;
-  });
-
-  // Filtered Logs
-  const filteredLogs = logs.filter((log) => {
-    const matchesSearch =
-      searchQuery === '' ||
-      log.to?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.subject?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.actorName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.orderId?.toLowerCase().includes(searchQuery.toLowerCase());
-
-    const matchesRole =
-      logFilterRole === 'all' ||
-      log.recipientRole?.toLowerCase() === logFilterRole.toLowerCase();
-
-    const matchesType = logFilterType === 'all' || log.type === logFilterType;
-
-    const matchesStatus =
-      logFilterStatus === 'all' ||
-      log.status?.toLowerCase() === logFilterStatus.toLowerCase();
-
-    return matchesSearch && matchesRole && matchesType && matchesStatus;
-  });
-
-  const emailAnalytics = useMemo(() => {
-    let delivered = 0;
-    let sent = 0;
-    let failed = 0;
-
-    const roleMap = new Map<string, number>();
-    const dateMap = new Map<string, { ok: number; fail: number }>();
-
-    logs.forEach((l) => {
-      const st = (l.status || '').toLowerCase();
-      if (st === 'delivered') delivered += 1;
-      else if (st === 'sent' || st === 'simulated') sent += 1;
-      else failed += 1;
-
-      const role = l.recipientRole || 'Customer';
-      roleMap.set(role, (roleMap.get(role) || 0) + 1);
-
-      const d = new Date(l.timestamp);
-      if (!isNaN(d.getTime())) {
-        const key = d.toISOString().slice(0, 10);
-        const cur = dateMap.get(key) || { ok: 0, fail: 0 };
-        if (st === 'delivered' || st === 'sent' || st === 'simulated') cur.ok += 1;
-        else cur.fail += 1;
-        dateMap.set(key, cur);
-      }
-    });
-
-    const statusSlices = [
-      { id: 'delivered', label: 'Delivered', value: delivered, color: '#059669' },
-      { id: 'sent', label: 'Sent / Dispatched', value: sent, color: '#0284C7' },
-      { id: 'failed', label: 'Failed / Bounced', value: failed, color: '#E11D48' },
-    ].filter((s) => s.value > 0);
-
-    const roleBars = Array.from(roleMap.entries())
-      .map(([role, count]) => ({
-        id: role,
-        label: role,
-        value: count,
-        color:
-          role.toLowerCase().includes('super')
-            ? '#7C3AED'
-            : role.toLowerCase().includes('admin') || role.toLowerCase().includes('staff')
-            ? '#4F46E5'
-            : '#E11D48',
-      }))
-      .sort((a, b) => b.value - a.value);
-
-    const dailyTrend = Array.from(dateMap.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .slice(-14)
-      .map(([iso, c]) => ({
-        label: new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }),
-        primary: c.ok,
-        secondary: c.fail,
-      }));
-
-    return { statusSlices, roleBars, dailyTrend, okCount: delivered + sent, failed };
-  }, [logs]);
+  // Disconnected state guard (§0A Visibility Gate)
+  if (!isTabActiveInIntegration) {
+    return (
+      <div className="max-w-2xl mx-auto my-8 p-6 rounded-2xl bg-white border border-slate-200 shadow-2xs text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+          <Mail className="w-6 h-6" />
+        </div>
+        <h1 className="text-xl font-bold text-slate-900">Gmail অ্যালার্ট ও টেমপ্লেট</h1>
+        <p className="text-sm text-slate-600">
+          Gmail ইন্টিগ্রেশন বর্তমানে সংযুক্ত নয়। আপনার সব টেমপ্লেট ({audienceCounts.total}টি), লগ ({logs.length}টি) ও ফুটার ডেটা সংরক্ষিত আছে — Integration ট্যাব থেকে পুনরায় সংযুক্ত করুন।
+        </p>
+        {onNavigateToIntegration && (
+          <button
+            type="button"
+            onClick={onNavigateToIntegration}
+            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-sm font-semibold cursor-pointer"
+          >
+            <ExternalLink className="w-4 h-4" />
+            <span>Integration ট্যাবে যান</span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div id="admin-gmail-alerts-hub" className="space-y-6">
-      {/* Header Banner - Fully Responsive */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 text-white relative overflow-hidden shadow-xl">
-        <div className="absolute -right-10 -bottom-10 w-64 h-64 bg-red-500/10 rounded-full blur-3xl pointer-events-none" />
-        
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
-          <div>
-            <div className="flex flex-wrap items-center gap-2 mb-2">
-              <span className="p-2 bg-red-500/20 text-red-400 rounded-lg border border-red-500/30">
-                <Mail className="w-5 h-5" />
-              </span>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-red-400 bg-red-950/60 px-2.5 py-1 rounded border border-red-800/40">
-                Gmail &amp; SMTP Hub
-              </span>
-              <span className="text-[11px] font-medium text-emerald-400 bg-emerald-950/60 px-2.5 py-1 rounded border border-emerald-800/40 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                Live Engine Active
-              </span>
-            </div>
-            
-            <h1 className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight text-slate-100">
-              Gmail Alerts &amp; Template Manager
-            </h1>
+    <div className="max-w-7xl mx-auto space-y-5 pb-10">
+      {/* Clean Single Header — NO eyebrow pill, NO subtitles, NO duplicate headings */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+            <Mail className="w-5 h-5" />
           </div>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            <div className="bg-slate-800/90 border border-slate-700/80 px-4 py-2.5 rounded-xl text-left sm:text-right shadow-sm">
-              <span className="text-[10px] text-slate-400 block font-mono uppercase tracking-wider">
-                Super Admin Target
-              </span>
-              <span className="text-xs font-bold text-amber-400 font-mono flex items-center gap-1.5 justify-start sm:justify-end mt-0.5">
-                <Shield className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                {settings.superAdminEmail || 'sadikrtx3060@gmail.com'}
-              </span>
-            </div>
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+              Gmail অ্যালার্ট ও টেমপ্লেট
+            </h1>
+            <span
+              className={`px-2.5 py-0.5 rounded-lg border text-xs font-semibold ${
+                connectionInfo.status === 'connected'
+                  ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {connectionInfo.labelBn}
+            </span>
           </div>
         </div>
 
-        {/* Navigation Tabs Bar - Touch Friendly & Responsive */}
-        <div className="flex items-center gap-2 mt-5 pt-4 border-t border-slate-800 overflow-x-auto pb-1 scrollbar-none">
-          <button
-            type="button"
-            id="tab-btn-templates"
-            onClick={() => setActiveTab('templates')}
-            className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'templates'
-                ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
-            }`}
-          >
-            <Sliders className="w-4 h-4" />
-            Templates &amp; Messages
-            <span className="text-[11px] px-2 py-0.5 bg-black/30 rounded-full font-mono">10</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="px-3 py-1.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/30 text-xs font-semibold text-slate-800">
+            মালিকের মিরর: {settings.superAdminEmail || 'সেট নেই'}
+          </span>
 
           <button
             type="button"
-            id="tab-btn-logs"
-            onClick={() => setActiveTab('logs')}
-            className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'logs'
-                ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
+            onClick={handleToggleMasterSwitch}
+            className={`h-9 px-3.5 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+              settings.enabled
+                ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                : 'bg-slate-100 border-slate-200 text-slate-700'
             }`}
           >
-            <History className="w-4 h-4" />
-            Activity Logs
-            {logs.length > 0 && (
-              <span className="text-[11px] px-2 py-0.5 bg-black/30 rounded-full font-mono">
-                {logs.length}
-              </span>
-            )}
+            {settings.enabled ? 'মাস্টার সুইচ: চালু' : 'মাস্টার সুইচ: বন্ধ'}
           </button>
 
-          <button
-            type="button"
-            id="tab-btn-settings"
-            onClick={() => setActiveTab('settings')}
-            className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'settings'
-                ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
-            }`}
-          >
-            <SettingsIcon className="w-4 h-4" />
-            SMTP &amp; Notifications
-          </button>
+          {onNavigateToIntegration && (
+            <button
+              type="button"
+              onClick={onNavigateToIntegration}
+              className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer"
+            >
+              সংযোগ সেটিংস
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Gmail Dispatch & Audience Analytics */}
-      <CollapsibleAnalyticsPanel
-        title={`Email Dispatch Analytics (${emailAnalytics.okCount} Dispatched • ${emailAnalytics.failed} Failed)`}
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <SaasDonutChart
-            title="Email Delivery Status"
-            subtitle="Click a status slice to filter activity logs"
-            data={emailAnalytics.statusSlices}
-            centerLabel="Total Emails"
-            emptyText="No emails dispatched yet"
-            onSelectSlice={(slice) => {
-              const id = slice.id || slice.label.toLowerCase();
-              setLogFilterStatus(id === 'delivered' ? 'Delivered' : id === 'sent' ? 'Sent' : 'Failed');
-              setActiveTab('logs');
+      {/* Sub-view navigation (4 clean tabs, no SMTP sub-screen) */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            { id: 'templates', label: `টেমপ্লেট (${audienceCounts.total})` },
+            { id: 'triggers', label: `ট্রিগার ম্যাপিং (${GMAIL_TRIGGER_DEFINITIONS.length})` },
+            { id: 'logs', label: `অ্যাক্টিভিটি লগ (${logs.length})` },
+            { id: 'footer', label: 'ইমেইল ফুটার' },
+          ] as { id: SubView; label: string }[]
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setSubView(tab.id);
+              if (tab.id !== 'templates') setEditingId(null);
             }}
-          />
-          <SaasBarChart
-            title="Emails by Recipient Audience"
-            subtitle="Customer, Staff, and Super Admin alert volume"
-            data={emailAnalytics.roleBars}
-            primaryLabel="Emails"
-            barColor="#E11D48"
-            emptyText="No audience distribution data"
-            onSelectBar={(bar) => {
-              setLogFilterRole(bar.id || bar.label);
-              setActiveTab('logs');
-            }}
-          />
-          <SaasLineAreaChart
-            title="Daily Email Volume"
-            subtitle="Successful vs failed email alerts by date"
-            data={emailAnalytics.dailyTrend}
-            primaryLabel="Sent / Delivered"
-            secondaryLabel="Failed"
-            primaryFormat="number"
-            secondaryFormat="number"
-            primaryColor="#059669"
-            secondaryColor="#E11D48"
-            emptyText="Not enough daily email timeline data"
-          />
-        </div>
-      </CollapsibleAnalyticsPanel>
+            className={`h-9 px-4 rounded-xl text-xs sm:text-sm font-semibold border transition-colors cursor-pointer ${
+              subView === tab.id
+                ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-2xs'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-[#FFF9EC]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-      {/* ---------------------------------------------------- */}
-      {/* TAB 1: TEMPLATE EDITOR & LIVE PREVIEW */}
-      {/* ---------------------------------------------------- */}
-      {activeTab === 'templates' && (
-        <div className="space-y-6">
-          {/* Mobile Template Selector (Visible on Mobile & Tablet < lg) */}
-          <div className="block lg:hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                <Mail className="w-4 h-4 text-red-600" />
-                Select Email to Edit
-              </label>
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-mono">
-                {filteredTemplateList.length} templates
-              </span>
+      {toast && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+            toast.tone === 'success'
+              ? 'bg-[#0F766E]/10 border-[#0F766E]/25 text-[#0F766E]'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          {toast.tone === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* VIEW 1 & 3: AUDIENCE TEMPLATES LIST + CLEAN RESPONSIVE EDITOR        */}
+      {/* ==================================================================== */}
+      {subView === 'templates' && !editingId && (
+        <div className="space-y-5">
+          {/* Search + Audience Filter + New Template Button */}
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={templateSearch}
+                onChange={(e) => setTemplateSearch(e.target.value)}
+                placeholder="টেমপ্লেট খুঁজুন..."
+                className="w-full h-11 sm:h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white"
+              />
             </div>
 
-            {/* Mobile Dropdown */}
-            <select
-              value={selectedTemplateId}
-              onChange={(e) => setSelectedTemplateId(e.target.value as EmailTemplateType)}
-              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500"
-            >
-              {filteredTemplateList.map((tpl) => (
-                <option key={tpl.id} value={tpl.id} className="dark:bg-slate-800 dark:text-white">
-                  {tpl.category === 'super_admin' ? '👑 ' : tpl.category === 'staff' ? '👥 ' : '🛍️ '}
-                  {tpl.title}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `সব (${audienceCounts.total})` },
+                    { id: 'user', label: `কাস্টমার (${audienceCounts.user})` },
+                    { id: 'staff', label: `স্টাফ (${audienceCounts.staff})` },
+                    { id: 'super_admin', label: `সুপার অ্যাডমিন (${audienceCounts.superAdmin})` },
+                  ] as { id: AudienceFilter; label: string }[]
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setAudienceFilter(f.id)}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                      audienceFilter === f.id
+                        ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
 
-            {/* Category Quick Chips for Mobile */}
-            <div className="grid grid-cols-4 gap-1.5 pt-1">
-              {(['all', 'user', 'staff', 'super_admin'] as const).map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setTemplateFilterCategory(cat)}
-                  className={`py-1.5 px-2 rounded-lg text-xs font-semibold text-center transition-all ${
-                    templateFilterCategory === cat
-                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-sm font-bold'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  {cat === 'all'
-                    ? 'All'
-                    : cat === 'user'
-                    ? 'Customers'
-                    : cat === 'staff'
-                    ? 'Staff'
-                    : 'Super'}
-                </button>
-              ))}
+              <button
+                type="button"
+                disabled={!canEdit}
+                onClick={() => {
+                  setNewTplName('');
+                  setNewTplCategory(audienceFilter === 'all' ? 'user' : audienceFilter);
+                  setShowCreateModal(true);
+                }}
+                className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ নতুন টেমপ্লেট</span>
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left Column: Template Selection List (Hidden on mobile, visible on Desktop >= lg) */}
-            <div className="hidden lg:block lg:col-span-4 space-y-4">
-              {/* Category Filter */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 shadow-sm">
-                <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400">
-                  <button
-                    type="button"
-                    onClick={() => setTemplateFilterCategory('all')}
-                    className={`py-1.5 rounded-lg text-center transition-all ${
-                      templateFilterCategory === 'all'
-                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm font-bold'
-                        : 'hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    All
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTemplateFilterCategory('user')}
-                    className={`py-1.5 rounded-lg text-center transition-all ${
-                      templateFilterCategory === 'user'
-                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm font-bold'
-                        : 'hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Customers
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTemplateFilterCategory('staff')}
-                    className={`py-1.5 rounded-lg text-center transition-all ${
-                      templateFilterCategory === 'staff'
-                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm font-bold'
-                        : 'hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Staff
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTemplateFilterCategory('super_admin')}
-                    className={`py-1.5 rounded-lg text-center transition-all ${
-                      templateFilterCategory === 'super_admin'
-                        ? 'bg-white dark:bg-slate-700 text-purple-700 dark:text-purple-300 shadow-sm font-bold'
-                        : 'hover:text-purple-700 dark:hover:text-purple-300'
-                    }`}
-                  >
-                    Super
-                  </button>
-                </div>
-              </div>
-
-              {/* Template Card Items */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden divide-y divide-slate-100 dark:divide-slate-800 max-h-[620px] overflow-y-auto">
-                {filteredTemplateList.map((tpl) => {
-                  const isSelected = tpl.id === selectedTemplateId;
-                  const isSuperAdmin = tpl.category === 'super_admin';
-                  const isStaff = tpl.category === 'staff';
-
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => setSelectedTemplateId(tpl.id)}
-                      className={`w-full text-left p-3.5 transition-all relative flex flex-col gap-1.5 ${
-                        isSelected
-                          ? 'bg-red-50/90 dark:bg-red-950/40 border-l-4 border-red-600'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase tracking-wider ${
-                            isSuperAdmin
-                              ? 'bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
-                              : isStaff
-                              ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                              : 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                          }`}
-                        >
-                          {isSuperAdmin
-                            ? '👑 Super Admin'
-                            : isStaff
-                            ? '👥 Staff Alert'
-                            : '🛍️ Customer'}
-                        </span>
-
-                        <span
-                          className={`text-[11px] font-semibold flex items-center gap-1 ${
-                            tpl.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'
-                          }`}
-                        >
-                          {tpl.enabled ? <Check className="w-3 h-3" /> : <X className="w-3 h-3" />}
-                          {tpl.enabled ? 'Active' : 'Disabled'}
-                        </span>
-                      </div>
-
-                      <h4 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-1">
-                        {tpl.title}
-                      </h4>
-
-                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 font-mono">
-                        {tpl.subject}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Test Send Box on Desktop */}
-              <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-5 border border-slate-700 shadow-md space-y-3">
-                <div className="flex items-center gap-2">
-                  <Send className="w-4 h-4 text-red-400" />
-                  <h3 className="text-sm font-bold text-slate-200">Send Live Test Email</h3>
-                </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Test this edited template in your actual inbox using sample dynamic data.
-                </p>
-
-                <div className="space-y-2.5">
-                  <input
-                    type="email"
-                    value={testEmailAddress}
-                    onChange={(e) => setTestEmailAddress(e.target.value)}
-                    placeholder="Recipient email..."
-                    className="w-full bg-slate-950/90 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-red-500"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={handleSendTestEmail}
-                    disabled={isSendingTest}
-                    className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold py-2 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-95"
-                  >
-                    {isSendingTest ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    {isSendingTest ? 'Dispatching...' : 'Send Test Email Now'}
-                  </button>
-
-                  {testEmailResult && (
-                    <div
-                      className={`p-2.5 rounded-xl text-xs flex items-start gap-2 ${
-                        testEmailResult.status === 'success'
-                          ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800'
-                          : 'bg-rose-950/80 text-rose-300 border border-rose-800'
-                      }`}
-                    >
-                      {testEmailResult.status === 'success' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      ) : (
-                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                      )}
-                      <span>{testEmailResult.message}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
+          {!canEdit && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">
+              Permissions ট্যাবে &ldquo;টেমপ্লেট সম্পাদনা&rdquo; বন্ধ থাকায় পরিবর্তন নিষ্ক্রিয় রয়েছে।
             </div>
+          )}
 
-            {/* Right Column: Template Editor & Live Preview */}
-            <div className="lg:col-span-8 space-y-6">
-              {/* Editor Card */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-5">
-                {/* Template Title & Action Buttons */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                        {editingTemplate.title}
-                      </h2>
-                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
-                        {editingTemplate.id}
-                      </span>
-                    </div>
-                    {editingTemplate.description ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{editingTemplate.description}</p>
-                    ) : null}
+          {/* Audience Sections — Clean Minimal Rows (ONLY Template Name + Switch Toggle) */}
+          {(
+            [
+              {
+                key: 'user',
+                title: `কাস্টমার (${groupedTemplates.user.length})`,
+                icon: Users,
+                items: groupedTemplates.user,
+              },
+              {
+                key: 'staff',
+                title: `স্টাফ (${groupedTemplates.staff.length})`,
+                icon: UserCheck,
+                items: groupedTemplates.staff,
+              },
+              {
+                key: 'super_admin',
+                title: `সুপার অ্যাডমিন (${groupedTemplates.super_admin.length})`,
+                icon: Crown,
+                items: groupedTemplates.super_admin,
+              },
+            ] as const
+          )
+            .filter((sec) => audienceFilter === 'all' || audienceFilter === sec.key)
+            .map((section) => {
+              const SectionIcon = section.icon;
+              return (
+                <div key={section.key} className="space-y-2.5">
+                  <div className="flex items-center gap-2 px-1">
+                    <SectionIcon className="w-4 h-4 text-[#0F766E]" />
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                      {section.title}
+                    </h2>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="flex items-center gap-2 cursor-pointer select-none bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors">
-                      <input
-                        type="checkbox"
-                        checked={editingTemplate.enabled}
-                        onChange={(e) =>
-                          setEditingTemplate({ ...editingTemplate, enabled: e.target.checked })
-                        }
-                        className="rounded text-red-600 focus:ring-red-500"
-                      />
-                      Active
-                    </label>
-
-                    <button
-                      type="button"
-                      onClick={handleResetTemplate}
-                      title="Reset this template to original default"
-                      className="px-3 py-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Reset
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleSaveTemplate}
-                      disabled={isSavingTemplate}
-                      className="px-4 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md shadow-red-600/20 transition-all active:scale-95 disabled:opacity-50"
-                    >
-                      {isSavingTemplate ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                      {isSavingTemplate ? 'Saving...' : 'Save Changes'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Save Feedback Banner */}
-                {templateSaveSuccess && (
-                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs flex items-center gap-2 animate-in fade-in">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>Email template updated and saved successfully! Changes are live across all notifications.</span>
-                  </div>
-                )}
-
-                {/* Dynamic Variables Pill Bar */}
-                <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                      Insert Dynamic Variables (Click to add):
-                    </span>
-                    {copiedVariable && (
-                      <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/80 px-2 py-0.5 rounded animate-pulse">
-                        Added {copiedVariable}!
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {editingTemplate.variables.map((variable) => (
-                      <button
-                        key={variable}
-                        type="button"
-                        onClick={() => handleInsertVariable(variable)}
-                        className="text-[11px] font-mono bg-white dark:bg-slate-900 hover:bg-red-50 dark:hover:bg-red-950/50 hover:text-red-700 dark:hover:text-red-300 hover:border-red-300 dark:hover:border-red-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 rounded-lg text-slate-700 dark:text-slate-200 transition-all shadow-2xs active:scale-95"
-                      >
-                        {`{{${variable}}}`}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-[10px] text-slate-400 dark:text-slate-500">
-                    Clicking a tag inserts it into your currently focused message field.
-                  </p>
-                </div>
-
-                {/* Visual Message & Content Editor */}
-                <div className="space-y-4">
-                    {/* Subject Line */}
-                    <div>
-                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                        Email Subject Line
-                      </label>
-                      <input
-                        type="text"
-                        value={editingTemplate.subject}
-                        onFocus={() => setLastFocusedField('subject')}
-                        onChange={(e) => updateVisualField('subject', e.target.value)}
-                        placeholder="Enter email subject line..."
-                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-red-500 font-medium transition-colors"
-                      />
-                    </div>
-
-                    {/* Headline / Greeting */}
-                    <div>
-                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                        Greeting / Main Headline
-                      </label>
-                      <input
-                        type="text"
-                        value={editingTemplate.headline || ''}
-                        onFocus={() => setLastFocusedField('headline')}
-                        onChange={(e) => updateVisualField('headline', e.target.value)}
-                        placeholder="e.g. Hello, {{customerName}}! 👋"
-                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-red-500 font-medium transition-colors"
-                      />
-                    </div>
-
-                    {/* Main Message Body Text */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                          Main Message / Body Text
-                        </label>
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                          Primary message content sent to recipient
-                        </span>
-                      </div>
-                      <textarea
-                        rows={4}
-                        value={editingTemplate.bodyMessage || ''}
-                        onFocus={() => setLastFocusedField('bodyMessage')}
-                        onChange={(e) => updateVisualField('bodyMessage', e.target.value)}
-                        placeholder="Type the message here that you want the customer or admin to read..."
-                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl p-3.5 text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-red-500 leading-relaxed transition-colors"
-                      />
-                    </div>
-
-                    {/* Highlight Note Banner */}
-                    <div>
-                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                        Highlight / Callout Box Note
-                      </label>
-                      <input
-                        type="text"
-                        value={editingTemplate.highlightNote || ''}
-                        onFocus={() => setLastFocusedField('highlightNote')}
-                        onChange={(e) => updateVisualField('highlightNote', e.target.value)}
-                        placeholder="e.g. ⚡ Special Privilege: Enjoy express doorstep delivery..."
-                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-red-500 font-medium transition-colors"
-                      />
-                    </div>
-
-                    {/* Action Button Label & Link */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                          Action Button Label
-                        </label>
-                        <input
-                          type="text"
-                          value={editingTemplate.buttonText || ''}
-                          onFocus={() => setLastFocusedField('buttonText')}
-                          onChange={(e) => updateVisualField('buttonText', e.target.value)}
-                          placeholder="e.g. Start Shopping Now"
-                          className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-red-500 font-medium transition-colors"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                          Action Button URL / Variable
-                        </label>
-                        <input
-                          type="text"
-                          value={editingTemplate.buttonUrl || ''}
-                          onFocus={() => setLastFocusedField('buttonUrl')}
-                          onChange={(e) => updateVisualField('buttonUrl', e.target.value)}
-                          placeholder="e.g. {{loginUrl}} or {{orderUrl}}"
-                          className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-red-500 font-medium transition-colors"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Footer Support Note */}
-                    <div>
-                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                        Footer &amp; Support Assistance Note
-                      </label>
-                      <input
-                        type="text"
-                        value={editingTemplate.footerNote || ''}
-                        onFocus={() => setLastFocusedField('footerNote')}
-                        onChange={(e) => updateVisualField('footerNote', e.target.value)}
-                        placeholder="e.g. Need assistance? Reach our dedicated support desk at {{supportPhone}}..."
-                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-red-500 font-medium transition-colors"
-                      />
-                    </div>
-                  </div>
-
-                {/* Mobile Test Send Box (Visible on mobile/tablet < lg) */}
-                <div className="block lg:hidden pt-4 border-t border-slate-100 dark:border-slate-800">
-                  <div className="bg-slate-900 text-white rounded-xl p-4 space-y-2.5">
-                    <div className="flex items-center gap-2">
-                      <Send className="w-4 h-4 text-red-400" />
-                      <h4 className="text-xs font-bold text-slate-200">Send Live Test Email</h4>
-                    </div>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="email"
-                        value={testEmailAddress}
-                        onChange={(e) => setTestEmailAddress(e.target.value)}
-                        placeholder="Recipient email..."
-                        className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-red-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleSendTestEmail}
-                        disabled={isSendingTest}
-                        className="bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold py-2 px-4 rounded-lg text-xs flex items-center justify-center gap-1.5 transition-all"
-                      >
-                        {isSendingTest ? (
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Send className="w-3.5 h-3.5" />
-                        )}
-                        {isSendingTest ? 'Sending...' : 'Test Now'}
-                      </button>
-                    </div>
-
-                    {testEmailResult && (
-                      <div
-                        className={`p-2 rounded-lg text-xs ${
-                          testEmailResult.status === 'success'
-                            ? 'bg-emerald-950/80 text-emerald-300'
-                            : 'bg-rose-950/80 text-rose-300'
-                        }`}
-                      >
-                        {testEmailResult.message}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Live Responsive Preview Pane */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <Eye className="w-4 h-4 text-red-600" />
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                      Live Email Preview (Inbox View)
-                    </h3>
-                  </div>
-
-                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl self-start sm:self-auto">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewDevice('desktop')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
-                        previewDevice === 'desktop'
-                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      <Monitor className="w-3.5 h-3.5" />
-                      Desktop (600px)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewDevice('mobile')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
-                        previewDevice === 'mobile'
-                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      <Smartphone className="w-3.5 h-3.5" />
-                      Mobile (380px)
-                    </button>
-                  </div>
-                </div>
-
-                {/* Subject Preview Bar */}
-                <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 sm:p-4 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex-1">
-                    <span className="text-slate-400 dark:text-slate-500 font-bold uppercase text-[10px] block">
-                      Inbox Subject Preview
-                    </span>
-                    <span className="font-bold text-slate-900 dark:text-white text-sm mt-0.5 block">
-                      {previewRender.subject}
-                    </span>
-                  </div>
-                  <div className="text-left sm:text-right border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-400 dark:text-slate-500 text-[10px] block font-mono">Sender:</span>
-                    <span className="text-slate-700 dark:text-slate-300 font-semibold text-xs">
-                      {settings.senderName || 'KenaX BD'} &lt;{settings.senderEmail || 'support@kenaxbd.com'}&gt;
-                    </span>
-                  </div>
-                </div>
-
-                {/* Sandboxed Iframe Preview (with realistic phone border in mobile mode) */}
-                <div className="bg-slate-950 p-4 sm:p-6 rounded-2xl flex justify-center overflow-x-auto min-h-[440px] shadow-inner">
-                  {previewDevice === 'mobile' ? (
-                    <div className="w-[380px] max-w-full bg-slate-900 p-3 rounded-[36px] shadow-2xl border-4 border-slate-700 flex flex-col items-center">
-                      {/* Phone Speaker Notch */}
-                      <div className="w-24 h-4 bg-black rounded-full mb-3 shrink-0" />
-                      <div className="w-full bg-white rounded-[24px] overflow-hidden">
-                        <iframe
-                          title="Live Mobile Email Preview"
-                          srcDoc={previewHtmlForBrowser}
-                          className="w-full h-[540px] border-0"
-                          sandbox="allow-same-origin"
-                        />
-                      </div>
-                      <div className="w-32 h-1 bg-slate-600 rounded-full mt-3 shrink-0" />
+                  {section.items.length === 0 ? (
+                    <div className="p-5 rounded-2xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+                      কোনো টেমপ্লেট নেই।
                     </div>
                   ) : (
-                    <div className="w-full max-w-[640px] bg-white rounded-xl overflow-hidden shadow-2xl border border-slate-800">
-                      <iframe
-                        title="Live Desktop Email Preview"
-                        srcDoc={previewHtmlForBrowser}
-                        className="w-full h-[560px] border-0"
-                        sandbox="allow-same-origin"
-                      />
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                      {section.items.map((tpl) => {
+                        const isOn = tpl.enabled !== false;
+                        return (
+                          <div
+                            key={tpl.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => openEditor(tpl)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                openEditor(tpl);
+                              }
+                            }}
+                            className="min-h-[56px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#0F766E]/60 hover:bg-[#FFF9EC]/40 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                          >
+                            <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {getTemplateDisplayName(tpl)}
+                            </span>
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isOn}
+                              aria-label={getTemplateDisplayName(tpl)}
+                              disabled={!canEdit}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleTemplateEnabled(tpl);
+                              }}
+                              className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-end cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              <span
+                                className={`relative inline-flex h-6 w-11 items-center rounded-full border-2 border-transparent transition-colors ${
+                                  isOn ? 'bg-[#0F766E]' : 'bg-slate-300'
+                                }`}
+                              >
+                                <span
+                                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition ${
+                                    isOn ? 'translate-x-5' : 'translate-x-0'
+                                  }`}
+                                />
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
+              );
+            })}
+        </div>
+      )}
+
+      {/* §3 TEMPLATE EDITOR (Full-screen sheet on mobile, Clean side-by-side on desktop) */}
+      {subView === 'templates' && editingId && editingTemplate && (
+        <div className="fixed inset-0 z-50 bg-[#FFF9EC] overflow-y-auto p-3.5 md:static md:inset-auto md:z-auto md:bg-transparent md:p-0 space-y-4">
+          {/* Top Bar */}
+          <div className="sticky top-0 z-10 md:static bg-white md:bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setEditingId(null)}
+                className="min-h-[44px] md:min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+              >
+                ← ফিরুন
+              </button>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                {getTemplateDisplayName(editingTemplate)}
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="min-h-[44px] md:min-h-[36px] px-2.5 rounded-xl border border-slate-200 bg-slate-50 inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editEnabled}
+                  disabled={!canEdit}
+                  onChange={(e) => setEditEnabled(e.target.checked)}
+                  className="accent-[#0F766E] w-4 h-4"
+                />
+                <span>সক্রিয়</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!canEdit}
+                onClick={() => handleDuplicateTemplate(editingTemplate)}
+                className="min-h-[44px] md:min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-[#FFF9EC] text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>কপি</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!canSendTest || isTemplateBlankDraft(editingTemplate)}
+                onClick={() => setShowTestConfirm(true)}
+                className="min-h-[44px] md:min-h-[36px] px-3 rounded-xl border border-[#F2A007] bg-[#FFF9EC] hover:bg-[#F2A007]/15 text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5 text-[#b45309]" />
+                <span>টেস্ট পাঠান</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start pb-6 md:pb-0">
+            {/* Left: Clean Ordered Form */}
+            <form
+              onSubmit={handleSaveTemplate}
+              className="lg:col-span-6 p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 min-w-0"
+            >
+              {editingTemplate.isCustomDuplicate && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    টেমপ্লেটের নাম
+                  </label>
+                  <input
+                    type="text"
+                    value={editTitle}
+                    disabled={!canEdit}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  বিষয়
+                </label>
+                <input
+                  type="text"
+                  value={editSubjectChip}
+                  disabled={!canEdit}
+                  onFocus={() => setActiveChipField('subject')}
+                  onChange={(e) => setEditSubjectChip(e.target.value)}
+                  placeholder="ইমেইলের বিষয় লিখুন"
+                  className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              {/* Clickable Bangla Variable Chips (NO {{...}} anywhere in UI) */}
+              <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/30 space-y-2">
+                <div className="text-xs font-bold text-slate-800">
+                  তথ্য যোগ করুন ({activeChipField === 'subject' ? 'বিষয়' : activeChipField === 'headline' ? 'শুভেচ্ছা বার্তা' : activeChipField === 'highlight' ? 'বিশেষ তথ্য বাক্স' : activeChipField === 'footerNote' ? 'বটম নোট' : 'মূল বার্তা'}):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {editorAvailableChips.map((chip) => (
+                    <button
+                      key={chip.key + chip.chipLabel}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => insertBanglaChip(chip.chipLabel)}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white border border-[#0F766E]/30 hover:border-[#0F766E] hover:bg-[#0F766E]/5 text-[#0F766E] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {chip.chipLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  মূল বার্তা
+                </label>
+                <textarea
+                  rows={5}
+                  value={editBodyChip}
+                  disabled={!canEdit}
+                  onFocus={() => setActiveChipField('body')}
+                  onChange={(e) => setEditBodyChip(e.target.value)}
+                  placeholder="গ্রাহকের মূল বার্তা লিখুন..."
+                  className="w-full p-3 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              {/* Collapsible Additional Options */}
+              <div className="border-t border-slate-100 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedOptions((v) => !v)}
+                  className="min-h-[40px] w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  <span>অতিরিক্ত অপশন</span>
+                  {showAdvancedOptions ? (
+                    <ChevronUp className="w-4 h-4 text-slate-500" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-500" />
+                  )}
+                </button>
+
+                {showAdvancedOptions && (
+                  <div className="mt-3 space-y-3 pt-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        শুভেচ্ছা বার্তা
+                      </label>
+                      <input
+                        type="text"
+                        value={editHeadlineChip}
+                        disabled={!canEdit}
+                        onFocus={() => setActiveChipField('headline')}
+                        onChange={(e) => setEditHeadlineChip(e.target.value)}
+                        placeholder="প্রিয় [কাস্টমারের নাম],"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        বিশেষ তথ্য বাক্স
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editHighlightChip}
+                        disabled={!canEdit}
+                        onFocus={() => setActiveChipField('highlight')}
+                        onChange={(e) => setEditHighlightChip(e.target.value)}
+                        placeholder="গুরুত্বপূর্ণ কোনো তথ্য থাকলে লিখুন..."
+                        className="w-full p-3 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          বাটনের লেখা
+                        </label>
+                        <input
+                          type="text"
+                          value={editButtonTextChip}
+                          disabled={!canEdit}
+                          onChange={(e) => setEditButtonTextChip(e.target.value)}
+                          placeholder="অর্ডার দেখুন"
+                          className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          বাটনের লিংক
+                        </label>
+                        <input
+                          type="text"
+                          value={editButtonUrlChip}
+                          disabled={!canEdit}
+                          onChange={(e) => setEditButtonUrlChip(e.target.value)}
+                          placeholder="https://kenaxbd.ai.studio"
+                          className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        বটম নোট
+                      </label>
+                      <input
+                        type="text"
+                        value={editFooterNoteChip}
+                        disabled={!canEdit}
+                        onFocus={() => setActiveChipField('footerNote')}
+                        onChange={(e) => setEditFooterNoteChip(e.target.value)}
+                        placeholder="যেকোনো সহায়ক নোট (ঐচ্ছিক)"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingId(null)}
+                  className="min-h-[44px] md:min-h-[38px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTemplate || !canEdit}
+                  className="min-h-[44px] md:min-h-[38px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {savingTemplate && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>সেভ</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Right: Side-by-Side Live Preview with Desktop/Mobile Toggle & Live §5 Footer */}
+            <div className="lg:col-span-6 p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 min-w-0">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <span className="text-sm font-bold text-slate-900">লাইভ প্রিভিউ</span>
+                <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDevice('desktop')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                      previewDevice === 'desktop'
+                        ? 'bg-[#0F766E] text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>ডেস্কটপ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDevice('mobile')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                      previewDevice === 'mobile'
+                        ? 'bg-[#0F766E] text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>মোবাইল</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 break-words">
+                <strong>বিষয়:</strong> {livePreviewOutput.subject || '(বিষয় খালি)'}
+              </div>
+
+              <div className="overflow-x-auto bg-slate-100 rounded-xl p-2 flex justify-center">
+                <iframe
+                  title="Email Live Preview"
+                  sandbox="allow-same-origin"
+                  srcDoc={livePreviewOutput.html}
+                  style={{
+                    width: previewDevice === 'mobile' ? '380px' : '100%',
+                    maxWidth: '600px',
+                    height: '620px',
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white"
+                />
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* ---------------------------------------------------- */}
-      {/* TAB 2: SENT ACTIVITY LOGS */}
-      {/* ---------------------------------------------------- */}
-      {activeTab === 'logs' && (
-        <div className="space-y-4">
-          {/* Filter & Search Bar */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
-            <div className="relative w-full md:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+      {/* Create New Template Modal (Bottom sheet on mobile, Popup on desktop) */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleCreateTemplate}
+            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <h3 className="text-base font-bold text-slate-900">নতুন টেমপ্লেট তৈরি</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                টেমপ্লেটের নাম *
+              </label>
               <input
                 type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by email, subject, order ID..."
-                className="w-full pl-9 pr-4 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:border-red-500"
+                required
+                value={newTplName}
+                onChange={(e) => setNewTplName(e.target.value)}
+                placeholder="যেমন: বিশেষ অফার বার্তা"
+                className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 text-sm"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Role filter */}
-              <select
-                value={logFilterRole}
-                onChange={(e) => setLogFilterRole(e.target.value)}
-                className="flex-1 sm:flex-none px-3 py-2 border border-slate-300 rounded-xl text-xs text-slate-700 bg-white focus:outline-none focus:border-red-500"
-              >
-                <option value="all">Role (All)</option>
-                <option value="Customer">Customer</option>
-                <option value="Super Admin">Super Admin</option>
-                <option value="Admin">Staff / Admin</option>
-              </select>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                ক্যাটাগরি
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'user', label: 'কাস্টমার' },
+                    { id: 'staff', label: 'স্টাফ' },
+                    { id: 'super_admin', label: 'সুপার অ্যাডমিন' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setNewTplCategory(cat.id)}
+                    className={`min-h-[44px] sm:min-h-[38px] px-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                      newTplCategory === cat.id
+                        ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-              {/* Status filter */}
-              <select
-                value={logFilterStatus}
-                onChange={(e) => setLogFilterStatus(e.target.value)}
-                className="flex-1 sm:flex-none px-3 py-2 border border-slate-300 rounded-xl text-xs text-slate-700 bg-white focus:outline-none focus:border-red-500"
-              >
-                <option value="all">Status (All)</option>
-                <option value="Delivered">Delivered</option>
-                <option value="Sent">Sent</option>
-                <option value="Simulated">Simulated</option>
-                <option value="Failed">Failed</option>
-              </select>
-
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={handleRefreshLogs}
-                disabled={isRefreshingLogs}
-                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+                onClick={() => setShowCreateModal(false)}
+                className="min-h-[44px] sm:min-h-[38px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingLogs ? 'animate-spin' : ''}`} />
-                Refresh
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={creatingTpl || !newTplName.trim()}
+                className="min-h-[44px] sm:min-h-[38px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {creatingTpl && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>তৈরি করুন</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Editor Test-Send Confirmation Modal */}
+      {showTestConfirm && editingTemplate && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">টেস্ট ইমেইল পাঠাবেন?</h3>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              &ldquo;{getTemplateDisplayName(editingTemplate)}&rdquo; টেমপ্লেটটি নমুনা তথ্যসহ নিচের ঠিকানায় পাঠানো হবে:
+            </p>
+            <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/30 text-sm font-bold text-slate-900 break-all">
+              প্রাপক: {settings.superAdminEmail || currentStaff?.email || 'অজানা'}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowTestConfirm(false)}
+                className="h-9 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={sendingTest}
+                onClick={handleConfirmEditorTestSend}
+                className="h-9 px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {sendingTest && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>হ্যাঁ, টেস্ট ইমেইল পাঠান</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* VIEW 2: TRIGGERS <-> TEMPLATES <-> PERMISSIONS MAPPING               */}
+      {/* ==================================================================== */}
+      {subView === 'triggers' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {GMAIL_TRIGGER_DEFINITIONS.map((trig) => {
+              const permItem = permissions.items.find(
+                (i) => i.key === trig.builtInPermissionKey
+              );
+              const permEnabled = permItem ? permItem.enabled : true;
+              const trigSettingEnabled = trig.settingField
+                ? settings[trig.settingField] !== false
+                : true;
+              const isEffectivelyOn = permEnabled && trigSettingEnabled;
+
+              return (
+                <div
+                  key={trig.key}
+                  className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                        <Zap className="w-4 h-4" />
+                      </div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        {trig.labelBn}
+                      </h3>
+                    </div>
+
+                    <span
+                      className={`px-2.5 py-0.5 rounded-lg border text-xs font-semibold shrink-0 ${
+                        isEffectivelyOn
+                          ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      {isEffectivelyOn ? 'সক্রিয়' : 'পারমিশনে বন্ধ'}
+                    </span>
+                  </div>
+
+                  <div className="text-xs text-slate-600">
+                    <span className="font-semibold text-slate-800">Permissions গেট:</span>{' '}
+                    {trig.builtInPermissionLabelBn} ({permEnabled ? 'অনুমোদিত' : 'ব্লকড'})
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-800">যেসব টেমপ্লেট পাঠায়:</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {trig.templateIds.map((tid) => {
+                        const tpl = templates[tid] || DEFAULT_EMAIL_TEMPLATES[tid];
+                        if (!tpl) return null;
+                        const blank = isTemplateBlankDraft(tpl);
+                        return (
+                          <button
+                            key={tid}
+                            type="button"
+                            onClick={() => {
+                              setSubView('templates');
+                              openEditor(tpl);
+                            }}
+                            className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer ${
+                              blank
+                                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                : 'bg-[#FFF9EC] border-[#F2A007]/30 text-slate-800 hover:border-[#0F766E]'
+                            }`}
+                          >
+                            {getTemplateDisplayName(tpl)}
+                            {blank ? ' (খালি)' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {orphanTemplates.length > 0 && (
+            <div className="p-4 sm:p-5 rounded-2xl bg-[#FFF9EC]/70 border border-[#F2A007]/30 space-y-2.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <AlertTriangle className="w-4 h-4 text-[#b45309]" />
+                <span>কোনো ট্রিগারের সাথে যুক্ত নয় ({orphanTemplates.length})</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {orphanTemplates.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setSubView('templates');
+                      openEditor(t);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-[#0F766E] cursor-pointer"
+                  >
+                    {getTemplateDisplayName(t)} · কোনো trigger নেই
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* VIEW 4: ACTIVITY LOGS + ANALYTICS (HONEST AT ZERO) + RETENTION CARD  */}
+      {/* ==================================================================== */}
+      {subView === 'logs' && (
+        <div className="space-y-5">
+          {/* Health line + Daily counter */}
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E]">
+                <Clock className="w-3.5 h-3.5" />
+                <span>
+                  সর্বশেষ প্রেরণ: {connectionInfo.lastSuccessAt ? formatDateBn(connectionInfo.lastSuccessAt) : 'এখনো কোনো প্রেরণ নেই'}
+                </span>
+              </span>
+              {connectionInfo.lastError && (
+                <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700 break-all">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    সর্বশেষ ত্রুটি: {connectionInfo.lastError}
+                  </span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="px-3 py-1 rounded-lg bg-[#FFF9EC] border border-[#F2A007]/35 text-xs font-bold text-slate-900">
+                আজ পাঠানো হয়েছে: {todaySentCount}
+              </span>
+              <button
+                type="button"
+                onClick={hydrateAll}
+                className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>রিফ্রেশ</span>
               </button>
             </div>
           </div>
 
-          {/* Mobile Logs Card View (Shown on mobile < md) */}
-          <div className="block md:hidden space-y-3">
-            {filteredLogs.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400">
-                <Mail className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-                <p className="font-semibold text-slate-700">No activity logs found</p>
-                <p className="text-xs text-slate-400 mt-1">Dispatched emails will appear here.</p>
-              </div>
-            ) : (
-              filteredLogs.map((log) => {
-                const dateStr = new Date(log.timestamp).toLocaleString('en-US', {
-                  timeZone: 'Asia/Dhaka',
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  hour12: true,
-                });
+          {/* Analytics Strip + Honest SVG Charts (ONLY in Activity Logs tab) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-4 rounded-2xl bg-white border border-slate-200">
+              <div className="text-xs font-semibold text-slate-500">মোট রেকর্ড</div>
+              <div className="text-2xl font-bold text-slate-900 mt-1">{logAnalytics.total}</div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white border border-slate-200">
+              <div className="text-xs font-semibold text-slate-500">সফল প্রেরণ</div>
+              <div className="text-2xl font-bold text-[#0F766E] mt-1">{logAnalytics.delivered}</div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white border border-slate-200">
+              <div className="text-xs font-semibold text-slate-500">ব্যর্থ প্রচেষ্টা</div>
+              <div className="text-2xl font-bold text-rose-600 mt-1">{logAnalytics.failed}</div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white border border-slate-200">
+              <div className="text-xs font-semibold text-slate-500">আজ পাঠানো হয়েছে</div>
+              <div className="text-2xl font-bold text-[#b45309] mt-1">{todaySentCount}</div>
+            </div>
+          </div>
 
-                return (
-                  <div
-                    key={log.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2.5"
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Chart 1: Status Breakdown */}
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
+              <div className="text-sm font-bold text-slate-900">ডিসপ্যাচ স্ট্যাটাস</div>
+              {logAnalytics.total === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  এখনো কোনো প্রেরণ ডেটা নেই।
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-4">
+                    <svg viewBox="0 0 100 100" className="w-24 h-24 shrink-0">
+                      <circle
+                        cx="50"
+                        cy="50"
+                        r="38"
+                        fill="transparent"
+                        stroke="#DC2626"
+                        strokeWidth="16"
+                        onClick={() => setLogStatusFilter((prev) => (prev === 'Failed' ? 'all' : 'Failed'))}
+                        className="cursor-pointer"
+                      />
+                      <circle
+                        cx="50"
+                        cy="50"
+                        r="38"
+                        fill="transparent"
+                        stroke="#0F766E"
+                        strokeWidth="16"
+                        strokeDasharray={`${(logAnalytics.delivered / logAnalytics.total) * 238.76} 238.76`}
+                        transform="rotate(-90 50 50)"
+                        onClick={() =>
+                          setLogStatusFilter((prev) => (prev === 'Delivered' ? 'all' : 'Delivered'))
+                        }
+                        className="cursor-pointer"
+                      />
+                    </svg>
+                    <div className="space-y-1.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLogStatusFilter((p) => (p === 'Delivered' ? 'all' : 'Delivered'))
+                        }
+                        className="flex items-center gap-2 cursor-pointer"
+                      >
+                        <span className="w-2.5 h-2.5 rounded-xs bg-[#0F766E]" />
+                        <span>সফল: {logAnalytics.delivered} ({logAnalytics.deliveredPct}%)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLogStatusFilter((p) => (p === 'Failed' ? 'all' : 'Failed'))}
+                        className="flex items-center gap-2 cursor-pointer"
+                      >
+                        <span className="w-2.5 h-2.5 rounded-xs bg-rose-600" />
+                        <span>ব্যর্থ: {logAnalytics.failed} ({logAnalytics.failedPct}%)</span>
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    ফিল্টার করতে চার্টের অংশে বা লেবেলে ক্লিক করুন।
+                  </p>
+                </>
+              )}
+            </div>
+
+            {/* Chart 2: Audience Breakdown */}
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
+              <div className="text-sm font-bold text-slate-900">প্রাপক অনুযায়ী ইমেইল</div>
+              {logAnalytics.total === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  এখনো কোনো প্রাপক ডেটা নেই।
+                </div>
+              ) : (
+                <div className="space-y-2.5 pt-1">
+                  {[
+                    { key: 'Customer', label: 'কাস্টমার', count: logAnalytics.customer, color: '#0F766E' },
+                    { key: 'Staff', label: 'স্টাফ', count: logAnalytics.staff, color: '#334155' },
+                    { key: 'Super Admin', label: 'সুপার অ্যাডমিন', count: logAnalytics.superAdmin, color: '#F2A007' },
+                  ].map((row) => {
+                    const pct = Math.round((row.count / logAnalytics.total) * 100);
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        onClick={() => setLogRoleFilter((p) => (p === row.key ? 'all' : row.key))}
+                        className="w-full text-left space-y-1 cursor-pointer"
+                      >
+                        <div className="flex justify-between text-xs font-semibold text-slate-700">
+                          <span>{row.label}</span>
+                          <span>{row.count} ({pct}%)</span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            style={{ width: `${pct}%`, backgroundColor: row.color }}
+                            className="h-full rounded-full"
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Chart 3: Daily Volume (7 Days) */}
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
+              <div className="text-sm font-bold text-slate-900">দৈনিক প্রেরণ (৭ দিন)</div>
+              {logAnalytics.total === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  এখনো কোনো দৈনিক রেকর্ড নেই।
+                </div>
+              ) : (
+                <div className="h-28 flex items-end gap-2 pt-2">
+                  {logAnalytics.dayBuckets.map((b, i) => {
+                    const hPct = Math.round((b.count / logAnalytics.maxDay) * 100);
+                    return (
+                      <div key={i} className="flex-1 flex flex-col items-center gap-1 min-w-0">
+                        <div className="text-[10px] font-semibold text-slate-600">{b.count}</div>
+                        <div className="w-full h-16 bg-slate-100 rounded-md flex items-end overflow-hidden">
+                          <div
+                            style={{ height: `${hPct}%` }}
+                            className="w-full bg-[#0F766E] rounded-t-sm"
+                          />
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate w-full text-center">
+                          {b.label}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Super-Admin-Only Retention Card */}
+          {isStrictSuperAdmin && (
+            <div className="p-4 sm:p-5 rounded-2xl bg-[#FFF9EC]/70 border border-[#F2A007]/35 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
+                  <h3 className="text-sm font-bold text-slate-900">লগ সংরক্ষণ ও রিটেনশন</h3>
+                </div>
+                <span className="text-xs font-semibold text-slate-700">
+                  বর্তমান লগ: {logs.length} · পরবর্তী অটো-ডিলিটে মুছবে: {expiredIdsPreview.length}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'never', label: 'কখনো নয়' },
+                    { id: '7', label: '৭ দিন' },
+                    { id: '10', label: '১০ দিন' },
+                    { id: '30', label: '৩০ দিন' },
+                    { id: 'custom', label: 'কাস্টম দিন' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setRetentionMode(opt.id)}
+                    className={`h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      retentionMode === opt.id
+                        ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                        : 'bg-white border-slate-200 text-slate-700'
+                    }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono text-slate-400">{dateStr}</span>
+                    {opt.label}
+                  </button>
+                ))}
+
+                {retentionMode === 'custom' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={customRetentionDays}
+                    onChange={(e) => setCustomRetentionDays(Number(e.target.value) || 1)}
+                    className="w-20 h-8 px-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+                  />
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    disabled={savingRetention}
+                    onClick={handleSaveRetention}
+                    className="h-8 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingRetention ? 'সেভ হচ্ছে...' : 'রিটেনশন সেভ করুন'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={logs.length === 0}
+                    onClick={() => setShowPurgeConfirm(true)}
+                    className="h-8 px-3 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ম্যানুয়াল ডিলিট</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Log Search + Role/Status Filters */}
+          <div className="p-4 rounded-2xl bg-white border border-slate-200 flex flex-col md:flex-row gap-3">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder="প্রাপক, টেমপ্লেট, অর্ডার বা ত্রুটির কারণ খুঁজুন..."
+                className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={logRoleFilter}
+                onChange={(e) => setLogRoleFilter(e.target.value)}
+                className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-semibold bg-white"
+              >
+                <option value="all">সব ভূমিকা</option>
+                <option value="Customer">কাস্টমার</option>
+                <option value="Staff">স্টাফ</option>
+                <option value="Super Admin">সুপার অ্যাডমিন</option>
+              </select>
+
+              <select
+                value={logStatusFilter}
+                onChange={(e) => setLogStatusFilter(e.target.value)}
+                className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-semibold bg-white"
+              >
+                <option value="all">সব স্ট্যাটাস</option>
+                <option value="Delivered">সফল</option>
+                <option value="Sent">পাঠানো হয়েছে</option>
+                <option value="Failed">ব্যর্থ</option>
+                {hasAnySimulatedLogs && <option value="Simulated">পুরনো রেকর্ড</option>}
+              </select>
+            </div>
+          </div>
+
+          {hasAnySimulatedLogs && logStatusFilter === 'Simulated' && (
+            <p className="text-xs text-slate-500 px-1">
+              দ্রষ্টব্য: নতুন আপডেটের আগে সেভ হওয়া পুরনো সিমুলেটেড রেকর্ডগুলোই এখানে দেখানো হচ্ছে।
+            </p>
+          )}
+
+          {/* Logs List (Mobile Cards + Desktop Table) */}
+          {filteredLogs.length === 0 ? (
+            <div className="p-8 rounded-2xl bg-white border border-slate-200 text-center text-sm text-slate-500">
+              কোনো ইমেইল অ্যাক্টিভিটি লগ পাওয়া যায়নি।
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
+              {/* Mobile stacked cards (< md) */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {filteredLogs.map((log) => (
+                  <div key={log.id} className="p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">
+                          {maskEmailAddress(log.to || log.recipient)}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {formatDateBn(log.timestamp || log.sentDate)}
+                        </div>
+                      </div>
                       <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          log.status === 'Delivered'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : log.status === 'Sent'
-                            ? 'bg-sky-100 text-sky-800'
-                            : 'bg-amber-100 text-amber-800'
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border shrink-0 ${
+                          log.status === 'Delivered' || log.status === 'Sent'
+                            ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
+                            : log.status === 'Failed'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
                         }`}
                       >
                         {log.status}
                       </span>
                     </div>
-
-                    <div>
-                      <div className="font-bold text-slate-900 text-xs font-mono break-all">
-                        {log.to}
-                      </div>
-                      <div className="text-xs font-medium text-slate-700 mt-0.5 line-clamp-1">
-                        {log.subject}
-                      </div>
+                    <div className="text-xs text-slate-700">
+                      {log.templateName || log.type} · {log.recipientRole || 'Customer'}
+                      {log.attemptNumber === 2 && ' · ২য় প্রচেষ্টা'}
                     </div>
-
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                      <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md font-medium">
-                        {log.recipientRole}
-                      </span>
-
+                    {(log.error || log.errorMessage) && (
+                      <div className="text-xs text-rose-700 break-words">
+                        কারণ: {log.error || log.errorMessage}
+                      </div>
+                    )}
+                    {log.html && (
                       <button
                         type="button"
-                        onClick={() => setSelectedLogForModal(log)}
-                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-bold flex items-center gap-1"
+                        onClick={() => setPreviewLog(log)}
+                        className="text-xs font-semibold text-[#0F766E] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        View
+                        <span>HTML দেখুন</span>
                       </button>
-                    </div>
+                    )}
                   </div>
-                );
-              })
-            )}
-          </div>
+                ))}
+              </div>
 
-          {/* Desktop Logs Table (Shown on screens >= md) */}
-          <div className="hidden md:block bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                    <th className="py-3.5 px-4">Timestamp</th>
-                    <th className="py-3.5 px-4">Recipient &amp; Role</th>
-                    <th className="py-3.5 px-4">Subject &amp; Template</th>
-                    <th className="py-3.5 px-4">Triggered By</th>
-                    <th className="py-3.5 px-4">Status</th>
-                    <th className="py-3.5 px-4 text-right">Details</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-                  {filteredLogs.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-12 text-center text-slate-400">
-                        <Mail className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-                        <p className="font-semibold text-slate-600">No email dispatch activity found</p>
-                        <p className="text-xs text-slate-400 mt-0.5">
-                          Records will automatically appear here when customer registration, cart updates, or test emails are dispatched.
-                        </p>
-                      </td>
+              {/* Desktop table (>= md) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                      <th className="py-3 px-4">সময়</th>
+                      <th className="py-3 px-4">প্রাপক (গোপন)</th>
+                      <th className="py-3 px-4">ভূমিকা</th>
+                      <th className="py-3 px-4">টেমপ্লেট</th>
+                      <th className="py-3 px-4">স্ট্যাটাস ও বিবরণ</th>
+                      <th className="py-3 px-4 text-right">প্রিভিউ</th>
                     </tr>
-                  ) : (
-                    filteredLogs.map((log) => {
-                      const dateStr = new Date(log.timestamp).toLocaleString('en-US', {
-                        timeZone: 'Asia/Dhaka',
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        hour12: true,
-                      });
-
-                      const isSuperAdminRecipient = log.recipientRole === 'Super Admin';
-                      const isCustomerRecipient = log.recipientRole === 'Customer';
-
-                      return (
-                        <tr key={log.id} className="hover:bg-slate-50/80 transition-all">
-                          <td className="py-3.5 px-4 whitespace-nowrap">
-                            <span className="text-slate-500 font-mono text-[11px] block">
-                              {dateStr}
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-mono">
-                              ID: {log.id.slice(0, 14)}...
-                            </span>
-                          </td>
-
-                          <td className="py-3.5 px-4">
-                            <div className="font-semibold text-slate-900 font-mono">
-                              {log.to}
-                            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {filteredLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 whitespace-nowrap text-slate-600">
+                          {formatDateBn(log.timestamp || log.sentDate)}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-800 whitespace-nowrap">
+                          {maskEmailAddress(log.to || log.recipient)}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap text-slate-700">
+                          {log.recipientRole || 'Customer'}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">
+                            {log.templateName || log.type}
+                          </div>
+                          {log.orderId && (
+                            <div className="text-[11px] text-slate-500">#{log.orderId}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 max-w-xs">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span
-                              className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-md mt-0.5 ${
-                                isSuperAdminRecipient
-                                  ? 'bg-purple-100 text-purple-700 border border-purple-200'
-                                  : isCustomerRecipient
-                                  ? 'bg-blue-100 text-blue-700 border border-blue-200'
-                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
-                              }`}
-                            >
-                              {log.recipientRole || 'Recipient'}
-                            </span>
-                          </td>
-
-                          <td className="py-3.5 px-4 max-w-xs">
-                            <div className="font-medium text-slate-900 line-clamp-1">
-                              {log.subject}
-                            </div>
-                            <span className="text-[11px] text-slate-500 block line-clamp-1">
-                              {log.templateName}
-                            </span>
-                            {log.orderId && (
-                              <span className="text-[10px] font-mono text-red-600 font-bold bg-red-50 px-1.5 py-0.2 rounded mt-0.5 inline-block">
-                                #{log.orderId}
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="py-3.5 px-4 whitespace-nowrap">
-                            <span className="font-medium text-slate-800 block">
-                              {log.actorName || 'System'}
-                            </span>
-                            <span className="text-[11px] text-slate-500 font-mono">
-                              {log.actorRole || 'automated'}
-                            </span>
-                          </td>
-
-                          <td className="py-3.5 px-4 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                                log.status === 'Delivered'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : log.status === 'Sent'
-                                  ? 'bg-sky-100 text-sky-800'
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                                log.status === 'Delivered' || log.status === 'Sent'
+                                  ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
                                   : log.status === 'Failed'
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : 'bg-amber-100 text-amber-800'
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
                               }`}
                             >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  log.status === 'Delivered'
-                                    ? 'bg-emerald-600'
-                                    : log.status === 'Sent'
-                                    ? 'bg-sky-600'
-                                    : log.status === 'Failed'
-                                    ? 'bg-rose-600'
-                                    : 'bg-amber-600'
-                                }`}
-                              />
                               {log.status}
                             </span>
-                          </td>
-
-                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            {log.attemptNumber === 2 && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                                রিট্রাই (প্রচেষ্টা ২)
+                              </span>
+                            )}
+                          </div>
+                          {(log.error || log.errorMessage) && (
+                            <div className="mt-1 text-[11px] text-rose-700 break-words">
+                              {log.error || log.errorMessage}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {log.html ? (
                             <button
                               type="button"
-                              onClick={() => setSelectedLogForModal(log)}
-                              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1"
+                              onClick={() => setPreviewLog(log)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
-                              View Email
+                              <span>দেখুন</span>
                             </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* ---------------------------------------------------- */}
-      {/* TAB 3: GMAIL & SMTP CONFIGURATION */}
-      {/* ---------------------------------------------------- */}
-      {activeTab === 'settings' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Main Settings Form */}
-          <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
-              <div>
-                <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                  Gmail &amp; Notification Settings
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Configure sender identities, super admin targets, and automated trigger rules.
-                </p>
-              </div>
+      {/* Manual Purge Confirmation Modal (with Export Offered First) */}
+      {showPurgeConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">ইমেইল লগ মুছে ফেলবেন?</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              মুছে ফেলার আগে আপনি চাইলে সব লগ এক্সপোর্ট করে রাখতে পারেন।
+            </p>
 
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={handleSaveSettings}
-                disabled={isSavingSettings}
-                className="px-5 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-red-600/20 transition-all disabled:opacity-50"
+                onClick={exportLogsJson}
+                className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer"
               >
-                {isSavingSettings ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Check className="w-3.5 h-3.5" />
-                )}
-                {isSavingSettings ? 'Saving...' : 'Save Settings'}
+                <Download className="w-3.5 h-3.5" />
+                <span>JSON এক্সপোর্ট</span>
+              </button>
+              <button
+                type="button"
+                onClick={exportLogsCsv}
+                className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV এক্সপোর্ট</span>
               </button>
             </div>
 
-            {settingsSaveSuccess && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2 animate-in fade-in">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Gmail notification settings saved to cloud database successfully!</span>
-              </div>
-            )}
-
-            {/* Master Toggle */}
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between">
-              <div>
-                <h4 className="text-sm font-bold text-slate-900">
-                  Automated Email Engine (Master Switch)
-                </h4>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  When enabled, all transactional and alert emails will be dispatched in real-time.
-                </p>
-              </div>
-
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.enabled}
-                  onChange={(e) => setSettings({ ...settings, enabled: e.target.checked })}
-                  className="sr-only peer"
-                />
-                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-600" />
-              </label>
-            </div>
-
-            {/* Live Gmail SMTP Credentials Setup Card */}
-            <div className="p-5 rounded-2xl bg-gradient-to-br from-amber-500/10 via-red-500/5 to-slate-50 dark:from-slate-900 dark:to-slate-800 border-2 border-amber-400/60 dark:border-amber-600/40 space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-xs">
-                    <Key className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                      <span>লাইভ জিমেইল প্রেরক ও অ্যাপ পাসওয়ার্ড (Live Gmail SMTP Setup)</span>
-                    </h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      টেলিগ্রাম বটের মতোই এখানে আপনার জিমেইল ও ১৬ অক্ষরের Google App Password বসিয়ে টেস্ট করুন।
-                    </p>
-                  </div>
-                </div>
-                {settings.smtpPass ? (
-                  <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-xs font-bold border border-emerald-300 flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> কনফিগার করা
-                  </span>
-                ) : (
-                  <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 text-xs font-bold border border-amber-300 flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5" /> পাসওয়ার্ড প্রয়োজন
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-                    আপনার প্রেরক জিমেইল অ্যাড্রেস (Gmail Address / SMTP User) *
-                  </label>
-                  <input
-                    type="email"
-                    value={settings.smtpUser || settings.superAdminEmail || 'sadikrtx3060@gmail.com'}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        smtpUser: e.target.value,
-                        senderEmail: e.target.value,
-                      })
-                    }
-                    placeholder="sadikrtx3060@gmail.com"
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white font-mono font-medium focus:outline-hidden focus:border-red-500"
-                  />
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                    যে জিমেইল অ্যাকাউন্ট থেকে কাস্টমার ও সুপার এডমিনের কাছে সরাসরি ইমেইল যাবে।
-                  </span>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                      Google App Password (১৬ অক্ষরের অ্যাপ পাসওয়ার্ড) *
-                    </label>
-                    <a
-                      href="https://myaccount.google.com/apppasswords"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[11px] text-amber-700 dark:text-amber-400 font-bold underline hover:text-amber-800 flex items-center gap-1"
-                    >
-                      পাসওয়ার্ড তৈরি করুন <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  <div className="relative">
-                    <input
-                      type={showSmtpPass ? 'text' : 'password'}
-                      value={settings.smtpPass || ''}
-                      onChange={(e) => setSettings({ ...settings, smtpPass: e.target.value })}
-                      placeholder="e.g. abcd efgh ijkl mnop"
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 pr-10 text-sm text-slate-900 dark:text-white font-mono font-medium focus:outline-hidden focus:border-red-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSmtpPass(!showSmtpPass)}
-                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                    >
-                      {showSmtpPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                    Google Security &gt; 2-Step Verification &gt; App Passwords থেকে ১৬ অক্ষরের কোডটি কপি করে বসান।
-                  </span>
-                </div>
-              </div>
-
-              {/* Netlify / Google Apps Script Webhook Alternative */}
-              <div className="pt-3 border-t border-slate-200/60 dark:border-slate-700/60 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
-                    <span>🌐 নেটলিফাই অল্টারনেটিভ: Google Apps Script Webhook (টেলিগ্রামের মতো ১০০% গ্যারান্টি)</span>
-                    <span className="px-1.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 text-[10px] font-bold border border-sky-300">
-                      জিরো পোর্ট ব্লকিং
-                    </span>
-                  </label>
-                </div>
-                <input
-                  type="url"
-                  value={settings.webhookUrl || ''}
-                  onChange={(e) => setSettings({ ...settings, webhookUrl: e.target.value })}
-                  placeholder="e.g. https://script.google.com/macros/s/.../exec"
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white font-mono focus:outline-hidden focus:border-sky-500"
-                />
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  💡 <b>কেন এটি দরকার?</b> নেটলিফাই (Netlify/AWS) সাধারণত সার্ভারলেস ফাংশন থেকে সাধারণ SMTP পোর্ট (465/587) ব্লক করে রাখে। ঠিক যেমন টেলিগ্রাম বট লিঙ্ক দিয়ে চলে, তেমনি Google Apps Script-এর একটি ফ্রি ওয়েব লিঙ্ক বসালে নেটলিফাই থেকে কোনো পোর্ট ব্লকিং ছাড়াই আপনার জিমেইল অ্যাকাউন্ট থেকেই শতভাগ সরাসরি ইমেইল চলে যাবে।
-                </p>
-              </div>
-
-              {/* Test Action & Feedback */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-700">
-                <div className="text-xs text-slate-600 dark:text-slate-400">
-                  সার্ভার: <code className="bg-slate-200 dark:bg-slate-800 px-1 py-0.5 rounded text-[11px]">smtp.gmail.com:465 (SSL)</code>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleTestSmtpConnection}
-                    disabled={isTestingSmtp}
-                    className="px-4 py-2 bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-700 hover:to-amber-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    {isTestingSmtp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                    <span>টেস্ট ইমেইল পাঠান (Test Live Email)</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Test Result Alert */}
-              {smtpTestResult && (
-                <div
-                  className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 ${
-                    smtpTestResult.success
-                      ? 'bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                      : 'bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-                  }`}
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPurgeConfirm(false)}
+                className="h-9 px-3.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              {expiredIdsPreview.length > 0 && (
+                <button
+                  type="button"
+                  disabled={purging}
+                  onClick={() => handleManualPurgeAllOld('expired')}
+                  className="h-9 px-3.5 rounded-lg bg-[#F2A007] text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  {smtpTestResult.success ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                  )}
-                  <span className="flex-1">{smtpTestResult.message}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSmtpTestResult(null)}
-                    className="text-slate-400 hover:text-slate-600 text-xs px-1 cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                </div>
+                  মেয়াদোত্তীর্ণ ({expiredIdsPreview.length}) মুছুন
+                </button>
               )}
-            </div>
-
-            {/* Email Addresses Setup */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Super Admin Target Email
-                </label>
-                <input
-                  type="email"
-                  value={settings.superAdminEmail}
-                  onChange={(e) =>
-                    setSettings({ ...settings, superAdminEmail: e.target.value })
-                  }
-                  placeholder="sadikrtx3060@gmail.com"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-sm text-slate-900 font-mono font-medium focus:outline-none focus:border-red-500"
-                />
-                <span className="text-[11px] text-slate-500 mt-1 block">
-                  Staff audit trails and order alerts will be dispatched to this address.
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Sender Display Name
-                </label>
-                <input
-                  type="text"
-                  value={settings.senderName}
-                  onChange={(e) => setSettings({ ...settings, senderName: e.target.value })}
-                  placeholder="KenaX BD Official"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-sm text-slate-900 font-medium focus:outline-none focus:border-red-500"
-                />
-                <span className="text-[11px] text-slate-500 mt-1 block">
-                  This name will be displayed as sender in recipient inboxes.
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Sender / Reply-To Email
-                </label>
-                <input
-                  type="email"
-                  value={settings.senderEmail}
-                  onChange={(e) => setSettings({ ...settings, senderEmail: e.target.value })}
-                  placeholder="support@kenaxbd.com"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-sm text-slate-900 font-mono font-medium focus:outline-none focus:border-red-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Staff Alert Recipient Emails (Comma separated)
-                </label>
-                <input
-                  type="text"
-                  value={settings.staffAlertEmails?.join(', ') || ''}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      staffAlertEmails: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
-                    })
-                  }
-                  placeholder="admin@kenaxbd.com, manager@kenaxbd.com"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-sm text-slate-900 font-mono font-medium focus:outline-none focus:border-red-500"
-                />
-              </div>
-            </div>
-
-            {/* Email Template Footer Contact Information */}
-            <div className="border-t border-slate-100 pt-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900">
-                    Email Template Footer Contact Details
-                  </h4>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Admin can edit, update, or remove these contact details displayed at the footer of all email templates.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Footer Hotline Numbers
-                  </label>
-                  <input
-                    type="text"
-                    value={settings.footerHotline !== undefined ? settings.footerHotline : '+880 1700-123456 / +880 1911-987654'}
-                    onChange={(e) => setSettings({ ...settings, footerHotline: e.target.value })}
-                    placeholder="+880 1700-123456 / +880 1911-987654 (leave empty to remove)"
-                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-medium focus:outline-none focus:border-red-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Footer Official Email
-                  </label>
-                  <input
-                    type="email"
-                    value={settings.footerEmail !== undefined ? settings.footerEmail : 'support@kenaxbd.com'}
-                    onChange={(e) => setSettings({ ...settings, footerEmail: e.target.value })}
-                    placeholder="support@kenaxbd.com (leave empty to remove)"
-                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-medium focus:outline-none focus:border-red-500"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Footer Physical Store Address
-                  </label>
-                  <input
-                    type="text"
-                    value={settings.footerAddress !== undefined ? settings.footerAddress : 'House 45, Road 27, Dhanmondi, Dhaka 1209, Bangladesh'}
-                    onChange={(e) => setSettings({ ...settings, footerAddress: e.target.value })}
-                    placeholder="House 45, Road 27, Dhanmondi, Dhaka 1209, Bangladesh (leave empty to remove)"
-                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-medium focus:outline-none focus:border-red-500"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Footer Trust Badges / Tagline Text
-                  </label>
-                  <input
-                    type="text"
-                    value={settings.footerTrustText !== undefined ? settings.footerTrustText : '✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery'}
-                    onChange={(e) => setSettings({ ...settings, footerTrustText: e.target.value })}
-                    placeholder="✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery"
-                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-medium focus:outline-none focus:border-red-500"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Event Specific Notification Rules */}
-            <div className="border-t border-slate-100 pt-5 space-y-3">
-              <h4 className="text-sm font-bold text-slate-900 mb-2">
-                Automated Event Trigger Controls:
-              </h4>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <label className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between cursor-pointer hover:bg-slate-100/70 transition-colors">
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">New Customer Registration</span>
-                    <span className="text-[11px] text-slate-500">Welcome email to customer &amp; staff notification</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifyOnUserRegister}
-                    onChange={(e) => setSettings({ ...settings, notifyOnUserRegister: e.target.checked })}
-                    className="rounded text-red-600 focus:ring-red-500"
-                  />
-                </label>
-
-                <label className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between cursor-pointer hover:bg-slate-100/70 transition-colors">
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">Product Added to Cart</span>
-                    <span className="text-[11px] text-slate-500">Cart reminder to customer &amp; staff lead alert</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifyOnAddToCart}
-                    onChange={(e) => setSettings({ ...settings, notifyOnAddToCart: e.target.checked })}
-                    className="rounded text-red-600 focus:ring-red-500"
-                  />
-                </label>
-
-                <label className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between cursor-pointer hover:bg-slate-100/70 transition-colors">
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">Wishlist Activity</span>
-                    <span className="text-[11px] text-slate-500">Notify staff of customer interest and saved items</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifyOnWishlist}
-                    onChange={(e) => setSettings({ ...settings, notifyOnWishlist: e.target.checked })}
-                    className="rounded text-red-600 focus:ring-red-500"
-                  />
-                </label>
-
-                <label className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between cursor-pointer hover:bg-slate-100/70 transition-colors">
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">New Order Placement</span>
-                    <span className="text-[11px] text-slate-500">Order confirmation &amp; staff dispatch notification</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifyOnNewOrder}
-                    onChange={(e) => setSettings({ ...settings, notifyOnNewOrder: e.target.checked })}
-                    className="rounded text-red-600 focus:ring-red-500"
-                  />
-                </label>
-
-                <label className="p-3.5 bg-purple-50/70 border border-purple-200 rounded-xl flex items-center justify-between cursor-pointer md:col-span-2">
-                  <div>
-                    <span className="text-xs font-bold text-purple-900 block flex items-center gap-1.5">
-                      <Shield className="w-3.5 h-3.5 text-purple-600" />
-                      Super Admin Staff Audit Trail (sadikrtx3060@gmail.com)
-                    </span>
-                    <span className="text-[11px] text-purple-700">
-                      Detailed security audit dispatch whenever staff modifies order or customer status.
-                    </span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifyOnStaffAudit}
-                    onChange={(e) => setSettings({ ...settings, notifyOnStaffAudit: e.target.checked })}
-                    className="rounded text-purple-600 focus:ring-purple-500"
-                  />
-                </label>
-              </div>
-            </div>
-          </div>
-
-          {/* Right Column: Deliverability & Setup Guide */}
-          <div className="lg:col-span-4 space-y-4">
-            <div className="bg-slate-900 text-white rounded-2xl p-5 border border-slate-800 shadow-md">
-              <div className="flex items-center gap-2 mb-3">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                <h4 className="text-sm font-bold text-slate-100">Primary Inbox Deliverability</h4>
-              </div>
-              <p className="text-xs text-slate-400 mb-4 leading-relaxed">
-                All KenaX BD emails are built following Google approved RFC standards to bypass spam filters and land directly in the Primary Inbox.
-              </p>
-
-              <div className="space-y-2.5 text-xs">
-                <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700/60 flex items-start gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold text-slate-200 block">Smart MIME &amp; Dual-Body Format</span>
-                    <span className="text-slate-400 text-[11px]">
-                      Responsive HTML with inline styles plus fallback plain-text pass spam heuristic filters.
-                    </span>
-                  </div>
-                </div>
-
-                <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700/60 flex items-start gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold text-slate-200 block">List-Unsubscribe &amp; Header Compliance</span>
-                    <span className="text-slate-400 text-[11px]">
-                      Standardized headers adhering strictly to Google and Yahoo bulk-sender guidelines.
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Gmail App Password Setup Instructions */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-              <h4 className="text-sm font-bold text-slate-900 mb-2 flex items-center gap-1.5">
-                <Info className="w-4 h-4 text-sky-500" />
-                How to Connect Live Gmail SMTP
-              </h4>
-              <p className="text-xs text-slate-500 mb-3 leading-relaxed">
-                To send emails directly from your Google account to customer inboxes, generate a 16-character <strong>App Password</strong>:
-              </p>
-
-              <ol className="text-xs text-slate-600 space-y-2 list-decimal list-inside bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">
-                <li>Go to your Google Account <em>Security</em> tab and ensure <strong>2-Step Verification</strong> is ON.</li>
-                <li>Open the <strong>App Passwords</strong> page.</li>
-                <li>Enter app name <code className="bg-slate-200 px-1 rounded">KenaX BD</code> and click <em>Create</em>.</li>
-                <li>Use the generated 16-character password to dispatch directly from your Gmail account.</li>
-              </ol>
+              <button
+                type="button"
+                disabled={purging}
+                onClick={() => handleManualPurgeAllOld('all')}
+                className="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                সব লগ ({logs.length}) মুছুন
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ---------------------------------------------------- */}
-      {/* MODAL: VIEW FULL EMAIL CONTENT */}
-      {/* ---------------------------------------------------- */}
-      {selectedLogForModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-            {/* Modal Header */}
-            <div className="p-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <Mail className="w-5 h-5 text-red-400" />
-                <div>
-                  <h3 className="text-sm font-bold text-slate-100">
-                    Email Dispatch Record Details
-                  </h3>
-                  <span className="text-[11px] text-slate-400 font-mono">
-                    ID: {selectedLogForModal.id}
-                  </span>
-                </div>
-              </div>
-
+      {/* Email HTML Preview Modal */}
+      {previewLog && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="text-sm font-bold text-slate-900 truncate">{previewLog.subject}</div>
               <button
                 type="button"
-                onClick={() => setSelectedLogForModal(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-all"
+                onClick={() => setPreviewLog(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-
-            {/* Email Meta Info */}
-            <div className="p-4 bg-slate-50 border-b border-slate-200 text-xs grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <span className="text-slate-400 block font-semibold">Recipient (To):</span>
-                <span className="font-bold text-slate-900 font-mono">{selectedLogForModal.to}</span>
-                <span className="text-[10px] text-slate-500 block">
-                  Role: {selectedLogForModal.recipientRole}
-                </span>
-              </div>
-
-              <div>
-                <span className="text-slate-400 block font-semibold">Timestamp:</span>
-                <span className="text-slate-700 font-mono">
-                  {new Date(selectedLogForModal.timestamp).toLocaleString('en-US', {
-                    timeZone: 'Asia/Dhaka',
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    hour12: true,
-                  })}
-                </span>
-              </div>
-
-              <div className="sm:col-span-2">
-                <span className="text-slate-400 block font-semibold">Subject:</span>
-                <span className="font-bold text-slate-900">{selectedLogForModal.subject}</span>
-              </div>
-
-              <div>
-                <span className="text-slate-400 block font-semibold">Dispatch Status:</span>
-                <span
-                  className={`inline-block font-bold text-[11px] px-2 py-0.5 rounded ${
-                    selectedLogForModal.status === 'Delivered'
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : selectedLogForModal.status === 'Sent'
-                      ? 'bg-sky-100 text-sky-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {selectedLogForModal.status}
-                </span>
-              </div>
-
-              <div>
-                <span className="text-slate-400 block font-semibold">Triggered By Staff:</span>
-                <span className="text-slate-800 font-medium">
-                  {selectedLogForModal.actorName} ({selectedLogForModal.actorRole})
-                </span>
-              </div>
-            </div>
-
-            {/* Email HTML Body */}
-            <div className="p-4 flex-1 overflow-y-auto bg-slate-900 flex justify-center">
-              <div className="w-full max-w-[600px] bg-white rounded-lg shadow-lg overflow-hidden">
-                <iframe
-                  title="Sent Email Content"
-                  srcDoc={selectedLogForModal.html || `<p>${selectedLogForModal.subject}</p>`}
-                  className="w-full h-[380px] border-0"
-                  sandbox="allow-same-origin"
-                />
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-3.5 bg-slate-100 border-t border-slate-200 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setSelectedLogForModal(null)}
-                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-semibold"
-              >
-                Close
-              </button>
+            <div className="p-3 bg-slate-100 flex-1 overflow-auto">
+              <iframe
+                title="Logged Email HTML"
+                sandbox="allow-same-origin"
+                srcDoc={previewLog.html || ''}
+                className="w-full h-[540px] rounded-xl border border-slate-200 bg-white"
+              />
             </div>
           </div>
         </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* VIEW 5: EMAIL FOOTER EDITOR (§5 OWNER-EDITABLE)                      */}
+      {/* ==================================================================== */}
+      {subView === 'footer' && (
+        <form
+          onSubmit={handleSaveFooter}
+          className="max-w-3xl p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              ইমেইল ফুটার
+            </h2>
+            {hasLegacyFooterPlaceholders(rawDbSettings) && (
+              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">
+                নতুন মান প্রিফিল করা হয়েছে — স্থায়ীভাবে সংরক্ষণ করতে সেভ করুন
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                দোকানের নাম *
+              </label>
+              <input
+                type="text"
+                required
+                disabled={!canEdit}
+                value={footerStoreName}
+                onChange={(e) => setFooterStoreName(e.target.value)}
+                placeholder="KenaX BD"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                ফোন নম্বর
+              </label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={footerHotline}
+                onChange={(e) => setFooterHotline(e.target.value)}
+                placeholder="+880 1887-713212"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                ইমেইল
+              </label>
+              <input
+                type="email"
+                disabled={!canEdit}
+                value={footerEmail}
+                onChange={(e) => setFooterEmail(e.target.value)}
+                placeholder="kenaxbd@gmail.com"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                ঠিকানা
+              </label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={footerAddress}
+                onChange={(e) => setFooterAddress(e.target.value)}
+                placeholder="Tangail, Bangladesh"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                এক লাইনের ট্যাগলাইন
+              </label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={footerTrustText}
+                onChange={(e) => setFooterTrustText(e.target.value)}
+                placeholder="✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-500">
+            এই সিস্টেম থেকে পাঠানো প্রতিটি ইমেইলের নিচে এবং টেমপ্লেট প্রিভিউতে এই ফুটারটি দেখানো হয়।
+          </p>
+
+          {footerError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+              {footerError}
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingFooter || !canEdit}
+              className="h-10 px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-sm font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {savingFooter ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Check className="w-4 h-4" />
+              )}
+              <span>ইমেইল ফুটার সেভ করুন</span>
+            </button>
+          </div>
+        </form>
       )}
     </div>
   );

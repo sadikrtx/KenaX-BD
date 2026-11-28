@@ -241,9 +241,22 @@ export function getOrderPendingCODAmount(order: Order | any): number {
 
 export function computeStoreSalesSummary(
   orders: Order[] = [],
-  products: Product[] = []
+  products: Product[] = [],
+  options?: { includeTestOrders?: boolean }
 ): StoreSalesSummary {
-  const uniqueOrders = deduplicateOrdersById(orders);
+  const includeTest = options?.includeTestOrders === true;
+  const liveOrders = (orders || []).filter((o: any) => {
+    if (!o) return false;
+    if (includeTest) return true;
+    return (
+      o.isTest !== true &&
+      o.isTestOrder !== true &&
+      o.isVerificationOrder !== true &&
+      o.dataMode !== 'test' &&
+      o.isDemo !== true
+    );
+  });
+  const uniqueOrders = deduplicateOrdersById(liveOrders);
 
   const ordersByStatus: Record<OrderStatusBucket, number> = {
     all: uniqueOrders.length,

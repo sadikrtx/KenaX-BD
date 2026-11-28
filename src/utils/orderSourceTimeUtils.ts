@@ -180,21 +180,31 @@ export const getOrderSourceInfo = (order: Order | any): OrderSourceInfo => {
     ordSrc === 'landing' ||
     src.includes('landing') ||
     srcChannel.includes('landing') ||
+    (order as any).landingPageId ||
+    (order as any).landingPageName ||
     (order as any).landingPageSlug ||
     (order as any).isLandingPageOrder
   ) {
+    const lpName = String((order as any).landingPageName || '').trim();
+    const lpSlug = String((order as any).landingPageSlug || '').trim();
     return {
       sourceKey: 'landing_page',
-      badgeTitleBn: 'ল্যান্ডিং পেজ',
-      badgeTitleEn: 'Landing Page',
-      shortLabelBn: 'ল্যান্ডিং পেজ',
-      shortLabelEn: 'Landing Page',
+      badgeTitleBn: lpName ? `ল্যান্ডিং পেজ: ${lpName}` : 'ল্যান্ডিং পেজ',
+      badgeTitleEn: lpName ? `Landing Page: ${lpName}` : 'Landing Page',
+      shortLabelBn: lpName || 'ল্যান্ডিং পেজ',
+      shortLabelEn: lpName || 'Landing Page',
       bgClass: 'bg-purple-50 dark:bg-purple-950/40',
       textClass: 'text-purple-700 dark:text-purple-300',
       borderClass: 'border-purple-200 dark:border-purple-800',
       pillClass: 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/30',
       iconType: 'rocket',
-      details: (order as any).landingPageSlug ? `Slug: ${(order as any).landingPageSlug}` : 'Direct 1-Click Order',
+      details: lpName
+        ? lpSlug
+          ? `${lpName} (?lp=${lpSlug})`
+          : lpName
+        : lpSlug
+        ? `Slug: ${lpSlug}`
+        : 'Direct 1-Click Order',
     };
   }
 

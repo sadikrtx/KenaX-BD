@@ -1,4 +1,4 @@
-import React, { Component, ReactNode, ErrorInfo } from 'react';
+import { Component, ReactNode, ErrorInfo } from 'react';
 import { RefreshCw, Home, ShieldAlert } from 'lucide-react';
 
 interface Props {
@@ -44,6 +44,11 @@ export class ErrorBoundary extends Component<Props, State> {
       if (this.props.fallback) {
         return this.props.fallback;
       }
+      let isBn = true;
+      try {
+        const saved = localStorage.getItem('kenax_language') || localStorage.getItem('reseller_dashboard_language');
+        if (saved === 'en') isBn = false;
+      } catch {}
       return (
         <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-4">
           <div className="max-w-md w-full bg-slate-800/90 border border-slate-700/80 rounded-3xl p-6 sm:p-8 text-center space-y-5 shadow-2xl backdrop-blur-md">
@@ -53,10 +58,12 @@ export class ErrorBoundary extends Component<Props, State> {
 
             <div className="space-y-2">
               <h2 className="text-xl sm:text-2xl font-black text-white">
-                Something went wrong
+                {isBn ? 'কিছু একটা সমস্যা হয়েছে' : 'Something went wrong'}
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                সাময়িক সংযোগ বা রেট লিমিট জনিত সমস্যার কারণে পেজটি লোড হতে বাধা পেয়েছে। নিচের বাটনে ক্লিক করে পুনরায় চেষ্টা করুন।
+                {isBn
+                  ? 'সাময়িক সংযোগ জনিত সমস্যার কারণে পেজটি লোড হতে বাধা পেয়েছে। নিচের বাটনে ক্লিক করে পুনরায় চেষ্টা করুন।'
+                  : 'The page encountered a temporary error while loading. Please click Reload below to try again.'}
               </p>
             </div>
 
@@ -73,7 +80,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 className="flex-1 py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 active:bg-sky-700 text-white font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md"
               >
                 <RefreshCw className="w-4 h-4" />
-                <span>রিলোড করুন (Reload)</span>
+                <span>{isBn ? 'রিলোড করুন' : 'Reload'}</span>
               </button>
               <button
                 type="button"
@@ -81,7 +88,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 className="flex-1 py-3 px-4 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Home className="w-4 h-4" />
-                <span>হোম পেজ (Home)</span>
+                <span>{isBn ? 'হোম পেজ' : 'Home'}</span>
               </button>
             </div>
           </div>

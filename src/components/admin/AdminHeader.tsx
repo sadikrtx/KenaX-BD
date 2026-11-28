@@ -1,26 +1,42 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Menu,
   Bell,
   Search,
   Plus,
   ExternalLink,
-  CheckCircle,
   AlertTriangle,
-  Package,
   ShoppingCart,
   DollarSign,
   Star,
   X,
   Key,
-  Sparkles,
   LogOut,
   Globe,
+  ShieldCheck,
 } from 'lucide-react';
 import { AdminTab } from './AdminSidebar';
-import { AdminNotification, StaffUser, UserRole } from '../../types';
+import {
+  AdminNotification,
+  StaffUser,
+  UserRole,
+  SiteSettings,
+  Order,
+  Product,
+  CustomerRecord,
+  CourierFraudReport,
+} from '../../types';
 import { ThemeToggle } from '../ThemeToggle';
 import { useLanguage } from '../../context/LanguageContext';
+import { toBanglaDigits } from '../../utils/formatters';
+import {
+  CourierFraudCheckSharedView,
+  loadCappedRecentChecks,
+  saveToCappedRecentChecks,
+} from './AdminCourierFraudChecker';
+import { HeaderQuickSmsPopup } from './sms/HeaderQuickSmsPopup';
+import { AdminGlobalSearchModal } from './AdminGlobalSearchModal';
+import { useHistoryModal } from '../../utils/navigationHistory';
 
 interface AdminHeaderProps {
   currentTab: AdminTab;
@@ -36,8 +52,17 @@ interface AdminHeaderProps {
   onNavigateToStore: () => void;
   onOpenAddProduct?: () => void;
   onOpenChangePassword?: () => void;
-  isSuperAdminAccount?: boolean;
-  onRoleChange?: (newRole: UserRole) => void;
+  siteSettings?: SiteSettings;
+  orders?: Order[];
+  products?: Product[];
+  customers?: CustomerRecord[];
+  onNavigateToOrdersWithPhone?: (phone: string) => void;
+  onOpenCourierFraudWithReport?: (report: CourierFraudReport) => void;
+  onOpenPendingOrders?: () => void;
+  onOpenLowStockInventory?: () => void;
+  onOpenOrder?: (order: Order) => void;
+  onOpenProduct?: (product: Product) => void;
+  onOpenCustomer?: (customerKey: string) => void;
 }
 
 export const AdminHeader: React.FC<AdminHeaderProps> = ({
@@ -54,17 +79,45 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   onNavigateToStore,
   onOpenAddProduct,
   onOpenChangePassword,
-  isSuperAdminAccount,
-  onRoleChange,
+  siteSettings,
+  orders = [],
+  products = [],
+  customers = [],
+  onNavigateToOrdersWithPhone,
+  onOpenCourierFraudWithReport,
+  onOpenPendingOrders,
+  onOpenLowStockInventory,
+  onOpenOrder,
+  onOpenProduct,
+  onOpenCustomer,
 }) => {
   const { language, toggleLanguage } = useLanguage();
+  const isBn = language === 'bn';
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
+  const [isFraudQuickCheckOpen, setIsFraudQuickCheckOpen] = useState(false);
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [quickCheckReport, setQuickCheckReport] = useState<CourierFraudReport | null>(null);
+
+  useHistoryModal(isFraudQuickCheckOpen, () => setIsFraudQuickCheckOpen(false), 'admin-header-fraud-check');
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const fraudQuickRef = useRef<HTMLDivElement>(null);
   const notifHoverTimer = useRef<NodeJS.Timeout | null>(null);
 
-  // Close dropdowns on outside click or Escape
+  const HEADER_ICON_BTN_BASE =
+    'h-11 sm:h-10 w-[35px] min-[400px]:w-11 sm:w-10 rounded-xl flex items-center justify-center shrink-0 border transition-colors cursor-pointer';
+
+  const handleQuickReportChange = useCallback(
+    (report: CourierFraudReport) => {
+      setQuickCheckReport(report);
+      const current = loadCappedRecentChecks(orders);
+      saveToCappedRecentChecks(report, current);
+    },
+    [orders]
+  );
+
+  // Close dropdowns on outside click / Escape, and bind global Ctrl/Cmd+K shortcut
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
@@ -73,11 +126,29 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setIsProfileMenuOpen(false);
       }
+      if (
+        fraudQuickRef.current &&
+        !fraudQuickRef.current.contains(e.target as Node) &&
+        typeof window !== 'undefined' &&
+        window.innerWidth >= 640
+      ) {
+        setIsFraudQuickCheckOpen(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsNotifOpen(false);
+        setIsProfileMenuOpen(false);
+        setIsFraudQuickCheckOpen(false);
+        setIsGlobalSearchOpen((prev) => !prev);
+        return;
+      }
       if (e.key === 'Escape') {
         setIsNotifOpen(false);
         setIsProfileMenuOpen(false);
+        setIsFraudQuickCheckOpen(false);
+        setIsGlobalSearchOpen(false);
       }
     };
 
@@ -110,30 +181,67 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
     const isBn = language === 'bn';
     switch (tab) {
       case 'overview': return isBn ? 'ড্যাশবোর্ড ওভারভিউ' : 'Dashboard Overview';
+      case 'reports': return isBn ? 'রিপোর্ট ও বিশ্লেষণ' : 'Report & Analytics';
+      case 'performance': return isBn ? 'স্টাফ পারফরম্যান্স' : 'Staff Performance';
       case 'my-dashboard': return isBn ? 'আমার ড্যাশবোর্ড' : 'My Dashboard';
-      case 'dealers': return isBn ? 'ডিলার ব্যবস্থাপনা' : 'Dealer Management';
-      case 'dropshipping': return isBn ? 'সরবরাহকারী ব্যবস্থাপনা' : 'Supplier Management';
+      case 'costs':
+      case 'accounting': return isBn ? 'হিসাবখাতা' : 'Accounting';
       case 'orders': return isBn ? 'অর্ডার ব্যবস্থাপনা' : 'Order Management';
+      case 'confirmed-orders': return isBn ? 'কনফার্মড অর্ডার' : 'Confirmed Orders';
+      case 'incomplete-orders': return isBn ? 'অসম্পূর্ণ অর্ডার' : 'Incomplete Orders';
+      case 'order-settings':
+      case 'order-protection':
+      case 'ip-management':
+        return isBn ? 'অর্ডার সেটিংস ও সুরক্ষা' : 'Order Settings & Protection';
+      case 'sales-pop': return isBn ? 'ক্রয় নোটিফিকেশন' : 'Sales Pop';
+      case 'cart-activities': return isBn ? 'কার্ট অ্যাক্টিভিটি' : 'Cart Activities';
+      case 'wishlist-activities': return isBn ? 'উইশলিস্ট অ্যাক্টিভিটি' : 'Wishlist Activities';
+      case 'payments-advance':
+      case 'payments':
+      case 'delivery-advance':
+        return isBn ? 'পেমেন্ট ও অগ্রিম' : 'Payments & Advance';
       case 'products': return isBn ? 'পণ্য ক্যাটালগ' : 'Product Catalog';
-      case 'price-calculator': return isBn ? 'সেলিং প্রাইস ক্যালকুলেটর' : 'Price Calculator';
+      case 'variants': return isBn ? 'ভ্যারিয়েন্ট' : 'Variants';
+      case 'brands': return isBn ? 'ব্র্যান্ড' : 'Brands';
+      case 'brand-performance': return isBn ? 'ব্র্যান্ড পারফরম্যান্স' : 'Brand Performance';
+      case 'product-edit': return isBn ? 'পণ্য যোগ / সম্পাদনা' : 'Add / Edit Product';
+      case 'product-performance': return isBn ? 'পণ্যের পারফরম্যান্স' : 'Product Performance';
+      case 'price-calculator': return isBn ? 'দাম ক্যালকুলেটর' : 'Price Calculator';
       case 'categories': return isBn ? 'ক্যাটাগরি ব্যবস্থাপনা' : 'Category Management';
       case 'inventory': return isBn ? 'ইনভেন্টরি ও স্টক' : 'Inventory & Stock Control';
+      case 'offers-coupons':
+      case 'coupons':
+      case 'get-offers':
+        return isBn ? 'অফার ও কুপন' : 'Offers & Coupons';
+      case 'payment-gateways': return isBn ? 'পেমেন্ট গেটওয়ে' : 'Payment Gateways';
+      case 'facebook-ads': return isBn ? 'Facebook অ্যাডস' : 'Facebook Ads';
+      case 'tiktok-ads': return isBn ? 'TikTok অ্যাডস' : 'TikTok Ads';
+      case 'google-ads': return isBn ? 'Google অ্যাডস' : 'Google Ads';
+      case 'landing-pages': return isBn ? 'ল্যান্ডিং পেজ' : 'Landing Pages';
+      case 'dropshipping': return isBn ? 'সরবরাহকারী ব্যবস্থাপনা' : 'Supplier Management';
+      case 'dealers': return isBn ? 'ডিলার ব্যবস্থাপনা' : 'Dealer Management';
       case 'customers': return isBn ? 'গ্রাহক ব্যবস্থাপনা' : 'Customer Management';
-      case 'delivery': return isBn ? 'ডেলিভারি ও কুরিয়ার' : 'Delivery & Courier Logistics';
-      case 'payments': return isBn ? 'পেমেন্ট ও লেনদেন' : 'Payments & Transactions';
-      case 'coupons': return isBn ? 'কুপন ও ছাড়' : 'Coupons & Discounts';
-      case 'get-offers': return isBn ? 'স্পেশাল অফার ও পপআপ' : 'Get Offers & Visitor Popup';
-      case 'reviews': return isBn ? 'রিভিউ ও মডারেশন' : 'Reviews & Moderation';
-      case 'staff': return isBn ? 'স্টাফ ও আরব্যাক' : 'Staff & RBAC Administration';
-      case 'roles': return isBn ? 'রোল পারমিশন ম্যাট্রিক্স' : 'Role Permissions Matrix';
-      case 'reports': return isBn ? 'বিক্রয় ও আর্থিক রিপোর্ট' : 'Sales & Financial Reports';
-      case 'logs': return isBn ? 'অডিট ও অ্যাক্টিভিটি লগ' : 'Audit & Activity Logs';
-      case 'settings': return isBn ? 'ওয়েবসাইট ও স্টোর সেটিংস' : 'Website & Store Settings';
-      case 'integration-settings': return isBn ? 'Muse AI ইন্টিগ্রেশন ও API Key' : 'Muse AI Integration';
-      case 'muse-permissions': return 'Muse Permissions';
-      case 'storage-settings': return isBn ? 'স্টোরেজ ও ক্লাউড' : 'Storage & Cloud';
-      case 'gmail-alerts': return isBn ? 'ইমেইল অ্যালার্ট ম্যানেজার' : 'Gmail Alerts & Template Manager';
-      default: return isBn ? 'অ্যাডমিন পোর্টাল' : 'Admin Portal';
+      case 'customer-performance': return isBn ? 'গ্রাহকের পারফরম্যান্স' : 'Customer Performance';
+      case 'reviews': return isBn ? 'রিভিউ মডারেশন' : 'Reviews Moderation';
+      case 'delivery': return isBn ? 'ডেলিভারি ও কুরিয়ার' : 'Delivery & Couriers';
+      case 'courier-khata': return isBn ? 'কুরিয়ার খাতা' : 'Courier Khata';
+      case 'courier-fraud': return isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker';
+      case 'chat-bot': return isBn ? 'চ্যাট বট' : 'Chat Bot';
+      case 'whatsapp-automation': return isBn ? 'WhatsApp অটোমেশন' : 'WhatsApp Automation';
+      case 'telegram-bot': return isBn ? 'Telegram বট' : 'Telegram Bot';
+      case 'sms-gateway': return isBn ? 'এসএমএস ও অ্যালার্ট' : 'SMS Gateway & Alerts';
+      case 'gmail-alerts': return isBn ? 'Gmail অ্যালার্ট' : 'Gmail Alerts & Templates';
+      case 'staff': return isBn ? 'স্টাফ ব্যবস্থাপনা' : 'Staff Management';
+      case 'roles': return isBn ? 'রোল ও পারমিশন' : 'Roles & Permissions';
+      case 'integration-settings': return isBn ? 'ইন্টিগ্রেশন' : 'Integrations';
+      case 'muse-permissions': return isBn ? 'Muse পারমিশন' : 'Muse Permission';
+      case 'alert-center': return isBn ? 'অ্যালার্ট সেন্টার' : 'Alert Center';
+      case 'system-maintenance': return isBn ? 'সিস্টেম মেইনটেনেন্স' : 'System Maintenance';
+      case 'logs': return isBn ? 'অ্যাক্টিভিটি লগ' : 'Activity Logs';
+      case 'seo-settings':
+      case 'policies':
+      case 'settings': return isBn ? 'সেটিংস' : 'Settings';
+      default: return isBn ? 'অ্যাডমিন প্যানেল' : 'Admin Panel';
     }
   };
 
@@ -148,28 +256,25 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 h-16 px-4 lg:px-8 flex items-center justify-between">
-      {/* Left section: 3-line toggle & breadcrumb */}
-      <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 h-16 px-2 sm:px-4 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-3">
+      {/* Left section: Lucide Menu toggle & breadcrumb/title */}
+      <div className="flex items-center gap-1.5 sm:gap-3 flex-1 min-w-0">
         {/* Mobile toggle button */}
         <button
+          type="button"
           onClick={onOpenMobileMenu}
-          className="p-2 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 lg:hidden cursor-pointer"
-          aria-label="Open sidebar"
+          className={`${HEADER_ICON_BTN_BASE} lg:hidden bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80`}
+          aria-label={isBn ? 'মেনু খুলুন' : 'Open sidebar'}
         >
-          <div className="flex flex-col gap-1 w-4 items-center justify-center">
-            <span className="w-4 h-0.5 bg-slate-600 dark:bg-sky-400 rounded-full" />
-            <span className="w-4 h-0.5 bg-slate-600 dark:bg-sky-400 rounded-full" />
-            <span className="w-4 h-0.5 bg-slate-600 dark:bg-sky-400 rounded-full" />
-          </div>
+          <Menu className="w-[18px] h-[18px]" strokeWidth={1.9} />
         </button>
 
-        {/* Desktop 3-line toggle button */}
+        {/* Desktop sidebar toggle button */}
         {onToggleSidebarCollapse && (
           <button
             type="button"
             onClick={onToggleSidebarCollapse}
-            className="hidden lg:flex p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-sky-400 border border-slate-200 dark:border-slate-700/80 transition-all cursor-pointer items-center justify-center shadow-xs group"
+            className="hidden lg:flex h-10 w-10 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-slate-700/80 transition-colors cursor-pointer items-center justify-center shrink-0"
             title={
               language === 'bn'
                 ? isSidebarCollapsed
@@ -181,19 +286,15 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
             }
             aria-label="Toggle sidebar collapse"
           >
-            <div className="flex flex-col gap-1 w-4 items-center justify-center">
-              <span className="w-4 h-0.5 bg-slate-700 dark:bg-sky-400 group-hover:bg-sky-600 dark:group-hover:bg-white rounded-full transition-colors" />
-              <span className="w-4 h-0.5 bg-slate-700 dark:bg-sky-400 group-hover:bg-sky-600 dark:group-hover:bg-white rounded-full transition-colors" />
-              <span className="w-4 h-0.5 bg-slate-700 dark:bg-sky-400 group-hover:bg-sky-600 dark:group-hover:bg-white rounded-full transition-colors" />
-            </div>
+            <Menu className="w-[18px] h-[18px]" strokeWidth={1.9} />
           </button>
         )}
 
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500 font-medium hidden sm:flex">
-            <span>KenaX BD Admin</span>
+            <span>{isBn ? 'KenaX BD অ্যাডমিন' : 'KenaX BD Admin'}</span>
             <span>/</span>
-            <span className="text-slate-600 dark:text-slate-300 capitalize truncate">{currentTab}</span>
+            <span className="text-slate-600 dark:text-slate-300 truncate">{getTabTitle(currentTab)}</span>
           </div>
           <h1 className="text-sm sm:text-base lg:text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-tight truncate">
             {getTabTitle(currentTab)}
@@ -201,61 +302,169 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
         </div>
       </div>
 
-      {/* Right Section: Quick actions & notification center */}
-      <div className="flex items-center gap-1.5 sm:gap-2 lg:gap-3 shrink-0">
+      {/* Right Section: Permanent Global Search, Quick actions & notification center */}
+      <div className="flex items-center gap-0.5 min-[390px]:gap-1 sm:gap-1.5 lg:gap-2 shrink-0">
 
         {/* Quick Add Product button if on products or overview */}
         {onOpenAddProduct && (currentTab === 'products' || currentTab === 'overview') && (
           <button
             onClick={onOpenAddProduct}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer shrink-0"
+            className="hidden sm:inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer shrink-0"
           >
-            <Plus className="w-4 h-4" />
-            <span className="hidden md:inline">Add Product</span>
+            <Plus className="w-4 h-4" strokeWidth={1.9} />
+            <span className="hidden md:inline">{isBn ? 'পণ্য যোগ করুন' : 'Add Product'}</span>
           </button>
         )}
 
         {/* Live Store link */}
         <button
           onClick={onNavigateToStore}
-          className="hidden md:inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer border border-transparent dark:border-slate-700 shrink-0"
+          className="hidden md:inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer border border-slate-200/70 dark:border-slate-700/80 shrink-0"
         >
-          <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-          <span className="hidden lg:inline">View Store</span>
+          <ExternalLink className="w-4 h-4 text-slate-500 dark:text-slate-400" strokeWidth={1.9} />
+          <span className="hidden lg:inline">{isBn ? 'স্টোর দেখুন' : 'View Store'}</span>
         </button>
 
+        {/* Permanent Global Search Icon Button (always visible in header, desktop & mobile) */}
+        <button
+          type="button"
+          onClick={() => {
+            setIsNotifOpen(false);
+            setIsProfileMenuOpen(false);
+            setIsFraudQuickCheckOpen(false);
+            setIsGlobalSearchOpen(true);
+          }}
+          data-testid="admin-header-search-button"
+          className={`${HEADER_ICON_BTN_BASE} ${
+            isGlobalSearchOpen
+              ? 'bg-[#0F766E] text-white border-[#0F766E]'
+              : 'bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80'
+          }`}
+          title={isBn ? 'খুঁজুন (Ctrl+K)' : 'Search (Ctrl+K)'}
+          aria-label={isBn ? 'গ্লোবাল সার্চ (Ctrl+K)' : 'Global Search (Ctrl+K)'}
+          aria-keyshortcuts="Control+k Meta+k"
+          aria-expanded={isGlobalSearchOpen}
+        >
+          <Search className="w-[18px] h-[18px]" strokeWidth={1.9} />
+        </button>
+
+        {/* Header Quick Check — Shield-Check Icon Button + Anchored Desktop Dropdown */}
+        <div ref={fraudQuickRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsFraudQuickCheckOpen((prev) => !prev)}
+            className={`${HEADER_ICON_BTN_BASE} ${
+              isFraudQuickCheckOpen
+                ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                : 'bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-[#0F766E] dark:text-teal-400 border-slate-200/70 dark:border-slate-700/80'
+            }`}
+            title={isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
+            aria-label={isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
+            aria-expanded={isFraudQuickCheckOpen}
+          >
+            <ShieldCheck className="w-[18px] h-[18px]" strokeWidth={1.9} />
+          </button>
+
+          {/* Desktop Anchored Compact Dropdown (ADDENDUM FC2 — NOT a giant centred modal) */}
+          {isFraudQuickCheckOpen && (
+            <div className="hidden sm:block absolute right-0 mt-2 w-[380px] md:w-[400px] max-h-[82vh] overflow-y-auto bg-[#FFF9EC] rounded-2xl border border-[#EAE0C8] shadow-2xl p-4 space-y-3 z-50">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-8 h-8 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </span>
+                  <h2 className="text-sm font-bold text-slate-900 truncate">
+                    {isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsFraudQuickCheckOpen(false)}
+                  className="min-h-[36px] min-w-[36px] rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-[#EAE0C8] flex items-center justify-center cursor-pointer shrink-0"
+                  aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <CourierFraudCheckSharedView
+                compact
+                siteSettings={siteSettings}
+                orders={orders}
+                customers={customers}
+                activeReport={quickCheckReport}
+                onReportChange={handleQuickReportChange}
+                selectedCourierId={null}
+                onNavigateToIntegration={() => {
+                  setIsFraudQuickCheckOpen(false);
+                  onSelectTab('integration-settings');
+                }}
+                onNavigateToOrdersWithPhone={(phone) => {
+                  setIsFraudQuickCheckOpen(false);
+                  if (onNavigateToOrdersWithPhone) {
+                    onNavigateToOrdersWithPhone(phone);
+                  } else {
+                    onSelectTab('orders');
+                  }
+                }}
+                onOpenFullPageWithReport={(report) => {
+                  setIsFraudQuickCheckOpen(false);
+                  if (onOpenCourierFraudWithReport) {
+                    onOpenCourierFraudWithReport(report);
+                  } else {
+                    onSelectTab('courier-fraud');
+                  }
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* (u) Header Quick-SMS Tool — appears ONLY while an SMS gateway is connected in Integration */}
+        <HeaderQuickSmsPopup
+          orders={orders}
+          customers={customers}
+          siteSettings={siteSettings}
+          triggerClassName={HEADER_ICON_BTN_BASE}
+        />
+
         {/* Day / Night Theme Toggle */}
-        <ThemeToggle variant="compact" />
+        <ThemeToggle variant="compact" className={HEADER_ICON_BTN_BASE} />
 
         {/* Global Language Switcher Icon Button */}
         <button
           type="button"
           onClick={toggleLanguage}
-          className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer flex items-center gap-1 font-extrabold text-xs"
+          className={`${HEADER_ICON_BTN_BASE} sm:w-auto sm:px-2.5 sm:gap-1.5 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80 font-extrabold text-xs`}
           title={language === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-          aria-label="Toggle Language"
+          aria-label={language === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
         >
-          <Globe className="w-4 h-4 text-emerald-500" />
-          <span className="text-[11px] font-black uppercase tracking-wider">{language === 'bn' ? 'BN' : 'EN'}</span>
+          <Globe className="w-[18px] h-[18px] text-emerald-600 dark:text-emerald-400 shrink-0" strokeWidth={1.9} />
+          <span className="hidden sm:inline text-[11px] font-black uppercase tracking-wider">
+            {language === 'bn' ? 'BN' : 'EN'}
+          </span>
         </button>
 
-        {/* Notifications Dropdown */}
+        {/* Notifications Dropdown — B2: Badge count strictly matches visible unread list items */}
         <div
           ref={notifRef}
           onMouseEnter={handleNotifMouseEnter}
           onMouseLeave={handleNotifMouseLeave}
-          className="relative"
+          className="relative shrink-0"
         >
           <button
             onClick={() => setIsNotifOpen(!isNotifOpen)}
-            className="relative p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            aria-label="Notifications"
+            className={`relative ${HEADER_ICON_BTN_BASE} bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80`}
+            aria-label={isBn ? 'বিজ্ঞপ্তি' : 'Notifications'}
             aria-expanded={isNotifOpen}
           >
-            <Bell className="w-5 h-5" />
+            <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
             {unreadCount > 0 && (
-              <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
-                {unreadCount}
+              <span
+                data-testid="header-notif-badge"
+                className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums"
+              >
+                {isBn ? toBanglaDigits(unreadCount) : unreadCount}
               </span>
             )}
           </button>
@@ -265,16 +474,17 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
               <div className="px-4 py-3 bg-slate-900 dark:bg-slate-950 text-white flex items-center justify-between border-b border-slate-800">
                 <div className="flex items-center gap-2">
                   <Bell className="w-4 h-4 text-sky-400" />
-                  <span className="font-bold text-xs">Notifications</span>
+                  <span className="font-bold text-xs">{isBn ? 'বিজ্ঞপ্তি' : 'Notifications'}</span>
                   {unreadCount > 0 && (
-                    <span className="px-1.5 py-0.2 bg-sky-500 text-white text-[10px] font-bold rounded-full">
-                      {unreadCount} New
+                    <span className="px-1.5 py-0.5 bg-[#0F766E] text-white text-[10px] font-bold rounded-full tabular-nums">
+                      {isBn ? `${toBanglaDigits(unreadCount)}টি নতুন` : `${unreadCount} New`}
                     </span>
                   )}
                 </div>
                 <button
                   onClick={() => setIsNotifOpen(false)}
-                  className="text-slate-400 hover:text-white"
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -283,67 +493,85 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
               <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                 {notifications.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-400">
-                    No notifications yet.
+                    {isBn ? 'কোনো নতুন বিজ্ঞপ্তি নেই।' : 'No notifications yet.'}
                   </div>
                 ) : (
-                  notifications.slice(0, 10).map((n) => (
-                    <div
-                      key={n.id}
-                      onClick={() => {
-                        onMarkNotificationRead(n.id);
-                        if (n.type === 'order') onSelectTab('orders');
-                        if (n.type === 'stock') onSelectTab('inventory');
-                        if (n.type === 'review') onSelectTab('reviews');
-                        if (n.type === 'payment') onSelectTab('payments');
-                        setIsNotifOpen(false);
-                      }}
-                      className={`p-3.5 text-xs transition-colors cursor-pointer flex items-start gap-3 ${
-                        n.isRead
-                          ? 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                          : 'bg-sky-50/60 dark:bg-sky-950/40 hover:bg-sky-50 dark:hover:bg-sky-950/60 font-medium'
-                      }`}
-                    >
-                      <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
-                        {getNotifIcon(n.type)}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-1 mb-0.5">
-                          <p className="font-bold text-slate-800 dark:text-slate-100 truncate">{n.title}</p>
-                          <span className="text-[10px] text-slate-400 shrink-0">
-                            {new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
+                  notifications.slice(0, 20).map((n) => {
+                    const timeStr = new Date(n.createdAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    return (
+                      <div
+                        key={n.id}
+                        onClick={() => {
+                          onMarkNotificationRead(n.id);
+                          if (n.type === 'order') {
+                            if (n.id.startsWith('live-pending-') && onOpenPendingOrders) {
+                              onOpenPendingOrders();
+                            } else {
+                              onSelectTab('orders');
+                            }
+                          }
+                          if (n.type === 'stock') {
+                            if (onOpenLowStockInventory) onOpenLowStockInventory();
+                            else onSelectTab('inventory');
+                          }
+                          if (n.type === 'review') onSelectTab('reviews');
+                          if (n.type === 'payment') onSelectTab('payments');
+                          setIsNotifOpen(false);
+                        }}
+                        className={`p-3.5 text-xs transition-colors cursor-pointer flex items-start gap-3 ${
+                          n.isRead
+                            ? 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                            : 'bg-sky-50/60 dark:bg-sky-950/40 hover:bg-sky-50 dark:hover:bg-sky-950/60 font-medium'
+                        }`}
+                      >
+                        <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
+                          {getNotifIcon(n.type)}
                         </div>
-                        <p className="text-slate-600 dark:text-slate-300 text-[11px] leading-relaxed line-clamp-2">
-                          {n.message}
-                        </p>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1 mb-0.5">
+                            <p className="font-bold text-slate-800 dark:text-slate-100 truncate">{n.title}</p>
+                            <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                              {isBn ? toBanglaDigits(timeStr) : timeStr}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 text-[11px] leading-relaxed line-clamp-2">
+                            {n.message}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 
-              <div className="p-2 bg-slate-50 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800 text-center">
-                <button
-                  onClick={() => {
-                    notifications.forEach((n) => onMarkNotificationRead(n.id));
-                    setIsNotifOpen(false);
-                  }}
-                  className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 cursor-pointer"
-                >
-                  Mark All as Read
-                </button>
-              </div>
+              {notifications.length > 0 && (
+                <div className="p-2 bg-slate-50 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800 text-center">
+                  <button
+                    onClick={() => {
+                      notifications.forEach((n) => onMarkNotificationRead(n.id));
+                      setIsNotifOpen(false);
+                    }}
+                    className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    {isBn ? 'সব পঠিত করুন' : 'Mark All as Read'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Staff Mini Avatar Dropdown */}
-        <div ref={profileRef} className="relative pl-2 border-l border-slate-200 dark:border-slate-800">
+        <div ref={profileRef} className="relative sm:pl-1.5 sm:border-l border-slate-200 dark:border-slate-800 shrink-0">
           <button
             onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}
-            className="flex items-center gap-2 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="h-11 sm:h-10 min-w-[35px] min-[400px]:min-w-[44px] sm:min-w-0 px-0.5 sm:px-1.5 rounded-xl flex items-center justify-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label={isBn ? 'অ্যাকাউন্ট মেনু' : 'Account menu'}
           >
-            <div className="w-8 h-8 rounded-full bg-slate-900 dark:bg-sky-600 text-white font-bold flex items-center justify-center text-xs shadow-xs">
+            <div className="w-8 h-8 rounded-full bg-slate-900 dark:bg-sky-600 text-white font-bold flex items-center justify-center text-xs shadow-xs shrink-0">
               {currentStaff?.name ? currentStaff.name.charAt(0).toUpperCase() : 'A'}
             </div>
             <div className="hidden xl:block text-left">
@@ -370,7 +598,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                   className="w-full text-left px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2 cursor-pointer"
                 >
                   <Key className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                  <span>Change Password</span>
+                  <span>{isBn ? 'পাসওয়ার্ড পরিবর্তন' : 'Change Password'}</span>
                 </button>
               )}
 
@@ -382,7 +610,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                 className="w-full text-left px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2 cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                <span>View Store</span>
+                <span>{isBn ? 'স্টোর দেখুন' : 'View Store'}</span>
               </button>
 
               <div className="border-t border-slate-100 dark:border-slate-800 my-1"></div>
@@ -393,15 +621,101 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                   onLogout();
                 }}
                 className="w-full text-left px-4 py-2.5 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-bold flex items-center gap-2 cursor-pointer transition-colors"
-                title="Log Out & Return to Home"
+                title={isBn ? 'লগ আউট করুন' : 'Log Out & Return to Home'}
               >
                 <LogOut className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                <span>Log Out</span>
+                <span>{isBn ? 'লগ আউট' : 'Log Out'}</span>
               </button>
             </div>
           )}
         </div>
       </div>
+
+      {/* Mobile Compact Bottom Sheet (< 640px only; Desktop uses anchored dropdown above) */}
+      {isFraudQuickCheckOpen && (
+        <div
+          className="sm:hidden fixed inset-0 z-50 bg-slate-900/40 flex items-end justify-center"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsFraudQuickCheckOpen(false);
+            }
+          }}
+        >
+          <div className="w-full max-h-[86vh] overflow-y-auto bg-[#FFF9EC] rounded-t-2xl border-t border-[#EAE0C8] shadow-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4" />
+                </span>
+                <h2 className="text-base font-bold text-slate-900 truncate">
+                  {isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFraudQuickCheckOpen(false)}
+                className="min-h-[44px] min-w-[44px] rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-[#EAE0C8] flex items-center justify-center cursor-pointer shrink-0"
+                aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <CourierFraudCheckSharedView
+              compact
+              siteSettings={siteSettings}
+              orders={orders}
+              customers={customers}
+              activeReport={quickCheckReport}
+              onReportChange={handleQuickReportChange}
+              selectedCourierId={null}
+              onNavigateToIntegration={() => {
+                setIsFraudQuickCheckOpen(false);
+                onSelectTab('integration-settings');
+              }}
+              onNavigateToOrdersWithPhone={(phone) => {
+                setIsFraudQuickCheckOpen(false);
+                if (onNavigateToOrdersWithPhone) {
+                  onNavigateToOrdersWithPhone(phone);
+                } else {
+                  onSelectTab('orders');
+                }
+              }}
+              onOpenFullPageWithReport={(report) => {
+                setIsFraudQuickCheckOpen(false);
+                if (onOpenCourierFraudWithReport) {
+                  onOpenCourierFraudWithReport(report);
+                } else {
+                  onSelectTab('courier-fraud');
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
+      {/* Global Search Spotlight Modal / Mobile Full-Screen Sheet */}
+      <AdminGlobalSearchModal
+        isOpen={isGlobalSearchOpen}
+        onClose={() => setIsGlobalSearchOpen(false)}
+        currentRole={currentRole}
+        currentStaff={currentStaff}
+        orders={orders}
+        products={products}
+        customers={customers}
+        onSelectTab={(tab) => onSelectTab(tab)}
+        onOpenOrder={(order) => {
+          if (onOpenOrder) onOpenOrder(order);
+          else onSelectTab('orders');
+        }}
+        onOpenProduct={(product) => {
+          if (onOpenProduct) onOpenProduct(product);
+          else onSelectTab('products');
+        }}
+        onOpenCustomer={(customerKey) => {
+          if (onOpenCustomer) onOpenCustomer(customerKey);
+          else onSelectTab('customers');
+        }}
+      />
     </header>
   );
 };

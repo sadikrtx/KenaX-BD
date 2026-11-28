@@ -11,8 +11,10 @@ import type {
 } from '../types/index.ts';
 import { db, isQuotaExceededError, markQuotaExceeded, isQuotaExceededFlag } from './firebase.ts';
 import { doc, getDoc, setDoc, onSnapshot, collection, addDoc, getDocs, query, orderBy, limit } from 'firebase/firestore';
+import { NEW_TELEGRAM_TEMPLATES } from './telegramAutomationHelpers.ts';
 
 export const DEFAULT_TELEGRAM_TEMPLATES: Record<TelegramEventType, TelegramTemplate> = {
+  ...NEW_TELEGRAM_TEMPLATES,
   admin_new_order: {
     id: 'admin_new_order',
     title: 'New Order Alert (Admin & Staff)',
@@ -488,12 +490,6 @@ export const DEFAULT_TELEGRAM_BOT_SETTINGS: TelegramBotSettings = {
   notifySuperAdminOnProductCreated: true,
   notifySuperAdminOnDiscountCreated: true,
   notifySuperAdminOnCouponCreated: true,
-  telegramMiniAppEnabled: true,
-  telegramMiniAppButtonTitle: '🛍️ Open KenaX Store',
-  telegramMiniAppAutoFill: true,
-  telegramMiniAppHaptics: true,
-  telegramMiniAppThemeSync: true,
-  telegramMiniAppTrackOrderButton: true,
   customerNotifyStatuses: {
     confirmed: true,
     processing: true,
@@ -503,6 +499,31 @@ export const DEFAULT_TELEGRAM_BOT_SETTINGS: TelegramBotSettings = {
     cancelled: true,
     refunded: true,
   },
+  // 10 Owner-Approved New Alert Toggles (ALL start OFF)
+  notifyLowStockAlert: false,
+  notifyHighRiskFraudOrder: false,
+  notifyCourierDuesSummary: false,
+  notifyDailySalesSummary: false,
+  notifyDeliveryFailedAlert: false,
+  notifyBadRatingReview: false,
+  notifyIncompleteOrderAlert: false,
+  notifyChatbotUnanswered: false,
+  notifyLargeOrderAlert: false,
+  notifyReturnRequestAlert: false,
+  largeOrderThreshold: 5000,
+  dailySummaryTime: '22:00',
+  pinDailySalesSummary: true,
+  morningBriefingEnabled: false,
+  morningBriefingTime: '09:00',
+  newOrderSendProductPhoto: true,
+  chatRouting: {},
+  quietHours: {
+    enabled: false,
+    startHour: '23:00',
+    endHour: '08:00',
+  },
+  failureWarningThreshold: 3,
+  staffChatLinks: [],
   templates: DEFAULT_TELEGRAM_TEMPLATES,
 };
 
@@ -518,12 +539,22 @@ export function getTelegramSettingsSync(): TelegramBotSettings {
     const local = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (local) {
       const parsed = JSON.parse(local);
+      delete parsed.telegramMiniAppEnabled;
+      delete parsed.telegramMiniAppButtonTitle;
+      delete parsed.telegramMiniAppAutoFill;
+      delete parsed.telegramMiniAppHaptics;
+      delete parsed.telegramMiniAppThemeSync;
+      delete parsed.telegramMiniAppTrackOrderButton;
       return {
         ...DEFAULT_TELEGRAM_BOT_SETTINGS,
         ...parsed,
         customerNotifyStatuses: {
           ...DEFAULT_TELEGRAM_BOT_SETTINGS.customerNotifyStatuses,
           ...(parsed.customerNotifyStatuses || {}),
+        },
+        quietHours: {
+          ...DEFAULT_TELEGRAM_BOT_SETTINGS.quietHours!,
+          ...(parsed.quietHours || {}),
         },
         templates: {
           ...DEFAULT_TELEGRAM_TEMPLATES,
@@ -586,6 +617,7 @@ export async function getTelegramSettingsFromDB(): Promise<TelegramBotSettings> 
     ...localSettings,
     ...(firestoreSettings || {}),
     ...(serverSettings || {}),
+    botToken: '',
     customerNotifyStatuses: {
       ...DEFAULT_TELEGRAM_BOT_SETTINGS.customerNotifyStatuses,
       ...(localSettings.customerNotifyStatuses || {}),
@@ -601,41 +633,45 @@ export async function getTelegramSettingsFromDB(): Promise<TelegramBotSettings> 
   };
 
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ ...merged, botToken: '' }));
   } catch {}
 
   return merged;
 }
 
 /**
- * Save Telegram settings to Server API, Firestore, and localStorage
- * Guaranteed to resolve promptly without hanging
+ * Save Telegram settings to Server API, Firestore, and localStorage (secrets are saved ONLY to server vault)
  */
 export async function saveTelegramSettingsToDB(settings: TelegramBotSettings): Promise<boolean> {
-  // 1. Immediate LocalStorage Write
-  try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(settings));
-  } catch {}
-
-  const payload = {
+  const incomingToken = String(settings.botToken || '').trim();
+  const safeLocalPayload = {
     ...settings,
+    botToken: '',
     updatedAt: new Date().toISOString(),
   };
 
-  // 2. Server API Write (synchronous disk persistence)
+  // 1. Immediate LocalStorage Write (never stores botToken)
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(safeLocalPayload));
+  } catch {}
+
+  // 2. Server API Write (server extracts incomingToken into integrationsStore vault & scrubs disk)
   const serverSavePromise = fetch('/api/telegram/settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ settings: payload }),
-  }).catch(() => {
-    return null;
-  });
+    body: JSON.stringify({
+      settings: {
+        ...safeLocalPayload,
+        ...(incomingToken ? { botToken: incomingToken } : {}),
+      },
+    }),
+  }).catch(() => null);
 
-  // 3. Firestore Write with 3.5s safety timeout
+  // 3. Firestore Write with 3.5s safety timeout (never stores botToken)
   const firestoreSavePromise = (async () => {
     if (!db || isQuotaExceededFlag) return true;
     try {
-      await setDoc(doc(db, 'system_settings', SETTINGS_DOC_ID), payload, { merge: true });
+      await setDoc(doc(db, 'system_settings', SETTINGS_DOC_ID), safeLocalPayload, { merge: true });
       return true;
     } catch (err) {
       if (isQuotaExceededError(err)) markQuotaExceeded(err);
@@ -648,7 +684,6 @@ export async function saveTelegramSettingsToDB(settings: TelegramBotSettings): P
     new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 3500)),
   ]);
 
-  // Wait for both writes to settle promptly
   try {
     await Promise.allSettled([serverSavePromise, firestoreWithTimeout]);
   } catch {}
@@ -672,6 +707,7 @@ export function subscribeToTelegramSettings(callback: (settings: TelegramBotSett
               ...DEFAULT_TELEGRAM_BOT_SETTINGS,
               ...localSettings,
               ...data,
+              botToken: '',
               customerNotifyStatuses: {
                 ...DEFAULT_TELEGRAM_BOT_SETTINGS.customerNotifyStatuses,
                 ...(localSettings.customerNotifyStatuses || {}),
@@ -684,7 +720,7 @@ export function subscribeToTelegramSettings(callback: (settings: TelegramBotSett
               },
             };
             try {
-              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
+              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ ...merged, botToken: '' }));
             } catch {}
             callback(merged);
           }
@@ -700,9 +736,9 @@ export function subscribeToTelegramSettings(callback: (settings: TelegramBotSett
 }
 
 /**
- * Test Telegram bot connection using Server proxy or direct getMe endpoint
+ * Test Telegram bot connection strictly via Server proxy
  */
-export async function testTelegramBotConnection(token: string): Promise<{
+export async function testTelegramBotConnection(token?: string): Promise<{
   success: boolean;
   botInfo?: {
     id: number;
@@ -712,140 +748,94 @@ export async function testTelegramBotConnection(token: string): Promise<{
   };
   error?: string;
 }> {
-  const cleanToken = token.trim();
-  if (!cleanToken) {
-    return { success: false, error: 'Bot token cannot be empty.' };
-  }
-
-  // 1. Try server-side endpoint first (immune to client-side CORS / adblock / DNS blocks)
+  const cleanToken = String(token || '').trim();
   try {
     const sRes = await fetch('/api/telegram/test-bot', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: cleanToken }),
+      body: JSON.stringify(cleanToken ? { token: cleanToken } : {}),
     });
-    if (sRes.ok) {
-      const sData = await sRes.json();
-      if (sData && (sData.success || sData.botInfo)) {
-        return {
-          success: true,
-          botInfo: sData.botInfo,
-        };
-      } else if (sData && sData.error) {
-        return {
-          success: false,
-          error: sData.error,
-        };
-      }
-    }
-  } catch (serverErr) {
-    // Fallback to direct client fetch
-  }
-
-  // 2. Direct client fetch fallback
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${cleanToken}/getMe`, {
-      method: 'GET',
-    });
-    const data = await res.json();
-    if (data.ok && data.result) {
+    const sData = await sRes.json().catch(() => ({}));
+    if (sRes.ok && sData && (sData.success || sData.botInfo)) {
       return {
         success: true,
-        botInfo: {
-          id: data.result.id,
-          firstName: data.result.first_name,
-          username: data.result.username || '',
-          canJoinGroups: !!data.result.can_join_groups,
-        },
+        botInfo: sData.botInfo,
       };
     }
     return {
       success: false,
-      error: data.description || 'Telegram API returned error.',
+      error: sData?.error || `Telegram সার্ভার যাচাই ব্যর্থ (HTTP ${sRes.status})।`,
     };
   } catch (err: any) {
     return {
       success: false,
-      error: err.message || 'Network request to Telegram API failed.',
+      error: err?.message || 'Telegram সার্ভার সংযোগ ব্যর্থ হয়েছে।',
     };
   }
 }
 
 /**
- * Send raw Telegram message
+ * Send raw Telegram message strictly via /api/telegram/send server proxy
  */
 export async function sendTelegramMessage(params: {
-  botToken: string;
+  botToken?: string;
   chatId: string;
   text: string;
   parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
 }): Promise<{ success: boolean; messageId?: number; error?: string }> {
-  const token = params.botToken.trim();
   const chatId = params.chatId.trim();
-
-  if (!token) {
-    return { success: false, error: 'Telegram Bot Token is not configured.' };
-  }
   if (!chatId) {
     return { success: false, error: 'Telegram Chat ID is missing.' };
   }
 
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const res = await fetch('/api/telegram/send', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        chat_id: chatId,
+        chatId,
         text: params.text,
-        parse_mode: params.parseMode || 'HTML',
-        disable_web_page_preview: true,
+        parseMode: params.parseMode || 'HTML',
+        disableWebPagePreview: true,
       }),
     });
 
-    const data = await res.json();
-    if (data.ok && data.result) {
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok && data.result) {
       return { success: true, messageId: data.result.message_id };
     }
     return {
       success: false,
-      error: data.description || 'Failed to dispatch Telegram message.',
+      error: data.description || data.error || 'Failed to dispatch Telegram message.',
     };
   } catch (err: any) {
     return {
       success: false,
-      error: err.message || 'Telegram network request failed.',
+      error: err.message || 'Telegram server request failed.',
     };
   }
 }
 
 /**
- * Send photo to Telegram chat or channel with caption
+ * Send photo to Telegram chat or channel via /api/telegram/send-photo server proxy
  */
 export async function sendTelegramPhoto(params: {
-  botToken: string;
+  botToken?: string;
   chatId: string;
   photoUrl: string;
   caption?: string;
   parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
 }): Promise<{ success: boolean; messageId?: number; error?: string }> {
-  const token = params.botToken.trim();
   const chatId = params.chatId.trim();
   const photo = params.photoUrl?.trim();
 
-  if (!token) {
-    return { success: false, error: 'Telegram Bot Token is not configured.' };
-  }
   if (!chatId) {
     return { success: false, error: 'Telegram Chat ID / Channel ID is missing.' };
   }
 
-  // If photo is not a valid web URL (e.g. data URL or empty), fallback to text message
   if (!photo || photo.startsWith('data:') || !photo.startsWith('http')) {
     if (params.caption) {
       return sendTelegramMessage({
-        botToken: token,
         chatId,
         text: params.caption,
         parseMode: params.parseMode,
@@ -855,28 +845,24 @@ export async function sendTelegramPhoto(params: {
   }
 
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+    const res = await fetch('/api/telegram/send-photo', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        chat_id: chatId,
-        photo: photo,
+        chatId,
+        photoUrl: photo,
         caption: params.caption || '',
-        parse_mode: params.parseMode || 'HTML',
+        parseMode: params.parseMode || 'HTML',
       }),
     });
 
-    const data = await res.json();
-    if (data.ok && data.result) {
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok && data.result) {
       return { success: true, messageId: data.result.message_id };
     }
 
-    // Fallback to text message if photo delivery failed
     if (params.caption) {
       return sendTelegramMessage({
-        botToken: token,
         chatId,
         text: params.caption,
         parseMode: params.parseMode,
@@ -885,13 +871,11 @@ export async function sendTelegramPhoto(params: {
 
     return {
       success: false,
-      error: data.description || 'Failed to dispatch Telegram photo.',
+      error: data.description || data.error || 'Failed to dispatch Telegram photo.',
     };
   } catch (err: any) {
-    // Fallback to text message if network error
     if (params.caption) {
       return sendTelegramMessage({
-        botToken: token,
         chatId,
         text: params.caption,
         parseMode: params.parseMode,
@@ -1065,7 +1049,7 @@ export async function triggerTelegramNewOrder(
 ): Promise<void> {
   try {
     const settings = customSettings || (await getTelegramSettingsFromDB());
-    if (!settings.enabled || !settings.botToken) return;
+    if (!settings.enabled || !(settings as any).hasBotToken && !settings.botToken) return;
 
     const itemsSummary = (order.items || [])
       .map(
@@ -1093,7 +1077,7 @@ export async function triggerTelegramNewOrder(
       '{{paymentMethod}}': order.paymentMethod || 'Cash on Delivery',
       '{{paidAmount}}': (order.paidAmount || 0).toLocaleString(),
       '{{dueAmount}}': (order.dueAmount || order.totalAmount || 0).toLocaleString(),
-      '{{helpline}}': '+880 1700-123456',
+      '{{helpline}}': '+880 1887-713212',
     };
 
     // 1. Send to Admin, Staff & Super Admin
@@ -1132,7 +1116,6 @@ export async function triggerTelegramNewOrder(
     }
 
     // 2. Send to Customer if customer has a Telegram Chat ID
-    const customerChatId = order.telegramChatId || order.deliveryMobile;
     if (settings.notifyCustomerOnOrderPlaced && order.telegramChatId) {
       const custTemplate = settings.templates.customer_order_placed;
       if (custTemplate?.enabled) {
@@ -1266,7 +1249,7 @@ export async function triggerTelegramOrderStatusChange(params: {
       '{{courierName}}': courierDisplay || 'N/A',
       '{{trackingNumber}}': trackingDisplay || 'N/A',
       '{{courierSection}}': courierSection,
-      '{{helpline}}': '+880 1700-123456',
+      '{{helpline}}': '+880 1887-713212',
     };
 
     // A) Send Super Admin Notification WITH STAFF INFORMATION

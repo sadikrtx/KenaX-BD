@@ -1,0 +1,43 @@
+# KenaX BD — Policies & Legal Pages — FULL REBUILD with rich-text editor — 2026-11-23 — READY, NOT SENT (v2 — + ADDENDUM (Z): add-flow ease, explicit responsive, own storefront page, ~22:53 call)
+# Owner-dictated 2026-11-23 ~22:51 (voice call): the Policies page is rebuilt beautiful/smart to Muse's design. Core demand: a REAL rich-text editor — text pasted from ChatGPT keeps its formatting (bold, lists, styles) same-to-same; writing his own: paragraphs, headings, text size, tables, star marks, red alert boxes, highlights. Policies addable/removable (Return, Exchange, Privacy, Terms of Service…); duplicate-name warning. Audit basis: kenax-privacy-store-policies audit 2026-11-22 — 5 policies carrying the fake template identity in their contact blocks; gadget wording inside policy texts is FLAG-ONLY (report, never edit — owner's earlier order). The authorised identity fix (2026-11-22 ~20:51) applies to the contact strings only (§5).
+
+FULLY REBUILD the **Policies & Legal Pages** admin tab AND the storefront policy pages it publishes (Firebase web app, Bangla-first). Old UI discarded. This tab is the single home of policy content; the duplicate sub-view inside the সেটিংস tab becomes a simple link card to this tab (verify it reads the same stored policies first — if it does not, report prominently instead of linking).
+
+## 1. POLICY LIST (admin)
+Clean cards, one per policy: name, status chip (প্রকাশিত / খসড়া), last-updated date, footer visibility switch, drag to reorder (this order = the storefront footer order). Actions per card: Edit, Duplicate, Delete (confirmation), Preview (the storefront page in a new tab). "+ নতুন পলিসি" one clear button. Search when the list grows. Starter choices on create: Return Policy / Exchange Policy / Privacy Policy / Terms of Service / Shipping Policy / নিজের মতো (custom) — a starter gives an EMPTY skeleton of Bangla section headings only; you must NOT write legal text for the owner — the words are his.
+DUPLICATE-NAME RULE (owner's demand): creating or renaming to a name that already exists shows an immediate warning ("এই নামে একটি পলিসি ইতিমধ্যে আছে") and blocks saving until the name differs.
+
+## 2. THE EDITOR — a real rich-text editor (the heart of this rebuild)
+A proper page (not a popup): title field, slug auto-built from the name (editable), status (খসড়া / প্রকাশিত), and the body editor with a clean toolbar:
+- Headings (বড় শিরোনাম / ছোট শিরোনাম), paragraph, bold, italic, underline, text size up/down, text colour + highlight (marker) colour
+- Lists: bullet, numbered, and ★ star-mark list
+- Table insert/edit (rows/columns add-remove), link insert/edit, undo/redo, fullscreen
+- Special blocks: **লাল সতর্কতা (red alert box)**, plus তথ্য (info) and টিপস (tip) boxes in the store's palette — inserted as styled blocks, editable as text
+- PASTE FIDELITY (owner's core demand): pasting formatted text from ChatGPT, a web page or Word keeps its bold/italic/headings/lists/tables — same-to-same — while stripping junk styling (foreign fonts/colours/backgrounds normalised to the store's reading style) and removing anything unsafe. A "শুধু লেখা হিসেবে বসান" (paste as plain text) option sits beside it.
+- SAFETY: stored content is sanitised — no scripts, no event handlers, no external embeds — the storefront renders policy HTML safely. State your sanitiser approach in the report.
+Autosave draft with a truthful state ("খসড়া সেভ হয়েছে · সময়"); leaving with unsaved changes asks first.
+
+## 3. STOREFRONT POLICY PAGES — rebuilt for reading
+One clean reading page per published policy: comfortable measure, the policy name, "সর্বশেষ হালনাগাদ: <date>" (set automatically on every save), an auto-built সূচিপত্র (table of contents) from the headings with tap-to-jump (on mobile it collapses), alert/info/tip boxes and tables rendered beautifully and responsively, print-friendly. Draft policies never appear. The storefront footer lists the published, footer-visible policies in the admin's drag order — automatically, from the same stored data.
+
+## 4. CONTACT BLOCK — one source
+Where a policy page shows store contact info, it renders from **Store Profile** (the single identity source) — not from text baked into the policy body.
+
+## 5. THE CONTACT-STRING FIX (owner-authorised 2026-11-22)
+Inside the EXISTING policies' stored texts, replace ONLY the exact fake contact strings — +880 1700-123456, +880 1911-987654, +880 1700-000000, support@kenaxbd.com, sales@kenaxbd.com, "House 45, Road 27, Dhanmondi" — with the real ones (phone +880 1887-713212, email kenaxbd@gmail.com, Tangail, Bangladesh). Every other word of the existing policies stays exactly as stored — gadget-era wording inside policy texts is listed in your report as OWNER ACTION, never edited.
+
+## 6. RULES
+No subtitles. Palette: Deep Teal #0F766E, Marigold #F2A007, Warm Ivory #FFF9EC (admin); storefront pages in the storefront's own current colours. Full Bangla chrome in BN mode. Admin editor + list and storefront pages fully responsive (editor usable at 360px — toolbar scrolls/wraps, never overflows). Existing 5 policies migrate exactly (beyond §5's string fix). No charts.
+
+## REPORT (required)
+Files changed; worked checks — paste a formatted sample (bold + bullet list + a table + a heading) from an external source and show it rendering identically in the editor and on the storefront page; build a policy using heading/star list/red alert/highlight/table and show the storefront result on desktop + mobile; duplicate-name warning firing; a draft policy absent from the storefront while a published one appears in the footer in drag order; the সূচিপত্র jumping to a heading; §5 replacements made (count per policy); the Settings sub-view same-data verdict; sanitiser approach; build/test results; OWNER ACTION list (gadget wording in policy texts).
+
+---
+
+## ADDENDUM (Z) — ADD-FLOW EASE + RESPONSIVE + OWN PAGE (owner, 2026-11-23 ~22:53) — IN SCOPE
+Z1. INTERNAL NOTE per policy: a small admin-only note field on each policy card ("কেন এই পলিসি / কার জন্য") — never shown on the storefront.
+Z2. PRE-PUBLISH CHECKS: before a policy is set to প্রকাশিত, run a short check list and show the results in Bangla — body links that do not resolve, empty headings, an empty body, leftover placeholder text (e.g. "lorem", "xxx", "এখানে লিখুন"). Warnings advise; only an empty body blocks publishing.
+Z3. EDIT HISTORY per policy: last edited by + when, shown on the card (recorded on save; use the app's Activity Log if it already captures it, otherwise store the two fields on the policy — never fabricate older history).
+Z4. PUBLISH PREVIEW: the Preview action offers ডেস্কটপ / মোবাইল views of the storefront page before publishing.
+Z5. RESPONSIVE — EXPLICIT (owner asked by name): the policy LIST, the EDITOR and the STOREFRONT policy pages are all fully responsive for mobile view and desktop view — editor toolbar wraps cleanly at 360px, tables scroll inside their block (never widening the page), verified at 360px, ~768px and desktop.
+Z6. OWN PAGE (owner's demand): on the storefront, clicking a policy opens it as its OWN separate page (its own route/URL from the slug) — never a popup, modal or in-page expansion. Footer and menu links navigate to that page, and the page's link is directly shareable.

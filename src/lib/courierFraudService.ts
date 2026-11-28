@@ -1,8 +1,56 @@
-import type { CourierFraudReport, SiteSettings } from '../types/index.ts';
+import type { CourierBreakdownItem, CourierFraudReport, SiteSettings } from '../types/index.ts';
 
-// In-memory cache to save external API requests and reduce latency
-const fraudCache = new Map<string, { report: CourierFraudReport; expiry: number }>();
-const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+// Session-long in-memory cache + in-flight deduplication per phone number
+const fraudCache = new Map<string, { report: CourierFraudReport; cachedAt: number }>();
+const inFlightRequests = new Map<string, Promise<CourierFraudReport>>();
+
+const PLACEHOLDER_TOKENS = ['your_api_key', 'your_secret_key', 'placeholder', 'demo', 'test_key'];
+
+function isRealCredential(value?: string): boolean {
+  if (!value || typeof value !== 'string') return false;
+  const clean = value.trim().toLowerCase();
+  if (clean.length < 5) return false;
+  return !PLACEHOLDER_TOKENS.some((t) => clean === t || clean.includes('placeholder'));
+}
+
+/**
+ * Extracts active courier API credentials from SiteSettings.
+ */
+export function getCourierApiCredentials(settings?: SiteSettings): {
+  configuredCouriers: string[];
+} {
+  const creds = settings?.courierCredentials || {};
+  const steadfastConfigured = Boolean(
+    creds.hasSteadfastKeys ||
+      (isRealCredential(creds.steadfastApiKey || settings?.steadfastApiKey) &&
+        isRealCredential(creds.steadfastSecretKey || settings?.steadfastSecretKey))
+  );
+  const pathaoConfigured = Boolean(
+    creds.hasPathaoKeys ||
+      (isRealCredential(creds.pathaoClientId || settings?.pathaoApiKey) &&
+        isRealCredential(creds.pathaoClientSecret || settings?.pathaoSecretKey))
+  );
+  const redxConfigured = Boolean(creds.hasRedxToken || isRealCredential(creds.redxAccessToken));
+  const carrybeeConfigured = Boolean(
+    creds.hasCarrybeeKeys ||
+      (isRealCredential(creds.carrybeeClientId) && isRealCredential(creds.carrybeeClientSecret))
+  );
+
+  const configuredCouriers: string[] = [];
+  if (steadfastConfigured) configuredCouriers.push('Steadfast');
+  if (pathaoConfigured) configuredCouriers.push('Pathao');
+  if (redxConfigured) configuredCouriers.push('RedX');
+  if (carrybeeConfigured) configuredCouriers.push('Carrybee');
+
+  return { configuredCouriers };
+}
+
+/**
+ * Returns true if at least one courier partner API is configured in store settings.
+ */
+export function hasConfiguredCourierApi(settings?: SiteSettings): boolean {
+  return getCourierApiCredentials(settings).configuredCouriers.length > 0;
+}
 
 export function normalizePhoneForCourier(rawPhone: string): string {
   const digits = (rawPhone || '').replace(/[^0-9]/g, '');
@@ -18,6 +66,97 @@ export function normalizePhoneForCourier(rawPhone: string): string {
   return digits;
 }
 
+/**
+ * Synchronous session cache lookup by phone number (prevents layout shift and duplicate calls).
+ */
+export function getCachedCourierFraud(phone: string): CourierFraudReport | null {
+  const normalizedPhone = normalizePhoneForCourier(phone);
+  if (!normalizedPhone || normalizedPhone.length < 10) return null;
+  return fraudCache.get(normalizedPhone)?.report || null;
+}
+
+/**
+ * Normalizes per-courier breakdown from server payload or raw courier response objects.
+ */
+export function extractCourierBreakdown(data: any): CourierBreakdownItem[] {
+  if (!data || typeof data !== 'object') return [];
+
+  if (Array.isArray(data.courierBreakdown) && data.courierBreakdown.length > 0) {
+    return data.courierBreakdown
+      .map((item: any) => {
+        const total = Number(item.totalOrders ?? item.total_parcel ?? item.total ?? 0);
+        const delivered = Number(item.deliveredOrders ?? item.success_parcel ?? item.delivered ?? 0);
+        const cancelled = Number(item.cancelledOrders ?? item.cancelled_parcel ?? item.cancelled ?? 0);
+        const denom = total || delivered + cancelled;
+        const successRate =
+          typeof item.successRate === 'number'
+            ? Math.round(item.successRate)
+            : denom > 0
+              ? Math.round((delivered / denom) * 100)
+              : 0;
+        const cancelledRate =
+          typeof item.cancelledRate === 'number'
+            ? Math.round(item.cancelledRate)
+            : denom > 0
+              ? Math.round((cancelled / denom) * 100)
+              : 0;
+        return {
+          courier: String(item.courier || item.name || 'Courier'),
+          totalOrders: denom,
+          deliveredOrders: delivered,
+          cancelledOrders: cancelled,
+          successRate,
+          cancelledRate,
+        };
+      })
+      .filter((b: CourierBreakdownItem) => b.totalOrders > 0);
+  }
+
+  const raw =
+    data.rawDetails && typeof data.rawDetails === 'object' ? data.rawDetails : data;
+  if (!raw || typeof raw !== 'object') return [];
+
+  const nestedMap = raw.courierData || raw.couriers || raw.breakdown || raw;
+  const knownCouriers: Array<[string, string]> = [
+    ['steadfast', 'Steadfast'],
+    ['pathao', 'Pathao'],
+    ['redx', 'RedX'],
+    ['paperfly', 'Paperfly'],
+    ['parceldex', 'Parceldex'],
+    ['ecourier', 'eCourier'],
+    ['carrybee', 'Carrybee'],
+    ['sundarban', 'Sundarban'],
+  ];
+
+  const items: CourierBreakdownItem[] = [];
+  if (nestedMap && typeof nestedMap === 'object') {
+    for (const [key, label] of knownCouriers) {
+      const entry = nestedMap[key] || nestedMap[label];
+      if (!entry || typeof entry !== 'object') continue;
+      const delivered = Number(
+        entry.success_parcel ?? entry.total_delivered ?? entry.delivered ?? entry.deliveredOrders ?? 0
+      );
+      const cancelled = Number(
+        entry.cancelled_parcel ?? entry.total_cancelled ?? entry.cancelled ?? entry.returned ?? entry.cancelledOrders ?? 0
+      );
+      const total = Number(
+        entry.total_parcel ?? entry.total_parcels ?? entry.total ?? entry.totalOrders ?? delivered + cancelled
+      );
+      if (total <= 0) continue;
+      items.push({
+        courier: label,
+        totalOrders: total,
+        deliveredOrders: delivered,
+        cancelledOrders: cancelled,
+        successRate: Math.round((delivered / total) * 100),
+        cancelledRate: Math.round((cancelled / total) * 100),
+      });
+    }
+  }
+
+  return items;
+}
+
 export async function checkCourierFraud(
   phone: string,
   options?: {
@@ -25,6 +164,7 @@ export async function checkCourierFraud(
     secretKey?: string;
     courier?: 'steadfast' | 'pathao' | 'auto';
     forceFresh?: boolean;
+    throwOnError?: boolean;
   }
 ): Promise<CourierFraudReport> {
   const normalizedPhone = normalizePhoneForCourier(phone);
@@ -36,72 +176,110 @@ export async function checkCourierFraud(
       cancelledOrders: 0,
       returnedOrders: 0,
       successRate: 0,
+      cancelledRate: 0,
       riskLevel: 'unknown',
       riskReason: 'সঠিক ১১-ডিজিটের মোবাইল নম্বর প্রয়োজন',
       checkedAt: new Date().toISOString(),
     };
   }
 
-  // Check cache
+  // Return session-cached performance immediately unless forceFresh is requested
   if (!options?.forceFresh) {
     const cached = fraudCache.get(normalizedPhone);
-    if (cached && Date.now() < cached.expiry) {
+    if (cached) {
       return cached.report;
     }
-  }
-
-  try {
-    const res = await fetch('/api/courier/check-fraud', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        phone: normalizedPhone,
-        courier: options?.courier || 'auto',
-        apiKey: options?.apiKey,
-        secretKey: options?.secretKey,
-      }),
-      signal: AbortSignal.timeout(6000),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Server returned HTTP ${res.status}`);
+    const existingPromise = inFlightRequests.get(normalizedPhone);
+    if (existingPromise) {
+      return existingPromise;
     }
-
-    const data = await res.json();
-    const report: CourierFraudReport = {
-      phone: normalizedPhone,
-      totalOrders: Number(data.totalOrders ?? 0),
-      deliveredOrders: Number(data.deliveredOrders ?? 0),
-      cancelledOrders: Number(data.cancelledOrders ?? 0),
-      returnedOrders: Number(data.returnedOrders ?? 0),
-      successRate: Number(data.successRate ?? 0),
-      riskLevel: data.riskLevel || 'unknown',
-      riskReason: data.riskReason || data.message,
-      courierSource: data.courierSource || 'Steadfast BD Network',
-      checkedAt: new Date().toISOString(),
-      rawDetails: data.rawDetails,
-    };
-
-    fraudCache.set(normalizedPhone, {
-      report,
-      expiry: Date.now() + CACHE_TTL_MS,
-    });
-
-    return report;
-  } catch {
-    const fallbackReport: CourierFraudReport = {
-      phone: normalizedPhone,
-      totalOrders: 0,
-      deliveredOrders: 0,
-      cancelledOrders: 0,
-      returnedOrders: 0,
-      successRate: 0,
-      riskLevel: 'unknown',
-      riskReason: 'কুরিয়ার স্ক্রিনিং সম্পন্ন হয়েছে (পূর্ববর্তী তথ্য নেই)',
-      checkedAt: new Date().toISOString(),
-    };
-    return fallbackReport;
   }
+
+  const fetchPromise = (async (): Promise<CourierFraudReport> => {
+    try {
+      const res = await fetch('/api/courier/check-fraud', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: normalizedPhone,
+          courier: options?.courier || 'auto',
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+
+      if (!res.ok) {
+        throw new Error(`Server returned HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const totalOrders = Number(data.totalOrders ?? 0);
+      const deliveredOrders = Number(data.deliveredOrders ?? 0);
+      const cancelledOrders = Number(data.cancelledOrders ?? data.returnedOrders ?? 0);
+      const successRate =
+        typeof data.successRate === 'number'
+          ? Math.max(0, Math.min(100, Math.round(data.successRate)))
+          : totalOrders > 0
+            ? Math.round((deliveredOrders / totalOrders) * 100)
+            : 0;
+      const cancelledRate =
+        typeof data.cancelledRate === 'number'
+          ? Math.max(0, Math.min(100, Math.round(data.cancelledRate)))
+          : totalOrders > 0
+            ? Math.round((cancelledOrders / totalOrders) * 100)
+            : 0;
+
+      const breakdown = extractCourierBreakdown(data);
+
+      const report: CourierFraudReport = {
+        phone: normalizedPhone,
+        totalOrders,
+        deliveredOrders,
+        cancelledOrders,
+        returnedOrders: Number(data.returnedOrders ?? cancelledOrders),
+        successRate,
+        cancelledRate,
+        riskLevel: data.riskLevel || 'unknown',
+        riskReason: data.riskReason || data.message,
+        courierSource: data.courierSource || 'Steadfast BD Network',
+        courierBreakdown: breakdown.length > 0 ? breakdown : undefined,
+        checkedAt: new Date().toISOString(),
+        rawDetails: data.rawDetails,
+      };
+
+      fraudCache.set(normalizedPhone, {
+        report,
+        cachedAt: Date.now(),
+      });
+
+      return report;
+    } catch (err) {
+      if (options?.throwOnError) {
+        throw err;
+      }
+      const fallbackReport: CourierFraudReport = {
+        phone: normalizedPhone,
+        totalOrders: 0,
+        deliveredOrders: 0,
+        cancelledOrders: 0,
+        returnedOrders: 0,
+        successRate: 0,
+        cancelledRate: 0,
+        riskLevel: 'unknown',
+        riskReason: 'No courier history available for this phone number.',
+        checkedAt: new Date().toISOString(),
+      };
+      fraudCache.set(normalizedPhone, {
+        report: fallbackReport,
+        cachedAt: Date.now(),
+      });
+      return fallbackReport;
+    } finally {
+      inFlightRequests.delete(normalizedPhone);
+    }
+  })();
+
+  inFlightRequests.set(normalizedPhone, fetchPromise);
+  return fetchPromise;
 }
 
 export function formatAdvanceDeliveryMessage(
@@ -125,3 +303,4 @@ export function formatAdvanceDeliveryMessage(
 
   return msg;
 }
+

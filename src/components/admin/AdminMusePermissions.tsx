@@ -24,9 +24,29 @@ import {
   ChevronDown,
   Folder,
   FolderOpen,
+  Pencil,
+  ExternalLink,
+  Search,
 } from 'lucide-react';
 import { db, auth, logActivityToDB, OperationType } from '../../lib/firebase';
 import { StaffUser, UserRole, ActivityLog } from '../../types';
+import { GmailPermissionsSection } from './GmailPermissionsSection';
+import { TelegramPermissionsSection } from './TelegramPermissionsSection';
+import { SmsPermissionsSection } from './SmsPermissionsSection';
+import { IntegrationPermissionSection } from './IntegrationPermissionSection';
+import { IntegrationLogo } from './integrations/IntegrationLogo';
+import { NewSectionModal } from './permissions/PermissionCreationModals';
+import type {
+  CustomPermissionSectionDef,
+  IntegrationPublicState,
+} from '../../lib/integrationCatalogue';
+import {
+  createCustomPermissionSection,
+  fetchIntegrationsHub,
+  fetchPermissionsOverview,
+  INTEGRATIONS_UPDATED_EVENT,
+  PERMISSIONS_UPDATED_EVENT,
+} from '../../lib/integrationsApiClient';
 
 // ============================================================================
 // 1. SIDEBAR SECTION & DASHBOARD TAB HIERARCHY (Mirrors AdminSidebar + Settings)
@@ -68,11 +88,6 @@ export const STORE_SETTINGS_SUBGROUPS: KnownTreeAreaNode[] = [
     ],
   },
   {
-    title: 'Tag Collection Banners',
-    slug: 'TagCollectionBanners',
-    aliases: ['TagBanners', 'TagCollections'],
-  },
-  {
     title: 'Promo Grid',
     slug: 'PromoGrid',
     children: [
@@ -91,18 +106,9 @@ export const STORE_SETTINGS_SUBGROUPS: KnownTreeAreaNode[] = [
     slug: 'StoreProfile',
   },
   {
-    title: 'Delivery & Pay',
-    slug: 'DeliveryAndPay',
-    aliases: ['DeliveryPay'],
-  },
-  {
     title: 'SEO & Meta',
     slug: 'SeoAndMeta',
     aliases: ['SeoMeta', 'SEOMeta'],
-  },
-  {
-    title: 'Order Step Names',
-    slug: 'OrderStepNames',
   },
   {
     title: 'Policies & Legal Pages',
@@ -203,34 +209,45 @@ export const SIDEBAR_TREE_SCHEMA: KnownSidebarSection[] = [
       },
       { title: 'Activity Logs', slug: 'ActivityLogs', aliases: ['Activity'] },
       { title: 'Muse Permissions', slug: 'MusePermissions' },
-      { title: 'Muse AI ইন্টিগ্রেশন', slug: 'MuseAiIntegration', aliases: ['IntegrationSettings'] },
+      { title: 'ইন্টিগ্রেশন', slug: 'MuseAiIntegration', aliases: ['IntegrationSettings', 'Muse AI ইন্টিগ্রেশন'] },
       { title: 'SEO & Meta Tags', slug: 'SeoAndMetaTags', aliases: ['SeoSettings', 'SEOSettings'] },
-      { title: 'Google Sheets Sync', slug: 'GoogleSheetsSync', aliases: ['GoogleSheets'] },
       { title: 'Privacy & Store Policies', slug: 'PrivacyAndStorePolicies', aliases: ['Policies'] },
       { title: 'স্টোরেজ ও ক্লাউড', slug: 'StorageAndCloud', aliases: ['StorageSettings'] },
     ],
   },
   {
-    title: 'প্লাগইনস',
+    title: 'Alert Template',
     tabs: [
-      { title: 'ইনস্টলকৃত প্লাগইন', slug: 'InstalledPlugins' },
-      { title: 'নতুন প্লাগইন যুক্ত করুন', slug: 'AddNewPlugin' },
-      { title: 'প্লাগইন স্টোর', slug: 'PluginStore' },
-      { title: 'প্লাগইন আপলোড (.zip)', slug: 'UploadPlugin' },
-      { title: 'প্লাগইন সেটিংস', slug: 'PluginSettings' },
-      { title: 'প্লাগইন আপডেটস', slug: 'PluginUpdates' },
-      { title: 'প্লাগইন অ্যাক্টিভিটি লগ', slug: 'PluginActivityLogs' },
+      {
+        title: 'Order Template',
+        slug: 'OrderTemplate',
+        aliases: ['NewOrder', 'FieldNewOrder'],
+      },
     ],
   },
 ];
 
+export const DEFAULT_ALERT_TEMPLATE_SECTION = 'Alert Template';
+
 export const SECTION_ORDER: string[] = [
   ...SIDEBAR_TREE_SCHEMA.map((s) => s.title),
-  'Custom',
 ];
 
+/**
+ * Normalize legacy "Custom" section key to "Alert Template" so existing permissions
+ * stored under `path: ["Custom", ...]` display under "Alert Template" (with "Order Template" tab intact)
+ * without changing any permission key or saved boolean value in `settings/musePermissions`.
+ */
+export function normalizeSectionId(rawSection: string): string {
+  const trimmed = String(rawSection || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'custom') {
+    return DEFAULT_ALERT_TEMPLATE_SECTION;
+  }
+  return trimmed;
+}
+
 // ============================================================================
-// 2. ALL 23 EXISTING PERMISSIONS (15 Original Built-Ins + 4 Coupons + 4 PromoGrid)
+// 2. BUILT-IN PERMISSIONS + KNOWN ALERT/ORDER TEMPLATE FIELD MAPPINGS
 // ============================================================================
 
 export type BuiltInMusePermissionKey =
@@ -287,7 +304,7 @@ export const BUILT_IN_MUSE_GROUPS: MusePermissionGroup[] = [
   { id: 'staff_activity', title: 'Staff & Activity' },
   { id: 'reports', title: 'Reports' },
   { id: 'alerts', title: 'Alerts' },
-  { id: 'custom', title: 'Custom' },
+  { id: 'custom', title: DEFAULT_ALERT_TEMPLATE_SECTION },
 ];
 
 export const BUILT_IN_MUSE_PERMISSIONS: MusePermissionItem[] = [
@@ -472,6 +489,28 @@ export const BUILT_IN_MUSE_PERMISSIONS: MusePermissionItem[] = [
   },
 ];
 
+/**
+ * Known mapping for the 14 `fieldNewOrder*` keys under `Alert Template` -> `Order Template`
+ * so even if a key exists in `settings/musePermissions` without a meta entry, it always
+ * appears inside `Alert Template` -> `Order Template` with a clean human-readable label.
+ */
+const KNOWN_ORDER_TEMPLATE_FIELD_LABELS: Record<string, string> = {
+  fieldNewOrderNumber: 'Order Number',
+  fieldNewOrderDate: 'Order Date',
+  fieldNewOrderCustomerName: 'Customer Name',
+  fieldNewOrderCustomerPhone: 'Customer Phone',
+  fieldNewOrderProduct: 'Product',
+  fieldNewOrderTotalAmount: 'Total Amount',
+  fieldNewOrderPaymentMethod: 'Payment Method',
+  fieldNewOrderPaymentDate: 'Payment Date',
+  fieldNewOrderPaymentStatus: 'Payment Status',
+  fieldNewOrderCourier: 'Courier',
+  fieldNewOrderCourierCheck: 'Courier Check',
+  fieldNewOrderDeliveryAddress: 'Delivery Address',
+  fieldNewOrderSourceChannel: 'Source Channel',
+  fieldNewOrderTrackingNumber: 'Tracking Number',
+};
+
 const BUILT_IN_BY_KEY = new Map<string, MusePermissionItem>(
   BUILT_IN_MUSE_PERMISSIONS.map((p) => [p.key, p])
 );
@@ -480,6 +519,8 @@ const RESERVED_KEYS = new Set<string>([
   'updatedAt',
   'updatedBy',
   'createdAt',
+  'sectionNames',
+  'customSections',
   '__proto__',
   'constructor',
   'prototype',
@@ -515,10 +556,6 @@ export const ACTION_OPTIONS: {
   { id: 'custom', label: 'Custom action…', verb: 'view' },
 ];
 
-/**
- * Convert any segment title or node to PascalCase with spaces and symbols removed.
- * Uses known node slugs first (e.g., "Coupons & Promos" -> "Coupons", "ড্যাশবোর্ড" -> "Dashboard").
- */
 const TITLE_TO_SLUG_MAP = new Map<string, string>();
 const SLUG_PATH_LOOKUP: { slugPrefix: string; path: string[] }[] = [];
 
@@ -543,7 +580,6 @@ function registerKnownNodes() {
   for (const sec of SIDEBAR_TREE_SCHEMA) {
     walk(sec.title, sec.tabs, [], '');
   }
-  // Sort longest slugPrefix first so specific sub-paths (e.g. StoreSettingsPromoGrid) match before StoreSettings
   SLUG_PATH_LOOKUP.sort((a, b) => b.slugPrefix.length - a.slugPrefix.length);
 }
 registerKnownNodes();
@@ -566,10 +602,6 @@ export function toPascalCaseSegment(raw: string): string {
     .join('');
 }
 
-/**
- * Parse a custom action string like "Download Receipt" -> { verb: "download", suffix: "Receipt" }
- * or "Approve" -> { verb: "approve", suffix: "" }
- */
 function parseActionVerbAndSuffix(
   actionId: StandardActionType,
   customActionText: string
@@ -605,10 +637,6 @@ function parseActionVerbAndSuffix(
   };
 }
 
-/**
- * Generate permission key by exact convention:
- * key = <action><Path> where <Path> is every path level from Level 2 down in PascalCase concatenated.
- */
 export function generatePermissionKeyFromPath(
   pathLevelsFromLevel2: string[],
   actionId: StandardActionType,
@@ -642,6 +670,8 @@ const KNOWN_ACTION_VERBS: { verb: string; label: string }[] = [
   { verb: 'export', label: 'Export' },
   { verb: 'approve', label: 'Approve' },
   { verb: 'verify', label: 'Verify' },
+  { verb: 'alert', label: 'Alert' },
+  { verb: 'field', label: 'Field' },
 ];
 
 function splitPascalWords(pascal: string): string {
@@ -650,12 +680,28 @@ function splitPascalWords(pascal: string): string {
 
 /**
  * Derive folder path and short action label from any permission key using the convention.
- * Keys that match no known dashboard area go into the final `['Custom']` folder.
+ * - `fieldNewOrder*` keys map to `['Alert Template', 'Order Template']`
+ * - Keys matching no dashboard area map to `[DEFAULT_ALERT_TEMPLATE_SECTION]` ("Alert Template")
  */
 export function derivePathAndLabelFromKey(key: string): { path: string[]; label: string } {
   const builtIn = BUILT_IN_BY_KEY.get(key);
   if (builtIn) {
     return { path: builtIn.path, label: builtIn.label };
+  }
+
+  // Known 14 Order Template fields under Alert Template -> Order Template
+  if (KNOWN_ORDER_TEMPLATE_FIELD_LABELS[key]) {
+    return {
+      path: [DEFAULT_ALERT_TEMPLATE_SECTION, 'Order Template'],
+      label: KNOWN_ORDER_TEMPLATE_FIELD_LABELS[key],
+    };
+  }
+  if (key.startsWith('fieldNewOrder') && key.length > 'fieldNewOrder'.length) {
+    const tail = key.slice('fieldNewOrder'.length);
+    return {
+      path: [DEFAULT_ALERT_TEMPLATE_SECTION, 'Order Template'],
+      label: splitPascalWords(tail) || key,
+    };
   }
 
   let matchedVerb: { verb: string; label: string } | null = null;
@@ -674,7 +720,7 @@ export function derivePathAndLabelFromKey(key: string): { path: string[]; label:
   }
 
   if (!matchedVerb || !remainder) {
-    return { path: ['Custom'], label: key };
+    return { path: [DEFAULT_ALERT_TEMPLATE_SECTION], label: key };
   }
 
   for (const entry of SLUG_PATH_LOOKUP) {
@@ -689,7 +735,6 @@ export function derivePathAndLabelFromKey(key: string): { path: string[]; label:
       /[A-Z0-9]/.test(remainder.charAt(entry.slugPrefix.length))
     ) {
       const tail = remainder.slice(entry.slugPrefix.length);
-      // Handle special action suffixes like Defaults, Receipt, Expense
       if (matchedVerb.verb === 'reset' && tail === 'Defaults') {
         return { path: entry.path, label: 'Reset Defaults' };
       }
@@ -699,7 +744,6 @@ export function derivePathAndLabelFromKey(key: string): { path: string[]; label:
       if (matchedVerb.verb === 'add' && tail === 'Expense') {
         return { path: entry.path, label: 'Add Expense' };
       }
-      // Otherwise treat the tail as a deeper subfolder level (e.g. Level 4 card/item)
       const tailFolderTitle = splitPascalWords(tail) || tail;
       return {
         path: [...entry.path, tailFolderTitle],
@@ -709,7 +753,7 @@ export function derivePathAndLabelFromKey(key: string): { path: string[]; label:
   }
 
   return {
-    path: ['Custom'],
+    path: [DEFAULT_ALERT_TEMPLATE_SECTION],
     label: `${matchedVerb.label} ${splitPascalWords(remainder)}`.trim(),
   };
 }
@@ -719,7 +763,10 @@ export function derivePathAndLabelFromKey(key: string): { path: string[]; label:
 // ============================================================================
 
 export interface FolderTreeNode {
+  /** Canonical section/folder ID */
   name: string;
+  /** Display title (supports custom renamed section titles from Firestore) */
+  displayName: string;
   pathKey: string;
   path: string[];
   depth: number;
@@ -728,12 +775,16 @@ export interface FolderTreeNode {
   totalPermissionCount: number;
 }
 
-function buildFolderTree(items: MusePermissionItem[]): FolderTreeNode[] {
+function buildFolderTree(
+  items: MusePermissionItem[],
+  sectionDisplayNames: Record<string, string>
+): FolderTreeNode[] {
   const rootMap = new Map<string, FolderTreeNode>();
 
   const ensureNode = (
     map: Map<string, FolderTreeNode>,
     segmentName: string,
+    displayTitle: string,
     pathSoFar: string[],
     depth: number
   ): FolderTreeNode => {
@@ -742,6 +793,7 @@ function buildFolderTree(items: MusePermissionItem[]): FolderTreeNode[] {
     if (!node) {
       node = {
         name: segmentName,
+        displayName: displayTitle,
         pathKey,
         path: pathSoFar,
         depth,
@@ -750,32 +802,39 @@ function buildFolderTree(items: MusePermissionItem[]): FolderTreeNode[] {
         totalPermissionCount: 0,
       };
       map.set(segmentName, node);
+    } else {
+      node.displayName = displayTitle;
     }
     return node;
   };
 
-  // Use per-node child lookup map while constructing
   const childMaps = new WeakMap<FolderTreeNode, Map<string, FolderTreeNode>>();
 
   for (const item of items) {
-    const cleanPath =
+    const rawPath =
       Array.isArray(item.path) && item.path.filter(Boolean).length > 0
         ? item.path.map((s) => s.trim()).filter(Boolean)
-        : ['Custom'];
+        : [DEFAULT_ALERT_TEMPLATE_SECTION];
+
+    // Normalize Level 1 so legacy "Custom" always maps to "Alert Template"
+    const cleanPath = rawPath.map((seg, idx) => (idx === 0 ? normalizeSectionId(seg) : seg));
 
     let currentNode: FolderTreeNode | null = null;
     for (let i = 0; i < cleanPath.length; i++) {
       const seg = cleanPath[i];
       const pathSoFar = cleanPath.slice(0, i + 1);
       if (i === 0) {
-        currentNode = ensureNode(rootMap, seg, pathSoFar, 1);
+        const displayTitle =
+          sectionDisplayNames[seg]?.trim() ||
+          (seg === DEFAULT_ALERT_TEMPLATE_SECTION ? DEFAULT_ALERT_TEMPLATE_SECTION : seg);
+        currentNode = ensureNode(rootMap, seg, displayTitle, pathSoFar, 1);
       } else if (currentNode) {
         let cMap = childMaps.get(currentNode);
         if (!cMap) {
           cMap = new Map<string, FolderTreeNode>();
           childMaps.set(currentNode, cMap);
         }
-        const child = ensureNode(cMap, seg, pathSoFar, i + 1);
+        const child = ensureNode(cMap, seg, seg, pathSoFar, i + 1);
         if (!currentNode.children.includes(child)) {
           currentNode.children.push(child);
         }
@@ -799,7 +858,7 @@ function buildFolderTree(items: MusePermissionItem[]): FolderTreeNode[] {
 
   const sectionOrderIndex = (name: string): number => {
     const idx = SECTION_ORDER.indexOf(name);
-    return idx === -1 ? SECTION_ORDER.length - 1 : idx;
+    return idx === -1 ? SECTION_ORDER.length : idx;
   };
 
   const roots = Array.from(rootMap.values())
@@ -808,9 +867,42 @@ function buildFolderTree(items: MusePermissionItem[]): FolderTreeNode[] {
       return r;
     })
     .filter((r) => r.totalPermissionCount > 0)
-    .sort((a, b) => sectionOrderIndex(a.name) - sectionOrderIndex(b.name));
+    .sort((a, b) => {
+      const idxA = sectionOrderIndex(a.name);
+      const idxB = sectionOrderIndex(b.name);
+      if (idxA !== idxB) return idxA - idxB;
+      return a.displayName.localeCompare(b.displayName);
+    });
 
   return roots;
+}
+
+function filterMuseFolderTree(nodes: FolderTreeNode[], rawQuery: string): FolderTreeNode[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return nodes;
+  const out: FolderTreeNode[] = [];
+  for (const node of nodes) {
+    const folderHit =
+      node.displayName.toLowerCase().includes(q) || node.name.toLowerCase().includes(q);
+    if (folderHit) {
+      out.push(node);
+      continue;
+    }
+    const matchedPerms = node.permissions.filter(
+      (p) => p.label.toLowerCase().includes(q) || p.key.toLowerCase().includes(q)
+    );
+    const matchedChildren = filterMuseFolderTree(node.children, q);
+    if (matchedPerms.length > 0 || matchedChildren.length > 0) {
+      const childTotal = matchedChildren.reduce((sum, c) => sum + c.totalPermissionCount, 0);
+      out.push({
+        ...node,
+        children: matchedChildren,
+        permissions: matchedPerms,
+        totalPermissionCount: matchedPerms.length + childTotal,
+      });
+    }
+  }
+  return out;
 }
 
 function buildDefaultPermissionValues(): Record<string, boolean> {
@@ -874,6 +966,8 @@ interface AdminMusePermissionsProps {
     details: string,
     meta?: { fromStatus?: string; toStatus?: string; staffEmail?: string }
   ) => void;
+  focusSectionKey?: string;
+  onNavigateToIntegration?: () => void;
 }
 
 type RowFeedback = 'idle' | 'saving' | 'saved' | 'error';
@@ -884,13 +978,17 @@ interface CustomMetaMapEntry {
 }
 
 const NEW_OPTION_SENTINEL = '__NEW_CUSTOM_LEVEL__';
+const NEW_SECTION_SENTINEL = '__NEW_CUSTOM_SECTION__';
 
 export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
   currentUserRole,
   currentStaff,
   onRecordAuditLog,
+  focusSectionKey,
+  onNavigateToIntegration,
 }) => {
   const isStrictSuperAdmin = currentUserRole === 'super_admin';
+  const [disconnectedSectionKeys, setDisconnectedSectionKeys] = useState<Set<string>>(new Set());
 
   // Track real Firebase Auth session
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -899,15 +997,21 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
 
   // Real Firestore state:
   // 1) settings/musePermissions (pure booleans for Cloudflare Worker v3)
-  // 2) settings/musePermissionMeta (map: { "<key>": { label, path } }) + legacy settings/musePermissionsMeta fallback
+  // 2) settings/musePermissionMeta (map: { "<key>": { label, path }, sectionNames: { "<sectionId>": "<displayName>" } })
   const [values, setValues] = useState<Record<string, boolean> | null>(null);
   const [customMetaMap, setCustomMetaMap] = useState<Record<string, CustomMetaMapEntry>>({});
   const [legacyCustomMetaMap, setLegacyCustomMetaMap] = useState<Record<string, CustomMetaMapEntry>>({});
+  const [sectionDisplayNames, setSectionDisplayNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState<boolean>(true);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
   // Collapsible folder state: ALL closed by default, except path to a just-added permission
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
+
+  // Inline Section Rename state (Super Admin only)
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [editingSectionTitleValue, setEditingSectionTitleValue] = useState<string>('');
+  const [isSavingSectionRename, setIsSavingSectionRename] = useState<boolean>(false);
 
   // Per-row live feedback & delete confirmation
   const [rowFeedback, setRowFeedback] = useState<Record<string, RowFeedback>>({});
@@ -918,9 +1022,10 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
   // Toast status
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Add Permission form state (Path Picker + Action + Auto-Generated Key)
+  // Add Permission form state (Path Picker + "+ New section…" + Action + Auto-Generated Key)
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
   const [selectedSection, setSelectedSection] = useState<string>('SALES');
+  const [customSectionInput, setCustomSectionInput] = useState<string>('');
   const [selectedTab, setSelectedTab] = useState<string>('Orders');
   const [customTabInput, setCustomTabInput] = useState<string>('');
   const [selectedSubgroup, setSelectedSubgroup] = useState<string>('');
@@ -1054,7 +1159,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
         setValues(mergedValues);
         setLoading(false);
 
-        // Backfill any missing built-in keys without touching existing saved ON/OFF values
         if (Object.keys(missingBuiltIns).length > 0 && !bootstrapAttemptedRef.current) {
           bootstrapAttemptedRef.current = true;
           setDoc(
@@ -1087,10 +1191,28 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
       (snap) => {
         if (!snap.exists()) {
           setCustomMetaMap({});
+          setSectionDisplayNames({});
           return;
         }
         const data = snap.data() || {};
         const nextMap: Record<string, CustomMetaMapEntry> = {};
+        const nextSectionNames: Record<string, string> = {};
+
+        // Parse persisted section display names if present
+        if (data.sectionNames && typeof data.sectionNames === 'object' && !Array.isArray(data.sectionNames)) {
+          for (const [secKey, secVal] of Object.entries(data.sectionNames as Record<string, unknown>)) {
+            const cleanSecKey = normalizeSectionId(secKey);
+            const cleanSecVal = String(secVal || '').trim();
+            if (cleanSecKey && cleanSecVal) {
+              // If legacy "Custom" was saved as "Custom", fall back to "Alert Template" unless renamed to something else
+              if (cleanSecKey === DEFAULT_ALERT_TEMPLATE_SECTION && cleanSecVal.toLowerCase() === 'custom') {
+                nextSectionNames[cleanSecKey] = DEFAULT_ALERT_TEMPLATE_SECTION;
+              } else {
+                nextSectionNames[cleanSecKey] = cleanSecVal;
+              }
+            }
+          }
+        }
 
         for (const [k, rawVal] of Object.entries(data)) {
           if (RESERVED_KEYS.has(k) || BUILT_IN_KEY_SET.has(k)) continue;
@@ -1100,21 +1222,25 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
               ? (rawVal as any).path.map((p: unknown) => String(p || '').trim()).filter(Boolean)
               : [];
             if (label) {
+              const normalizedPath =
+                rawPath.length > 0
+                  ? rawPath.map((seg: string, idx: number) => (idx === 0 ? normalizeSectionId(seg) : seg))
+                  : derivePathAndLabelFromKey(k).path;
               nextMap[k] = {
                 label,
-                path: rawPath.length > 0 ? rawPath : derivePathAndLabelFromKey(k).path,
+                path: normalizedPath,
               };
             }
           }
         }
         setCustomMetaMap(nextMap);
+        setSectionDisplayNames(nextSectionNames);
       },
       (err) => {
         logStructuredFirestoreError(err, OperationType.GET, 'settings/musePermissionMeta');
       }
     );
 
-    // Also read legacy settings/musePermissionsMeta if any custom permissions were stored there previously
     const unsubLegacyMeta = onSnapshot(
       legacyMetaRef,
       (snap) => {
@@ -1131,11 +1257,15 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
           const l = String((entry as any).label || '').trim();
           if (!k || !l || RESERVED_KEYS.has(k) || BUILT_IN_KEY_SET.has(k)) continue;
           const derived = derivePathAndLabelFromKey(k);
+          const rawPath =
+            Array.isArray((entry as any).path) && (entry as any).path.length > 0
+              ? (entry as any).path.map((p: unknown, idx: number) =>
+                  idx === 0 ? normalizeSectionId(String(p || '')) : String(p || '').trim()
+                )
+              : derived.path;
           nextLegacy[k] = {
             label: l,
-            path: Array.isArray((entry as any).path) && (entry as any).path.length > 0
-              ? (entry as any).path
-              : derived.path,
+            path: rawPath,
           };
         }
         setLegacyCustomMetaMap(nextLegacy);
@@ -1150,7 +1280,7 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     };
   }, [isStrictSuperAdmin, authReady, firebaseUser, actorLabel]);
 
-  // 3. Combine all 23 built-in permissions + custom permissions mapped to their dashboard folder path
+  // 3. Combine all built-in permissions + custom permissions mapped to their dashboard folder path
   const allPermissions: MusePermissionItem[] = useMemo(() => {
     const list: MusePermissionItem[] = [...BUILT_IN_MUSE_PERMISSIONS];
     const knownKeys = new Set<string>(BUILT_IN_KEY_SET);
@@ -1160,28 +1290,29 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
       ...customMetaMap,
     };
 
-    // Add custom permissions from settings/musePermissionMeta
     for (const [key, meta] of Object.entries(combinedMeta)) {
       if (knownKeys.has(key) || RESERVED_KEYS.has(key)) continue;
       knownKeys.add(key);
+      const rawPath = meta.path && meta.path.length > 0 ? meta.path : derivePathAndLabelFromKey(key).path;
+      const normalizedPath = rawPath.map((seg, idx) => (idx === 0 ? normalizeSectionId(seg) : seg));
       list.push({
         key,
         label: meta.label || derivePathAndLabelFromKey(key).label,
-        path: meta.path && meta.path.length > 0 ? meta.path : derivePathAndLabelFromKey(key).path,
+        path: normalizedPath,
         builtIn: false,
       });
     }
 
-    // Add any boolean keys in settings/musePermissions that have no meta entry yet (derived by convention)
     if (values) {
       for (const key of Object.keys(values)) {
         if (!knownKeys.has(key) && !RESERVED_KEYS.has(key)) {
           knownKeys.add(key);
           const derived = derivePathAndLabelFromKey(key);
+          const normalizedPath = derived.path.map((seg, idx) => (idx === 0 ? normalizeSectionId(seg) : seg));
           list.push({
             key,
             label: derived.label,
-            path: derived.path,
+            path: normalizedPath,
             builtIn: false,
           });
         }
@@ -1191,28 +1322,195 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     return list;
   }, [customMetaMap, legacyCustomMetaMap, values]);
 
-  // Build recursive collapsible folder tree
-  const folderTree = useMemo(() => buildFolderTree(allPermissions), [allPermissions]);
+  // Build recursive collapsible folder tree with custom section display titles
+  const folderTree = useMemo(
+    () => buildFolderTree(allPermissions, sectionDisplayNames),
+    [allPermissions, sectionDisplayNames]
+  );
+
+  const [museIntegrationState, setMuseIntegrationState] = useState<IntegrationPublicState | null>(null);
+  const [connectedIntegrations, setConnectedIntegrations] = useState<IntegrationPublicState[]>([]);
+  const [customSections, setCustomSections] = useState<CustomPermissionSectionDef[]>([]);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showNewSectionModal, setShowNewSectionModal] = useState<boolean>(false);
+
+  const filteredMuseTree = useMemo(
+    () => filterMuseFolderTree(folderTree, searchQuery),
+    [folderTree, searchQuery]
+  );
+
+  const loadPermissionsMetaState = useCallback(async () => {
+    try {
+      const [hubRes, overviewRes] = await Promise.all([
+        fetchIntegrationsHub().catch(() => null),
+        fetchPermissionsOverview().catch(() => null),
+      ]);
+
+      if (hubRes && Array.isArray(hubRes.integrations)) {
+        const keys = new Set<string>();
+        let museState: IntegrationPublicState | null = null;
+        const connectedList: IntegrationPublicState[] = [];
+
+        for (const item of hubRes.integrations) {
+          if (item.id === 'muse') {
+            museState = item;
+          }
+          if (item.disconnected) {
+            keys.add(item.id.toLowerCase());
+            keys.add(item.name.toLowerCase());
+            if (item.permissionsSectionKey) keys.add(String(item.permissionsSectionKey).toLowerCase());
+          }
+          if (
+            !item.disconnected &&
+            (item.status === 'connected' || item.status === 'partial') &&
+            item.id !== 'muse' &&
+            item.id !== 'gmail' &&
+            item.id !== 'telegram' &&
+            item.id !== 'sms_gateway'
+          ) {
+            connectedList.push(item);
+          }
+        }
+
+        connectedList.sort((a, b) => {
+          if (a.isCustom !== b.isCustom) return a.isCustom ? 1 : -1;
+          const ta = a.connectedAt ? new Date(a.connectedAt).getTime() : 0;
+          const tb = b.connectedAt ? new Date(b.connectedAt).getTime() : 0;
+          if (ta && tb && ta !== tb) return ta - tb;
+          return a.name.localeCompare(b.name);
+        });
+
+        setMuseIntegrationState(museState);
+        setConnectedIntegrations(connectedList);
+        setDisconnectedSectionKeys(keys);
+      }
+
+      if (overviewRes && Array.isArray(overviewRes.customSections)) {
+        setCustomSections(overviewRes.customSections);
+      }
+    } catch {
+      // Silent if offline
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPermissionsMetaState();
+    const onSync = () => loadPermissionsMetaState();
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, onSync);
+    return () => {
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, onSync);
+    };
+  }, [loadPermissionsMetaState]);
+
+  useEffect(() => {
+    if (!focusSectionKey) return;
+    const needle = focusSectionKey.trim().toLowerCase();
+    if (!needle) return;
+    // Scroll to matching integration permission section if focused from Integration Hub
+    const exactEl = document.getElementById(`permission-section-${focusSectionKey}`);
+    if (exactEl) {
+      exactEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const allSections = Array.from(document.querySelectorAll('[id^="permission-section-"]'));
+    const ciEl = allSections.find(
+      (el) => el.id.replace(/^permission-section-/i, '').toLowerCase() === needle
+    );
+    if (ciEl) {
+      ciEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const matchedPaths: string[] = [];
+    const walk = (nodes: FolderTreeNode[]) => {
+      for (const n of nodes) {
+        const nameSlug = toPascalCaseSegment(n.name).toLowerCase();
+        const dispSlug = toPascalCaseSegment(n.displayName).toLowerCase();
+        if (
+          n.name.toLowerCase() === needle ||
+          n.displayName.toLowerCase() === needle ||
+          nameSlug === needle ||
+          dispSlug === needle ||
+          n.pathKey.toLowerCase().includes(needle)
+        ) {
+          matchedPaths.push(n.pathKey);
+        }
+        if (n.children.length > 0) walk(n.children);
+      }
+    };
+    walk(folderTree);
+    if (matchedPaths.length > 0) {
+      setOpenFolders((prev) => {
+        const next = { ...prev };
+        for (const p of matchedPaths) {
+          const parts = p.split(' / ');
+          for (let i = 0; i < parts.length; i += 1) {
+            next[parts.slice(0, i + 1).join(' / ')] = true;
+          }
+        }
+        return next;
+      });
+    }
+  }, [focusSectionKey, folderTree, connectedIntegrations, customSections]);
+
+  // Collect all available section choices for the Add Permission dropdown (built-in + any custom-named sections)
+  const availableSectionChoices = useMemo(() => {
+    const set = new Set<string>(SECTION_ORDER);
+    for (const item of allPermissions) {
+      if (item.path?.[0]) {
+        set.add(normalizeSectionId(item.path[0]));
+      }
+    }
+    for (const secKey of Object.keys(sectionDisplayNames)) {
+      set.add(normalizeSectionId(secKey));
+    }
+    return Array.from(set);
+  }, [allPermissions, sectionDisplayNames]);
 
   // ============================================================================
   // 4. CONDITIONAL PATH PICKER & AUTO-GENERATED KEY LOGIC
   // ============================================================================
 
+  const effectiveSectionTitle = useMemo(() => {
+    if (selectedSection === NEW_SECTION_SENTINEL) {
+      return customSectionInput.trim();
+    }
+    return selectedSection.trim();
+  }, [selectedSection, customSectionInput]);
+
   const currentSectionSchema = useMemo(
-    () => SIDEBAR_TREE_SCHEMA.find((s) => s.title === selectedSection) || null,
-    [selectedSection]
+    () => SIDEBAR_TREE_SCHEMA.find((s) => s.title === effectiveSectionTitle) || null,
+    [effectiveSectionTitle]
   );
 
-  const knownTabsForSection = useMemo(
-    () => currentSectionSchema?.tabs || [],
-    [currentSectionSchema]
-  );
+  // Also include any dynamically created tabs already existing under this section
+  const knownTabsForSection = useMemo(() => {
+    const schemaTabs = currentSectionSchema?.tabs || [];
+    const seen = new Set<string>(schemaTabs.map((t) => t.title));
+    const extraTabs: KnownTreeAreaNode[] = [];
+
+    for (const item of allPermissions) {
+      const sec = normalizeSectionId(item.path?.[0] || '');
+      const tab = item.path?.[1]?.trim();
+      if (sec === effectiveSectionTitle && tab && !seen.has(tab)) {
+        seen.add(tab);
+        extraTabs.push({
+          title: tab,
+          slug: toPascalCaseSegment(tab),
+        });
+      }
+    }
+    return [...schemaTabs, ...extraTabs];
+  }, [currentSectionSchema, allPermissions, effectiveSectionTitle]);
 
   const effectiveTabTitle = useMemo(() => {
-    if (selectedSection === 'Custom') return customTabInput.trim();
-    if (selectedTab === NEW_OPTION_SENTINEL) return customTabInput.trim();
+    if (selectedSection === NEW_SECTION_SENTINEL) return customTabInput.trim();
+    if (knownTabsForSection.length === 0 || selectedTab === NEW_OPTION_SENTINEL) {
+      return customTabInput.trim();
+    }
     return selectedTab.trim();
-  }, [selectedSection, selectedTab, customTabInput]);
+  }, [selectedSection, knownTabsForSection, selectedTab, customTabInput]);
 
   const currentTabSchema = useMemo(
     () => knownTabsForSection.find((t) => t.title === selectedTab) || null,
@@ -1224,7 +1522,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     [currentTabSchema]
   );
 
-  // Rule 7a: Subgroup field is shown ONLY when the chosen tab has children OR user tapped "+ Add another level"
   const showSubgroupField =
     Boolean(effectiveTabTitle) &&
     (knownSubgroupsForTab.length > 0 || forceShowSubgroup);
@@ -1247,7 +1544,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     [currentSubgroupSchema]
   );
 
-  // Rule 7a: Sub-subgroup field is shown ONLY when the chosen subgroup has children OR user tapped "+ Add another level"
   const showSubSubgroupField =
     showSubgroupField &&
     Boolean(effectiveSubgroupTitle) &&
@@ -1261,7 +1557,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     return selectedSubSubgroup.trim();
   }, [showSubSubgroupField, knownSubSubgroups, selectedSubSubgroup, customSubSubgroupInput]);
 
-  // Active path levels from Level 2 downward (used for key generation)
   const activeLevelsFromLevel2 = useMemo(() => {
     const levels: string[] = [];
     if (effectiveTabTitle) levels.push(effectiveTabTitle);
@@ -1280,12 +1575,11 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     extraLevels,
   ]);
 
-  // Full folder path [Level 1, Level 2, ...] saved in settings/musePermissionMeta
   const activeFullPath = useMemo(() => {
-    return [selectedSection, ...activeLevelsFromLevel2].filter(Boolean);
-  }, [selectedSection, activeLevelsFromLevel2]);
+    const sec = effectiveSectionTitle || DEFAULT_ALERT_TEMPLATE_SECTION;
+    return [sec, ...activeLevelsFromLevel2].filter(Boolean);
+  }, [effectiveSectionTitle, activeLevelsFromLevel2]);
 
-  // Keep auto-generated key and default action label in sync with path + action
   useEffect(() => {
     if (!keyManuallyEdited) {
       const generated = generatePermissionKeyFromPath(
@@ -1307,9 +1601,23 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     labelManuallyEdited,
   ]);
 
-  // Handle Section change -> reset Tab, Subgroup, Sub-subgroup cleanly
   const handleSectionChange = (nextSection: string) => {
     setSelectedSection(nextSection);
+    if (nextSection === NEW_SECTION_SENTINEL) {
+      setCustomSectionInput('');
+      setSelectedTab(NEW_OPTION_SENTINEL);
+      setCustomTabInput('');
+      setSelectedSubgroup('');
+      setCustomSubgroupInput('');
+      setForceShowSubgroup(false);
+      setSelectedSubSubgroup('');
+      setCustomSubSubgroupInput('');
+      setForceShowSubSubgroup(false);
+      setExtraLevels([]);
+      setAddFormError(null);
+      return;
+    }
+
     const sec = SIDEBAR_TREE_SCHEMA.find((s) => s.title === nextSection);
     const firstTab = sec?.tabs?.[0];
     setSelectedTab(firstTab ? firstTab.title : NEW_OPTION_SENTINEL);
@@ -1326,7 +1634,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     setAddFormError(null);
   };
 
-  // Handle Tab change -> auto-select first subgroup if the tab has known subgroups, otherwise hide Subgroup
   const handleTabChange = (nextTab: string) => {
     setSelectedTab(nextTab);
     setCustomTabInput('');
@@ -1343,7 +1650,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     setAddFormError(null);
   };
 
-  // Handle Subgroup change -> auto-select first sub-subgroup if the subgroup has known children
   const handleSubgroupChange = (nextSubgroup: string) => {
     setSelectedSubgroup(nextSubgroup);
     setCustomSubgroupInput('');
@@ -1426,6 +1732,60 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     }
   };
 
+  // Save inline section display name rename to Firestore `settings/musePermissionMeta.sectionNames`
+  // Never touches `settings/musePermissions` keys or boolean values.
+  const handleSaveSectionRename = async (sectionId: string) => {
+    const trimmed = editingSectionTitleValue.trim();
+    const fallbackTitle =
+      sectionId === DEFAULT_ALERT_TEMPLATE_SECTION ? DEFAULT_ALERT_TEMPLATE_SECTION : sectionId;
+    const nextTitle = trimmed || fallbackTitle;
+    const previousTitle = sectionDisplayNames[sectionId] || fallbackTitle;
+
+    if (nextTitle === previousTitle) {
+      setEditingSectionId(null);
+      return;
+    }
+
+    setIsSavingSectionRename(true);
+    const updatedNames = {
+      ...sectionDisplayNames,
+      [sectionId]: nextTitle,
+    };
+    setSectionDisplayNames(updatedNames);
+
+    try {
+      await setDoc(
+        doc(db, 'settings', 'musePermissionMeta'),
+        {
+          sectionNames: updatedNames,
+          updatedAt: serverTimestamp(),
+          updatedBy: actorLabel,
+        },
+        { merge: true }
+      );
+      setEditingSectionId(null);
+      showToast('success', 'Saved');
+      writeAudit(
+        'Muse Section Renamed',
+        `musePermissionMeta.sectionNames.${sectionId}`,
+        `${actorLabel} renamed Muse Permissions section "${previousTitle}" → "${nextTitle}"`,
+        previousTitle,
+        nextTitle
+      );
+    } catch (err) {
+      logStructuredFirestoreError(err, OperationType.WRITE, 'settings/musePermissionMeta');
+      const realError = formatFirestoreError(err);
+      setSectionDisplayNames((prev) => ({
+        ...prev,
+        [sectionId]: previousTitle,
+      }));
+      setFirestoreError(realError);
+      showToast('error', realError);
+    } finally {
+      setIsSavingSectionRename(false);
+    }
+  };
+
   const handleToggle = async (row: MusePermissionItem) => {
     if (!values) return;
     if (rowFeedback[row.key] === 'saving') return;
@@ -1494,6 +1854,10 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     const trimmedLabel = newLabel.trim();
     const trimmedKey = newKey.trim();
 
+    if (!effectiveSectionTitle) {
+      setAddFormError('অনুগ্রহ করে সেকশনের একটি নাম (Section) নির্বাচন বা টাইপ করুন।');
+      return;
+    }
     if (!trimmedLabel) {
       setAddFormError('অনুগ্রহ করে পারমিশনের একটি নাম (Label) লিখুন।');
       return;
@@ -1526,7 +1890,8 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
 
     setIsAdding(true);
     try {
-      const targetPath = activeFullPath.length > 0 ? activeFullPath : ['Custom'];
+      const targetPath =
+        activeFullPath.length > 0 ? activeFullPath : [DEFAULT_ALERT_TEMPLATE_SECTION];
 
       const batch = writeBatch(db);
       // 1. Save pure boolean in settings/musePermissions for the Cloudflare Worker
@@ -1559,6 +1924,12 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
       // Open ONLY the folder path containing the just-added permission
       openPathAndAncestors(targetPath);
 
+      // If a brand-new section was created, select it for convenience
+      if (selectedSection === NEW_SECTION_SENTINEL && effectiveSectionTitle) {
+        setSelectedSection(effectiveSectionTitle);
+        setCustomSectionInput('');
+      }
+
       setFirestoreError(null);
       setLabelManuallyEdited(false);
       setKeyManuallyEdited(false);
@@ -1590,7 +1961,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
 
     try {
       const batch = writeBatch(db);
-      // Remove boolean field from settings/musePermissions
       batch.set(
         doc(db, 'settings', 'musePermissions'),
         {
@@ -1600,7 +1970,6 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
         },
         { merge: true }
       );
-      // Remove meta entry from settings/musePermissionMeta
       batch.set(
         doc(db, 'settings', 'musePermissionMeta'),
         {
@@ -1634,25 +2003,25 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
   };
 
   // Render a single permission action row (ONLY label and switch, plus delete icon for custom items)
-  const renderPermissionRow = (row: MusePermissionItem) => {
+  const renderPermissionRow = (row: MusePermissionItem, sectionDisabled: boolean = false) => {
     const isOn = Boolean(values?.[row.key]);
     const status = rowFeedback[row.key] || 'idle';
-    const isBusy = status === 'saving' || deletingKey === row.key;
+    const isBusy = sectionDisabled || status === 'saving' || deletingKey === row.key;
     const isCustom = !row.builtIn && !BUILT_IN_KEY_SET.has(row.key);
     const isConfirmingDelete = confirmDeleteKey === row.key;
     const rowErr = rowErrorMessage[row.key];
 
     return (
-      <div key={row.key} className="min-h-[48px] py-2.5 px-3.5 sm:px-4">
+      <div key={row.key} className={`min-h-[48px] py-2.5 px-3.5 sm:px-4 ${sectionDisabled ? 'opacity-55' : ''}`}>
         <div className="flex items-center justify-between gap-3">
           <label
             htmlFor={`muse-switch-${row.key}`}
-            className="text-sm font-medium text-stone-800 dark:text-stone-100 leading-snug cursor-pointer select-none min-w-0 flex-1"
+            className="text-sm font-medium text-stone-800 dark:text-stone-100 leading-snug cursor-pointer select-none min-w-0 flex-1 break-words"
           >
             {row.label}
           </label>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {status === 'saving' && (
               <span className="text-xs font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap">
                 Saving…
@@ -1690,7 +2059,7 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
                 isOn
                   ? 'bg-amber-500 hover:bg-amber-600'
                   : 'bg-stone-200 hover:bg-stone-300 dark:bg-stone-700 dark:hover:bg-stone-600'
-              } ${isBusy ? 'opacity-65 cursor-wait' : 'cursor-pointer'}`}
+              } ${sectionDisabled ? 'opacity-50 cursor-not-allowed' : isBusy ? 'opacity-65 cursor-wait' : 'cursor-pointer'}`}
             >
               <span
                 aria-hidden="true"
@@ -1732,68 +2101,184 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     );
   };
 
-  // Recursive collapsible folder renderer (works identically at Level 1, 2, 3, 4, and deeper)
-  const renderFolderNode = (node: FolderTreeNode): React.ReactNode => {
-    const isOpen = Boolean(openFolders[node.pathKey]);
+  // Recursive collapsible folder renderer (supports inline section rename on Level 1 & multi-column responsive layout)
+  const renderFolderNode = (node: FolderTreeNode, parentDisabled: boolean = false): React.ReactNode => {
+    const isOpen = searchQuery.trim().length > 0 || Boolean(openFolders[node.pathKey]);
     const isTopLevel = node.depth === 1;
+    const isEditingThisSection = isTopLevel && editingSectionId === node.name;
+    const nodeSlug = toPascalCaseSegment(node.name).toLowerCase();
+    const nodeNameLow = node.name.toLowerCase();
+    const isMuseNodeDisconnected =
+      disconnectedSectionKeys.has('museaiintegration') &&
+      (nodeNameLow.includes('muse') || nodeSlug === 'museaiintegration');
+    const isSectionDisconnected =
+      parentDisabled ||
+      isMuseNodeDisconnected ||
+      disconnectedSectionKeys.has(nodeNameLow) ||
+      disconnectedSectionKeys.has(nodeSlug);
 
     return (
       <div
         key={node.pathKey}
         className={
           isTopLevel
-            ? 'w-full rounded-3xl bg-white dark:bg-stone-900 border border-amber-950/[0.07] dark:border-stone-800 shadow-[0_8px_28px_-14px_rgba(120,76,24,0.12)] overflow-hidden'
+            ? `w-full rounded-3xl bg-white dark:bg-stone-900 border border-amber-950/[0.07] dark:border-stone-800 shadow-[0_8px_28px_-14px_rgba(120,76,24,0.12)] overflow-hidden transition-all ${
+                isOpen ? 'md:col-span-2 xl:col-span-3' : ''
+              }`
             : 'rounded-2xl bg-[#FAF6F0]/75 dark:bg-stone-950/60 border border-amber-950/[0.07] dark:border-stone-800/90 overflow-hidden'
         }
       >
-        <button
-          type="button"
-          onClick={() => toggleFolder(node.pathKey)}
-          aria-expanded={isOpen}
-          className={`w-full min-h-[48px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+        <div
+          className={`w-full min-h-[52px] px-4 sm:px-5 py-3 flex items-center justify-between gap-2 transition-colors ${
             isTopLevel
               ? 'hover:bg-amber-50/40 dark:hover:bg-stone-800/50'
               : 'hover:bg-amber-100/30 dark:hover:bg-stone-800/40'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {isOpen ? (
-              <ChevronDown className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            ) : (
-              <ChevronRight className="w-4 h-4 text-stone-400 dark:text-stone-500 shrink-0" />
-            )}
-            {isOpen ? (
-              <FolderOpen className="w-4 h-4 text-amber-500 shrink-0" />
-            ) : (
-              <Folder className="w-4 h-4 text-amber-600/80 dark:text-amber-500/80 shrink-0" />
-            )}
-            <span
-              className={`${
-                isTopLevel
-                  ? 'text-sm sm:text-[15px] font-bold text-stone-900 dark:text-stone-100'
-                  : 'text-sm font-semibold text-stone-800 dark:text-stone-200'
-              } truncate`}
+          {isEditingThisSection ? (
+            <div
+              className="flex items-center gap-2 flex-1 min-w-0"
+              onClick={(e) => e.stopPropagation()}
             >
-              {node.name}
-            </span>
-          </div>
+              <input
+                type="text"
+                autoFocus
+                value={editingSectionTitleValue}
+                disabled={isSavingSectionRename}
+                onChange={(e) => setEditingSectionTitleValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSaveSectionRename(node.name);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setEditingSectionId(null);
+                  }
+                }}
+                aria-label="Section display name"
+                className="h-9 px-3 rounded-xl border border-amber-400 dark:border-amber-500/70 bg-[#FAF6F0] dark:bg-stone-950 text-sm font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/70 min-w-0 flex-1"
+              />
+              <button
+                type="button"
+                disabled={isSavingSectionRename}
+                onClick={() => handleSaveSectionRename(node.name)}
+                aria-label="Save section name"
+                className="p-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={isSavingSectionRename}
+                onClick={() => setEditingSectionId(null)}
+                aria-label="Cancel rename"
+                className="p-2 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => toggleFolder(node.pathKey)}
+              aria-expanded={isOpen}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              {isOpen ? (
+                <ChevronDown className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-stone-400 dark:text-stone-500 shrink-0" />
+              )}
+              {isOpen ? (
+                <FolderOpen className="w-4 h-4 text-amber-500 shrink-0" />
+              ) : (
+                <Folder className="w-4 h-4 text-amber-600/80 dark:text-amber-500/80 shrink-0" />
+              )}
+              <span
+                className={`${
+                  isTopLevel
+                    ? 'text-sm sm:text-[15px] font-bold text-stone-900 dark:text-stone-100'
+                    : 'text-sm font-semibold text-stone-800 dark:text-stone-200'
+                } truncate`}
+              >
+                {node.displayName}
+              </span>
+              {isSectionDisconnected && (
+                <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold shrink-0">
+                  সংযোগ বিচ্ছিন্ন — পারমিশন নিষ্ক্রিয়
+                </span>
+              )}
+            </button>
+          )}
 
-          <span className="inline-flex items-center justify-center min-w-[26px] h-6 px-2 rounded-full text-xs font-semibold bg-amber-500/12 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 shrink-0">
-            {node.totalPermissionCount}
-          </span>
-        </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isTopLevel && !isEditingThisSection && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingSectionId(node.name);
+                  setEditingSectionTitleValue(node.displayName);
+                }}
+                aria-label={`Rename ${node.displayName}`}
+                title="Rename section"
+                className="p-1.5 rounded-xl text-stone-400 hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-500/10 transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => toggleFolder(node.pathKey)}
+              aria-label={`${node.displayName} count`}
+              className="inline-flex items-center justify-center min-w-[26px] h-6 px-2 rounded-full text-xs font-semibold bg-amber-500/12 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 cursor-pointer"
+            >
+              {node.totalPermissionCount}
+            </button>
+          </div>
+        </div>
 
         {isOpen && (
-          <div className="px-3.5 sm:px-4 pb-3.5 pt-1 space-y-2.5 border-t border-amber-950/[0.05] dark:border-stone-800/70">
+          <div className="px-3.5 sm:px-5 pb-4 pt-2 space-y-3 border-t border-amber-950/[0.05] dark:border-stone-800/70">
+            {isSectionDisconnected && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">
+                  এই ইন্টিগ্রেশনটি সংযোগ বিচ্ছিন্ন আছে — পুনরায় সংযোগ না করা পর্যন্ত এর পারমিশন নিষ্ক্রিয় থাকবে।
+                </span>
+                {onNavigateToIntegration && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToIntegration}
+                    className="font-bold text-[#0F766E] hover:underline cursor-pointer"
+                  >
+                    ইন্টিগ্রেশন-এ যান →
+                  </button>
+                )}
+              </div>
+            )}
+
             {node.children.length > 0 && (
-              <div className="space-y-2 pt-1">
-                {node.children.map((child) => renderFolderNode(child))}
+              <div
+                className={
+                  isTopLevel && node.children.length > 1
+                    ? 'grid grid-cols-1 md:grid-cols-2 gap-3 items-start pt-1'
+                    : 'space-y-2.5 pt-1'
+                }
+              >
+                {node.children.map((child) => renderFolderNode(child, isSectionDisconnected))}
               </div>
             )}
 
             {node.permissions.length > 0 && (
-              <div className="rounded-2xl bg-white dark:bg-stone-900 border border-amber-950/[0.06] dark:border-stone-800 divide-y divide-amber-950/[0.06] dark:divide-stone-800">
-                {node.permissions.map((perm) => renderPermissionRow(perm))}
+              <div
+                className={
+                  node.permissions.length > 4
+                    ? 'rounded-2xl bg-white dark:bg-stone-900 border border-amber-950/[0.06] dark:border-stone-800 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 gap-x-4 divide-amber-950/[0.06] dark:divide-stone-800 p-1'
+                    : 'rounded-2xl bg-white dark:bg-stone-900 border border-amber-950/[0.06] dark:border-stone-800 divide-y divide-amber-950/[0.06] dark:divide-stone-800'
+                }
+              >
+                {node.permissions.map((perm) => renderPermissionRow(perm, isSectionDisconnected))}
               </div>
             )}
           </div>
@@ -1802,33 +2287,118 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     );
   };
 
-  // Balance top-level section folders across 2 columns on desktop
-  const leftColumnNodes = folderTree.filter((_, idx) => idx % 2 === 0);
-  const rightColumnNodes = folderTree.filter((_, idx) => idx % 2 === 1);
+  const museStatusBadge = museIntegrationState?.disconnected
+    ? { label: 'সংযোগ বিচ্ছিন্ন', cls: 'bg-slate-100 text-slate-700 border-slate-300' }
+    : museIntegrationState?.status === 'error'
+    ? { label: 'সমস্যা আছে', cls: 'bg-rose-50 text-rose-800 border-rose-200' }
+    : { label: 'সংযুক্ত', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+
+  const showMuseCard = !searchQuery.trim() || filteredMuseTree.length > 0 || loading;
+
+  const handleCreateSection = async (payload: {
+    nameBn: string;
+    iconKey: string;
+    linkedIntegrationId?: string;
+  }) => {
+    const res = await createCustomPermissionSection(payload);
+    if (Array.isArray(res.customSections)) {
+      setCustomSections(res.customSections);
+    }
+    writeAudit(
+      'Custom Permission Section Created',
+      res.section?.id || 'custom_section',
+      `নতুন পারমিশন সেকশন "${payload.nameBn}" তৈরি হয়েছে`
+    );
+  };
 
   return (
-    <div className="w-full max-w-6xl mx-auto">
-      <div className="rounded-3xl bg-[#FAF6F0] dark:bg-stone-950/90 border border-amber-950/[0.06] dark:border-stone-800/80 p-4 sm:p-6 lg:p-8">
-        {/* Top Row: Title + Toast + Add Permission Action (NO SUBTITLES ANYWHERE) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
-            Muse Permissions
-          </h1>
+    <div className="w-full max-w-7xl mx-auto space-y-5">
+      {/* Unified Permissions Top Bar: Search + + নতুন সেকশন */}
+      <div className="rounded-2xl bg-white border border-[#EAE0C8] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+        <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+          পারমিশনস
+        </h1>
 
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 sm:flex-initial">
+          <div className="relative flex-1 sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="পারমিশন বা ফোল্ডার খুঁজুন..."
+              aria-label="পারমিশন খুঁজুন"
+              className="w-full min-h-[40px] pl-9 pr-8 py-1.5 text-sm rounded-xl border border-[#EAE0C8] bg-[#FFF9EC]/50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="খোঁজা মুছুন"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowNewSectionModal(true)}
+            className="min-h-[40px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>নতুন সেকশন</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Section 1: Muse Permission (settings/musePermissions untouched byte-for-byte) */}
+      {showMuseCard && (
+        <div
+          id="permission-section-muse"
+          data-testid="permission-section-muse"
+          className="rounded-2xl sm:rounded-3xl bg-[#FFF9EC] dark:bg-stone-950/90 border border-[#EAE0C8] dark:border-stone-800/80 p-4 sm:p-6 lg:p-8"
+        >
+          {/* Top Row: Official Logo + Muse Permission + single status pill + Add Action */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+            <div className="flex items-center gap-3 min-w-0">
+              <IntegrationLogo id="muse" size="sm" />
+              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-stone-50 truncate">
+                Muse Permission
+              </h2>
+              <span
+                className={`px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold shrink-0 ${museStatusBadge.cls}`}
+              >
+                {museStatusBadge.label}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
             {toast && (
               <div
                 role="status"
                 aria-live="polite"
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-semibold shadow-sm ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-sm ${
                   toast.type === 'error'
                     ? 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
                     : 'bg-white text-emerald-700 border border-emerald-200/80 dark:bg-stone-900 dark:text-emerald-400 dark:border-emerald-800/60'
                 }`}
               >
                 {toast.type === 'success' && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
-                <span className="max-w-[260px] sm:max-w-md truncate">{toast.message}</span>
+                <span className="max-w-[220px] sm:max-w-md truncate">{toast.message}</span>
               </div>
+            )}
+
+            {onNavigateToIntegration && (
+              <button
+                type="button"
+                onClick={onNavigateToIntegration}
+                className="min-h-[38px] px-3 rounded-xl bg-white border border-[#EAE0C8] hover:border-[#0F766E] text-xs font-bold text-[#0F766E] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <span>ইন্টিগ্রেশন কার্ড</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
             )}
 
             <button
@@ -1837,17 +2407,17 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
                 setShowAddForm((prev) => !prev);
                 setAddFormError(null);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F2A007] hover:bg-amber-500 text-slate-950 text-xs sm:text-sm font-extrabold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               {showAddForm ? (
                 <>
                   <X className="w-4 h-4" />
-                  <span>Close</span>
+                  <span>বন্ধ করুন</span>
                 </>
               ) : (
                 <>
                   <Plus className="w-4 h-4" />
-                  <span>Add Permission</span>
+                  <span>পারমিশন যোগ করুন</span>
                 </>
               )}
             </button>
@@ -1880,14 +2450,14 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
           </div>
         )}
 
-        {/* Super Admin Add Permission Form with Conditional Path Picker */}
+        {/* Super Admin Add Permission Form with Conditional Path Picker & "+ New section…" */}
         {showAddForm && (
           <form
             onSubmit={handleAddPermission}
             className="mb-6 rounded-3xl bg-white dark:bg-stone-900 border border-amber-950/[0.08] dark:border-stone-800 shadow-[0_8px_28px_-14px_rgba(120,76,24,0.12)] p-5 sm:p-6"
           >
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
-              {/* Level 1: Section */}
+              {/* Level 1: Section (with "+ New section…" option) */}
               <div className="md:col-span-4">
                 <label
                   htmlFor="muse-path-section"
@@ -1895,18 +2465,38 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
                 >
                   Section
                 </label>
-                <select
-                  id="muse-path-section"
-                  value={selectedSection}
-                  onChange={(e) => handleSectionChange(e.target.value)}
-                  className="w-full h-11 px-3.5 rounded-2xl border border-stone-200 dark:border-stone-700 bg-[#FAF6F0]/60 dark:bg-stone-950 text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/70 cursor-pointer"
-                >
-                  {SECTION_ORDER.map((secTitle) => (
-                    <option key={secTitle} value={secTitle}>
-                      {secTitle}
-                    </option>
-                  ))}
-                </select>
+                <div className="space-y-2">
+                  <select
+                    id="muse-path-section"
+                    value={selectedSection}
+                    onChange={(e) => handleSectionChange(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-2xl border border-stone-200 dark:border-stone-700 bg-[#FAF6F0]/60 dark:bg-stone-950 text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/70 cursor-pointer"
+                  >
+                    {availableSectionChoices.map((secTitle) => {
+                      const disp = sectionDisplayNames[secTitle]?.trim() || secTitle;
+                      return (
+                        <option key={secTitle} value={secTitle}>
+                          {disp}
+                        </option>
+                      );
+                    })}
+                    <option value={NEW_SECTION_SENTINEL}>+ New section…</option>
+                  </select>
+
+                  {selectedSection === NEW_SECTION_SENTINEL && (
+                    <input
+                      type="text"
+                      required
+                      value={customSectionInput}
+                      onChange={(e) => {
+                        setCustomSectionInput(e.target.value);
+                        setAddFormError(null);
+                      }}
+                      placeholder="Type new section name"
+                      className="w-full h-11 px-3.5 rounded-2xl border border-stone-200 dark:border-stone-700 bg-[#FAF6F0]/60 dark:bg-stone-950 text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/70"
+                    />
+                  )}
+                </div>
               </div>
 
               {/* Level 2: Tab */}
@@ -1917,7 +2507,7 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
                 >
                   Tab
                 </label>
-                {selectedSection === 'Custom' ? (
+                {selectedSection === NEW_SECTION_SENTINEL || knownTabsForSection.length === 0 ? (
                   <input
                     id="muse-path-tab"
                     type="text"
@@ -2304,33 +2894,100 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
           <div
             aria-busy="true"
             aria-label="Loading Muse Permissions"
-            className="grid grid-cols-1 lg:grid-cols-2 gap-4 lg:gap-5"
+            className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 lg:gap-5"
           >
-            {[4, 4].map((folderCount, colIdx) => (
-              <div key={colIdx} className="space-y-3.5">
-                {Array.from({ length: folderCount }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="h-14 rounded-3xl bg-white dark:bg-stone-900 border border-amber-950/[0.06] dark:border-stone-800 px-5 flex items-center justify-between"
-                  >
-                    <div className="h-4 w-36 rounded-md bg-stone-200/80 dark:bg-stone-800 animate-pulse" />
-                    <div className="h-6 w-8 rounded-full bg-stone-200/80 dark:bg-stone-800 animate-pulse" />
-                  </div>
-                ))}
+            {Array.from({ length: 9 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-14 rounded-3xl bg-white dark:bg-stone-900 border border-amber-950/[0.06] dark:border-stone-800 px-5 flex items-center justify-between"
+              >
+                <div className="h-4 w-36 rounded-md bg-stone-200/80 dark:bg-stone-800 animate-pulse" />
+                <div className="h-6 w-8 rounded-full bg-stone-200/80 dark:bg-stone-800 animate-pulse" />
               </div>
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 lg:gap-5 items-start">
-            <div className="space-y-3.5">
-              {leftColumnNodes.map((node) => renderFolderNode(node))}
-            </div>
-            <div className="space-y-3.5">
-              {rightColumnNodes.map((node) => renderFolderNode(node))}
-            </div>
+          /* Responsive 1 -> 2 -> 3 Column Grid on Desktop, Clean 1-Column Stack on Mobile */
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 lg:gap-5 items-start">
+            {filteredMuseTree.map((node) => renderFolderNode(node))}
           </div>
         )}
-      </div>
+        </div>
+      )}
+
+      {/* Section 2+: Connected Integrations (SteadFast, Pathao, RedX, CarryBee, WhatsApp, Payment, Ads, AI, Files, Custom) */}
+      {connectedIntegrations.map((integration) => (
+        <IntegrationPermissionSection
+          key={integration.id}
+          integration={integration}
+          searchQuery={searchQuery}
+          isFocused={
+            Boolean(focusSectionKey) &&
+            (focusSectionKey.toLowerCase() === integration.id.toLowerCase() ||
+              focusSectionKey.toLowerCase() === integration.permissionsSectionKey.toLowerCase())
+          }
+          onNavigateToIntegration={onNavigateToIntegration}
+          onRecordAuditLog={onRecordAuditLog}
+        />
+      ))}
+
+      {/* Gmail Permissions Section — rendered ONLY while Gmail integration is connected */}
+      <GmailPermissionsSection
+        actorLabel={actorLabel}
+        searchQuery={searchQuery}
+        isFocused={
+          Boolean(focusSectionKey) &&
+          (focusSectionKey.toLowerCase() === 'gmail' ||
+            focusSectionKey.toLowerCase() === 'gmailalerts' ||
+            focusSectionKey.toLowerCase() === 'gmailalertsandtemplates')
+        }
+        onRecordAuditLog={onRecordAuditLog}
+      />
+
+      {/* Telegram Permissions Section — rendered ONLY while Telegram is connected */}
+      <TelegramPermissionsSection
+        actorLabel={actorLabel}
+        searchQuery={searchQuery}
+        isFocused={
+          Boolean(focusSectionKey) &&
+          (focusSectionKey.toLowerCase() === 'telegram' ||
+            focusSectionKey.toLowerCase() === 'telegrambot')
+        }
+        onRecordAuditLog={onRecordAuditLog}
+      />
+
+      {/* SMS Permissions Section — rendered ONLY while SMS gateway is connected */}
+      <SmsPermissionsSection
+        actorLabel={actorLabel}
+        searchQuery={searchQuery}
+        isFocused={
+          Boolean(focusSectionKey) &&
+          (focusSectionKey.toLowerCase() === 'sms_gateway' ||
+            focusSectionKey.toLowerCase() === 'smsgateway' ||
+            focusSectionKey.toLowerCase() === 'smsgatewayandalerts')
+        }
+        onRecordAuditLog={onRecordAuditLog}
+      />
+
+      {/* Owner-Created Custom Sections */}
+      {customSections.map((sec) => (
+        <IntegrationPermissionSection
+          key={sec.id}
+          isCustomSection
+          customSection={sec}
+          searchQuery={searchQuery}
+          isFocused={Boolean(focusSectionKey) && focusSectionKey.toLowerCase() === sec.id.toLowerCase()}
+          onSectionDeleted={loadPermissionsMetaState}
+          onRecordAuditLog={onRecordAuditLog}
+        />
+      ))}
+
+      {showNewSectionModal && (
+        <NewSectionModal
+          onClose={() => setShowNewSectionModal(false)}
+          onSave={handleCreateSection}
+        />
+      )}
     </div>
   );
 };

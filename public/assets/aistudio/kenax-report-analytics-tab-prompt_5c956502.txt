@@ -1,0 +1,54 @@
+Improve ONLY the Admin Report & Analytics tab (?view=admin&tab=reports) of the KenaX BD admin portal (Firebase web app, Bangla-first UI). Do NOT touch Dashboard/Overview, Orders, Confirmed Orders, or any other admin tab, and do NOT change any data sources, calculations (except the specific wrong total in Fix 1, which must be corrected), filters' logic, buttons' behaviour or API calls — except where a fix below explicitly requires it. Keep every existing feature working: date filters (All Time / Today / 7 Days / 30 Days / This Month), Pin Report, Download Report, Print Report, Download High-Res Report (PNG), the 8 KPI cards, all charts, Regional Delivery Performance, Top Product Categories, and the Official Statement & Verified Seal Preview. Do not restyle the sidebar.
+
+DESIGN: fully responsive — mobile AND desktop mandatory, no horizontal overflow on a 360px phone; KPI cards and chart cards must stack cleanly on mobile; the filter + Pin/Download/Print row must wrap without overflow; the statement/seal panels must stack on mobile. Clean, uncluttered UI, NO subtitles anywhere. Palette ONLY: Deep Teal #0F766E (primary — primary buttons, active filter, headings, main chart series), Marigold #F2A007 (single accent, used sparingly), Warm Ivory #FFF9EC (page/card backgrounds), white cards, dark slate text. Muted soft green only for Paid/Verified, muted amber/red only for Pending/Cancelled. Remove all purple/indigo/pink KPI tiles — use teal icon tiles, marigold only for the one highlighted metric. Eye-catchy but soft on the eyes. Bangla text must be clean, natural and consistent: in BN mode translate all KPI labels, chart titles and section headings into natural Bangla (keep brand/payment names as-is: bKash, Nagad, Cash on Delivery, KenaX BD). One heading only — remove the duplicate (keep the Bengali "বিক্রয় ও আর্থিক রিপোর্ট", remove the English duplicate main heading, or merge them into one).
+
+(A) ERROR / BUG FIXES — fix all of these:
+1. Collection & Regional Comparison header pill shows ৳6,580 — WRONG. It adds two different splits together (Collection: Paid ৳0 + Pending COD ৳3,290 = ৳3,290; Regional: Dhaka ৳3,290 + Outside Dhaka ৳0 = ৳3,290). Never display a total that adds two different splits. (Fixed structurally by Chart change C3 below — after the split, each chart shows its own correct ৳3,290 total, or no total pill.)
+2. Same figure, two percentages: "General ৳3,090" is 100% in the categories donut and 94% in Top Product Categories Contribution. Choose ONE basis — share of NET product sales — label it on the card ("নিট বিক্রির অংশ" / "of net sales"), and use it consistently in both places.
+3. Daily Revenue chart looks broken with a single date (see Chart C1).
+4. Fix "1 active categories" → "1 active category" (and in Bangla mode, natural Bangla).
+5. Ambiguous labels: (a) label AVG ORDER VALUE with its basis — it is gross-based (৳3,290 ÷ 3 = ৳1,097); show the basis on the card in one short defining line, no subtitle paragraph. (b) "TOTAL DELIVERY COST ৳200" with "Courier fee collected" is contradictory — separate/clarify: show delivery fee collected from customers and courier cost as two clearly labelled figures if both exist in the data; if only one exists, label it exactly as what it is. (c) "Last updated: 17:14:52" — add the date.
+6. Unify number formatting everywhere: ৳1,097 with comma (Regional card currently shows ৳1097).
+7. The Official Statement subtitle is truncated mid-word ("high-resoluti…") — subtitles are removed entirely (see E), so this text goes; anything kept must wrap fully, never truncate mid-word.
+8. Data quality: all items sit in one category "General". When only one category exists, say so plainly on the card (see Chart C2) instead of presenting a one-category chart as insight. Do NOT invent categories or change product data.
+9. 100% unpaid warning missing: when Paid is ৳0 and Pending COD is the full amount, show a clear, soft-amber collection alert on the Pending COD card / above the charts, with a follow-up link to the relevant payments/orders follow-up view (link only — do not change that other view).
+10. Re-check the logo and official seal images: they were reported unavailable on one load and fine on later loads. Make sure both have a graceful fallback (alt text / placeholder) so the seal preview is never an empty broken box if an image fails.
+11. Duplicate heading — removed as above.
+
+(B) IMPROVEMENTS:
+- Add a clear Bangla "No orders in this period" state for the KPI row when a filter returns all ৳0 (today the Today filter shows bare ৳0 cards; only the chart has an empty state).
+- State the period actually covered, e.g. when All Time contains only one day with orders, show one short line "সব সময়: শুধু ২১ নভেম্বর, ২০২৬ — ১ দিনের অর্ডার" (data-driven, not hard-coded).
+- Add a custom date-range picker and a previous-period comparison (vs previous 7/30 days) to the filters, keeping all existing preset filters working.
+- Label what each action contains before clicking: Pin / Download / Print / PNG — format and date range, in the button tooltip or a short label, not a subtitle paragraph.
+- Verify Pin Report, Download Report, Print Report and PNG download actually work after your changes, and report the result.
+- Balance the layout: equal-height KPI rows, chart cards with balanced content, Top Product Categories uses the full row width or is merged into the donut card (see E), statement/seal panels even and not mostly empty.
+
+(C) CHARTS — appearance + colours are about the CHARTS themselves (Deep Teal / Marigold / soft slate palette, y-axis + value labels on every chart, Bangla empty states, beautiful and soft on the eyes):
+C1. KEEP + FIX "Daily Revenue & Order Trend": for a single date it currently shows one tiny orange dot, no Sales series, no y-axis, no labels. It must render a visible bar/point for a single date with values labelled (e.g. "Nov 21 — ৳3,290, 3 orders"), a ৳ y-axis, value labels, Deep Teal for Sales, Marigold for Orders, and a proper Bangla empty state when a period has no data. If a line cannot show a single date clearly, render a simple "Revenue by day" bar chart for the selected period instead.
+C2. KEEP CONDITIONALLY + FIX "Top Categories Revenue Share" donut: recolour segments Deep Teal / Marigold / soft slate tints, label the share basis ("of net sales"). When there is only ONE category, do NOT draw a meaningless full ring — show a simple labelled total with a short note that there is only 1 category. Keep the donut component for 2+ categories.
+C3. SPLIT "Collection & Regional Comparison": do NOT keep it as one combined chart (that is what caused the ৳6,580 error). Make TWO separate charts: (i) Collection — Paid vs Pending COD, total ৳3,290; (ii) Regional — Dhaka vs Outside Dhaka, total ৳3,290. Value labels + y-axis on both, ৳0 bars shown with a "৳0" label (never invisible), Deep Teal for Paid/Dhaka, Marigold for Pending, muted slate for Cancelled if shown.
+C4. KEEP "Payment Gateway Distribution" bars (they are correct and clear): colour fix only — Deep Teal for Cash on Delivery, soft slate/grey for zero gateways (bKash, Nagad).
+C5. ADD a small payment-method PIE chart (Cash on Delivery vs bKash vs Nagad) in the palette colours, so the 100% COD position is obvious at a glance. If all orders are one method, follow the same single-category rule as C2 (labelled total, no meaningless full ring) — or show the pie with the single segment clearly labelled 100%; choose one and be consistent with C2.
+C6. ADD a "Sales by product" top-products bar chart/list (top products by revenue and items sold) — this tab currently has category share only and no product-level chart. Show a Bangla empty state when there is no product data.
+C7. DO NOT add a cancelled/returns trend chart (0 cancellations — it would be empty). No other chart is deleted outright: C3's combined chart is removed only because it is replaced by its two split charts.
+
+(D) ADD — essential, missing:
+- "No data in this period" KPI explanation + date on Last updated (above).
+- Custom date-range picker + previous-period comparison (above).
+- Paid/pending collection alert + Pending COD follow-up link (Fix 9).
+- Short on-card definitions where a figure is ambiguous: what "active orders" means, AOV basis, delivery cost vs fee collected (one short line each, not subtitles).
+- Product-level breakdown (C6).
+- Delivery cost vs delivery fee collected as separate figures, and discount/coupon usage detail (Discounts is currently just ৳0 with no coupon list — show the coupon list/empty state from existing data; do not invent data).
+- Download contents/format labels (above).
+- One-day-coverage note when All Time covers a single day (above).
+
+(E) REMOVE — not needed in this tab:
+- The wrong ৳6,580 total pill (see Fix 1 / C3).
+- ALL subtitles, including: "Real-time breakdown of revenue, courier costs, discounts, and payment gateways", "Grouped by order date", "Paid vs Pending COD & Dhaka vs Outside", "Inside vs Outside Dhaka", "Based on sales volume", the truncated Official Statement line, and the KPI sub-lines ("From 3 active orders", "Excludes courier shipping", "Coupons & promo savings") — keep only a single short defining line where Fix 5 requires one.
+- The duplicate heading (keep one).
+- The single-category full-ring donut display (C2 — component stays for 2+ categories).
+- The redundant "৳" icon tile on the Gross card.
+- The duplicated category block: donut card and "Top Product Categories Contribution" row repeat the same figure — merge them into ONE consistent block with one percentage basis.
+- Do not add more Official Statement preview panels; keep the existing preview, tightened.
+
+Deliver clean, complete code for this tab only, with no changes to Dashboard, Orders, Confirmed Orders or any other tab. Report: files changed, how each numbered fix and each chart decision (C1–C7) was handled, build/test results, and anything you could not do.

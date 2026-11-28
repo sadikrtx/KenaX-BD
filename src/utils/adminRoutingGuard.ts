@@ -1,0 +1,137 @@
+import { StaffUser, UserRole } from '../types';
+import { hasPermission } from '../lib/permissions';
+
+export type DeliverySection = 'setup' | 'parcel-tracking';
+
+const ALLOWED_DELIVERY_SECTIONS = new Set<string>(['setup', 'parcel-tracking']);
+
+/**
+ * Safely parses the intended Delivery section (`setup` | `parcel-tracking`)
+ * from URL search params or hash fragment. Strictly whitelisted — never accepts
+ * arbitrary external URLs or untrusted values.
+ */
+export function parseDeliverySectionFromLocation(
+  search: string = '',
+  hash: string = ''
+): DeliverySection | null {
+  try {
+    const params = new URLSearchParams(search || '');
+    const rawSection = (params.get('section') || '').trim().toLowerCase();
+    if (rawSection === 'parcel-tracking' || rawSection === 'tracking') {
+      return 'parcel-tracking';
+    }
+    if (rawSection === 'setup' || rawSection === 'delivery-setup') {
+      return 'setup';
+    }
+    const cleanHash = (hash || '').trim().toLowerCase().replace(/^#/, '');
+    if (cleanHash === 'parcel-tracking' || cleanHash === 'tracking') {
+      return 'parcel-tracking';
+    }
+    if (cleanHash === 'delivery-setup' || cleanHash === 'setup') {
+      return 'setup';
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Builds a safe internal URL preserving `view=admin`, the active tab, and
+ * (when on `delivery`) the optional whitelisted `section` query parameter.
+ * Never appends `#admin` over a delivery section, and never triggers a full page reload.
+ */
+export function buildAdminUrlWithDestination(
+  currentHref: string,
+  options: {
+    tab?: string | null;
+    section?: DeliverySection | null;
+    extraParams?: Record<string, string | null | undefined>;
+  }
+): string {
+  const url = new URL(currentHref, 'https://kenax.local');
+  url.searchParams.set('view', 'admin');
+  if (options.tab) {
+    url.searchParams.set('tab', options.tab);
+  }
+  const activeTab = options.tab || url.searchParams.get('tab') || '';
+  if (activeTab === 'delivery') {
+    if (options.section && ALLOWED_DELIVERY_SECTIONS.has(options.section)) {
+      url.searchParams.set('section', options.section);
+    } else if (options.section === null) {
+      url.searchParams.delete('section');
+    } else {
+      // Preserve an already-present whitelisted section if caller didn't specify one
+      const existing = parseDeliverySectionFromLocation(url.search, url.hash);
+      if (existing) {
+        url.searchParams.set('section', existing);
+      } else {
+        url.searchParams.delete('section');
+      }
+    }
+  } else {
+    url.searchParams.delete('section');
+  }
+
+  if (options.extraParams) {
+    for (const [k, v] of Object.entries(options.extraParams)) {
+      if (v) url.searchParams.set(k, v);
+      else url.searchParams.delete(k);
+    }
+  }
+
+  const searchStr = url.searchParams.toString();
+  return `${url.pathname}${searchStr ? `?${searchStr}` : ''}`;
+}
+
+/**
+ * Resolves authentication state when browser `popstate` fires on an admin route.
+ * CRITICAL FIX: Never revokes authentication on `popstate` (fragment clicks or browser
+ * Back/Forward) if a valid non-expired staff session exists.
+ */
+export function resolveAdminPopStateAuth(
+  currentStaff: StaffUser | null,
+  restoredSession: StaffUser | null
+): { authenticated: boolean; staff: StaffUser | null } {
+  const validStaff = restoredSession || currentStaff;
+  const isValidRole =
+    Boolean(validStaff) &&
+    ['super_admin', 'admin', 'manager', 'moderator'].includes(String(validStaff?.role || '')) &&
+    validStaff?.isActive !== false &&
+    validStaff?.status !== 'suspended' &&
+    !validStaff?.isRemoved;
+
+  if (isValidRole && validStaff) {
+    return { authenticated: true, staff: validStaff };
+  }
+  return { authenticated: false, staff: null };
+}
+
+export type AdminGateState = 'storefront' | 'loading' | 'login' | 'portal';
+
+/**
+ * Determines what the top-level admin route should render:
+ * - Never redirects to login while auth/session is still hydrating (`loading`).
+ * - Opens `portal` directly when an active staff session is present.
+ * - Shows `login` only when hydration has completed and no valid session exists.
+ */
+export function resolveAdminGateState(params: {
+  isAdminView: boolean;
+  isAuthHydrating: boolean;
+  isStaff: boolean;
+  isAdminPortalAuthenticated: boolean;
+}): AdminGateState {
+  if (!params.isAdminView) return 'storefront';
+  if (params.isStaff && params.isAdminPortalAuthenticated) return 'portal';
+  if (params.isAuthHydrating) return 'loading';
+  return 'login';
+}
+
+/**
+ * Checks whether a logged-in staff member has permission to view Delivery & Parcel Tracking.
+ * Missing permission must render an in-place Bangla "অনুমতি নেই" state — NEVER a login prompt.
+ */
+export function hasDeliveryPermission(role: UserRole, permissions: string[]): boolean {
+  if (role === 'super_admin') return true;
+  return hasPermission(role, permissions, 'delivery.view');
+}

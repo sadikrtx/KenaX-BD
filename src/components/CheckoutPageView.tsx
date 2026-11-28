@@ -4,11 +4,10 @@ import {
   Truck,
   ArrowLeft,
   ShoppingBag,
-  CheckCircle2,
   Lock,
   Headphones,
   RotateCcw,
-  Sparkles,
+  Check,
 } from 'lucide-react';
 import {
   Order,
@@ -17,9 +16,11 @@ import {
   CustomerRecord,
   SiteSettings,
   Product,
+  VariantLibraryType,
 } from '../types';
 import { CheckoutModal } from './CheckoutModal';
 import { useLanguage } from '../context/LanguageContext';
+import { getStoreContactInfo } from '../utils/storefrontHelpers';
 
 interface CheckoutPageViewProps {
   cartItems: OrderItem[];
@@ -34,9 +35,10 @@ interface CheckoutPageViewProps {
   defaultOutsideCityFee?: number;
   currentCustomer?: CustomerRecord | null;
   onCustomerCreated?: (customer: CustomerRecord) => void;
-  onRemoveItem?: (productId: string) => void;
-  onUpdateCartItem?: (productId: string, updates: Partial<OrderItem>) => void;
+  onRemoveItem?: (productId: string, targetVariant?: string) => void;
+  onUpdateCartItem?: (productId: string, updates: Partial<OrderItem>, targetVariant?: string) => void;
   products?: Product[];
+  variantTypes?: VariantLibraryType[];
   siteSettings?: SiteSettings;
   onNavigate?: (view: string) => void;
 }
@@ -50,18 +52,20 @@ export const CheckoutPageView: React.FC<CheckoutPageViewProps> = ({
   onOrderPlaced,
   onClose,
   savedAddresses = [],
-  defaultInsideCityFee = 70,
-  defaultOutsideCityFee = 130,
+  defaultInsideCityFee = 60,
+  defaultOutsideCityFee = 120,
   currentCustomer,
   onCustomerCreated,
   onRemoveItem,
   onUpdateCartItem,
   products = [],
+  variantTypes,
   siteSettings,
   onNavigate,
 }) => {
-  const { t, language } = useLanguage();
+  const { t } = useLanguage();
   const effectiveItems = cartItems.length > 0 ? cartItems : fullCart;
+  const contact = getStoreContactInfo(siteSettings);
 
   const handleBack = () => {
     if (onClose) {
@@ -72,106 +76,93 @@ export const CheckoutPageView: React.FC<CheckoutPageViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-100/70 dark:bg-slate-950 py-3 sm:py-6 px-2.5 sm:px-4 lg:px-8 animate-in fade-in duration-200">
-      {/* Container wrapper */}
-      <div className="max-w-5xl mx-auto space-y-3 sm:space-y-5">
-        {/* Top Header & Breadcrumb: Mobile-First Sleek Clean Bar */}
-        <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-2xs">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+    <div className="min-h-screen bg-[#FAF6F0] py-4 sm:py-8 px-3 sm:px-6 lg:px-8">
+      <div className="max-w-5xl mx-auto space-y-5">
+        {/* Top Bar — Standalone Title (No subtitle under title) */}
+        <div className="flex items-center justify-between gap-3 bg-white p-4 rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)]">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={handleBack}
-              className="p-2 sm:p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:bg-slate-300 text-slate-800 dark:text-slate-100 transition-all flex items-center gap-1.5 text-xs font-bold cursor-pointer shrink-0 active:scale-95"
+              className="px-3 py-2 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer shrink-0"
               title={t('কেনাকাটায় ফিরে যান', 'Back to Shopping')}
             >
               <ArrowLeft className="w-4 h-4" />
-              <span className="hidden sm:inline">{t('কেনাকাটায় ফিরুন', 'Back to Shopping')}</span>
+              <span className="hidden sm:inline">{t('কেনাকাটায় ফিরুন', 'Back')}</span>
             </button>
+            <h1 className="sf-serif text-lg sm:text-xl font-bold text-[#1B1B1B] truncate">
+              {t('অর্ডার চেকআউট', 'Checkout')}
+            </h1>
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#ECF5F3] text-[#0E6B5C] text-xs font-semibold shrink-0">
+            <Lock className="w-3.5 h-3.5" />
+            <span className="hidden xs:inline">{t('নিরাপদ চেকআউট', 'Secure Checkout')}</span>
+          </div>
+        </div>
+
+        {/* 4-Step Progress Stepper: Done = Teal Tick, Active = Deep Teal, Upcoming = Muted */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 bg-white p-3 rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)]">
+          <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#ECF5F3]">
+            <div className="w-6 h-6 rounded-full bg-[#0E6B5C] text-white flex items-center justify-center shrink-0">
+              <Check className="w-3.5 h-3.5" />
+            </div>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-1.5 truncate">
-                <span className="truncate">{t('অর্ডার চেকআউট ও ডেলিভারি', 'Order Checkout & Delivery')}</span>
-              </h1>
-              <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">
-                {t('পণ্যটি পেতে ডেলিভারি ঠিকানা পূরণ করুন', 'Enter delivery address to receive your order')}
-              </p>
+              <p className="text-[10px] font-semibold text-[#0E6B5C]">{t('ধাপ ১', 'Step 1')}</p>
+              <p className="text-xs font-bold text-[#1B1B1B] truncate">{t('পণ্য নির্বাচন', 'Select Item')}</p>
             </div>
           </div>
 
-          {/* Trust Guarantees on Top */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] sm:text-[11px] font-bold">
-              <Lock className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span className="hidden xs:inline">{t('নিরাপদ চেকআউট', '100% Safe')}</span>
+          <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0E6B5C] text-white">
+            <div className="w-6 h-6 rounded-full bg-white text-[#0E6B5C] flex items-center justify-center text-xs font-bold shrink-0">
+              {t('২', '2')}
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium text-white/80">{t('ধাপ ২', 'Step 2')}</p>
+              <p className="text-xs font-bold truncate">{t('ডেলিভারি ঠিকানা', 'Delivery Address')}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#FAF6F0]">
+            <div className="w-6 h-6 rounded-full bg-[#EDE7DD] text-[#9A968F] flex items-center justify-center text-xs font-bold shrink-0">
+              {t('৩', '3')}
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] text-[#9A968F]">{t('ধাপ ৩', 'Step 3')}</p>
+              <p className="text-xs font-semibold text-[#9A968F] truncate">{t('পেমেন্ট পদ্ধতি', 'Payment')}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#FAF6F0]">
+            <div className="w-6 h-6 rounded-full bg-[#EDE7DD] text-[#9A968F] flex items-center justify-center text-xs font-bold shrink-0">
+              {t('৪', '4')}
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] text-[#9A968F]">{t('ধাপ ৪', 'Step 4')}</p>
+              <p className="text-xs font-semibold text-[#9A968F] truncate">{t('অর্ডার কনফার্ম', 'Confirm')}</p>
             </div>
           </div>
         </div>
 
-        {/* 4-Step Checkout Progress Indicators on Desktop / Clean mini tracker on Mobile */}
-        <div className="hidden md:grid grid-cols-4 gap-2 bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-          <div className="flex items-center gap-2 p-2 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-200">
-            <div className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-[10px] font-black shrink-0">
-              ✓
-            </div>
-            <div className="min-w-0">
-              <p className="text-[9px] font-bold uppercase text-emerald-600 leading-none">Step 1</p>
-              <p className="text-xs font-black truncate">{t('পণ্য নির্বাচন', 'Select Item')}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 p-2 rounded-xl bg-sky-50 text-sky-900 border border-sky-300 ring-2 ring-sky-500/20 shadow-2xs">
-            <div className="w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center text-[10px] font-black shrink-0">
-              2
-            </div>
-            <div className="min-w-0">
-              <p className="text-[9px] font-bold uppercase text-sky-600 leading-none">Step 2</p>
-              <p className="text-xs font-black truncate">{t('ডেলিভারি ঠিকানা', 'Delivery Address')}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 text-slate-700 border border-slate-200">
-            <div className="w-5 h-5 rounded-full bg-slate-300 text-slate-700 flex items-center justify-center text-[10px] font-black shrink-0">
-              3
-            </div>
-            <div className="min-w-0">
-              <p className="text-[9px] font-bold uppercase text-slate-400 leading-none">Step 3</p>
-              <p className="text-xs font-bold truncate">{t('পেমেন্ট পদ্ধতি', 'Payment')}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 text-slate-700 border border-slate-200">
-            <div className="w-5 h-5 rounded-full bg-slate-300 text-slate-700 flex items-center justify-center text-[10px] font-black shrink-0">
-              4
-            </div>
-            <div className="min-w-0">
-              <p className="text-[9px] font-bold uppercase text-slate-400 leading-none">Step 4</p>
-              <p className="text-xs font-bold truncate">{t('অর্ডার কনফার্ম', 'Confirm')}</p>
-            </div>
-          </div>
-        </div>
-
-        {/* If cart is empty */}
+        {/* Checkout Body */}
         {effectiveItems.length === 0 ? (
-          <div className="bg-white rounded-3xl p-8 sm:p-12 text-center border border-slate-200 shadow-xl space-y-4">
-            <div className="w-16 h-16 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
-              <ShoppingBag className="w-8 h-8" />
+          <div className="bg-white rounded-xl p-10 text-center border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] space-y-4">
+            <div className="w-14 h-14 rounded-xl bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center mx-auto">
+              <ShoppingBag className="w-7 h-7" />
             </div>
-            <h3 className="text-lg font-black text-slate-800">
-              {t('আপনার চেকআউট লিস্ট খালি রয়েছে', 'Your Checkout List is Empty')}
-            </h3>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              {t('অর্ডার করতে পছন্দের প্রোডাক্টের "Buy Now" বাটনে ক্লিক করুন অথবা কার্ট থেকে চেকআউট করুন।', 'Click "Buy Now" on your favorite product or proceed from cart.')}
-            </p>
+            <h2 className="sf-serif text-xl font-bold text-[#1B1B1B]">
+              {t('আপনার চেকআউট লিস্ট খালি রয়েছে', 'Your checkout list is empty')}
+            </h2>
             <button
               type="button"
-              onClick={() => onNavigate ? onNavigate('home') : handleBack()}
-              className="px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs transition-all cursor-pointer inline-flex items-center gap-2 shadow-md"
+              onClick={() => (onNavigate ? onNavigate('shop') : handleBack())}
+              className="px-7 py-3 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm transition-colors cursor-pointer inline-flex items-center gap-2"
             >
               <ShoppingBag className="w-4 h-4" />
               <span>{t('শপিং শুরু করুন', 'Start Shopping')}</span>
             </button>
           </div>
         ) : (
-          /* Embedded High-Conversion Checkout Card with Full Interactive Controls */
           <div className="relative">
             <CheckoutModal
               isOpen={true}
@@ -192,50 +183,43 @@ export const CheckoutPageView: React.FC<CheckoutPageViewProps> = ({
               onRemoveItem={onRemoveItem}
               onUpdateCartItem={onUpdateCartItem}
               products={products}
+              variantTypes={variantTypes}
               siteSettings={siteSettings}
             />
           </div>
         )}
 
-        {/* Bottom Trust & Assurance Grid for Bangladesh Customers (Desktop view) */}
-        <div className="hidden sm:grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4 pt-2">
-          <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
-              <Truck className="w-4 h-4" />
-            </div>
+        {/* Bottom Trust Strip — Uniform White Cards with Deep Teal Icons + Single Helpline */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+          <div className="p-3.5 bg-white rounded-xl border border-[#EDE7DD] flex items-center gap-3">
+            <Truck className="w-5 h-5 text-[#0E6B5C] shrink-0" />
             <div>
-              <h4 className="text-xs font-black text-slate-800">{t('দ্রুত ডেলিভারি', 'Fast Delivery')}</h4>
-              <p className="text-[10px] text-slate-500">{t('২৪-৭২ ঘণ্টায় ৬৪ জেলায়', '24-72h in 64 Districts')}</p>
+              <h4 className="text-xs font-bold text-[#1B1B1B]">{t('দ্রুত ডেলিভারি', 'Fast Delivery')}</h4>
+              <p className="text-[11px] text-[#5C5A57]">{t('৬৪ জেলায় হোম ডেলিভারি', 'All 64 Districts')}</p>
             </div>
           </div>
 
-          <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-4 h-4" />
-            </div>
+          <div className="p-3.5 bg-white rounded-xl border border-[#EDE7DD] flex items-center gap-3">
+            <ShieldCheck className="w-5 h-5 text-[#0E6B5C] shrink-0" />
             <div>
-              <h4 className="text-xs font-black text-slate-800">{t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}</h4>
-              <p className="text-[10px] text-slate-500">{t('পণ্য হাতে পেয়ে মূল্য দিন', 'Pay after receiving product')}</p>
+              <h4 className="text-xs font-bold text-[#1B1B1B]">{t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}</h4>
+              <p className="text-[11px] text-[#5C5A57]">{t('হাতে পেয়ে টাকা দিন', 'Pay upon delivery')}</p>
             </div>
           </div>
 
-          <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-              <RotateCcw className="w-4 h-4" />
-            </div>
+          <div className="p-3.5 bg-white rounded-xl border border-[#EDE7DD] flex items-center gap-3">
+            <RotateCcw className="w-5 h-5 text-[#0E6B5C] shrink-0" />
             <div>
-              <h4 className="text-xs font-black text-slate-800">{t('সহজ রিটার্ন পলিসি', 'Easy Return')}</h4>
-              <p className="text-[10px] text-slate-500">{t('৭ দিনের রিটার্ন গ্যারান্টি', '7-Day Return Guarantee')}</p>
+              <h4 className="text-xs font-bold text-[#1B1B1B]">{t('সহজ রিটার্ন', 'Easy Return')}</h4>
+              <p className="text-[11px] text-[#5C5A57]">{t('৭ দিনের গ্যারান্টি', '7-day return window')}</p>
             </div>
           </div>
 
-          <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
-              <Headphones className="w-4 h-4" />
-            </div>
+          <div className="p-3.5 bg-white rounded-xl border border-[#EDE7DD] flex items-center gap-3">
+            <Headphones className="w-5 h-5 text-[#0E6B5C] shrink-0" />
             <div>
-              <h4 className="text-xs font-black text-slate-800">{t('২৪/৭ হেল্পলাইন', '24/7 Helpline')}</h4>
-              <p className="text-[10px] text-slate-500">{siteSettings?.storePhone || '+880 1887713212'}</p>
+              <h4 className="text-xs font-bold text-[#1B1B1B]">{t('হেল্পলাইন', 'Helpline')}</h4>
+              <p className="text-[11px] text-[#0E6B5C] font-semibold">{contact.phone}</p>
             </div>
           </div>
         </div>

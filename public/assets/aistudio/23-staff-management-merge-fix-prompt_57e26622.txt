@@ -1,0 +1,34 @@
+# KenaX BD — Staff Management: Duplicate-Merge Does NOT Persist — FIX Prompt — 2026-11-23 — READY, NOT SENT
+# Owner-reported bug 2026-11-23 ~22:14 (voice call), seen on the live/preview Staff Management tab AFTER the (7) Staff rebuild: two records for the same person (the owner pair — "Sadik" and "MD SADIKUL ISLAM") sit in the list visibly flickering/reordering ("লাফালাফি"); clicking Merge merges them in the UI, but after a page REFRESH both records are back — the merge is not saved. The owner suspects the store (Firestore). All other action buttons work fine — do not touch them beyond what this fix needs. Separate small fix prompt; send only on Sadik's order, when no build is running.
+
+Fix ONE bug in the Admin স্টাফ ব্যবস্থাপনা (Staff Management) tab of the KenaX BD web app (Firebase): **the duplicate-staff MERGE does not persist.** Today: the list shows two records for the same person (the owner's pair — a "Sadik" record and an "MD SADIKUL ISLAM" record); the pair visibly flickers / swaps position in the list; the Merge action appears to merge them, but after reloading the page both records are back, exactly as before. Every other staff action works — keep them working.
+
+STEP 1 — REPRODUCE AND FIND THE REAL CAUSE (do this first; your report must name the cause with evidence, not a guess). Trace the merge end to end: what the Merge handler actually writes, to WHICH store, and what the list actually reads on a fresh load. The likely suspects — verify which one it is, or find the real one:
+(a) the merge only mutates local UI state (or a local copy) and never issues the real write/delete;
+(b) the merge writes to a DIFFERENT store than the list reads — this app has more than one staff data source in its history (a Firestore `staff` collection, `staff_credentials`, and a server-side staff file the previous build reported as `server_staff.json`); a write to one and a read from the other would look exactly like this bug;
+(c) something RE-CREATES the duplicate on load — a seed/sync step that re-adds an owner record (e.g. from credentials or a hard-coded seed) on every page load or sign-in;
+(d) the write/delete is attempted but silently fails (e.g. Firestore rules deny that delete/update) and the error is swallowed, so the UI shows success anyway.
+
+STEP 2 — THE FIX. Make merge REAL and PERMANENT:
+- Merging writes to the SAME store the staff list reads on reload — one source of truth for staff records. After a merge: the surviving record keeps the merged data (the fields the current merge already combines), and the duplicate record is actually REMOVED from that store (deleted, or archived in a way the list never shows again — state which).
+- The duplicate's login must be handled safely and reported: the surviving record's working login keeps working (the owner must never be locked out by merging his own pair); if the removed record had its own credentials entry, say exactly what happened to it.
+- If the cause is (c), remove the re-creation at its root — no seed/sync step may resurrect a merged-away record on load, refresh or sign-in.
+- If the cause is (d), fix the write path/rules for this action AND stop swallowing the error: a failed save must show a Bangla error, never a fake success. (Any Firestore rules change must be limited to what staff merge needs.)
+- The flickering stops: the list renders from the single store with a STABLE sort (add a deterministic tiebreak, e.g. created date then id) so two similar records never swap places or jump on re-render.
+- Keep everything else about merge as built in the Staff rebuild: the duplicate detection, the confirmation dialog, and the Activity Log entry — the log entry must now record the merge only when the write actually succeeded.
+
+STEP 3 — PROVE IT (your report must show these, in this order):
+1. Before: the two owner records listed (ids + names as stored).
+2. Merge them → immediately: one record in the list.
+3. Hard-refresh the page → STILL one record.
+4. Sign out and back in (or a fresh page load in a new tab) → STILL one record, and the surviving record's login works.
+5. Staff totals and per-role counts on the page match the new reality (no phantom second owner in any count).
+6. One other staff action re-checked (e.g. suspend/reactivate on the test moderator, then restore) to show nothing else broke.
+State the root cause from Step 1 in one plain paragraph, the files changed, and build/test results. Do NOT change any other tab, the staff data model beyond this fix, or any staff record other than the merged pair in your Step-3 proof (the owner's pair is the test case — merging it for real is AUTHORISED by this prompt, since that is the fix being proven; if your proof needs it undone, say so in the report instead of inventing data).
+
+---
+
+## ADDENDUM (R) — RESPONSIVE ACTIONS + MOBILE VIEW (owner, 2026-11-23 ~22:15) — IN SCOPE
+
+R1. RESPONSIVE ACTION BUTTONS: the staff rows' action buttons must adapt to the available width as the window is resized — on wide screens they show as the labelled chips they are today; as space tightens they first shrink to icon-only buttons (with the Bangla label as tooltip / accessible name), and at the narrowest widths they collapse into a single three-dot (⋯) menu per row that opens the same actions as a tidy list. The actions themselves, their order, and their behaviour never change — only how they are presented. No action may ever be cut off, wrapped into a second messy line, or pushed off-screen at any width.
+R2. FULL MOBILE RESPONSIVENESS for the whole Staff Management page (today it is NOT responsive in mobile view): at 360px the page stacks cleanly — summary cards in one column, the staff table becomes readable cards (or a table that fits without page-level horizontal scrolling), search/filter controls wrap tidily, the Add Staff popup becomes a bottom sheet or full-screen sheet, and every tap target stays ≥44px. Verify at 360px and at a tablet width (~768px) as well as desktop, and report the three checks. This addendum changes presentation only — the merge fix (Steps 1–3) and all stored data stay exactly as specified above.

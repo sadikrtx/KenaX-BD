@@ -1009,17 +1009,17 @@ async function main() {
     assert.ok(comp.includes('logActivityToDB') && comp.includes('onRecordAuditLog'), 'Must record activityLogs entry on changes');
   });
 
-  await test('Muse Permissions', 'Strict Super-Admin-only gating across AdminSidebar, AdminSettings, and AdminPortal', () => {
-    const sidebar = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/AdminSidebar.tsx'), 'utf8');
+  await test('Muse Permissions', 'Strict Super-Admin-only gating across AdminTabCatalog, AdminPortal, and absent from AdminSettings', () => {
+    const tabCatalog = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/adminTabCatalog.ts'), 'utf8');
     const settings = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/AdminSettings.tsx'), 'utf8');
     const portal = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminPortal.tsx'), 'utf8');
 
-    assert.ok(sidebar.includes("id: 'muse-permissions'"), 'AdminSidebar must include muse-permissions entry');
-    const sidebarEntry = sidebar.slice(sidebar.indexOf("id: 'muse-permissions'"), sidebar.indexOf("id: 'muse-permissions'") + 260);
-    assert.ok(sidebarEntry.includes('superAdminOnly: true'), 'AdminSidebar muse-permissions entry must set superAdminOnly: true');
+    assert.ok(tabCatalog.includes("id: 'muse-permissions'"), 'adminTabCatalog must include muse-permissions entry');
+    const catalogEntry = tabCatalog.slice(tabCatalog.indexOf("id: 'muse-permissions'"), tabCatalog.indexOf("id: 'muse-permissions'") + 260);
+    assert.ok(catalogEntry.includes('superAdminOnly: true'), 'muse-permissions entry must set superAdminOnly: true');
 
-    assert.ok(settings.includes("id=\"tab-muse-permissions\""), 'AdminSettings must expose tab-muse-permissions');
-    assert.ok(settings.includes("activeTab === 'muse_permissions' && isStrictSuperAdmin"), 'AdminSettings must gate AdminMusePermissions on isStrictSuperAdmin');
+    assert.equal(settings.includes('tab-muse-permissions'), false, 'AdminSettings must NOT expose duplicate tab-muse-permissions');
+    assert.equal(settings.includes('AdminMusePermissions'), false, 'AdminSettings must NOT render duplicate AdminMusePermissions');
 
     assert.ok(
       portal.includes("currentTab === 'integration-settings' || currentTab === 'muse-permissions'"),

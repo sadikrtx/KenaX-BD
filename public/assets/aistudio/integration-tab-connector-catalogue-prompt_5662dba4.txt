@@ -1,0 +1,79 @@
+# KenaX BD — INTEGRATION TAB — FULL CONNECTOR CATALOGUE Prompt — 2026-11-24 — READY, NOT SENT
+# Owner order 2026-11-24 ~01:00–01:01 (voice call): a SEPARATE, complete Integration prompt holding every connector he named — payments, couriers, WhatsApp, Telegram, SMS, Gmail, Resend, Facebook Messenger, ads tracking, AI, files — each with WHAT IT NEEDS to connect. This SUPERSEDES Part 1 of system-three-tabs-prompts.txt (Parts 2 Permissions + 3 Alert Center of that file stay valid and are NOT redone here).
+# Shared rules (owner): connected list on top with Disconnect; PLUS "connector যোগ করুন" area below grouped by kind + search; each connect flow lists exactly what that connector needs BEFORE fields show, with a plain Bangla guide; secrets masked (last 4 only, never displayed again); a real test decides "connected"; every connected integration gets its own Permissions section; AUTOMATION tabs appear only while their integration is connected; NO subtitles; palette Deep Teal #0F766E / Marigold #F2A007 / Warm Ivory #FFF9EC; full Bangla chrome; responsive verified at 360 / 768 / desktop. Nothing shows connected/live/on unless it is real.
+
+FULL REBUILD of the SYSTEM **Integration** tab of the KenaX BD admin portal (Firebase web app, Bangla-first) as the ONE home of every connection. Today it shows "Muse AI Integration — Connected (Cloudflare Worker)" with NO disconnect, and a dead sub-view inside সেটিংস renders an old screen — the সেটিংস sub-view becomes a simple link card to this tab (verify it holds no unique live data first; if it does, report instead of linking).
+
+## LAYOUT
+1. **CONNECTED LIST** — one clean card per connected integration: name, kind chip (AI / পেমেন্ট / কুরিয়ার / যোগাযোগ / বিজ্ঞাপন / ফাইল), status from a REAL test (সংযুক্ত আছে / সমস্যা আছে) + last-tested time, last activity where real logs exist (otherwise the line is absent — never invented), and three actions: **পরীক্ষা করুন** (real test now, result + time shown; a failure also lands in the Alert Center warnings list), **Permissions** (opens this integration's section in the Permissions tab), **Disconnect** (consequence stated first in plain Bangla + confirmation; stores a flag the server side honours where one exists — where a server change cannot be made from this build, the app side is completed and the exact change is reported as OWNER ACTION, never faked; reconnect restores, disconnect deletes NO data).
+2. **ADD AREA** — below, grouped by kind with search: the catalogue in §A–§F. Pressing a card opens ONLY that connector's connect flow (§ per-connector needs). A card for something already connected moves up to the connected list.
+3. **ADD YOUR OWN** — the guided wizard from the earlier design stays: name + kind → connection type (শুধু API key / Webhook in-out / Worker URL + key / Connect বোতাম — only the chosen type's fields show) → for the Worker type, numbered Cloudflare steps + a ready Worker template (copy + download) that already checks this integration's Permissions section → a real test; success saves as connected + creates its Permissions section, failure shows the real reason and saves nothing as connected. (Example the owner uses: his own AI "Nenoba".)
+4. **KEYS** — every secret is stored masked; only its last 4 characters ever display; replacing a key is a separate deliberate step.
+
+## §A পেমেন্ট (Payment)
+Each payment card reflects the SAME stored gateway configuration its own settings owner holds (Payment Gateways tab / checkout) — credentials are entered ONCE; where another tab owns them, this card shows state + a link there, never a duplicate store. Sandbox/Live is marked where the gateway supports it.
+- **bKash** — needs: merchant username, merchant password, App Key, App Secret (tokenized checkout). Guide: কোথায় পাবেন (bKash merchant portal).
+- **Nagad** — needs: Merchant ID, merchant number, and the merchant key pair the Nagad portal issues.
+- **Rocket** — needs: Merchant ID + the credentials DBBL issues.
+- **SSLCommerz** — needs: Store ID + Store Password; Sandbox/Live switch.
+- **ShurjoPay** — needs: merchant username + password; Sandbox/Live switch.
+- **AamarPay** — needs: Store ID + Signature Key.
+Connect test: a real credential check the gateway supports (token/auth call) — no test payment is ever charged during a build or a test.
+
+## §B কুরিয়ার (Delivery)
+These are the courier APIs the Delivery & Couriers rebuild points here for (booking, tracking, webhook status updates run from here; zone charges the courier bills the shop stay in Delivery, as already decided).
+- **SteadFast** — needs: API Key + Secret Key (+ webhook secret for status callbacks).
+- **Pathao** — needs: Client ID, Client Secret, merchant username + password, Store ID.
+- **RedX** — needs: API access token.
+- **CarryBee** — needs: the API credentials CarryBee issues (API key / client pair).
+- **PLUS — নতুন কুরিয়ার যোগ করুন (owner):** a plus card inside the courier group adds ANY other courier by name (e.g. Sundarban, SA Paribahan, a local courier): the owner enters the courier's name + picks how it connects (API key / client credentials / webhook) and fills what that courier issued — same guide + real-test pattern. A courier added this way joins the Delivery courier registry and the booking choices exactly like the four built-ins. **Honest fallback:** if a courier has NO API at all, the flow says so and offers a **manual entry** instead (name + phone + hub address) — it is saved as a manual courier for booking lists and the Courier Khata, and is NEVER shown as "API connected".
+Connect test: a real lightweight API call (e.g. coverage/zone list or account info) — NO parcel is ever booked by a test.
+
+## §C যোগাযোগ (Messaging & Alerts) — owner's named five + Messenger
+- **WhatsApp** (Meta Cloud API) — needs: Phone Number ID, WhatsApp Business Account ID, a permanent Access Token, and the webhook verify token the flow generates for him to paste into the Meta app. Guide: Meta developer console steps, one line each. (The WhatsApp Automation tab appears only while this is connected.)
+- **Telegram** — needs: Bot Token (guide: BotFather steps) + the bot's username shown after connect; staff/owner chat linking happens in the Telegram tab. (Telegram tab gated the same way.)
+- **SMS Gateway** — provider pick first (Greenweb BD / Bulk SMS BD / নিজের gateway), then what that provider needs: API Key, Sender ID, and the endpoint for a custom gateway. Balance shows on the card when the provider's API exposes it (never invented). (SMS tab gated the same way.)
+- **Gmail** — TWO methods, owner picks one (only the chosen method's fields + guide show): (ক) **SMTP** — sender Gmail + Google App Password (numbered App-Password creation steps) + sender name; (খ) **Apps Script** — the Web app URL (script.google.com → Deployments steps). Today's stored values migrate (webhook set, App Password empty → the card honestly shows "আংশিক সেটআপ" until complete). (Gmail tab gated the same way; its Permissions section per the Gmail rebuild prompt.)
+- **Resend** — needs: API Key + the alert email address. This is the sender the working Alert Center email system already uses — its card shows that system's real health (the email Worker's last run state where readable); connecting/editing here and the Alert Center stay one consistent store, never two copies.
+- **Mailchimp** — needs: an API Key + the Audience (list) ID (guide: Mailchimp → Account → API keys; Audience → Settings for the ID). Purpose (owner): his storefront **Newsletter subscribers** — the card shows the real sync state between the shop's subscriber list and the Mailchimp audience (counts from both sides, last sync time), so one-click bulk offer mail to all subscribers runs through Mailchimp. Owner kept it for exactly this, 2026-11-24.
+- **Facebook Messenger** — needs: the GarmeX/KenaX Facebook Page picked via a Meta Connect login (or a Page Access Token + Page ID where manual entry is chosen). Honest note in the flow: full inbox use depends on Meta's app permissions — the card shows what the granted token can actually do, never more.
+- **Push Notification (Firebase Cloud Messaging)** — the shop's own Firebase project powers it (no outside account, free): connect means generating the Web Push (VAPID) key pair in Firebase + the Worker-side sender, with the steps shown. Used for customer order-status pushes and owner-approved offer broadcasts; its Permissions section gates which events may push. The card shows how many devices are subscribed (from real stored tokens, never invented). 
+
+## §D বিজ্ঞাপন (Ads & Tracking)
+The three Ads tabs (Facebook / TikTok / Google rebuilds) read their connection state FROM here — one store, no duplicate ID fields anywhere.
+- **Facebook Pixel + CAPI** — needs: Pixel ID + CAPI Access Token (+ optional Test Event Code); format checks on entry.
+- **TikTok Pixel + Events API** — needs: Pixel ID + Events API token.
+- **Google** — needs: GA4 Measurement ID (G-…), Google Ads Conversion ID (AW-…) + conversion labels, optional GTM container ID (GTM-…) — each with its format check and a one-line "এটা কী" in plain Bangla. The partial state is first-class: GA4 only = "আংশিক সেটআপ" and the Google Ads tab says what is missing.
+- **Facebook / Instagram Shop (Meta Catalogue)** — needs: the Meta Catalogue ID + a System User access token with catalogue permission (the connect flow walks through Meta Commerce Manager steps). The shop's product feed syncs to the Facebook + Instagram Shop from the SAME feed the Ads rebuilds fix — this card shows the real sync state (last sync time + how many products Meta accepted, from the feed/catalogue response; never a made-up count). Owner-approved 2026-11-24.
+
+## §E AI
+- **Muse** — already connected (Worker URL + Integration API key): its card migrates as the first connected card, with the real disconnect behaviour from the earlier design (the Worker honours the disconnect flag alongside settings/musePermissions; if that Worker change cannot ship in this build, report it as OWNER ACTION with the paste-ready change).
+- **Gemini** — needs: an API Key (guide: Google AI Studio → Get API key steps). This is the brain the Chat Bot uses; the Chat Bot tab appears only while an AI is connected here.
+- **OpenAI (ChatGPT)** — needs: an API Key.
+- Plus the §3 own-AI wizard for anything else (e.g. Nenoba).
+
+## §F ফাইল (Files & Images)
+- **Cloudinary** — needs: Cloud Name, API Key, API Secret.
+- **ImgBB** — needs: an API Key.
+- **Google Drive** — a Connect-button (Google login) flow, only because Google truly supports it; the card states what the connection is used for (backup/receipt storage) in one line.
+Google Sheets is NOT in this catalogue — the owner ordered it removed from the app entirely (2026-11-23); do not re-add it.
+
+## §G নিরাপত্তা (Security)
+- **Cloudflare Turnstile** — needs: a Site Key + a Secret Key (guide: Cloudflare dashboard → Turnstile → Add site, steps in plain Bangla). Free. Once connected it quietly guards the storefront's checkout, login and registration forms against bots and fake orders — invisible to real customers (no picture-picking captcha). The Secret Key is server-side only, under the SECURITY rules below; the card shows which forms are protected, from the real configuration.
+
+## SECURITY — secrets must be unreachable (owner's hard requirement: "হ্যাকার যেন নিতে না পারে")
+- **Secrets NEVER live where a browser can reach them.** API keys, tokens, passwords and webhook secrets are stored ONLY server-side — as Cloudflare Worker secrets, or in a server-only credentials store that the Firebase service account alone can read. Firestore security rules DENY every client read and write of credential values (Gemini must write and test this rule). The admin app NEVER receives a secret value back: it receives only state — সেট করা আছে / নেই, plus a display hint of the last 4 characters kept as a SEPARATE non-secret field.
+- **All secret-using calls run through the Cloudflare Worker** (server-side). No key ever appears in app code, page source, a Firestore document a client can read, or a browser network response. If any existing integration keeps a key in a client-readable place today, this build MOVES it server-side and reports the move.
+- **Webhooks verify before acting:** every incoming webhook (courier status, payment callback, WhatsApp/Telegram) checks its secret/signature and rejects anything that fails — unverified calls change nothing (the SteadFast lesson).
+- **Super Admin only:** the Integration tab, key entry/replacement and disconnect are Super-Admin-only screens; staff roles never see them. Every connect, disconnect, key replacement and test lands in the Activity Log with who + when.
+- **Disconnect can also revoke:** alongside disconnect, a "key মুছে ফেলুন" action deletes the stored secret server-side (with confirmation) so a removed integration leaves nothing behind to steal.
+- Honest wording rule: the UI never claims "100% hack-proof" — it shows the factual protections (server-side secrets, masked display, verified webhooks) without decoration.
+
+## HONESTY + SAFETY (all connectors)
+A connector is "connected" only after its real test passes; a failed test saves nothing as connected and shows the real reason in plain Bangla. No connector fires a real customer-facing action during connect or test (no payment charged, no parcel booked, no message sent to a customer — an owner-addressed test is the only exception and only behind its own confirmation). Every connect/disconnect/test outcome lands in the Activity Log. Disconnecting an integration hides its gated tab and disables its Permissions section view, but deletes no data; reconnecting restores everything.
+
+## DESIGN
+Clean UI, minimal text, NO subtitles; cards grouped and searchable; setup must FEEL easy — guided steps, plain Bangla, one thing at a time. Fully responsive — verified at 360 / 768 / desktop.
+
+## REPORT (required)
+Files changed; the connected list with the Muse card's real test + disconnect behaviour (or its OWNER ACTION text); for EACH catalogue connector: its connect flow shown with the exact fields it asks for, its test method, and its honest not-connected state (no connector is actually connected during this build unless its credentials were already stored — those migrate and are named); the wizard proven with one dummy API-key integration and one dummy webhook integration, each passing a real test; the সেটিংস sub-view verdict; a failed test landing in the Alert Center warnings; the SECURITY proof — where each secret lives, the Firestore rule denying client reads of credentials (tested), and a page-source/network check showing no secret reaches the browser; responsive checks; build/test results. NEVER print any secret value in the report.

@@ -1,4 +1,5 @@
 import type { PromoBannerItem, PromoGridPlacementSettings, PromoGridSettings } from '../types/index.ts';
+import { normalizePromoGridSettings } from '../utils/promoGridEngine.ts';
 
 export const DEFAULT_PROMO_GRID_PLACEMENTS: PromoGridPlacementSettings = {
   // Homepage
@@ -29,15 +30,19 @@ export const DEFAULT_PROMO_GRID_PLACEMENTS: PromoGridPlacementSettings = {
 export const DEFAULT_PROMO_BANNERS: PromoBannerItem[] = [
   {
     id: 'promo-banner-1',
-    badge: 'Mega Offers',
+    badge: 'Featured Picks',
     badgeIcon: 'zap',
     badgeColor: 'sky',
-    title: 'UP TO 70% OFF',
-    highlightText: '70% OFF',
-    subtitle: 'Top Brands | Best Quality | Limited Time',
-    description: 'Massive seasonal price drops across electronics and trending gear.',
+    title: 'Everyday Essentials',
+    highlightText: '',
+    discountLine: '',
+    subtitle: 'Curated Quality | Nationwide COD',
+    description: 'Handpicked fashion and home products delivered across Bangladesh.',
     buttonText: 'Shop Now',
-    buttonLink: 'category:Electronics & Gadgets',
+    buttonLink: 'shop',
+    destinationType: 'shop',
+    destinationValue: 'shop',
+    destinationLabel: 'শপ',
     buttonVariant: 'primary',
     gradientTheme: 'from-blue-900 to-sky-900',
     overlayOpacity: 20,
@@ -55,10 +60,14 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerItem[] = [
     badgeColor: 'rose',
     title: 'For Everyone',
     highlightText: '',
+    discountLine: '',
     subtitle: 'Trendy Styles | Best Quality Bangladeshi Fits',
     description: 'Curated apparel, stylish streetwear, and premium lifestyle choices.',
     buttonText: 'Explore Fashion',
     buttonLink: 'category:Fashion & Clothing',
+    destinationType: 'category',
+    destinationValue: 'Fashion & Clothing',
+    destinationLabel: 'Fashion & Clothing',
     buttonVariant: 'secondary',
     gradientTheme: 'from-slate-900 via-sky-950 to-slate-900',
     overlayOpacity: 20,
@@ -76,10 +85,14 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerItem[] = [
     badgeColor: 'amber',
     title: 'For Better Living',
     highlightText: '',
+    discountLine: '',
     subtitle: 'Modern Kitchen & Living | Great Deals',
     description: 'Smart appliances, kitchen essentials, and comfort furniture upgrades.',
     buttonText: 'Shop Home',
     buttonLink: 'category:Home & Living',
+    destinationType: 'category',
+    destinationValue: 'Home & Living',
+    destinationLabel: 'Home & Living',
     buttonVariant: 'primary',
     gradientTheme: 'from-amber-700 via-amber-800 to-slate-900',
     overlayOpacity: 20,
@@ -94,6 +107,7 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerItem[] = [
 
 export const DEFAULT_PROMO_GRID_SETTINGS: PromoGridSettings = {
   enabled: true,
+  layout: 'classic_1_2',
   showOnDesktop: true,
   showOnMobile: true,
   sectionTitle: '',
@@ -101,34 +115,18 @@ export const DEFAULT_PROMO_GRID_SETTINGS: PromoGridSettings = {
   placements: DEFAULT_PROMO_GRID_PLACEMENTS,
 };
 
-export function getCleanPromoGridSettings(raw?: Partial<PromoGridSettings> | PromoBannerItem[]): PromoGridSettings {
-  if (!raw) return DEFAULT_PROMO_GRID_SETTINGS;
-
-  if (Array.isArray(raw)) {
-    return {
-      enabled: true,
-      showOnDesktop: true,
-      showOnMobile: true,
-      banners: raw.length > 0 ? raw : DEFAULT_PROMO_BANNERS,
-      placements: DEFAULT_PROMO_GRID_PLACEMENTS,
-    };
-  }
-
-  const banners = raw.banners && Array.isArray(raw.banners) && raw.banners.length > 0
-    ? raw.banners
-    : DEFAULT_PROMO_BANNERS;
-
-  const placements: PromoGridPlacementSettings = {
-    ...DEFAULT_PROMO_GRID_PLACEMENTS,
-    ...(raw.placements || {}),
-  };
+export function getCleanPromoGridSettings(
+  raw?: Partial<PromoGridSettings> | PromoBannerItem[]
+): PromoGridSettings {
+  const normalized = normalizePromoGridSettings(raw, DEFAULT_PROMO_BANNERS);
+  const rawPlacements =
+    raw && !Array.isArray(raw) && raw.placements ? raw.placements : undefined;
 
   return {
-    enabled: raw.enabled !== undefined ? raw.enabled : true,
-    showOnDesktop: raw.showOnDesktop !== undefined ? raw.showOnDesktop : true,
-    showOnMobile: raw.showOnMobile !== undefined ? raw.showOnMobile : true,
-    sectionTitle: raw.sectionTitle || '',
-    banners,
-    placements,
+    ...normalized,
+    placements: {
+      ...DEFAULT_PROMO_GRID_PLACEMENTS,
+      ...(rawPlacements || {}),
+    },
   };
 }

@@ -1,0 +1,141 @@
+# KenaX BD — Full Site Audit Report
+**Date:** 21 November 2026 (night) · **Site:** https://gen-lang-client-0077501500.web.app (deployed live build)
+**Method:** every storefront page and every admin tab opened and checked one by one. Read-only — nothing was changed.
+
+> Note: this audit covers the CURRENT live build. Tonight's AI Studio builds (staff session + login UI, Orders columns + Courier Check) are not live yet — deploy them and the related items below should be re-checked.
+
+---
+
+## সবচেয়ে জরুরি ৫টা সমস্যা (Top 5 overall)
+
+1. **Staff-only তথ্য public হয়ে আছে (2 জায়গায়):**
+   - Storefront: product page-এ cost price (৳750), profit (+৳450), margin (38%) সহ "Staff Sourcing Data" box সবাই দেখতে পায়; প্রতিটা product card-এ "Source: Shopbase Reseller" supplier link; Gadgets page-এ public "Edit Banner" button।
+   - Admin → Customers: customer-এর **password দেখা ও copy করা যায়** (Show / Copy Password column)।
+2. **Gadget-এর দোকান সাজানো, কিন্তু gadget নেই:** hero "Mega Gadget Fest", category "Electronics 142+", nav-এ Mobile/Xiaomi/Redmi/Gadgets — অথচ মোট product 13টা, সব fashion/home, Electronics filter-এ 0 product।
+3. ** হিসাবে ভুল:** Reports-এর comparison মোট ৳6,580 দেখায় (আসল ৳3,290 — double counting); Overview-তে "per delivered order average ৳1,097" অথচ delivered order 0টা।
+4. **Demo/placeholder data-য় ভরা:** 6টা product-এ stock 999 করে (মোট 6,419 দেখায়), coupon usage 255 বার (মোট order মাত্র 3টা), About page-এ "52,400+ customers, 128,500+ deliveries"।
+5. **ঠিকানা/তথ্যে অমিল:** সাইটে 3টা আলাদা address (Dhanmondi House 12 / Dhanmondi House 45 / Banani Plot 24), 2টা phone number, product page-এ "Free Delivery" badge কিন্তু Terms-এ delivery charge ৳60/৳120।
+
+---
+
+## STOREFRONT — page by page
+
+### Home
+- Load হলেই "Special Offer (1/3)" popup (OFFER50) page block করে।
+- 13টা card-এর 4টায় "No Image" placeholder (Golap Gown সহ)।
+- Discount claim: "Up to 40%/70% OFF" — আসল সর্বোচ্চ discount 33%।
+- Category tile-এ "Electronics 142+" জাতীয় ভুয়া count।
+- প্রতিটা card-এ staff-only "Source: Shopbase Reseller" link।
+- Header/nav খুব ভিড় (14+ link), card-এ badge-এর ছড়াছড়ি।
+
+### Shop / Categories
+- "Electronics & Gadgets" filter → "No Products Found" (খালি category filter-এ আছে)।
+- Heading-এ "ALL Product" (ব্যাকরণ ভুল)।
+
+### Gadgets tag page
+- Banner "18 Gadgets / 100% Verified Stock" কিন্তু page-এ product 0টা; empty state-এ admin-দের জন্য লেখা নির্দেশনা; public "✏️ Edit Banner" button।
+
+### Product detail (Golap Gown Three Piece)
+- Photo নেই (main + সব thumbnail "No Image"); short description-এ আবোল-তাবোল test text; colour swatch ফাঁকা সাদা বাক্স।
+- Public "Staff Sourcing Data" box: cost/profit/margin + supplier link।
+- Review count অমিল: header-এ 1টা, tab-এ 2টা; 85%/12%/3% breakdown 2টা review থেকে অসম্ভব; একটা review মাঝশব্দে কাটা।
+
+### Search
+- ঠিকঠাক কাজ করে, তবে result-এর উপরে query-র নাম থাকে না; search box-এ পুরনো query থেকে যায়।
+
+### Cart
+- পরিষ্কার, সমস্যা নেই। Checkout-এর আগেই delivery charge দেখালে ভালো।
+
+### Login / Register
+- Login page-এ customer-দের জন্য অপ্রয়োজনীয় "Seller Dashboard" link।
+- Register-এ password নিয়ম পরস্পরবিরোধী: "কমপক্ষে ৪ বা ৬ অক্ষর"; terms checkbox নেই, verification step নেই।
+
+### About
+- Hero heading প্রথম screen-এ দেখা যায় না (বড় ফাঁকা dark band)।
+- ফোলানো সংখ্যা (52,400+ customers ইত্যাদি); যেসব product বিক্রিই হয় না (Redmi Buds 5, Note 13, smartwatch) সেগুলোর review; একই review text product page থেকেও copy।
+- Address/phone সাইটের বাকি অংশের সাথে মেলে না।
+
+### Policies / Contact / Track Order
+- 6টা policy tab-এই আসল content আছে (ভালো দিক)।
+- কয়েক সেকেন্ড blank loading spinner; heading sticky header-এর নিচে ঢাকা পড়ে।
+- FAQ দুই জায়গায় duplicate; Track Order-এর help text-এ space missing ("yourOrder IDand your11-digit…")।
+
+### Customer dashboard (guest)
+- Login ছাড়াই খুললে শূন্য dashboard দেখায়, login করার prompt নেই; gadget-এর লেখা এখানেও।
+
+---
+
+## ADMIN — tab by tab
+
+### Overview
+- "Per delivered order" average ভুল (delivered 0, তবু ৳1,097)।
+- Revenue Trend chart "No chart data" বললেও আজকের ৳3,290 আছে; Top Selling Products-এ 1টা product, Reports বলছে 4 items sold; Total Customers 1 কিন্তু order customer 3 জন (guest-রা count হয় না)।
+- প্রায় প্রতিটা card-এর নিচে subtitle text; 9টা বড় card, বেশিরভাগ ৳0; pipeline row-তে একই সংখ্যা duplicate।
+- **Sidebar-এ "QUICK ROLE TESTER" (Super/Manager/Mod button) live admin-এ রয়ে গেছে — production-এ testing control থাকা উচিত না।**
+
+### Orders
+- 3টা order-ই test data (launch-এর আগে সরাতে হবে)।
+- "Assigned To"-তে একই মানুষ 2 বার (Sadik + MD SADIKUL ISLAM)।
+- Order Status আর Fulfillment Status — দুই জায়গায় একই state বদলানো যায় (Processing/Packed/Shipped…)।
+- Courier assign না থাকলেও "1-Click Booking" দেখায়।
+- Columns panel-এ Total Amount default OFF — টাকার column লুকানো থাকে; "OC" header বোঝা যায় না; panel-এ Close button নেই।
+
+### Payments
+- সংখ্যা Orders-এর সাথে মেলে; কিন্তু page শুধু COD — bKash/Nagad/online কিছুই নেই, অথচ sidebar-এ "Payment Gateways Live" আছে।
+- 3টা card-এ একই ৳3,290 ঘুরিয়ে; বড় ফাঁকা chart জায়গা।
+
+### Advance Payment
+- সব ৳0 — page "ভাঙা" মনে হয়; Export button কেন disabled ব্যাখ্যা নেই; data না থাকলেও "LIVE" badge।
+
+### Products
+- Live product নামে বানান ভুল: "Readymate Theere pices", "Mash T-Shirt"।
+- প্রায়-একই 2টা Embroidery Three Piece (আলাদা cost ৳900/৳950)।
+- সব product-এর supplier একই "Shopbase Reseller"; list-এ stock quantity নেই; "Add Product" button 2 বার।
+- "Original Cost" column main list-এ cost/margin দেখায়।
+
+### Inventory
+- Total Stock 6,419 — এর মধ্যে 6টা product-এ placeholder 999 করে (= 5,994); page নিজেই "Verify stock — 999 (6)" flag করেছে।
+- Reserved Stock 1 unit, অথচ pending order 3টা / 4 items।
+- Stock Value / Cost Value card ফাঁকা (শুধু "৳")।
+
+### Coupons
+- Usage count অসম্ভব: WELCOME10 = 142, KENAX10 = 78, EID500 = 35 (মোট 255) — order যেখানে মোট 3টা। Demo data।
+- Chart-এ "% off" আর "uses" একই axis-এ — তুলনা হয় না।
+
+### Customers ⚠️
+- **PASSWORD column — Show / Copy Password button সহ। Customer password admin-রা দেখতে/copy করতে পারে — এটা এখনই সরাতে হবে।**
+- Table load ধীর; guest customer-রা list-এ নেই বলে page-এর মোট (1 order, ৳660) store-এর মোটের (3 order, ৳3,290) সাথে মেলে না; table screen-এর চেয়ে চওড়া।
+
+### Activity Logs
+- Pagination ভাঙা: "Page 1 of 2" কিন্তু Next/Prev দুটোই disabled — page 2 খোলা যায় না।
+- Log-এ শুধু Settings-এর কাজ (48টার 47টা Muse permission toggle); order/payment/product-এর কোনো event নেই।
+- Email-এর case অমিল (Sadikrtx3060@Gmail.Com বনাম lowercase)।
+
+### Report & Analytics
+- "Collection & Regional Comparison" মোট ৳6,580 — double counting (আসল ৳3,290)।
+- Category share 94% — delivery মিলিয়ে হিসাব; product sales-এর হিসেবে 100% হওয়ার কথা।
+- Seal/Signature preview Reports-এর ভিতরে — Settings-এ থাকার কথা।
+
+### Staff Management
+- **একই মানুষের 2টা Super Admin account** (একই email + phone): "Sadik" আর "MD SADIKUL ISLAM" — একটা রাখতে হবে, নাহলে কে কী করল বোঝা যাবে না।
+- Permissions chart-এ "1" দেখায়, card-এ "Full Access" — অমিল।
+
+### Settings / Integration
+- Integration tab-এ লাল error: "API server returned HTML/Text instead of JSON… Cloud Functions… CORS" + "Not Configured" + "No API key generated yet"।
+- **ব্যাখ্যা:** এটা পুরনো Cloud Functions-ভিত্তিক পথের panel (Spark plan-এ Functions deploy হয় না)। Muse-এর আসল connection Cloudflare Worker দিয়ে চলে এবং কাজ করছে — order/alert সব আসছে। Panel-টা ভুল বার্তা দিচ্ছে; সরিয়ে দেওয়া বা Worker-এর দিকে ঘুরিয়ে দেওয়া উচিত।
+- Settings-এ 14টা sub-tab এক লম্বা page-এ, একাধিক Save button (Save All / Save Slides / Save & Publish) — ভুলটা save হওয়ার ঝুঁকি; subtitle text-এ ভরা।
+
+### Muse Permissions
+- Admin-এর সবচেয়ে পরিষ্কার screen — subtitle নেই, 52টা permission ঠিকঠাক কাজ করে।
+- ছোট note: folder বন্ধ থাকলে কয়টা ON আছে বোঝা যায় না।
+
+---
+
+## যা ঠিকঠাক আছে (ভালো দিক)
+- Cart drawer পরিষ্কার ও simple।
+- Search সঠিক result দেয়।
+- Policy page-গুলোতে আসল, বিস্তারিত content আছে।
+- Muse Permissions screen-এর design বাকি admin-এর জন্য model হতে পারে।
+- সব order-এর টাকার হিসাব (subtotal + delivery = total) মিলেছে।
+
+*Fix করার জন্য আলাদা করে AI Studio prompt লেখা আছে: `kenax-site-audit-fix-prompts.md`*

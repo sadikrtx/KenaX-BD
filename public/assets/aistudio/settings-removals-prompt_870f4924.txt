@@ -1,0 +1,24 @@
+# KenaX BD — Settings Cleanup: THREE FULL REMOVALS — Delivery & Pay (from Settings) + Order Step Names + Google Sheets Sync — 2026-11-23 — READY, NOT SENT (v2 — combined)
+# Owner decisions 2026-11-23 ~22:47–22:48 (voice call): (1) Delivery & Pay leaves Store Settings — delivery lives in the Delivery & Couriers tab; (2) Order Step Names is removed from Settings PERMANENTLY, all its code; (3) Google Sheets Sync is removed FULLY and permanently, all its code, everywhere. "এই তিনটা আপাতত" — these three in ONE removal prompt. Supersedes Prompt D v1 (Delivery & Pay only). Audit basis: kenax-store-settings-tab-audit-2026-11-22.md; Sheets audit: NOT CONNECTED yet claiming real-time sync.
+
+Remove three things from the KenaX BD app (Firebase web app, Bangla-first), completely and permanently. Nothing else changes.
+
+## PART 1 — DELIVERY & PAY out of Settings (safe removal)
+The Delivery & Pay sub-view inside the সেটিংস (Store Settings) tab is removed — nav entry, screen, wiring. FIRST map the data: for each editor inside it — (a) "Delivery Charges" fields, (b) "Delivery Zones" cards, (c) any payment-gateway cards, (d) the Low Stock Threshold if it lives here — determine whether it reads/writes the SAME stored object the Delivery & Couriers tab and checkout use, or a separate copy (report per editor).
+- Duplicate of the same object → remove outright.
+- Separate copy that anything live reads → point that reader at the Delivery tab's stored object first (zone values migrate exactly: Inside ৳60 / Sub-Dhaka ৳100 / Outside ৳120; prove a test cart prices identically before/after; existing orders never rewritten), then remove.
+- Free Delivery Minimum: the value checkout actually uses stays operative and unchanged; if its only editor was here, relocate that one field into the Delivery & Couriers tab's Setup area.
+- Low Stock Threshold: if its editor lives here, relocate it — same stored key, value unchanged (5) — as a small card on the Inventory page; if it lives elsewhere, leave it and say where.
+- Gateway cards here: remove the duplicate display only; never change a gateway value, number or token.
+
+## PART 2 — ORDER STEP NAMES out of Settings (permanent, all code)
+Remove the Order Step Names sub-view from the সেটিংস tab AND delete the feature's code entirely (editor, label-resolution helpers, settings wiring) so nothing of it remains. SAFETY: order statuses must never render blank or broken after this removal — every place that showed a step label (orders list, order page, Order Timeline, customer tracking) falls back to the code's built-in default Bangla status labels; verify each surface shows a sensible label for every status. The feature's own stored label configuration is deleted with it (list what was deleted in your report); ORDER records themselves are never touched — if any past order embedded label text, leave that data exactly as stored.
+
+## PART 3 — GOOGLE SHEETS SYNC gone entirely (permanent, all code)
+Remove the Google Sheets Sync feature EVERYWHERE it exists: the standalone SYSTEM tab, the duplicate sub-view inside the সেটিংস tab, all sync code (manual/auto sync routines, any listeners/triggers), its settings section and stored configuration (list what stored keys/documents were deleted). It was never actually connected (audit), so nothing live is lost — state this confirmation in your report after checking for any real integration remnants. Remove any dangling references (menu entries, "Synced"-style badges or status text fed by it, dead imports) so the build passes clean and no screen mentions Sheets sync anymore.
+
+## AFTER ALL THREE
+The সেটিংস tab opens and saves exactly as before with both sub-views gone; the sidebar no longer shows Sheets Sync; no dead references remain; build passes clean. Full Bangla UI elsewhere unchanged; nothing else in any tab is redesigned or touched.
+
+## REPORT (required)
+Per part: files deleted/changed; Part 1's data map + remove-vs-relocate outcomes + the test-cart proof; Part 2's label-fallback verification per surface + the deleted label config list; Part 3's confirmation that no live integration existed + the deleted stored-config list; final greps — "Delivery & Pay" settings view, step-name editor symbols, Sheets-sync symbols — zero live references expected; build/test results.

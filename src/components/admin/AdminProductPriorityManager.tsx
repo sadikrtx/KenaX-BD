@@ -12,12 +12,8 @@ import {
   MoveDown,
   Sparkles,
   Layers,
-  Tag,
-  Home,
-  ShoppingBag,
   RotateCcw,
   Save,
-  HelpCircle,
   AlertCircle,
 } from 'lucide-react';
 import { Product, Category } from '../../types';
@@ -25,7 +21,6 @@ import {
   getProductPriorityForPage,
   sortProductsByPagePriority,
   getAvailablePageOptions,
-  PageOption,
 } from '../../utils/productPriorityUtils';
 import { getOptimizedImageUrl } from '../../utils/imageOptimizer';
 

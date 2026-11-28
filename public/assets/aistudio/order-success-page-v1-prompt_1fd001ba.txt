@@ -1,0 +1,24 @@
+KenaX BD — ORDER SUCCESS PAGE, Version 1 (V1): REMOVE POPUP + ANIMATION, NEW THANK-YOU PAGE. Project: the KenaX BD app (storefront). The owner dictated this change himself; keep everything SIMPLE — a customer must understand the whole page at a glance. All text in clean Bangla, no subtitles, no extra explanation lines.
+
+WHAT TO REMOVE:
+1. The animation that currently plays when a customer places an order — remove it completely.
+2. The order-success POPUP/message that appears after ordering — remove it completely. A popup must never be the end of an order again.
+
+WHAT TO BUILD — A NEW ORDER SUCCESS PAGE:
+1. After ANY successful order (product-page order form, cart checkout, landing-page order form — every path), the customer goes to a NEW full page (route like /order-success). No popup, no overlay.
+2. TOP CELEBRATION (one time, then it stops): a big soft circle in Deep Teal (#0F766E) with a white check mark that draws itself in, and around it ONE gentle burst of small petals/confetti in the store colours (Deep Teal #0F766E, Marigold #F2A007, Warm Ivory #FFF9EC, one soft pink) that bloom outward and fade — about 1.5 seconds, lightweight CSS/JS particles only, no heavy library, never loops, and fully skipped if the phone has reduced-motion on. Under it the headline: “অর্ডার সফল হয়েছে!” and ONE line: “ধন্যবাদ! আপনার অর্ডারটি আমরা পেয়ে গেছি।”
+3. ORDER ID: shown big and clear with a small copy button beside it (“কপি”).
+4. ORDER SUMMARY CARD (only the real data of the order just placed): product image, name, variant/size/colour if any, quantity, price per item; then subtotal, delivery charge, discount if any, and the TOTAL in bold. For cash-on-delivery add one clear line: “ডেলিভারির সময় পরিশোধ করতে হবে: ৳(total)”.
+5. CUSTOMER CARD: the name, phone number and address exactly as the customer entered them.
+6. “এরপর কী হবে” — three simple steps with small icons, one short line each: ১) “আমরা কল করে আপনার অর্ডারটি নিশ্চিত করব” ২) “পণ্যটি প্যাক করে কুরিয়ারে পাঠিয়ে দেব” ৩) “পণ্য হাতে পেয়ে ডেলিভারি ম্যানকে টাকা পরিশোধ করুন”. No hour/day promises unless the store's own delivery settings already state them.
+7. BUTTONS: one primary Deep Teal button “অর্ডার ট্র্যাক করুন” (goes to the store's existing order-tracking place with this order already filled in where the app supports it — if the store has no tracking page, link to the existing tracking section; never invent a fake tracking page) and one soft outline button “আরও শপিং করুন” (back to the storefront home).
+8. One small extra: a “বিবরণ কপি করুন” text button that copies the whole order summary (order id, products, total, name, phone, address) as plain text, so the customer can keep it or send it on WhatsApp.
+
+DESIGN: the storefront's own colours — Warm Ivory background, white cards with soft shadow and rounded corners, Deep Teal primary, Marigold only as the small accent. Lots of breathing room, nothing crowded. Mobile-first (most customers order from phones), and on desktop the same content sits in one centred column, max about 640px wide. Sticky bottom button bar on mobile with the two main buttons is allowed if it stays clean.
+
+SAFETY RULES:
+- The page shows ONLY the order that was just placed (from the order result). If someone opens the page address directly with no fresh order, show a friendly empty state (“এখানে দেখানোর মতো নতুন অর্ডার নেই”) with the “আরও শপিং করুন” button — never invent or reuse an old order's data.
+- Pressing the phone's back button from this page must NOT place the order again (replace the history entry when navigating here).
+- Do not change the order form itself, prices, stock, or any admin behaviour — this change is only about what happens AFTER an order succeeds.
+
+In your build report, list: where the old animation and popup were removed from, the success page route, and confirm all three order paths (product form, cart, landing page) land on the new page.

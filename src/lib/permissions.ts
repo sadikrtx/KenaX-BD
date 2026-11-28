@@ -1,4 +1,4 @@
-import type { UserRole } from '../types/index.ts';
+import type { CustomRolePermissionDef, RoleDefinition, UserRole } from '../types/index.ts';
 
 export interface PermissionDefinition {
   id: string;
@@ -6,6 +6,8 @@ export interface PermissionDefinition {
   nameBn?: string;
   description: string;
   module: string;
+  areaGroupId?: string;
+  isCustom?: boolean;
 }
 
 export const ALL_PERMISSIONS: PermissionDefinition[] = [
@@ -39,43 +41,6 @@ export const ALL_PERMISSIONS: PermissionDefinition[] = [
     module: 'WhatsApp',
   },
 
-  // --- TELEGRAM BOT (Granular RBAC) ---
-  {
-    id: 'telegram.view',
-    name: 'Telegram Bot & Mini App View',
-    nameBn: 'টেলিগ্রাম বট ও মিনি অ্যাপ অ্যাক্সেস',
-    description: 'View Telegram bot dashboard, channel alerts, customer subscriber logs & Mini App status',
-    module: 'Telegram',
-  },
-  {
-    id: 'telegram.send',
-    name: 'Telegram Quick Sender & Dispatch',
-    nameBn: 'টেলিগ্রাম মেসেজ ও ব্রডকাস্ট পাঠানো',
-    description: 'Send manual Telegram messages, test broadcasts, product discounts to connected channels',
-    module: 'Telegram',
-  },
-  {
-    id: 'telegram.templates',
-    name: 'Telegram Alert Templates',
-    nameBn: 'টেলিগ্রাম নোটিফিকেশন টেমপ্লেটস',
-    description: 'Configure order status alerts, registration alerts, and low stock templates for Telegram',
-    module: 'Telegram',
-  },
-  {
-    id: 'telegram.rules',
-    name: 'Telegram Command Rules Matrix',
-    nameBn: 'টেলিগ্রাম কমান্ড রুলস ম্যাট্রিক্স',
-    description: 'Manage Telegram bot commands (/start, /track, /help, /offers) and interactive inline buttons',
-    module: 'Telegram',
-  },
-  {
-    id: 'telegram.settings',
-    name: 'Telegram Bot Token & Admin IDs',
-    nameBn: 'টেলিগ্রাম বট টোকেন ও সিক্রেট আইডি',
-    description: 'Manage sensitive Telegram Bot Token, Super Admin Chat ID, and private Admin Chat IDs',
-    module: 'Telegram',
-  },
-
   // --- AI STORE CHATBOT & RULE MATRIX ---
   {
     id: 'chatbot.ai',
@@ -92,129 +57,268 @@ export const ALL_PERMISSIONS: PermissionDefinition[] = [
     module: 'Chatbot',
   },
   {
-    id: 'chatbot.sms',
-    name: 'SMS Gateway & Alerts Access',
-    description: 'Send SMS notifications, configure SMS gateway APIs (Greenweb, Bulk SMS) & SMS templates',
-    module: 'Automation',
-  },
-  {
     id: 'chatbot.email',
     name: 'Gmail & Email Alerts Access',
+    nameBn: 'জিমেইল ও ইমেইল অ্যালার্ট অ্যাক্সেস',
     description: 'Access email notification templates, Gmail SMTP settings, email logs & automated mailers',
     module: 'Automation',
   },
 
   // --- MARKETING & ADVERTISER (Meta Pixel, TikTok, Google Ads, ROAS) ---
-  { id: 'marketing.view', name: 'View Advertiser & Pixel Hub', nameBn: 'অ্যাডভার্টাইজার ও পিক্সেল হাব দেখুন', description: 'Access advertising dashboard, UTM generator & campaign ROAS tracker', module: 'Marketing' },
-  { id: 'marketing.manage', name: 'Manage Ad Pixels & CAPI', nameBn: 'পিক্সেল ও CAPI কনফিগারেশন নিয়ন্ত্রণ', description: 'Configure Meta Pixel ID, Conversions API Token, TikTok Pixel & Google Ads conversion IDs', module: 'Marketing' },
+  { id: 'marketing.view', name: 'View Advertiser & Pixel Hub', nameBn: 'অ্যাডভার্টাইজার ও পিক্সেল হাব দেখা', description: 'Access advertising dashboard, UTM generator & campaign ROAS tracker', module: 'Marketing' },
+  { id: 'marketing.manage', name: 'Manage Ad Pixels & CAPI', nameBn: 'পিক্সেল ও CAPI কনফিগারেশন নিয়ন্ত্রণ', description: 'Configure Meta Pixel ID, Conversions API Token, TikTok Pixel & Google Ads conversion IDs', module: 'Marketing' },
+  { id: 'marketing.tiktok', name: 'TikTok Pixel & Ads', nameBn: 'TikTok পিক্সেল ও অ্যাডস', description: 'Access TikTok Ads dashboard, TikTok Pixel, Events API & product catalog feed', module: 'Marketing' },
 
   // --- PRODUCTS & CATALOG ---
-  { id: 'products.view', name: 'View Products Catalog', description: 'View product catalog, pricing & stock status', module: 'Products' },
-  { id: 'products.create', name: 'Create Products', description: 'Add new products, variants, highlights & images', module: 'Products' },
-  { id: 'products.edit', name: 'Edit Products', description: 'Modify pricing, stock levels, descriptions & badges', module: 'Products' },
-  { id: 'products.delete', name: 'Delete Products', description: 'Remove or archive products from catalog', module: 'Products' },
-  { id: 'products.manage', name: 'Full Product Control', description: 'Bulk updates, duplication, prioritization & feature badges', module: 'Products' },
-  { id: 'landing_pages.view', name: 'View Landing Pages', description: 'Access dedicated product landing page builder & analytics', module: 'Products' },
-  { id: 'landing_pages.manage', name: 'Manage Landing Pages', description: 'Create, toggle active/inactive & customize product landing pages for Facebook Ads', module: 'Products' },
-  { id: 'categories.manage', name: 'Manage Categories & Subcategories', description: 'Create and organize categories, subcategories & hierarchy', module: 'Products' },
+  { id: 'products.view', name: 'View Products Catalog', nameBn: 'পণ্য ক্যাটালগ দেখা', description: 'View product catalog, pricing & stock status', module: 'Products' },
+  { id: 'products.create', name: 'Create Products', nameBn: 'নতুন পণ্য যোগ করা', description: 'Add new products, variants, highlights & images', module: 'Products' },
+  { id: 'products.edit', name: 'Edit Products', nameBn: 'পণ্য সম্পাদনা করা', description: 'Modify pricing, stock levels, descriptions & badges', module: 'Products' },
+  { id: 'products.delete', name: 'Delete Products', nameBn: 'পণ্য মুছে ফেলা', description: 'Remove or archive products from catalog', module: 'Products' },
+  { id: 'products.manage', name: 'Full Product Control', nameBn: 'পূর্ণ পণ্য নিয়ন্ত্রণ', description: 'Bulk updates, duplication, prioritization & feature badges', module: 'Products' },
+  { id: 'landing_pages.view', name: 'View Landing Pages', nameBn: 'ল্যান্ডিং পেজ দেখা', description: 'Access dedicated product landing page builder & analytics', module: 'Products' },
+  { id: 'landing_pages.manage', name: 'Manage Landing Pages', nameBn: 'ল্যান্ডিং পেজ পরিচালনা', description: 'Create, toggle active/inactive & customize product landing pages for Facebook Ads', module: 'Products' },
+  { id: 'categories.manage', name: 'Manage Categories & Subcategories', nameBn: 'ক্যাটাগরি ও সাবক্যাটাগরি পরিচালনা', description: 'Create and organize categories, subcategories & hierarchy', module: 'Products' },
 
   // --- ORDERS & SALES ---
-  { id: 'orders.view', name: 'View Orders List', description: 'View customer orders list, order details & purchasing history', module: 'Orders' },
-  { id: 'orders.create', name: 'Create Manual Orders', description: 'Create phone, walk-in & manual customer orders', module: 'Orders' },
-  { id: 'orders.edit', name: 'Edit Orders', description: 'Update order items, delivery address, discount & extra charges', module: 'Orders' },
-  { id: 'orders.status', name: 'Update Order Status', description: 'Change status from Pending, Confirmed, Shipped to Delivered', module: 'Orders' },
-  { id: 'orders.cancel', name: 'Cancel Orders', description: 'Cancel orders and restore product inventory stock', module: 'Orders' },
-  { id: 'orders.manage', name: 'Full Order Control', description: 'Full refund handling, dispute resolution & permanent order deletion', module: 'Orders' },
-  { id: 'orders.cart_activities', name: 'View Live Cart Activities', description: 'Monitor live items customers are currently adding to cart', module: 'Orders' },
-  { id: 'orders.wishlist_activities', name: 'View Wishlist Trends', description: 'Track saved customer wishlists and popular product interest', module: 'Orders' },
+  { id: 'orders.view', name: 'View Orders List', nameBn: 'অর্ডার তালিকা দেখা', description: 'View customer orders list, order details & purchasing history', module: 'Orders' },
+  { id: 'orders.create', name: 'Create Manual Orders', nameBn: 'ম্যানুয়াল অর্ডার তৈরি', description: 'Create phone, walk-in & manual customer orders', module: 'Orders' },
+  { id: 'orders.edit', name: 'Edit Orders', nameBn: 'অর্ডার সম্পাদনা করা', description: 'Update order items, delivery address, discount & extra charges', module: 'Orders' },
+  { id: 'orders.status', name: 'Update Order Status', nameBn: 'অর্ডার স্ট্যাটাস পরিবর্তন', description: 'Change status from Pending, Confirmed, Shipped to Delivered', module: 'Orders' },
+  { id: 'orders.cancel', name: 'Cancel Orders', nameBn: 'অর্ডার বাতিল করা', description: 'Cancel orders and restore product inventory stock', module: 'Orders' },
+  { id: 'orders.manage', name: 'Full Order Control', nameBn: 'পূর্ণ অর্ডার ও রিফান্ড নিয়ন্ত্রণ', description: 'Full refund handling, dispute resolution & permanent order deletion', module: 'Orders' },
+  { id: 'orders.cart_activities', name: 'View Live Cart Activities', nameBn: 'লাইভ কার্ট কার্যক্রম দেখা', description: 'Monitor live items customers are currently adding to cart', module: 'Orders' },
+  { id: 'orders.wishlist_activities', name: 'View Wishlist Trends', nameBn: 'উইশলিস্ট প্রবণতা দেখা', description: 'Track saved customer wishlists and popular product interest', module: 'Orders' },
 
   // --- INVENTORY & WAREHOUSE ---
-  { id: 'inventory.view', name: 'View Stock & Alerts', description: 'Monitor SKU stock levels and low stock warning alerts', module: 'Inventory' },
-  { id: 'inventory.adjust', name: 'Adjust Stock Quantities', description: 'Manually add/subtract stock with stock log audit reasons', module: 'Inventory' },
-  { id: 'inventory.manage', name: 'Manage Warehouses', description: 'Warehouse stock allocation, batch numbers & reorder triggers', module: 'Inventory' },
+  { id: 'inventory.view', name: 'View Stock & Alerts', nameBn: 'স্টক ও লো-স্টক অ্যালার্ট দেখা', description: 'Monitor SKU stock levels and low stock warning alerts', module: 'Inventory' },
+  { id: 'inventory.adjust', name: 'Adjust Stock Quantities', nameBn: 'স্টক পরিমাণ সমন্বয় করা', description: 'Manually add/subtract stock with stock log audit reasons', module: 'Inventory' },
+  { id: 'inventory.manage', name: 'Manage Warehouses', nameBn: 'ওয়্যারহাউস ও স্টক পরিচালনা', description: 'Warehouse stock allocation, batch numbers & reorder triggers', module: 'Inventory' },
 
   // --- DROPSHIPPING & SUPPLIERS ---
-  { id: 'suppliers.view', name: 'View Suppliers & Wholesalers', description: 'View supplier address book, vendors & dropshipping sources', module: 'Suppliers' },
-  { id: 'suppliers.manage', name: 'Manage Suppliers & Sourcing', description: 'Add, edit & delete wholesale suppliers, sourcing terms & contacts', module: 'Suppliers' },
+  { id: 'suppliers.view', name: 'View Suppliers & Wholesalers', nameBn: 'সাপ্লায়ার ও পাইকার তালিকা দেখা', description: 'View supplier address book, vendors & dropshipping sources', module: 'Suppliers' },
+  { id: 'suppliers.manage', name: 'Manage Suppliers & Sourcing', nameBn: 'সাপ্লায়ার ও সোর্সিং পরিচালনা', description: 'Add, edit & delete wholesale suppliers, sourcing terms & contacts', module: 'Suppliers' },
 
   // --- INTERNAL DEALERS & PURCHASE LEDGER ---
   { id: 'dealers.view', name: 'View Dealers & Ledger', nameBn: 'ডিলার ও লেনদেন লেজার দেখা', description: 'View dealer directory, purchase transactions, statements & payment records', module: 'Dealers' },
   { id: 'dealers.manage', name: 'Manage Dealers & Transactions', nameBn: 'ডিলার লেনদেন ও ইনভয়েস পরিচালনা', description: 'Add/edit dealers, record purchases, upload invoices & manage payments', module: 'Dealers' },
 
   // --- CUSTOMERS & REVIEWS ---
-  { id: 'customers.view', name: 'View Customer Accounts', description: 'View customer accounts, contact numbers & lifetime order totals', module: 'Customers' },
-  { id: 'customers.edit', name: 'Edit Customer Info', description: 'Update customer address, phone number & account info', module: 'Customers' },
-  { id: 'customers.block', name: 'Block / Unblock Customers', description: 'Restrict fraudulent or spam customer phone numbers', module: 'Customers' },
-  { id: 'reviews.view', name: 'View Customer Reviews', description: 'Read customer ratings, star reviews & photo testimonials', module: 'Reviews' },
-  { id: 'reviews.approve', name: 'Approve / Moderation', description: 'Approve or hide customer reviews on website product pages', module: 'Reviews' },
-  { id: 'reviews.delete', name: 'Delete Customer Reviews', description: 'Permanently remove fake or spam product reviews', module: 'Reviews' },
+  { id: 'customers.view', name: 'View Customer Accounts', nameBn: 'ক্রেতা অ্যাকাউন্ট দেখা', description: 'View customer accounts, contact numbers & lifetime order totals', module: 'Customers' },
+  { id: 'customers.edit', name: 'Edit Customer Info', nameBn: 'ক্রেতার তথ্য সম্পাদনা', description: 'Update customer address, phone number & account info', module: 'Customers' },
+  { id: 'customers.block', name: 'Block / Unblock Customers', nameBn: 'ক্রেতা ব্লক / আনব্লক করা', description: 'Restrict fraudulent or spam customer phone numbers', module: 'Customers' },
+  { id: 'reviews.view', name: 'View Customer Reviews', nameBn: 'ক্রেতার রিভিউ দেখা', description: 'Read customer ratings, star reviews & photo testimonials', module: 'Reviews' },
+  { id: 'reviews.approve', name: 'Approve / Moderation', nameBn: 'রিভিউ অনুমোদন ও মডারেশন', description: 'Approve or hide customer reviews on website product pages', module: 'Reviews' },
+  { id: 'reviews.delete', name: 'Delete Customer Reviews', nameBn: 'রিভিউ স্থায়ীভাবে মুছে ফেলা', description: 'Permanently remove fake or spam product reviews', module: 'Reviews' },
 
   // --- LOGISTICS & SHIPPING ---
-  { id: 'delivery.view', name: 'View Deliveries & Couriers', description: 'Track courier consignments, Steadfast/Pathao status & shipping stats', module: 'Delivery' },
-  { id: 'delivery.update', name: 'Update Tracking IDs', description: 'Assign courier IDs, tracking numbers & delivery notes', module: 'Delivery' },
-  { id: 'delivery.manage', name: 'Manage Delivery Zones', description: 'Configure delivery zones, delivery charges & courier API keys', module: 'Delivery' },
+  { id: 'delivery.view', name: 'View Deliveries & Couriers', nameBn: 'ডেলিভারি ও কুরিয়ার স্ট্যাটাস দেখা', description: 'Track courier consignments, Steadfast/Pathao status & shipping stats', module: 'Delivery' },
+  { id: 'delivery.update', name: 'Update Tracking IDs', nameBn: 'ট্র্যাকিং আইডি ও কুরিয়ার আপডেট', description: 'Assign courier IDs, tracking numbers & delivery notes', module: 'Delivery' },
+  { id: 'delivery.manage', name: 'Manage Delivery Zones', nameBn: 'ডেলিভারি জোন ও কুরিয়ার সেটিংস', description: 'Configure delivery zones, delivery charges & courier API keys', module: 'Delivery' },
 
   // --- PAYMENTS & FINANCIALS ---
-  { id: 'payments.view', name: 'View Payment Transactions', description: 'Inspect cash-on-delivery, bKash, Nagad & Rocket transaction history', module: 'Payments' },
-  { id: 'payments.verify', name: 'Verify Advance Payments', description: 'Approve or reject manual bKash/Nagad/Rocket TrxIDs & advance fees', module: 'Payments' },
-  { id: 'payments.gateways', name: 'Manage Payment Gateways', description: 'Configure merchant gateway numbers, QR codes & payment modes', module: 'Payments' },
-  { id: 'costs.view', name: 'View Costs & Expenses', description: 'Track daily operational expenses, ad spend & net profit margins', module: 'Financials' },
-  { id: 'costs.manage', name: 'Manage Expenses & Costs', description: 'Add, edit & delete business expenses, office costs & ad budgets', module: 'Financials' },
+  { id: 'payments.view', name: 'View Payment Transactions', nameBn: 'পেমেন্ট লেনদেন দেখা', description: 'Inspect cash-on-delivery, bKash, Nagad & Rocket transaction history', module: 'Payments' },
+  { id: 'payments.verify', name: 'Verify Advance Payments', nameBn: 'অগ্রিম পেমেন্ট ও TrxID যাচাই', description: 'Approve or reject manual bKash/Nagad/Rocket TrxIDs & advance fees', module: 'Payments' },
+  { id: 'payments.gateways', name: 'Manage Payment Gateways', nameBn: 'পেমেন্ট গেটওয়ে ও মার্চেন্ট সেটিংস', description: 'Configure merchant gateway numbers, QR codes & payment modes', module: 'Payments' },
+  { id: 'costs.view', name: 'View Accounting Spend & Income', nameBn: 'খরচ ও আয়ের হিসাব দেখা (হিসাবখাতা)', description: 'View Spend and manual Income records, category budgets, and statements inside Accounting (হিসাবখাতা)', module: 'Financials' },
+  { id: 'costs.manage', name: 'Manage Accounting Spend & Income', nameBn: 'খরচ ও আয় পরিচালনা (হিসাবখাতা)', description: 'Add, edit & delete Spend and manual Income entries and category budgets inside Accounting (হিসাবখাতা)', module: 'Financials' },
 
   // --- COUPONS & PROMOTIONS ---
-  { id: 'coupons.view', name: 'View Promo Coupons', description: 'View active promo codes, discount deals & usage count', module: 'Coupons' },
-  { id: 'coupons.create', name: 'Create Coupons', description: 'Create discount vouchers, promo codes & minimum spend rules', module: 'Coupons' },
-  { id: 'coupons.edit', name: 'Edit Coupons', description: 'Modify discount amount, percentage, expiry date & usage limit', module: 'Coupons' },
-  { id: 'coupons.delete', name: 'Delete Coupons', description: 'Deactivate and remove promo codes from store', module: 'Coupons' },
+  { id: 'coupons.view', name: 'View Promo Coupons', nameBn: 'প্রোমো কুপন দেখা', description: 'View active promo codes, discount deals & usage count', module: 'Coupons' },
+  { id: 'coupons.create', name: 'Create Coupons', nameBn: 'নতুন কুপন তৈরি', description: 'Create discount vouchers, promo codes & minimum spend rules', module: 'Coupons' },
+  { id: 'coupons.edit', name: 'Edit Coupons', nameBn: 'কুপন সম্পাদনা করা', description: 'Modify discount amount, percentage, expiry date & usage limit', module: 'Coupons' },
+  { id: 'coupons.delete', name: 'Delete Coupons', nameBn: 'কুপন মুছে ফেলা', description: 'Deactivate and remove promo codes from store', module: 'Coupons' },
 
   // --- REPORTS & PERFORMANCE ---
-  { id: 'reports.view', name: 'View Sales Analytics', description: 'View sales performance, order revenue charts & category stats', module: 'Reports' },
-  { id: 'reports.export', name: 'Export Reports (CSV)', description: 'Download CSV sales reports for accounting & audit purposes', module: 'Reports' },
-  { id: 'performance.view', name: 'View Staff Performance', description: 'Track order handling efficiency & leaderboard per staff member', module: 'Reports' },
-  { id: 'my_dashboard.view', name: 'View My Dashboard', description: 'View personal staff performance, confirmed orders, delivered revenue & pending pool', module: 'Reports' },
+  { id: 'reports.view', name: 'View Sales Analytics', nameBn: 'বিক্রয় বিশ্লেষণ ও রিপোর্ট দেখা', description: 'View sales performance, order revenue charts & category stats', module: 'Reports' },
+  { id: 'reports.export', name: 'Export Reports (CSV)', nameBn: 'রিপোর্ট এক্সপোর্ট (CSV)', description: 'Download CSV sales reports for accounting & audit purposes', module: 'Reports' },
+  { id: 'performance.view', name: 'View Staff Performance', nameBn: 'স্টাফ পারফরম্যান্স দেখা', description: 'Track order handling efficiency & leaderboard per staff member', module: 'Reports' },
+  { id: 'my_dashboard.view', name: 'View My Dashboard', nameBn: 'আমার ড্যাশবোর্ড দেখা', description: 'View personal staff performance, confirmed orders, delivered revenue & pending pool', module: 'Reports' },
 
   // --- STAFF & RBAC ---
-  { id: 'staff.view', name: 'View Staff Accounts', description: 'List employee accounts, login history & status', module: 'Staff' },
-  { id: 'staff.create', name: 'Create Staff Accounts', description: 'Invite & provision new staff accounts with custom roles', module: 'Staff' },
-  { id: 'staff.edit', name: 'Edit Staff & Permissions', description: 'Update staff details, role assignments & granular checkboxes', module: 'Staff' },
-  { id: 'staff.delete', name: 'Delete / Suspend Staff', description: 'Suspend staff login access or permanently remove staff account', module: 'Staff' },
-  { id: 'roles.view', name: 'View Permissions Matrix', description: 'Inspect role permission hierarchy and access levels', module: 'Roles' },
-  { id: 'roles.manage', name: 'Customize Permission Matrix', description: 'Customize standard role permission templates', module: 'Roles' },
+  { id: 'staff.view', name: 'View Staff Accounts', nameBn: 'স্টাফ অ্যাকাউন্ট তালিকা দেখা', description: 'List employee accounts, login history & status', module: 'Staff' },
+  { id: 'staff.create', name: 'Create Staff Accounts', nameBn: 'নতুন স্টাফ অ্যাকাউন্ট তৈরি', description: 'Invite & provision new staff accounts with custom roles', module: 'Staff' },
+  { id: 'staff.edit', name: 'Edit Staff & Permissions', nameBn: 'স্টাফ তথ্য ও পারমিশন সম্পাদনা', description: 'Update staff details, role assignments & granular checkboxes', module: 'Staff' },
+  { id: 'staff.delete', name: 'Delete / Suspend Staff', nameBn: 'স্টাফ স্থগিত বা স্থায়ীভাবে অপসারণ', description: 'Suspend staff login access or permanently remove staff account', module: 'Staff' },
+  { id: 'roles.view', name: 'View Permissions Matrix', nameBn: 'রোল ও পারমিশন ম্যাট্রিক্স দেখা', description: 'Inspect role permission hierarchy and access levels', module: 'Roles' },
+  { id: 'roles.manage', name: 'Customize Permission Matrix', nameBn: 'রোল ও পারমিশন ম্যাট্রিক্স সম্পাদনা', description: 'Customize standard role permission templates', module: 'Roles' },
 
   // --- SETTINGS, SEO & LOGS ---
-  { id: 'settings.view', name: 'View Website Settings', description: 'View store profile, contact numbers & general settings', module: 'Settings' },
-  { id: 'settings.edit', name: 'Edit Store Settings', description: 'Update store info, delivery rates, banners, branding & policies', module: 'Settings' },
-  { id: 'seo.manage', name: 'Manage SEO & Meta Tags', description: 'Configure Google Site Verification, meta titles, descriptions & cards', module: 'Settings' },
-  { id: 'logs.view', name: 'View Activity Audit Logs', description: 'Inspect full audit trail of all staff and admin actions', module: 'Audit Logs' },
-
-  // --- UNIVERSAL PLUGIN MANAGER & EXTENSIONS ---
-  { id: 'plugins.view', name: 'View Plugins & Extension Hub', nameBn: 'প্লাগইন ও এক্সটেনশন হাব দেখুন', description: 'Browse installed plugins, Plugin Store catalog, and extension status', module: 'Plugins' },
-  { id: 'plugins.install', name: 'Install & Upload Plugins', nameBn: 'প্লাগইন ইনস্টল ও আপলোড করুন', description: 'Install plugins from Store, upload .knxplugin.zip packages, or connect API extensions', module: 'Plugins' },
-  { id: 'plugins.manage', name: 'Activate, Deactivate, Update & Rollback Plugins', nameBn: 'প্লাগইন অ্যাক্টিভ, ডিঅ্যাক্টিভ ও আপডেট নিয়ন্ত্রণ', description: 'Control plugin lifecycle states, version updates, rollbacks, and uninstallation', module: 'Plugins' },
-  { id: 'plugins.settings', name: 'Configure Plugin Settings & Permissions', nameBn: 'প্লাগইন সেটিংস ও পারমিশন কনফিগারেশন', description: 'Configure plugin API keys, webhook secrets, and role-based access rules', module: 'Plugins' },
+  { id: 'settings.view', name: 'View Website Settings', nameBn: 'ওয়েবসাইট সেটিংস দেখা', description: 'View store profile, contact numbers & general settings', module: 'Settings' },
+  { id: 'settings.edit', name: 'Edit Store Settings', nameBn: 'স্টোর সেটিংস সম্পাদনা করা', description: 'Update store info, delivery rates, banners, branding & policies', module: 'Settings' },
+  { id: 'seo.manage', name: 'Manage SEO & Meta Tags', nameBn: 'এসইও ও মেটা ট্যাগ পরিচালনা', description: 'Configure Google Site Verification, meta titles, descriptions & cards', module: 'Settings' },
+  { id: 'logs.view', name: 'View Activity Audit Logs', nameBn: 'অ্যাক্টিভিটি অডিট লগ দেখা', description: 'Inspect full audit trail of all staff and admin actions', module: 'Audit Logs' },
 ];
+
+/**
+ * Removed phantom permission keys (built-in keys removed in cleanup + legacy/alias keys).
+ * Automatically pruned from stored role grants and custom permissions without modifying any other grant.
+ */
+export const REMOVED_PERMISSION_KEYS: ReadonlySet<string> = new Set([
+  // Plugins & Extensions (no plugin system in this app)
+  'plugins.view',
+  'plugins.install',
+  'plugins.manage',
+  'plugins.settings',
+  'plugins.marketplace',
+  'plugins.configure',
+  'plugins.store_connect',
+  // Telegram Bot (no Telegram Bot tab in Automation)
+  'telegram.view',
+  'telegram.send',
+  'telegram.templates',
+  'telegram.rules',
+  'telegram.settings',
+  'telegram.inbox',
+  'telegram.auto_reply',
+  'telegram.webhook',
+  'telegram.metrics',
+  'chatbot.telegram',
+  // SMS Gateway (no SMS Gateway tab in Automation)
+  'chatbot.sms',
+  'sms.gateway',
+  // Referral & Points Settings (does not exist in this app)
+  'referral.manage',
+]);
+
+const REMOVED_AREA_GROUP_IDS: ReadonlySet<string> = new Set(['plugins', 'telegram', 'sms']);
+
+/**
+ * Strips removed phantom keys from a role's permission list without altering any other grant.
+ */
+export function sanitizeRolePermissionKeys(
+  perms: readonly string[] | undefined | null
+): string[] {
+  if (!Array.isArray(perms)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of perms) {
+    if (typeof raw !== 'string') continue;
+    const key = raw.trim();
+    if (!key || REMOVED_PERMISSION_KEYS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Strips any custom permission whose id collides with a removed phantom key,
+ * and remaps removed areaGroupId values to 'settings'.
+ */
+export function sanitizeCustomPermissionsList(
+  list: readonly CustomRolePermissionDef[] | undefined | null
+): CustomRolePermissionDef[] {
+  if (!Array.isArray(list)) return [];
+  const out: CustomRolePermissionDef[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (!item || typeof item.id !== 'string') continue;
+    const id = item.id.trim();
+    if (!id || REMOVED_PERMISSION_KEYS.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    const areaGroupId =
+      item.areaGroupId && !REMOVED_AREA_GROUP_IDS.has(item.areaGroupId)
+        ? item.areaGroupId
+        : 'settings';
+    out.push({ ...item, id, areaGroupId });
+  }
+  return out;
+}
+
+export interface SanitizedRolePermissionsResult {
+  config: {
+    version: number;
+    roles: RoleDefinition[];
+    customPermissions: CustomRolePermissionDef[];
+    updatedAt?: string;
+    updatedBy?: string;
+  };
+  hadRemovedKeys: boolean;
+}
+
+/**
+ * Cleans a persisted RolePermissionsConfig by removing phantom keys from every role's
+ * stored grants and customPermissions, without changing any other grant.
+ */
+export function sanitizeRolePermissionsConfig(input: {
+  version?: number;
+  roles?: RoleDefinition[];
+  customPermissions?: CustomRolePermissionDef[];
+  updatedAt?: string;
+  updatedBy?: string;
+}): SanitizedRolePermissionsResult {
+  let hadRemovedKeys = false;
+  const rawCustom = Array.isArray(input.customPermissions) ? input.customPermissions : [];
+  const cleanCustom = sanitizeCustomPermissionsList(rawCustom);
+  if (
+    cleanCustom.length !== rawCustom.length ||
+    rawCustom.some((cp) => cp && cp.areaGroupId && REMOVED_AREA_GROUP_IDS.has(cp.areaGroupId))
+  ) {
+    hadRemovedKeys = true;
+  }
+
+  const superAdminPerms = Array.from(
+    new Set([...DEFAULT_ROLE_PERMISSIONS.super_admin, ...cleanCustom.map((p) => p.id)])
+  );
+
+  const rawRoles = Array.isArray(input.roles) ? input.roles : [];
+  const cleanRoles: RoleDefinition[] = rawRoles.map((role) => {
+    const rawPerms = Array.isArray(role.permissions) ? role.permissions : [];
+    if (rawPerms.some((k) => typeof k === 'string' && REMOVED_PERMISSION_KEYS.has(k.trim()))) {
+      hadRemovedKeys = true;
+    }
+    if (role.id === 'super_admin') {
+      return {
+        ...role,
+        isSystem: true,
+        isLocked: true,
+        permissions: superAdminPerms,
+      };
+    }
+    return {
+      ...role,
+      permissions: sanitizeRolePermissionKeys(rawPerms),
+    };
+  });
+
+  return {
+    config: {
+      version: Number(input.version || 1),
+      roles: cleanRoles,
+      customPermissions: cleanCustom,
+      ...(input.updatedAt ? { updatedAt: input.updatedAt } : {}),
+      ...(input.updatedBy ? { updatedBy: input.updatedBy } : {}),
+    },
+    hadRemovedKeys,
+  };
+}
+
+/**
+ * Owner-authorized exclusions: Admin receives all 65 built-in keys EXCEPT these 6 Super-Admin-only keys (59/65).
+ */
+export const ADMIN_EXCLUDED_PERMISSION_KEYS: ReadonlySet<string> = new Set([
+  'staff.create',
+  'staff.delete',
+  'roles.manage',
+  'payments.gateways',
+  'settings.edit',
+  'whatsapp.settings',
+]);
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<'super_admin' | 'admin' | 'manager' | 'moderator', string[]> = {
   super_admin: ALL_PERMISSIONS.map((p) => p.id),
-  admin: ALL_PERMISSIONS.filter(
-    (p) => p.id !== 'staff.delete' && p.id !== 'roles.manage'
-  ).map((p) => p.id),
+  admin: ALL_PERMISSIONS.filter((p) => !ADMIN_EXCLUDED_PERMISSION_KEYS.has(p.id)).map((p) => p.id),
   manager: [
     'my_dashboard.view',
-    'plugins.view',
     'whatsapp.inbox',
     'whatsapp.reply',
     'whatsapp.templates',
-    'telegram.view',
-    'telegram.send',
-    'telegram.templates',
-    'telegram.rules',
     'chatbot.ai',
     'chatbot.rules',
-    'chatbot.sms',
     'chatbot.email',
     'marketing.view',
     'marketing.manage',
+    'marketing.tiktok',
     'products.view',
     'products.create',
     'products.edit',
@@ -260,8 +364,6 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<'super_admin' | 'admin' | 'manager
     'my_dashboard.view',
     'whatsapp.inbox',
     'whatsapp.reply',
-    'telegram.view',
-    'telegram.send',
     'products.view',
     'products.edit',
     'orders.view',
@@ -280,7 +382,197 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<'super_admin' | 'admin' | 'manager
 };
 
 /**
+ * Default seeded system role definitions (used when no stored `settings/rolePermissions` document exists yet).
+ * Note: System roles intentionally have NO stored description (undefined).
+ */
+export function buildDefaultRoleDefinitions(): RoleDefinition[] {
+  return [
+    {
+      id: 'super_admin',
+      name: 'Super Admin',
+      nameBn: 'সুপার অ্যাডমিন',
+      colorKey: 'teal',
+      isSystem: true,
+      isLocked: true,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS.super_admin],
+    },
+    {
+      id: 'admin',
+      name: 'Admin',
+      nameBn: 'অ্যাডমিন',
+      colorKey: 'cyan',
+      isSystem: true,
+      isLocked: false,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS.admin],
+    },
+    {
+      id: 'manager',
+      name: 'Manager',
+      nameBn: 'ম্যানেজার',
+      colorKey: 'slate',
+      isSystem: true,
+      isLocked: false,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS.manager],
+    },
+    {
+      id: 'moderator',
+      name: 'Moderator',
+      nameBn: 'মডারেটর',
+      colorKey: 'amber',
+      isSystem: true,
+      isLocked: false,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS.moderator],
+    },
+  ];
+}
+
+// Live synchronized role & custom-permission registry (populated by settings/rolePermissions)
+let liveRoleDefinitions: RoleDefinition[] = buildDefaultRoleDefinitions();
+let liveCustomPermissions: CustomRolePermissionDef[] = [];
+let hasLoadedStoredRoleConfig = false;
+const roleListeners = new Set<(roles: RoleDefinition[]) => void>();
+
+export function getLiveCustomPermissions(): CustomRolePermissionDef[] {
+  return liveCustomPermissions;
+}
+
+export function mapCustomPermissionsToDefinitions(
+  list: CustomRolePermissionDef[]
+): PermissionDefinition[] {
+  return (list || []).map((cp) => ({
+    id: cp.id,
+    name: cp.name || cp.nameBn || cp.id,
+    nameBn: cp.nameBn || cp.name || cp.id,
+    description: cp.description || cp.nameBn || cp.name || '',
+    module: cp.areaGroupId || 'Custom',
+    areaGroupId: cp.areaGroupId || 'settings',
+    isCustom: true,
+  }));
+}
+
+export function getAllActivePermissions(): PermissionDefinition[] {
+  return [...ALL_PERMISSIONS, ...mapCustomPermissionsToDefinitions(liveCustomPermissions)];
+}
+
+export function setLiveCustomPermissions(list: CustomRolePermissionDef[]): void {
+  liveCustomPermissions = sanitizeCustomPermissionsList(list);
+}
+
+export function getLiveRoleDefinitions(): RoleDefinition[] {
+  return liveRoleDefinitions;
+}
+
+export function getLiveRoleById(roleId: string | undefined | null): RoleDefinition | undefined {
+  if (!roleId) return undefined;
+  const clean = String(roleId).trim().toLowerCase();
+  return liveRoleDefinitions.find((r) => r.id.toLowerCase() === clean);
+}
+
+export function getEffectiveRolePermissions(roleId: UserRole | string | undefined | null): string[] {
+  const clean = String(roleId || '').trim().toLowerCase();
+  if (clean === 'super_admin') {
+    return Array.from(
+      new Set([
+        ...DEFAULT_ROLE_PERMISSIONS.super_admin,
+        ...liveCustomPermissions.map((p) => p.id),
+      ])
+    );
+  }
+  const live = getLiveRoleById(clean);
+  if (live) return sanitizeRolePermissionKeys(live.permissions);
+  if (clean === 'admin' || clean === 'manager' || clean === 'moderator') {
+    return [...DEFAULT_ROLE_PERMISSIONS[clean]];
+  }
+  return [];
+}
+
+export function isDynamicRoleConfigActive(): boolean {
+  return hasLoadedStoredRoleConfig;
+}
+
+export function setLiveRoleDefinitions(roles: RoleDefinition[], markStoredActive = true): void {
+  const defaults = buildDefaultRoleDefinitions();
+  const byId = new Map<string, RoleDefinition>();
+
+  for (const def of defaults) {
+    byId.set(def.id, def);
+  }
+
+  for (const incoming of roles || []) {
+    if (!incoming || !incoming.id) continue;
+    const cleanId = String(incoming.id).trim();
+    if (cleanId === 'super_admin') {
+      // Super Admin always stays locked at full access (all active built-in + custom permissions)
+      byId.set('super_admin', {
+        ...defaults[0],
+        permissions: Array.from(
+          new Set([
+            ...DEFAULT_ROLE_PERMISSIONS.super_admin,
+            ...liveCustomPermissions.map((p) => p.id),
+          ])
+        ),
+      });
+      continue;
+    }
+    const systemDefault = byId.get(cleanId);
+    if (systemDefault) {
+      byId.set(cleanId, {
+        ...systemDefault,
+        ...incoming,
+        id: systemDefault.id,
+        name: systemDefault.name,
+        nameBn: systemDefault.nameBn,
+        isSystem: true,
+        isLocked: false,
+        permissions: Array.isArray(incoming.permissions)
+          ? sanitizeRolePermissionKeys(incoming.permissions)
+          : systemDefault.permissions,
+      });
+    } else {
+      byId.set(cleanId, {
+        id: cleanId,
+        name: String(incoming.name || incoming.nameBn || cleanId).trim(),
+        nameBn: String(incoming.nameBn || incoming.name || cleanId).trim(),
+        ...(incoming.description ? { description: String(incoming.description).trim() } : {}),
+        colorKey:
+          incoming.colorKey === 'teal' ||
+          incoming.colorKey === 'cyan' ||
+          incoming.colorKey === 'slate' ||
+          incoming.colorKey === 'amber'
+            ? incoming.colorKey
+            : 'teal',
+        isSystem: false,
+        isLocked: false,
+        permissions: Array.isArray(incoming.permissions)
+          ? sanitizeRolePermissionKeys(incoming.permissions)
+          : [],
+        createdAt: incoming.createdAt,
+        updatedAt: incoming.updatedAt,
+      });
+    }
+  }
+
+  liveRoleDefinitions = Array.from(byId.values());
+  if (markStoredActive) {
+    hasLoadedStoredRoleConfig = true;
+  }
+  roleListeners.forEach((cb) => {
+    try {
+      cb(liveRoleDefinitions);
+    } catch {}
+  });
+}
+
+export function subscribeToRoleDefinitionRegistry(listener: (roles: RoleDefinition[]) => void): () => void {
+  roleListeners.add(listener);
+  return () => {
+    roleListeners.delete(listener);
+  };
+}
+
+/**
  * Checks if a given role or customized permission array satisfies the required permission.
+ * Consults live stored role grants (settings/rolePermissions) whenever available (G1/G2 enforcement).
  */
 export function hasPermission(
   role: UserRole,
@@ -294,14 +586,11 @@ export function hasPermission(
     return true;
   }
 
-  // Team Performance is strictly Super Admin only, unless explicitly granted via custom permissions
-  if (requiredPermission === 'performance.view') {
-    if (role === 'super_admin') return true;
-    if (customPermissions && customPermissions.includes('performance.view')) return true;
-    return false;
-  }
-
   if (role === 'super_admin') return true;
+
+  // Resolve live role template when dynamic store is active (so G1 edits & G2 custom roles take effect immediately)
+  const liveRole = getLiveRoleById(role);
+  const liveRolePerms = hasLoadedStoredRoleConfig && liveRole ? liveRole.permissions : undefined;
 
   // Helper matcher
   const satisfies = (permList: string[]): boolean => {
@@ -313,8 +602,7 @@ export function hasPermission(
       if (
         permList.includes('whatsapp.inbox') ||
         permList.includes('whatsapp.reply') ||
-        permList.includes('chatbot.whatsapp') ||
-        permList.includes('settings.view')
+        permList.includes('chatbot.whatsapp')
       ) {
         return true;
       }
@@ -329,93 +617,54 @@ export function hasPermission(
       if (permList.includes('whatsapp.settings') || permList.includes('chatbot.whatsapp')) return true;
     }
 
-    // Granular Telegram permissions mapping
-    if (requiredPermission === 'telegram.view' || requiredPermission === 'chatbot.telegram') {
-      if (
-        permList.includes('telegram.view') ||
-        permList.includes('telegram.send') ||
-        permList.includes('telegram.rules') ||
-        permList.includes('chatbot.telegram') ||
-        permList.includes('settings.view')
-      ) {
-        return true;
-      }
-    }
-    if (requiredPermission === 'telegram.send') {
-      if (permList.includes('telegram.send') || permList.includes('chatbot.telegram')) return true;
-    }
-    if (requiredPermission === 'telegram.rules') {
-      if (permList.includes('telegram.rules') || permList.includes('chatbot.telegram')) return true;
-    }
-    if (requiredPermission === 'telegram.templates') {
-      if (permList.includes('telegram.templates') || permList.includes('chatbot.telegram')) return true;
-    }
-    if (requiredPermission === 'telegram.settings') {
-      if (permList.includes('telegram.settings') || permList.includes('chatbot.telegram')) return true;
-    }
-
     // Granular Chatbot permissions mapping
     if (requiredPermission === 'chatbot.ai') {
-      if (
-        permList.includes('chatbot.ai') ||
-        permList.includes('chatbot.rules') ||
-        permList.includes('settings.view') ||
-        permList.includes('settings.edit')
-      ) {
+      if (permList.includes('chatbot.ai') || permList.includes('chatbot.rules')) {
         return true;
       }
     }
     if (requiredPermission === 'chatbot.rules') {
-      if (
-        permList.includes('chatbot.rules') ||
-        permList.includes('chatbot.ai') ||
-        permList.includes('settings.view')
-      ) {
+      if (permList.includes('chatbot.rules') || permList.includes('chatbot.ai')) {
         return true;
       }
     }
 
-    // Legacy & Other mapping fallbacks
-    if (requiredPermission.startsWith('chatbot.')) {
-      if (permList.includes('settings.view') || permList.includes('settings.edit')) {
-        return true;
-      }
-    }
     if (requiredPermission === 'orders.cart_activities' || requiredPermission === 'orders.wishlist_activities') {
       if (permList.includes('orders.view')) return true;
     }
-    if (requiredPermission === 'costs.view' || requiredPermission === 'costs.manage') {
-      if (permList.includes('reports.view') || permList.includes('settings.view')) return true;
-    }
-    if (requiredPermission === 'suppliers.view' || requiredPermission === 'suppliers.manage') {
-      if (permList.includes('products.view')) return true;
-    }
-    if (requiredPermission === 'dealers.view' || requiredPermission === 'dealers.manage') {
-      if (permList.includes('suppliers.view') || permList.includes('products.view') || permList.includes('costs.view')) return true;
-    }
-    if (requiredPermission === 'categories.manage') {
-      if (permList.includes('products.view')) return true;
-    }
-    if (requiredPermission === 'payments.gateways') {
-      if (permList.includes('payments.view') || permList.includes('settings.view')) return true;
-    }
-    if (requiredPermission === 'seo.manage') {
-      if (permList.includes('settings.view')) return true;
-    }
-    if (requiredPermission === 'performance.view') {
-      if (permList.includes('reports.view')) return true;
+
+    // Expense & Cost permission keys remapped onto Accounting Spend/Income (never deleted)
+    if (
+      requiredPermission === 'costs.view' ||
+      requiredPermission === 'expenses.view' ||
+      requiredPermission === 'expenses.reports'
+    ) {
+      if (
+        permList.includes('costs.view') ||
+        permList.includes('costs.manage') ||
+        permList.includes('expenses.view') ||
+        permList.includes('expenses.reports')
+      ) {
+        return true;
+      }
     }
 
     return false;
   };
 
-  // Evaluate custom permissions array if present
+  if (liveRolePerms) {
+    return satisfies(liveRolePerms);
+  }
+
+  // Evaluate custom permissions array if present (e.g. per-staff permissions or testing)
   if (customPermissions && Array.isArray(customPermissions) && customPermissions.length > 0) {
     return satisfies(customPermissions);
   }
 
   // Fallback to role default
+  if (liveRole) {
+    return satisfies(liveRole.permissions);
+  }
   const roleDefault = DEFAULT_ROLE_PERMISSIONS[role as 'admin' | 'manager' | 'moderator'] || [];
   return satisfies(roleDefault);
 }
-

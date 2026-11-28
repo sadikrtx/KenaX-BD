@@ -1,32 +1,22 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  ShieldAlert,
   ShieldCheck,
   ShieldX,
   Search,
-  Filter,
   X,
   RefreshCw,
   Plus,
-  Trash2,
   Check,
   Copy,
-  ExternalLink,
   Globe,
   AlertTriangle,
-  User,
   ShoppingBag,
-  Clock,
-  Calendar,
   Lock,
   Unlock,
-  Eye,
-  Sliders,
   CheckCircle2,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { IpRecord, IpSummaryStats, Order } from '../../types';
-import { formatIpForDisplay } from '../../utils/ipUtils';
 
 interface AdminIpSecurityModalProps {
   isOpen: boolean;
@@ -610,11 +600,11 @@ export const AdminIpSecurityModal: React.FC<AdminIpSecurityModalProps> = ({
                 onChange={(e) => setBlockReason(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold cursor-pointer"
               >
-                <option value="Fake Orders / Fraud Investigation">Fake Orders / Fraud Investigation (ফেক অর্ডার)</option>
-                <option value="Spam Orders / Bot Activity">Spam Orders / Bot Activity (স্প্যাম/বট ট্র্যাফিক)</option>
-                <option value="Multiple COD Return & Refusal">Multiple COD Return & Refusal (ডেলিভারি রিজেক্ট)</option>
-                <option value="Payment Verification Abuse">Payment Verification Abuse (ভুয়া পেমেন্ট সাবমিশন)</option>
-                <option value="custom">Other / Custom Reason (অন্যান্য কারণ)</option>
+                <option value="Fake Orders / Fraud Investigation">{isBn ? 'ফেক অর্ডার বা প্রতারণা তদন্ত' : 'Fake Orders / Fraud Investigation'}</option>
+                <option value="Spam Orders / Bot Activity">{isBn ? 'স্প্যাম অর্ডার বা বট ট্র্যাফিক' : 'Spam Orders / Bot Activity'}</option>
+                <option value="Multiple COD Return & Refusal">{isBn ? 'একাধিক ডেলিভারি রিজেক্ট ও রিটার্ন' : 'Multiple COD Return & Refusal'}</option>
+                <option value="Payment Verification Abuse">{isBn ? 'ভুয়া পেমেন্ট সাবমিশন' : 'Payment Verification Abuse'}</option>
+                <option value="custom">{isBn ? 'অন্যান্য কারণ' : 'Other / Custom Reason'}</option>
               </select>
 
               {blockReason === 'custom' && (
@@ -622,7 +612,7 @@ export const AdminIpSecurityModal: React.FC<AdminIpSecurityModalProps> = ({
                   type="text"
                   value={customReason}
                   onChange={(e) => setCustomReason(e.target.value)}
-                  placeholder="কারণ বিস্তারিত লিখুন..."
+                  placeholder={isBn ? 'কারণ বিস্তারিত লিখুন...' : 'Describe the reason...'}
                   className="w-full px-3 py-2 mt-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
                 />
               )}
@@ -677,7 +667,7 @@ export const AdminIpSecurityModal: React.FC<AdminIpSecurityModalProps> = ({
                   type="text"
                   value={manualIpInput}
                   onChange={(e) => setManualIpInput(e.target.value.trim())}
-                  placeholder="যেমন: 103.145.118.24"
+                  placeholder={isBn ? 'যেমন: 103.145.118.24' : 'e.g. 103.145.118.24'}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono font-bold text-slate-900 dark:text-white"
                 />
               </div>
@@ -690,7 +680,7 @@ export const AdminIpSecurityModal: React.FC<AdminIpSecurityModalProps> = ({
                   type="text"
                   value={customReason}
                   onChange={(e) => setCustomReason(e.target.value)}
-                  placeholder="যেমন: পুনরাবৃত্তি ভুয়া অর্ডার ও কুরিয়ার রিটার্ন..."
+                  placeholder={isBn ? 'যেমন: পুনরাবৃত্তি ভুয়া অর্ডার ও কুরিয়ার রিটার্ন...' : 'e.g. Repeated fake orders and courier returns...'}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
                 />
               </div>

@@ -1,1019 +1,990 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  UserCheck,
-  Plus,
-  Edit2,
-  Trash2,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
-  CheckCircle,
-  XCircle,
-  Key,
-  Save,
-  X,
-  Lock,
-  Mail,
-  Phone,
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  GitMerge,
+  Printer,
   Search,
-  Bot,
-  MessageSquare,
-  Sparkles,
-  Zap,
-  Boxes,
-  ShoppingCart,
-  Receipt,
+  Shield,
+  UserPlus,
   Users,
-  Truck,
-  CreditCard,
-  Tag,
-  Star,
-  Globe,
-  ClipboardList,
+  X,
 } from 'lucide-react';
-import { StaffUser, UserRole } from '../../types';
-import { ALL_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS } from '../../lib/permissions';
+import { ActivityLog, Order, StaffUser, UserRole } from '../../types';
+import { useLanguage } from '../../context/LanguageContext';
 import {
-  cleanBDPhoneNumber,
-  validateBangladeshMobile,
-  isValidBDMobileNumber,
-} from '../../utils/phoneUtils';
+  STAFF_ROLE_ORDER,
+  StaffRoleKey,
+  exportStaffCsv,
+  formatNum,
+  formatStaffDateOnly,
+  formatStaffDateTime,
+  formatStaffPhoneDisplay,
+  getDuplicateEmailGroups,
+  getRoleLabel,
+  getRoleMeta,
+  getStaffGuardState,
+  getStaffInitials,
+  getStaffPermissionSummary,
+  isStaffActiveStatus,
+  isStaffInactive30Days,
+  isStaffOnlineNow,
+  isStaffSuspendedStatus,
+  normalizeRoleKey,
+  printStaffList,
+  sortStaffDeterministically,
+} from './staff/staffUtils';
 import {
-  SaasDonutChart,
-  SaasBarChart,
-  CollapsibleAnalyticsPanel,
-  SAAS_CHART_COLORS,
-} from './charts/AdminCharts';
+  StaffPermissionsBarCard,
+  StaffRoleBreakdownCard,
+  StaffStatusSummaryStrip,
+} from './staff/StaffCharts';
+import { StaffProfileDrawer } from './staff/StaffProfileDrawer';
+import {
+  StaffDeleteConfirmModal,
+  StaffDuplicateMergeModal,
+  StaffFormModal,
+  StaffPermissionsMatrixModal,
+  StaffSuspendConfirmModal,
+} from './staff/StaffModals';
+import { StaffRowActions } from './staff/StaffRowActions';
+import { useHistoryModal } from '../../utils/navigationHistory';
 
 interface AdminStaffProps {
   staffList: StaffUser[];
-  onAddStaff: (staff: StaffUser) => void;
-  onUpdateStaff: (staff: StaffUser) => void;
-  onDeleteStaff: (staffId: string) => void;
-  onToggleStaffStatus: (staffId: string) => void;
-  onRestoreStaff?: (staffId: string) => void;
+  onAddStaff: (staff: StaffUser) => Promise<void> | void;
+  onUpdateStaff: (staff: StaffUser) => Promise<void> | void;
+  onDeleteStaff: (staffId: string) => Promise<void> | void;
+  onRestoreStaff?: (staffId: string) => Promise<void> | void;
+  onToggleStaffStatus: (staffId: string) => Promise<void> | void;
+  onMergeDuplicateStaff?: (mergedSurvivor: StaffUser, removeStaffId: string) => Promise<void> | void;
+  orders?: Order[];
+  activityLogs?: ActivityLog[];
   currentRole: UserRole;
-  currentStaff: StaffUser | null;
+  currentStaff?: StaffUser | null;
 }
+
+const PAGE_SIZE = 10;
 
 export const AdminStaff: React.FC<AdminStaffProps> = ({
   staffList,
   onAddStaff,
   onUpdateStaff,
   onDeleteStaff,
-  onToggleStaffStatus,
   onRestoreStaff,
+  onToggleStaffStatus,
+  onMergeDuplicateStaff,
+  orders,
+  activityLogs,
   currentRole,
   currentStaff,
 }) => {
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const { language } = useLanguage();
+  const isBn = language === 'bn';
+  const isSuperAdmin = currentRole === 'super_admin';
+
+  // Filter & pagination state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'all' | StaffRoleKey>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended' | 'removed'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+
+  // Modals & Profile Drawer state
+  const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffUser | null>(null);
+  const [profileStaffId, setProfileStaffId] = useState<string | null>(null);
+  const [suspendTarget, setSuspendTarget] = useState<StaffUser | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<StaffUser | null>(null);
+  const [mergeRecords, setMergeRecords] = useState<StaffUser[] | null>(null);
+  const [isMatrixOpen, setIsMatrixOpen] = useState(false);
 
-  // Form states
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [role, setRole] = useState<UserRole>('moderator');
-  const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
-  const [permSearch, setPermSearch] = useState('');
+  // Register drawer & modals with LIFO history stack
+  useHistoryModal(
+    Boolean(profileStaffId),
+    () => setProfileStaffId(null),
+    'admin-staff-profile-drawer'
+  );
+  useHistoryModal(
+    isFormModalOpen,
+    () => setIsFormModalOpen(false),
+    'admin-staff-form-modal'
+  );
+  useHistoryModal(
+    Boolean(suspendTarget),
+    () => {
+      if (!isStatusProcessing) setSuspendTarget(null);
+    },
+    'admin-staff-suspend-modal'
+  );
+  useHistoryModal(
+    Boolean(deleteTarget),
+    () => setDeleteTarget(null),
+    'admin-staff-delete-modal'
+  );
+  useHistoryModal(
+    Boolean(mergeRecords),
+    () => setMergeRecords(null),
+    'admin-staff-merge-modal'
+  );
+  useHistoryModal(
+    isMatrixOpen,
+    () => setIsMatrixOpen(false),
+    'admin-staff-matrix-modal'
+  );
 
-  // View Matrix modal
-  const [showMatrix, setShowMatrix] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isStatusProcessing, setIsStatusProcessing] = useState(false);
 
-  const openCreateModal = () => {
+  // Partition lists honestly & sort deterministically so rows never jump or flicker
+  const nonRemovedStaff = useMemo(
+    () => sortStaffDeterministically(staffList.filter((s) => !s.isRemoved)),
+    [staffList]
+  );
+  const removedStaff = useMemo(
+    () => sortStaffDeterministically(staffList.filter((s) => Boolean(s.isRemoved))),
+    [staffList]
+  );
+  const activeCount = useMemo(
+    () => nonRemovedStaff.filter((s) => isStaffActiveStatus(s)).length,
+    [nonRemovedStaff]
+  );
+  const suspendedCount = useMemo(
+    () => nonRemovedStaff.filter((s) => isStaffSuspendedStatus(s)).length,
+    [nonRemovedStaff]
+  );
+
+  // Duplicate email detection (Fix 1)
+  const duplicateEmailGroups = useMemo(
+    () => getDuplicateEmailGroups(nonRemovedStaff),
+    [nonRemovedStaff]
+  );
+
+  // Filtered staff list
+  const filteredStaff = useMemo(() => {
+    const base =
+      statusFilter === 'removed'
+        ? removedStaff
+        : statusFilter === 'active'
+        ? nonRemovedStaff.filter((s) => isStaffActiveStatus(s))
+        : statusFilter === 'suspended'
+        ? nonRemovedStaff.filter((s) => isStaffSuspendedStatus(s))
+        : nonRemovedStaff;
+
+    const q = searchQuery.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+
+    return base.filter((s) => {
+      if (roleFilter !== 'all' && normalizeRoleKey(s.role) !== roleFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const nameMatch = (s.name || '').toLowerCase().includes(q);
+      const emailMatch = (s.email || '').toLowerCase().includes(q);
+      const rawPhone = (s.phone || '').toLowerCase();
+      const displayPhone = formatStaffPhoneDisplay(s.phone).toLowerCase();
+      const phoneDigits = rawPhone.replace(/\D/g, '');
+      const phoneMatch =
+        rawPhone.includes(q) ||
+        displayPhone.includes(q) ||
+        (qDigits.length >= 3 && phoneDigits.includes(qDigits));
+      return nameMatch || emailMatch || phoneMatch;
+    });
+  }, [nonRemovedStaff, removedStaff, roleFilter, statusFilter, searchQuery]);
+
+  // Reset page when filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, roleFilter, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredStaff.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedStaff = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredStaff.slice(start, start + PAGE_SIZE);
+  }, [filteredStaff, safePage]);
+
+  const profileStaff = useMemo(
+    () => (profileStaffId ? staffList.find((s) => s.id === profileStaffId) || null : null),
+    [profileStaffId, staffList]
+  );
+
+  // Active filter summary text (Fix 7: clear Bangla words, never "(2 / 2)")
+  const hasActiveFilters =
+    roleFilter !== 'all' || statusFilter !== 'all' || searchQuery.trim().length > 0;
+
+  const filterTagParts = useMemo(() => {
+    const parts: string[] = [];
+    if (roleFilter !== 'all') {
+      parts.push(getRoleLabel(roleFilter, isBn));
+    }
+    if (statusFilter !== 'all') {
+      const labelMap = {
+        active: isBn ? 'সক্রিয়' : 'Active',
+        suspended: isBn ? 'স্থগিত' : 'Suspended',
+        removed: isBn ? 'অপসারিত' : 'Removed',
+      };
+      parts.push(labelMap[statusFilter]);
+    }
+    if (searchQuery.trim()) {
+      parts.push(`"${searchQuery.trim()}"`);
+    }
+    return parts;
+  }, [roleFilter, statusFilter, searchQuery, isBn]);
+
+  const totalInStatusPool = statusFilter === 'removed' ? removedStaff.length : nonRemovedStaff.length;
+
+  const filteredSummaryText = useMemo(() => {
+    if (!hasActiveFilters) {
+      return isBn
+        ? `মোট ${formatNum(nonRemovedStaff.length, true)} জন স্টাফ`
+        : `${nonRemovedStaff.length} total staff`;
+    }
+    const filterLabel = filterTagParts.join(' · ');
+    return isBn
+      ? `${formatNum(totalInStatusPool, true)}টির মধ্যে ${formatNum(filteredStaff.length, true)}টি দেখাচ্ছে — ফিল্টার: ${filterLabel}`
+      : `Showing ${filteredStaff.length} of ${totalInStatusPool} — Filter: ${filterLabel}`;
+  }, [hasActiveFilters, nonRemovedStaff.length, totalInStatusPool, filteredStaff.length, filterTagParts, isBn]);
+
+  const clearAllFilters = () => {
+    setRoleFilter('all');
+    setStatusFilter('all');
+    setSearchQuery('');
+  };
+
+  const openAddModal = () => {
     setEditingStaff(null);
-    setName('');
-    setEmail('');
-    setPhone('+880 17');
-    setPassword('123456');
-    setRole('moderator');
-    setSelectedPermissions(DEFAULT_ROLE_PERMISSIONS['moderator']);
-    setPermSearch('');
-    setIsModalOpen(true);
+    setIsFormModalOpen(true);
   };
 
   const openEditModal = (staff: StaffUser) => {
     setEditingStaff(staff);
-    setName(staff.name);
-    setEmail(staff.email);
-    setPhone(staff.phone || '+880 17');
-    setPassword('');
-    setRole(staff.role);
-    setSelectedPermissions(staff.permissions || DEFAULT_ROLE_PERMISSIONS[staff.role]);
-    setPermSearch('');
-    setIsModalOpen(true);
+    setIsFormModalOpen(true);
   };
 
-  const handleRoleChange = (newRole: UserRole) => {
-    setRole(newRole);
-    setSelectedPermissions(DEFAULT_ROLE_PERMISSIONS[newRole] || []);
-  };
-
-  const togglePermission = (permId: string) => {
-    if (selectedPermissions.includes(permId)) {
-      setSelectedPermissions(selectedPermissions.filter((p) => p !== permId));
-    } else {
-      setSelectedPermissions([...selectedPermissions, permId]);
+  const handleConfirmSuspendToggle = async (target: StaffUser) => {
+    setActionError(null);
+    setIsStatusProcessing(true);
+    try {
+      await onToggleStaffStatus(target.id);
+      setSuspendTarget(null);
+    } catch (err: any) {
+      setActionError(
+        err?.message ||
+          (isBn ? 'স্টাফ অবস্থা পরিবর্তন করা যায়নি।' : 'Failed to update staff status.')
+      );
+      setSuspendTarget(null);
+    } finally {
+      setIsStatusProcessing(false);
     }
   };
 
-  const toggleModulePermissions = (moduleName: string) => {
-    const modulePerms = ALL_PERMISSIONS.filter((p) => p.module === moduleName).map((p) => p.id);
-    const allModuleSelected = modulePerms.every((id) => selectedPermissions.includes(id));
-
-    if (allModuleSelected) {
-      setSelectedPermissions(selectedPermissions.filter((id) => !modulePerms.includes(id)));
-    } else {
-      const combined = Array.from(new Set([...selectedPermissions, ...modulePerms]));
-      setSelectedPermissions(combined);
+  const handleConfirmDelete = async (target: StaffUser) => {
+    setActionError(null);
+    try {
+      await onDeleteStaff(target.id);
+      if (profileStaffId === target.id) setProfileStaffId(null);
+      setDeleteTarget(null);
+    } catch (err: any) {
+      setActionError(
+        err?.message ||
+          (isBn ? 'স্টাফ অ্যাকাউন্ট মুছে ফেলা যায়নি।' : 'Failed to delete staff account.')
+      );
+      setDeleteTarget(null);
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !email.trim()) return;
-
-    const trimmedPassword = password.trim();
-    const payload: StaffUser = {
-      id: editingStaff ? editingStaff.id : 'staff-' + Date.now(),
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      phone: phone.trim(),
-      ...(trimmedPassword
-        ? { password: trimmedPassword }
-        : editingStaff
-        ? {}
-        : { password: '123456' }),
-      role,
-      permissions: selectedPermissions,
-      isActive: editingStaff ? editingStaff.isActive : true,
-      createdAt: editingStaff?.createdAt || new Date().toISOString(),
-      lastLogin: editingStaff?.lastLogin || new Date().toISOString(),
-    };
-
-    if (editingStaff) {
-      onUpdateStaff(payload);
-    } else {
-      onAddStaff(payload);
-    }
-
-    setIsModalOpen(false);
-  };
-
-  const getRoleBadge = (r: UserRole) => {
-    switch (r) {
-      case 'super_admin':
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 border border-purple-200/60 dark:border-purple-800">SUPER ADMIN</span>;
-      case 'manager':
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border border-sky-200/60 dark:border-sky-800">MANAGER</span>;
-      case 'moderator':
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-800">MODERATOR</span>;
-      default:
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700">USER</span>;
+  const handleRestoreAction = async (staffId: string) => {
+    if (!onRestoreStaff) return;
+    setActionError(null);
+    try {
+      await onRestoreStaff(staffId);
+    } catch (err: any) {
+      setActionError(
+        err?.message ||
+          (isBn ? 'স্টাফ অ্যাকাউন্ট পুনরুদ্ধার করা যায়নি।' : 'Failed to restore staff account.')
+      );
     }
   };
 
-  // Group all permissions by module for the matrix
-  const permissionModules = Array.from(new Set(ALL_PERMISSIONS.map((p) => p.module)));
-
-  const activeStaff = staffList.filter((s) => !s.isRemoved);
-  const deletedStaff = staffList.filter((s) => s.isRemoved);
-
-  const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
-
-  const staffAnalytics = useMemo(() => {
-    const roleCounts: Record<string, { label: string; value: number; color: string }> = {
-      super_admin: { label: 'Super Admin', value: 0, color: '#7C3AED' },
-      manager: { label: 'Manager', value: 0, color: '#0284C7' },
-      moderator: { label: 'Moderator', value: 0, color: '#059669' },
-      user: { label: 'Staff / User', value: 0, color: '#64748B' },
-    };
-
-    activeStaff.forEach((s) => {
-      const key = roleCounts[s.role] ? s.role : 'user';
-      roleCounts[key].value += 1;
+  const handleSaveOwnerNote = async (staff: StaffUser, note: string) => {
+    await onUpdateStaff({
+      ...staff,
+      ownerNote: note,
     });
-
-    const roleSlices = Object.entries(roleCounts)
-      .filter(([, item]) => item.value > 0)
-      .map(([id, item]) => ({ id, ...item }));
-
-    const permissionBars = activeStaff
-      .map((s) => ({
-        id: s.id,
-        label: s.name.split(' ')[0] || s.name,
-        value: (s.permissions || DEFAULT_ROLE_PERMISSIONS[s.role] || []).length,
-        secondaryValue: s.isActive ? 1 : 0,
-        color: s.isActive ? '#4F46E5' : '#E11D48',
-        hint: `${s.name} (${s.role.replace('_', ' ')}) • ${s.isActive ? 'Active' : 'Suspended'}`,
-      }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 8);
-
-    const activeCount = activeStaff.filter((s) => s.isActive).length;
-    const inactiveCount = activeStaff.length - activeCount;
-
-    return {
-      roleSlices,
-      permissionBars,
-      activeCount,
-      inactiveCount,
-      removedCount: deletedStaff.length,
-    };
-  }, [activeStaff, deletedStaff]);
-
-  const displayedActiveStaff = useMemo(() => {
-    if (roleFilter === 'all') return activeStaff;
-    return activeStaff.filter((s) => s.role === roleFilter);
-  }, [activeStaff, roleFilter]);
+  };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-            Staff Members &amp; RBAC ({displayedActiveStaff.length}{roleFilter !== 'all' ? ` / ${activeStaff.length}` : ''})
+    <div className="bg-[#FFF9EC] rounded-2xl p-3 sm:p-5 space-y-4 overflow-x-clip">
+      {/* Header Row — NO subtitle anywhere */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+            {isBn ? 'স্টাফ ব্যবস্থাপনা' : 'Staff Management'}
           </h2>
-          <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">Manage internal team roles, access levels, and granular permissions</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {roleFilter !== 'all' && (
+
+          {/* Fix 7: Clear words + Marigold active filter pill */}
+          {hasActiveFilters && (
             <button
               type="button"
-              onClick={() => setRoleFilter('all')}
-              className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-bold text-xs cursor-pointer"
+              onClick={clearAllFilters}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] sm:min-h-0 rounded-full bg-[#F2A007]/20 border border-[#F2A007] text-slate-900 text-xs font-bold hover:bg-[#F2A007]/30 transition-colors cursor-pointer max-w-full"
             >
-              Filter: {roleFilter.replace('_', ' ')} ×
+              <span className="truncate">{filterTagParts.join(' · ')}</span>
+              <X className="w-3.5 h-3.5 shrink-0" />
             </button>
           )}
+        </div>
+
+        {/* Action Buttons — >=44px tap targets on mobile, tidy wrap at 360px */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setShowMatrix(true)}
-            className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs transition-colors cursor-pointer flex items-center gap-1.5"
+            type="button"
+            onClick={() => setIsMatrixOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold transition-colors cursor-pointer flex-1 sm:flex-initial"
           >
-            <Shield className="w-4 h-4" />
-            <span>Role Permissions Matrix</span>
+            <Shield className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span className="truncate">{isBn ? 'রোল পারমিশন তালিকা' : 'Role Permissions Matrix'}</span>
           </button>
-          {currentRole === 'super_admin' && (
+
+          <button
+            type="button"
+            onClick={() => exportStaffCsv(filteredStaff, isBn, currentStaff, staffList)}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span>{isBn ? 'এক্সপোর্ট' : 'Export'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => printStaffList(filteredStaff, filteredSummaryText, isBn, currentStaff, staffList)}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <Printer className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span>{isBn ? 'প্রিন্ট' : 'Print'}</span>
+          </button>
+
+          {isSuperAdmin && (
             <button
-              onClick={openCreateModal}
-              className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] sm:min-h-[38px] w-full sm:w-auto rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>Add Staff</span>
+              <UserPlus className="w-4 h-4 shrink-0" />
+              <span>{isBn ? 'স্টাফ যোগ করুন' : 'Add Staff'}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Team & RBAC Analytics */}
-      <CollapsibleAnalyticsPanel
-        title={`Team & Access Analytics (${staffAnalytics.activeCount} Active • ${staffAnalytics.inactiveCount} Suspended • ${staffAnalytics.removedCount} Removed)`}
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SaasDonutChart
-            title="Team Role Breakdown"
-            subtitle="Click a role slice to filter the staff directory"
-            data={staffAnalytics.roleSlices}
-            centerLabel="Active Team"
-            emptyText="No active staff records"
-            onSelectSlice={(slice) => {
-              const roleKey = (slice.id || 'user') as UserRole;
-              setRoleFilter((prev) => (prev === roleKey ? 'all' : roleKey));
-            }}
-          />
-          <SaasBarChart
-            title="Granted Permissions per Staff Member"
-            subtitle="Number of RBAC permissions assigned (click bar to edit member)"
-            data={staffAnalytics.permissionBars}
-            primaryLabel="Permissions"
-            orientation="horizontal"
-            barColor="#4F46E5"
-            emptyText="No staff permission data"
-            onSelectBar={(bar) => {
-              const target = activeStaff.find((s) => s.id === bar.id);
-              if (target && currentRole === 'super_admin') openEditModal(target);
-            }}
-          />
+      {/* Action error feedback banner (never swallow persistence failures) */}
+      {actionError && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 rounded-2xl px-4 py-3 flex items-start justify-between gap-3 text-xs sm:text-sm text-red-800 font-medium"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+            <span className="break-words">{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label={isBn ? 'সতর্কতা বন্ধ করুন' : 'Dismiss error'}
+            className="w-8 h-8 rounded-lg hover:bg-red-100 flex items-center justify-center text-red-700 shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-      </CollapsibleAnalyticsPanel>
+      )}
 
-      {/* Active Staff Table / Cards */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden">
-        {/* Desktop View */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider font-bold">
-                <th className="py-3.5 px-4">Staff Member</th>
-                <th className="py-3.5 px-4">Role</th>
-                <th className="py-3.5 px-4">Phone</th>
-                <th className="py-3.5 px-4">Active Permissions</th>
-                <th className="py-3.5 px-4">Last Login</th>
-                <th className="py-3.5 px-4 text-center">Status</th>
-                <th className="py-3.5 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {displayedActiveStaff.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/60 transition-colors">
-                  <td className="py-3.5 px-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full bg-slate-900 dark:bg-slate-700 text-white font-bold flex items-center justify-center text-xs shrink-0">
-                        {s.name.charAt(0).toUpperCase()}
-                      </div>
-                      <div>
-                        <p className="font-bold text-slate-900 dark:text-white">{s.name}</p>
-                        <p className="text-[11px] text-slate-400 dark:text-slate-500">{s.email}</p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="py-3.5 px-4">
-                    {getRoleBadge(s.role)}
-                  </td>
-                  <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300 font-medium">
-                    {s.phone || 'N/A'}
-                  </td>
-                  <td className="py-3.5 px-4 font-semibold text-slate-700 dark:text-slate-300">
-                    {s.role === 'super_admin' ? (
-                      <span className="text-purple-700 dark:text-purple-300 font-bold bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 px-2.5 py-1 rounded-full text-[11px] inline-flex items-center gap-1">
-                        <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                        <span>All Permissions (Full Access)</span>
-                      </span>
-                    ) : (
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap gap-1">
-                          {(s.permissions || DEFAULT_ROLE_PERMISSIONS[s.role] || []).includes('chatbot.whatsapp') && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                              🟢 WhatsApp
-                            </span>
-                          )}
-                          {(s.permissions || DEFAULT_ROLE_PERMISSIONS[s.role] || []).includes('chatbot.telegram') && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-                              🔵 Telegram
-                            </span>
-                          )}
-                          {(s.permissions || DEFAULT_ROLE_PERMISSIONS[s.role] || []).includes('chatbot.sms') && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                              📱 SMS
-                            </span>
-                          )}
-                          {(s.permissions || DEFAULT_ROLE_PERMISSIONS[s.role] || []).includes('chatbot.email') && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950/80 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                              📧 Email
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
-                          {s.permissions?.length || DEFAULT_ROLE_PERMISSIONS[s.role]?.length || 0} total rules granted
-                        </span>
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400 text-[11px] whitespace-nowrap">
-                    {s.lastLogin ? new Date(s.lastLogin).toLocaleDateString('en-GB') : 'Active now'}
-                  </td>
-                  <td className="py-3.5 px-4 text-center">
-                    <span
-                      className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                        s.isActive ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300' : 'bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300'
-                      }`}
-                    >
-                      {s.isActive ? 'Active' : 'Suspended'}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1">
-                      <button
-                        onClick={() => openEditModal(s)}
-                        className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                        title="Edit Staff"
-                      >
-                        <Edit2 className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => onToggleStaffStatus(s.id)}
-                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                          s.isActive
-                            ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-slate-800'
-                            : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-800'
-                        }`}
-                        title={s.isActive ? 'Suspend Staff' : 'Reactivate Staff'}
-                      >
-                        {s.isActive ? <ShieldAlert className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
-                      </button>
-                      {s.email.toLowerCase() !== 'sadikrtx3060@gmail.com' && (
-                        <button
-                          onClick={() => {
-                            if (window.confirm(`Are you sure you want to permanently delete staff member ${s.name} (${s.email})? This staff account will be removed permanently from the database and login access will be revoked.`)) {
-                              onDeleteStaff(s.id);
-                            }
-                          }}
-                          className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                          title="Permanently Delete Staff"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Mobile View: Clean, Zero Horizontal Scroll Cards */}
-        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-          {activeStaff.length === 0 ? (
-            <div className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs font-medium">
-              No active staff members found.
-            </div>
-          ) : (
-            activeStaff.map((s) => (
-              <div key={s.id} className="p-3.5 space-y-2.5 hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-full bg-slate-900 dark:bg-slate-700 text-white font-bold flex items-center justify-center text-xs shrink-0">
-                      {s.name.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="font-bold text-slate-900 dark:text-white text-xs truncate">{s.name}</p>
-                      <p className="text-[11px] text-slate-400 dark:text-slate-500 truncate">{s.email}</p>
-                    </div>
-                  </div>
-                  <div className="shrink-0 flex items-center gap-1.5">
-                    {getRoleBadge(s.role)}
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
-                        s.isActive ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300' : 'bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300'
-                      }`}
-                    >
-                      {s.isActive ? 'Active' : 'Suspended'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50/70 dark:bg-slate-800/70 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800">
-                  <div className="min-w-0">
-                    <span className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 block">Phone</span>
-                    <p className="font-medium text-slate-800 dark:text-slate-200 truncate text-xs">{s.phone || 'N/A'}</p>
-                  </div>
-                  <div className="min-w-0">
-                    <span className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 block">Permissions</span>
-                    <p className="font-medium text-slate-800 dark:text-slate-200 truncate text-xs">
-                      {s.role === 'super_admin' ? 'Full Access' : `${s.permissions?.length || 0} granted`}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                    Login: {s.lastLogin ? new Date(s.lastLogin).toLocaleDateString('en-GB') : 'Active'}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => openEditModal(s)}
-                      className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 font-bold text-xs flex items-center gap-1 border border-sky-100 dark:border-sky-800"
-                    >
-                      <Edit2 className="w-3 h-3" />
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      onClick={() => onToggleStaffStatus(s.id)}
-                      className={`p-1.5 rounded-lg text-xs font-bold ${
-                        s.isActive ? 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/80' : 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/80'
-                      }`}
-                      title={s.isActive ? 'Suspend' : 'Activate'}
-                    >
-                      {s.isActive ? <ShieldAlert className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                    </button>
-                    {s.email.toLowerCase() !== 'sadikrtx3060@gmail.com' && (
-                      <button
-                        onClick={() => {
-                          if (window.confirm(`Permanently delete staff member ${s.name}?`)) {
-                            onDeleteStaff(s.id);
-                          }
-                        }}
-                        className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/80"
-                        title="Delete"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-
-      {/* Deleted Staff List Section */}
-      {deletedStaff.length > 0 && (
-        <div className="rounded-2xl bg-white border border-rose-200/90 shadow-2xs overflow-hidden">
-          <div className="px-5 py-4 bg-rose-50/70 border-b border-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
-                <Trash2 className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <span>Deleted Staff List / সরানো স্টাফ তালিকা</span>
-                  <span className="px-2 py-0.5 rounded-full bg-rose-200 text-rose-800 text-[10px] font-black">
-                    {deletedStaff.length}
-                  </span>
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  এই স্টাফদের লগইন বন্ধ করা হয়েছে, তবে তাদের হিস্ট্রি ও টিম পারফরম্যান্স ডেটা সংরক্ষিত রয়েছে
+      {/* Fix 1: Duplicate Email Warning Banner (display-only warning + owner-operated Merge F11) */}
+      {duplicateEmailGroups.size > 0 && (
+        <div className="bg-amber-50 border border-amber-300/90 rounded-2xl p-3.5 sm:p-4 space-y-2.5">
+          {Array.from(duplicateEmailGroups.entries()).map(([email, group]) => (
+            <div
+              key={email}
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <p className="text-xs sm:text-sm font-semibold text-amber-950 break-words">
+                  {isBn
+                    ? `ডুপ্লিকেট রেকর্ড সতর্কতা: "${email}" ইমেইলটি ${formatNum(group.length, true)}টি আলাদা স্টাফ রেকর্ডে সংরক্ষিত আছে।`
+                    : `Duplicate record warning: "${email}" appears in ${group.length} separate stored staff records.`}
                 </p>
               </div>
-            </div>
-          </div>
-
-          {/* Desktop View */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-50/60 border-b border-slate-200 text-slate-500 uppercase text-[10px] tracking-wider font-bold">
-                  <th className="py-3 px-4">Staff Member</th>
-                  <th className="py-3 px-4">Role</th>
-                  <th className="py-3 px-4">Phone</th>
-                  <th className="py-3 px-4">Removed Date</th>
-                  <th className="py-3 px-4 text-center">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {deletedStaff.map((staff) => (
-                  <tr key={staff.id} className="hover:bg-rose-50/30 transition-colors">
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-600 font-bold flex items-center justify-center text-xs shrink-0">
-                          {staff.name.charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <p className="font-bold text-slate-900">{staff.name}</p>
-                          <p className="text-[11px] text-slate-400">{staff.email}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-semibold capitalize text-slate-600">
-                      {staff.role.replace('_', ' ')}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600 font-medium">
-                      {staff.phone || 'N/A'}
-                    </td>
-                    <td className="py-3 px-4 text-slate-500 text-[11px] whitespace-nowrap">
-                      {staff.removedAt ? new Date(staff.removedAt).toLocaleDateString('en-GB') : 'Recently removed'}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
-                        <XCircle className="w-3 h-3" />
-                        Removed
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      {onRestoreStaff && currentRole === 'super_admin' && (
-                        <button
-                          type="button"
-                          onClick={() => onRestoreStaff(staff.id)}
-                          className="px-3 py-1.5 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200 text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
-                          title="Restore Staff Account"
-                        >
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>Restore Access</span>
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Mobile View */}
-          <div className="md:hidden divide-y divide-rose-100">
-            {deletedStaff.map((staff) => (
-              <div key={staff.id} className="p-3.5 space-y-2 bg-rose-50/20">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-7 h-7 rounded-full bg-slate-200 text-slate-600 font-bold flex items-center justify-center text-xs shrink-0">
-                      {staff.name.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="font-bold text-slate-900 text-xs truncate">{staff.name}</p>
-                      <p className="text-[11px] text-slate-400 truncate">{staff.email}</p>
-                    </div>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800 shrink-0 capitalize">
-                    {staff.role.replace('_', ' ')}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs pt-1">
-                  <span className="text-[11px] text-slate-500">
-                    Removed: {staff.removedAt ? new Date(staff.removedAt).toLocaleDateString('en-GB') : 'Recently'}
-                  </span>
-                  {onRestoreStaff && currentRole === 'super_admin' && (
-                    <button
-                      type="button"
-                      onClick={() => onRestoreStaff(staff.id)}
-                      className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 border border-sky-200 text-xs font-bold inline-flex items-center gap-1"
-                    >
-                      <UserCheck className="w-3 h-3" />
-                      <span>Restore</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Add / Edit Staff Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-800 my-8">
-            <div className="bg-slate-900 dark:bg-slate-950 text-white px-6 py-4 flex items-center justify-between border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <UserCheck className="w-5 h-5 text-sky-400" />
-                <h3 className="font-bold text-base text-white">
-                  {editingStaff ? 'Edit Staff Member' : 'Invite New Staff Member'}
-                </h3>
-              </div>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Full Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Tanvir Ahmed"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Email Address *</label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="staff@kenaxbd.com"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Mobile Number (BD)</label>
-                  <input
-                    type="text"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+880 1711-..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {editingStaff ? 'New Password (optional)' : 'Password *'}
-                  </label>
-                  <input
-                    type="text"
-                    required={!editingStaff}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={editingStaff ? 'Leave blank to keep current password' : 'Enter login password'}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Assigned Role *</label>
-                  <select
-                    value={role}
-                    onChange={(e) => handleRoleChange(e.target.value as UserRole)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white bg-white dark:bg-slate-800 font-bold"
-                  >
-                    <option value="super_admin" className="dark:bg-slate-900 text-slate-900 dark:text-white font-bold">Super Admin (Full Unrestricted Access)</option>
-                    <option value="manager" className="dark:bg-slate-900 text-slate-900 dark:text-white font-bold">Manager (Orders, Products, Couriers, Reports)</option>
-                    <option value="moderator" className="dark:bg-slate-900 text-slate-900 dark:text-white font-bold">Moderator (Order Status & Reviews Only)</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Granular Permissions Overrides */}
-              {role !== 'super_admin' && (
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-1.5">
-                        <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                        <span>Granular Access</span>
-                      </h4>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedPermissions(ALL_PERMISSIONS.map((p) => p.id))}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold transition-colors cursor-pointer"
-                      >
-                        Select All Rules
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedPermissions([])}
-                        className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/80 hover:bg-rose-100 dark:hover:bg-rose-900 text-rose-700 dark:text-rose-300 text-[10px] font-bold transition-colors cursor-pointer"
-                      >
-                        Clear All
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Quick Preset Buttons */}
-                  <div className="p-3 bg-slate-50 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2">
-                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">Quick Permission Presets:</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const waInboxPerms = ['whatsapp.inbox', 'whatsapp.reply'];
-                          const combined = Array.from(new Set([...selectedPermissions, ...waInboxPerms]));
-                          setSelectedPermissions(combined);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/80 hover:bg-emerald-200 text-emerald-900 dark:text-emerald-200 text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-emerald-200 dark:border-emerald-800"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                        <span>WhatsApp Live Inbox & Replies Only (Staff / Manager)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const waAllPerms = ['whatsapp.inbox', 'whatsapp.reply', 'whatsapp.templates', 'whatsapp.settings'];
-                          const combined = Array.from(new Set([...selectedPermissions, ...waAllPerms]));
-                          setSelectedPermissions(combined);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-emerald-300 dark:border-emerald-800"
-                      >
-                        <Zap className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>Full WhatsApp Suite (Inbox + Reply + Templates + Settings)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const tgPerms = ['telegram.view', 'telegram.send'];
-                          const combined = Array.from(new Set([...selectedPermissions, ...tgPerms]));
-                          setSelectedPermissions(combined);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-100 dark:bg-sky-950/80 hover:bg-sky-200 text-sky-900 dark:text-sky-200 text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-200 dark:border-sky-800"
-                      >
-                        <Bot className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" />
-                        <span>Telegram View & Quick Sender</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const tgAllPerms = ['telegram.view', 'telegram.send', 'telegram.rules', 'telegram.templates', 'telegram.settings'];
-                          const combined = Array.from(new Set([...selectedPermissions, ...tgAllPerms]));
-                          setSelectedPermissions(combined);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-800 dark:text-sky-300 text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-300 dark:border-sky-800"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                        <span>Full Telegram Bot Automation</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const cbPerms = ['chatbot.ai', 'chatbot.rules'];
-                          const combined = Array.from(new Set([...selectedPermissions, ...cbPerms]));
-                          setSelectedPermissions(combined);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/80 hover:bg-indigo-200 text-indigo-900 dark:text-indigo-200 text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-indigo-200 dark:border-indigo-800"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
-                        <span>ChatBot AI & Rule Matrix</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const salesPerms = ['orders.view', 'orders.create', 'orders.edit', 'orders.status', 'customers.view', 'whatsapp.inbox', 'whatsapp.reply', 'telegram.view'];
-                          const combined = Array.from(new Set([...selectedPermissions, ...salesPerms]));
-                          setSelectedPermissions(combined);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-teal-100 dark:bg-teal-950/80 hover:bg-teal-200 text-teal-900 dark:text-teal-200 text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-teal-200 dark:border-teal-800"
-                      >
-                        <ShoppingCart className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                        <span>Sales & Customer Care Support</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const invPerms = ['products.view', 'products.create', 'products.edit', 'inventory.view', 'inventory.adjust', 'suppliers.view'];
-                          const combined = Array.from(new Set([...selectedPermissions, ...invPerms]));
-                          setSelectedPermissions(combined);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/80 hover:bg-amber-200 text-amber-900 dark:text-amber-200 text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-amber-200 dark:border-amber-800"
-                      >
-                        <Boxes className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                        <span>Inventory & Sourcing</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Search bar inside modal */}
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      value={permSearch}
-                      onChange={(e) => setPermSearch(e.target.value)}
-                      placeholder="Search rules (e.g. WhatsApp, Telegram, Email, SMS, Orders, Products, Costs)..."
-                      className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-800 dark:text-white placeholder-slate-400"
-                    />
-                  </div>
-
-                  {/* Permission Modules List */}
-                  <div className="space-y-3">
-                    {permissionModules.map((moduleName) => {
-                      const modulePerms = ALL_PERMISSIONS.filter(
-                        (p) =>
-                          p.module === moduleName &&
-                          (!permSearch.trim() ||
-                            p.name.toLowerCase().includes(permSearch.toLowerCase()) ||
-                            p.description.toLowerCase().includes(permSearch.toLowerCase()) ||
-                            p.id.toLowerCase().includes(permSearch.toLowerCase()))
-                      );
-                      if (modulePerms.length === 0) return null;
-
-                      const allSelected = modulePerms.every((p) => selectedPermissions.includes(p.id));
-                      const isBotModule = moduleName === 'Automation';
-
-                      return (
-                        <div
-                          key={moduleName}
-                          className={`p-3.5 rounded-2xl border ${
-                            isBotModule
-                              ? 'bg-emerald-50/50 dark:bg-emerald-950/30 border-emerald-300/80 dark:border-emerald-800 shadow-xs'
-                              : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-slate-200/60 dark:border-slate-700">
-                            <div className="flex items-center gap-2">
-                              {isBotModule ? (
-                                <Bot className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                              ) : (
-                                <ShieldCheck className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                              )}
-                              <p
-                                className={`text-xs font-bold uppercase tracking-wider ${
-                                  isBotModule ? 'text-emerald-900 dark:text-emerald-200' : 'text-slate-800 dark:text-slate-200'
-                                }`}
-                              >
-                                {moduleName} Module
-                              </p>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => toggleModulePermissions(moduleName)}
-                              className="text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-800 cursor-pointer"
-                            >
-                              {allSelected ? 'Deselect Module' : 'Select All Module'}
-                            </button>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            {modulePerms.map((p) => {
-                              const isChecked = selectedPermissions.includes(p.id);
-                              return (
-                                <label
-                                  key={p.id}
-                                  className={`flex items-center gap-2.5 p-2 rounded-xl border transition-all cursor-pointer ${
-                                    isChecked
-                                      ? 'bg-white dark:bg-slate-900 border-sky-400 dark:border-sky-600 shadow-2xs'
-                                      : 'bg-slate-100/50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={() => togglePermission(p.id)}
-                                    className="rounded text-sky-600 focus:ring-sky-500 shrink-0"
-                                  />
-                                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 leading-tight">{p.name}</span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2.5 pt-4 border-t border-slate-100">
+              {isSuperAdmin && onMergeDuplicateStaff && (
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  onClick={() => setMergeRecords(group)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-[36px] w-full sm:w-auto rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs sm:text-sm font-semibold shrink-0 cursor-pointer transition-colors"
                 >
-                  Cancel
+                  <GitMerge className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                  <span>{isBn ? 'মার্জ করুন' : 'Merge'}</span>
                 </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{editingStaff ? 'Save Staff Updates' : 'Add Staff Member'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
-      {/* Role Permissions Matrix Modal */}
-      {showMatrix && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8">
-            <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Shield className="w-5 h-5 text-sky-400" />
-                <h3 className="font-bold text-base">KenaX BD Role-Based Access Control Matrix</h3>
-              </div>
-              <button onClick={() => setShowMatrix(false)} className="text-slate-400 hover:text-white">
-                <X className="w-5 h-5" />
+      {/* C3: Compact Status Summary Strip */}
+      <StaffStatusSummaryStrip
+        activeCount={activeCount}
+        suspendedCount={suspendedCount}
+        removedCount={removedStaff.length}
+        statusFilter={statusFilter}
+        onSelectStatus={setStatusFilter}
+        isBn={isBn}
+      />
+
+      {/* C1 & C2: Charts Grid (2 cards max, responsive stacking) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <StaffRoleBreakdownCard
+          staffInScope={filteredStaff}
+          allNonRemovedStaff={nonRemovedStaff}
+          selectedRole={roleFilter}
+          onSelectRole={setRoleFilter}
+          isBn={isBn}
+        />
+        <StaffPermissionsBarCard staffInScope={filteredStaff} isBn={isBn} />
+      </div>
+
+      {/* Directory Card: Search + Explicit Role & Status Filters + Table / Mobile Cards */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
+        {/* Filter Bar */}
+        <div className="p-3.5 sm:p-4 border-b border-slate-100 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              {filteredSummaryText}
+            </h3>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="text-xs font-semibold text-[#0F766E] hover:underline self-start sm:self-auto min-h-[36px] sm:min-h-0 flex items-center cursor-pointer"
+              >
+                {isBn ? 'ফিল্টার রিসেট করুন' : 'Clear filters'}
               </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            {/* Search Box */}
+            <div className="relative sm:col-span-6">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  isBn ? 'নাম, ইমেইল বা ফোন দিয়ে খুঁজুন...' : 'Search by name, email or phone...'
+                }
+                aria-label={isBn ? 'স্টাফ খুঁজুন' : 'Search staff'}
+                className="w-full h-11 sm:h-10 pl-9 pr-10 rounded-xl border border-slate-200 bg-[#FFF9EC]/45 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label={isBn ? 'খোঁজা মুছুন' : 'Clear search'}
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
-            <div className="p-6 max-h-[75vh] overflow-y-auto">
-              <p className="text-xs text-slate-500 mb-4">
-                Comparison of standard capabilities granted to each administrative tier:
-              </p>
+            {/* Role Filter (synced with donut click) */}
+            <div className="sm:col-span-3">
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value as 'all' | StaffRoleKey)}
+                aria-label={isBn ? 'রোল ফিল্টার' : 'Filter by role'}
+                className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
+              >
+                <option value="all">{isBn ? 'সব রোল' : 'All Roles'}</option>
+                {STAFF_ROLE_ORDER.map((rk) => (
+                  <option key={rk} value={rk}>
+                    {getRoleLabel(rk, isBn)}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse border border-slate-200">
-                  <thead>
-                    <tr className="bg-slate-100 text-slate-700 font-bold">
-                      <th className="py-2.5 px-3 border border-slate-200">Permission Action</th>
-                      <th className="py-2.5 px-3 border border-slate-200 text-center">Moderator</th>
-                      <th className="py-2.5 px-3 border border-slate-200 text-center">Manager</th>
-                      <th className="py-2.5 px-3 border border-slate-200 text-center">Super Admin</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {ALL_PERMISSIONS.map((perm) => (
-                      <tr key={perm.id} className="hover:bg-slate-50">
-                        <td className="py-2 px-3 border border-slate-200">
-                          <span className="font-semibold text-slate-800">{perm.name}</span>
-                          <span className="text-[10px] text-slate-400 block">{perm.id}</span>
+            {/* Status Filter */}
+            <div className="sm:col-span-3">
+              <select
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as 'all' | 'active' | 'suspended' | 'removed')
+                }
+                aria-label={isBn ? 'অবস্থা ফিল্টার' : 'Filter by status'}
+                className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
+              >
+                <option value="all">{isBn ? 'সব অবস্থা' : 'All Statuses'}</option>
+                <option value="active">{isBn ? 'সক্রিয়' : 'Active'}</option>
+                <option value="suspended">{isBn ? 'স্থগিত' : 'Suspended'}</option>
+                {removedStaff.length > 0 && (
+                  <option value="removed">{isBn ? 'অপসারিত' : 'Removed'}</option>
+                )}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Empty State */}
+        {paginatedStaff.length === 0 ? (
+          <div className="py-12 px-4 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-700">
+              {isBn ? 'কোনো স্টাফ পাওয়া যায়নি' : 'No matching staff members found'}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+              >
+                {isBn ? 'সব ফিল্টার মুছে ফেলুন' : 'Reset all filters'}
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Desktop & Tablet Table (md+): fits 768px/1024px/1280px+ cleanly with 3-tier R1 actions */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50/90 border-b border-slate-200 text-xs font-bold text-slate-600">
+                    <th className="py-3 px-4">{isBn ? 'স্টাফ' : 'Staff'}</th>
+                    <th className="hidden lg:table-cell py-3 px-3">{isBn ? 'ফোন' : 'Phone'}</th>
+                    <th className="py-3 px-3">{isBn ? 'রোল' : 'Role'}</th>
+                    <th className="hidden xl:table-cell py-3 px-3">{isBn ? 'পারমিশন' : 'Permissions'}</th>
+                    <th className="hidden 2xl:table-cell py-3 px-3">{isBn ? 'যোগদান' : 'Joined'}</th>
+                    <th className="hidden lg:table-cell py-3 px-3">{isBn ? 'সর্বশেষ লগইন' : 'Last Login'}</th>
+                    <th className="py-3 px-3">{isBn ? 'অবস্থা' : 'Status'}</th>
+                    <th className="py-3 px-4 text-right">{isBn ? 'অ্যাকশন' : 'Actions'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {paginatedStaff.map((staff) => {
+                    const roleMeta = getRoleMeta(staff.role);
+                    const perm = getStaffPermissionSummary(staff);
+                    const onlineNow = isStaffOnlineNow(staff, currentStaff, staffList);
+                    const inactive30d = isStaffInactive30Days(staff, currentStaff, staffList);
+                    const active = isStaffActiveStatus(staff);
+                    const suspended = isStaffSuspendedStatus(staff);
+                    const guard = getStaffGuardState(staff, staffList, currentStaff);
+                    const normEmail = (staff.email || '').trim().toLowerCase();
+                    const dupGroup = duplicateEmailGroups.get(normEmail);
+
+                    return (
+                      <tr
+                        key={staff.id}
+                        onClick={() => setProfileStaffId(staff.id)}
+                        className="hover:bg-[#FFF9EC]/70 transition-colors cursor-pointer"
+                      >
+                        {/* Staff Identity */}
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-3 min-w-[180px]">
+                            <div className="relative shrink-0">
+                              {staff.avatar ? (
+                                <img
+                                  src={staff.avatar}
+                                  alt={staff.name}
+                                  className="w-10 h-10 rounded-xl object-cover border border-slate-200"
+                                />
+                              ) : (
+                                <div className="w-10 h-10 rounded-xl bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/20 font-bold text-xs flex items-center justify-center">
+                                  {getStaffInitials(staff.name)}
+                                </div>
+                              )}
+                              {onlineNow && (
+                                <span
+                                  className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-600 ring-2 ring-white"
+                                  title={isBn ? 'এখন সক্রিয়' : 'Active now'}
+                                />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-slate-900 break-words">
+                                  {staff.name}
+                                </span>
+                                {guard.isSelf && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] text-[10px] font-bold">
+                                    {isBn ? 'আপনি' : 'You'}
+                                  </span>
+                                )}
+                                {dupGroup && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 text-[10px] font-bold">
+                                    <AlertTriangle className="w-3 h-3" />
+                                    {isBn ? 'ডুপ্লিকেট' : 'Duplicate'}
+                                  </span>
+                                )}
+                                {inactive30d && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-semibold">
+                                    {isBn ? 'নিষ্ক্রিয়' : 'Inactive'}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500 break-all mt-0.5">
+                                {staff.email}
+                              </p>
+                              <p className="lg:hidden text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                {formatStaffPhoneDisplay(staff.phone)}
+                              </p>
+                            </div>
+                          </div>
                         </td>
-                        <td className="py-2 px-3 border border-slate-200 text-center">
-                          {DEFAULT_ROLE_PERMISSIONS['moderator'].includes(perm.id) ? (
-                            <CheckCircle className="w-4 h-4 text-emerald-600 inline-block" />
+
+                        {/* Phone */}
+                        <td className="hidden lg:table-cell py-3.5 px-3 text-xs font-semibold text-slate-700 whitespace-nowrap tabular-nums">
+                          {formatStaffPhoneDisplay(staff.phone)}
+                        </td>
+
+                        {/* Role */}
+                        <td className="py-3.5 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-semibold ${roleMeta.badgeClass}`}
+                          >
+                            {getRoleLabel(staff.role, isBn)}
+                          </span>
+                        </td>
+
+                        {/* Permissions */}
+                        <td className="hidden xl:table-cell py-3.5 px-3 whitespace-nowrap text-xs font-bold text-slate-800 tabular-nums">
+                          {perm.isFullAccess
+                            ? isBn
+                              ? `${formatNum(perm.grantedCount, true)} (সব)`
+                              : `${perm.grantedCount} (All)`
+                            : formatNum(perm.grantedCount, isBn)}
+                        </td>
+
+                        {/* Joined */}
+                        <td className="hidden 2xl:table-cell py-3.5 px-3 text-xs text-slate-600 whitespace-nowrap tabular-nums">
+                          {formatStaffDateOnly(staff.createdAt, isBn)}
+                        </td>
+
+                        {/* Last Login */}
+                        <td className="hidden lg:table-cell py-3.5 px-3 text-xs whitespace-nowrap tabular-nums">
+                          {onlineNow ? (
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                              <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                              {isBn ? 'এখন সক্রিয়' : 'Active now'}
+                            </span>
                           ) : (
-                            <XCircle className="w-4 h-4 text-slate-300 inline-block" />
+                            <span className="text-slate-600">
+                              {formatStaffDateTime(staff.lastLogin, isBn)}
+                            </span>
                           )}
                         </td>
-                        <td className="py-2 px-3 border border-slate-200 text-center">
-                          {DEFAULT_ROLE_PERMISSIONS['manager'].includes(perm.id) ? (
-                            <CheckCircle className="w-4 h-4 text-emerald-600 inline-block" />
+
+                        {/* Status */}
+                        <td className="py-3.5 px-3 whitespace-nowrap">
+                          {staff.isRemoved ? (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 text-xs font-semibold">
+                              {isBn ? 'অপসারিত' : 'Removed'}
+                            </span>
+                          ) : suspended ? (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
+                              {isBn ? 'স্থগিত' : 'Suspended'}
+                            </span>
                           ) : (
-                            <XCircle className="w-4 h-4 text-slate-300 inline-block" />
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold">
+                              {isBn ? 'সক্রিয়' : 'Active'}
+                            </span>
                           )}
                         </td>
-                        <td className="py-2 px-3 border border-slate-200 text-center bg-purple-50/50">
-                          <CheckCircle className="w-4 h-4 text-purple-700 inline-block" />
+
+                        {/* Actions (R1: xl+ labelled single row | lg icon-only + tooltips | md three-dot menu) */}
+                        <td
+                          className="py-3 px-4 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <StaffRowActions
+                            staff={staff}
+                            isBn={isBn}
+                            isSuperAdmin={isSuperAdmin}
+                            isActive={active}
+                            guard={guard}
+                            hasDuplicateMerge={Boolean(dupGroup && onMergeDuplicateStaff)}
+                            mode="table"
+                            onViewProfile={() => setProfileStaffId(staff.id)}
+                            onMerge={dupGroup ? () => setMergeRecords(dupGroup) : undefined}
+                            onEdit={() => openEditModal(staff)}
+                            onToggleStatus={() => setSuspendTarget(staff)}
+                            onDelete={() => setDeleteTarget(staff)}
+                            onRestore={onRestoreStaff ? () => handleRestoreAction(staff.id) : undefined}
+                          />
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          </div>
-        </div>
+
+            {/* Mobile Stacked Cards (< md, zero horizontal overflow at 360px, single ⋯ menu per card) */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {paginatedStaff.map((staff) => {
+                const roleMeta = getRoleMeta(staff.role);
+                const perm = getStaffPermissionSummary(staff);
+                const onlineNow = isStaffOnlineNow(staff, currentStaff, staffList);
+                const inactive30d = isStaffInactive30Days(staff, currentStaff, staffList);
+                const active = isStaffActiveStatus(staff);
+                const suspended = isStaffSuspendedStatus(staff);
+                const guard = getStaffGuardState(staff, staffList, currentStaff);
+                const normEmail = (staff.email || '').trim().toLowerCase();
+                const dupGroup = duplicateEmailGroups.get(normEmail);
+
+                return (
+                  <div
+                    key={staff.id}
+                    onClick={() => setProfileStaffId(staff.id)}
+                    className="p-3.5 sm:p-4 space-y-3 active:bg-[#FFF9EC]/60 cursor-pointer"
+                  >
+                    {/* Top row: Avatar + Name + Status + Three-dot Actions Menu (44x44px) */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <div className="relative shrink-0">
+                          {staff.avatar ? (
+                            <img
+                              src={staff.avatar}
+                              alt={staff.name}
+                              className="w-11 h-11 rounded-xl object-cover border border-slate-200"
+                            />
+                          ) : (
+                            <div className="w-11 h-11 rounded-xl bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/20 font-bold text-sm flex items-center justify-center">
+                              {getStaffInitials(staff.name)}
+                            </div>
+                          )}
+                          {onlineNow && (
+                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-600 ring-2 ring-white" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-bold text-slate-900 break-words leading-snug">
+                              {staff.name}
+                            </p>
+                            {guard.isSelf && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] text-[10px] font-bold">
+                                {isBn ? 'আপনি' : 'You'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 break-all mt-0.5">{staff.email}</p>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {staff.isRemoved ? (
+                          <span className="inline-flex px-2 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[11px] font-semibold">
+                            {isBn ? 'অপসারিত' : 'Removed'}
+                          </span>
+                        ) : suspended ? (
+                          <span className="inline-flex px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
+                            {isBn ? 'স্থগিত' : 'Suspended'}
+                          </span>
+                        ) : (
+                          <span className="inline-flex px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
+                            {isBn ? 'সক্রিয়' : 'Active'}
+                          </span>
+                        )}
+
+                        <StaffRowActions
+                          staff={staff}
+                          isBn={isBn}
+                          isSuperAdmin={isSuperAdmin}
+                          isActive={active}
+                          guard={guard}
+                          hasDuplicateMerge={Boolean(dupGroup && onMergeDuplicateStaff)}
+                          mode="card"
+                          onViewProfile={() => setProfileStaffId(staff.id)}
+                          onMerge={dupGroup ? () => setMergeRecords(dupGroup) : undefined}
+                          onEdit={() => openEditModal(staff)}
+                          onToggleStatus={() => setSuspendTarget(staff)}
+                          onDelete={() => setDeleteTarget(staff)}
+                          onRestore={onRestoreStaff ? () => handleRestoreAction(staff.id) : undefined}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Badges row */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${roleMeta.badgeClass}`}
+                      >
+                        {getRoleLabel(staff.role, isBn)}
+                      </span>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold tabular-nums">
+                        {isBn ? 'পারমিশন:' : 'Perms:'}{' '}
+                        {perm.isFullAccess
+                          ? isBn
+                            ? `${formatNum(perm.grantedCount, true)} (সব)`
+                            : `${perm.grantedCount} (All)`
+                          : formatNum(perm.grantedCount, isBn)}
+                      </span>
+                      {dupGroup && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-800 text-[11px] font-bold">
+                          <AlertTriangle className="w-3 h-3" />
+                          {isBn ? 'ডুপ্লিকেট' : 'Duplicate'}
+                        </span>
+                      )}
+                      {inactive30d && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-semibold">
+                          {isBn ? 'নিষ্ক্রিয়' : 'Inactive'}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Metadata grid */}
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-[#FFF9EC]/70 rounded-xl p-2.5 border border-amber-100">
+                      <div className="min-w-0">
+                        <span className="text-[11px] text-slate-500 block">
+                          {isBn ? 'ফোন' : 'Phone'}
+                        </span>
+                        <span className="font-semibold text-slate-800 tabular-nums break-all">
+                          {formatStaffPhoneDisplay(staff.phone)}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-[11px] text-slate-500 block">
+                          {isBn ? 'যোগদান' : 'Joined'}
+                        </span>
+                        <span className="font-semibold text-slate-800 tabular-nums">
+                          {formatStaffDateOnly(staff.createdAt, isBn)}
+                        </span>
+                      </div>
+                      <div className="col-span-2 pt-1.5 border-t border-amber-200/40 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500">
+                          {isBn ? 'সর্বশেষ লগইন' : 'Last Login'}
+                        </span>
+                        {onlineNow ? (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                            <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                            {isBn ? 'এখন সক্রিয়' : 'Active now'}
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-slate-700 tabular-nums">
+                            {formatStaffDateTime(staff.lastLogin, isBn)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* F7 concise explanation when protected */}
+                    {isSuperAdmin && !staff.isRemoved && (!guard.canSuspendOrToggle || !guard.canDelete) && (
+                      <p className="text-[11px] text-slate-500">
+                        {isBn
+                          ? guard.suspendReasonBn || guard.deleteReasonBn
+                          : guard.suspendReasonEn || guard.deleteReasonEn}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Pagination Bar */}
+            {totalPages > 1 && (
+              <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                  {isBn
+                    ? `পৃষ্ঠা ${formatNum(safePage, true)} / ${formatNum(totalPages, true)}`
+                    : `Page ${safePage} of ${totalPages}`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-3 py-2 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    <span>{isBn ? 'পূর্ববর্তী' : 'Prev'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-3 py-2 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <span>{isBn ? 'পরবর্তী' : 'Next'}</span>
+                    <ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Modals & Profile Drawer */}
+      <StaffProfileDrawer
+        staff={profileStaff}
+        allStaff={staffList}
+        currentStaff={currentStaff}
+        currentRole={currentRole}
+        orders={orders}
+        activityLogs={activityLogs}
+        isBn={isBn}
+        onClose={() => setProfileStaffId(null)}
+        onEdit={openEditModal}
+        onRequestToggleStatus={(s) => setSuspendTarget(s)}
+        onSaveOwnerNote={isSuperAdmin ? handleSaveOwnerNote : undefined}
+      />
+
+      <StaffFormModal
+        isOpen={isFormModalOpen}
+        editingStaff={editingStaff}
+        allStaff={staffList}
+        currentStaff={currentStaff}
+        isBn={isBn}
+        onClose={() => setIsFormModalOpen(false)}
+        onSaveAdd={onAddStaff}
+        onSaveEdit={onUpdateStaff}
+      />
+
+      <StaffSuspendConfirmModal
+        target={suspendTarget}
+        isBn={isBn}
+        isProcessing={isStatusProcessing}
+        onClose={() => setSuspendTarget(null)}
+        onConfirm={handleConfirmSuspendToggle}
+      />
+
+      <StaffDeleteConfirmModal
+        target={deleteTarget}
+        isBn={isBn}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
+
+      {onMergeDuplicateStaff && (
+        <StaffDuplicateMergeModal
+          duplicateRecords={mergeRecords}
+          isBn={isBn}
+          onClose={() => setMergeRecords(null)}
+          onConfirmMerge={onMergeDuplicateStaff}
+        />
       )}
+
+      <StaffPermissionsMatrixModal
+        isOpen={isMatrixOpen}
+        isBn={isBn}
+        onClose={() => setIsMatrixOpen(false)}
+      />
     </div>
   );
 };

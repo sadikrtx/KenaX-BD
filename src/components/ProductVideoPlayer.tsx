@@ -1,6 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Play, Pause, Volume2, VolumeX, AlertCircle, Loader2, ShieldCheck, Sparkles } from 'lucide-react';
+import { Play, Pause, Volume2, VolumeX, AlertCircle, Loader2, Sparkles } from 'lucide-react';
 import { resolveTikTokDirectMp4 } from '../utils/tiktokResolver';
+import {
+  getSynchronouslyResolvedVideoMedia,
+  resolveProductVideoMedia,
+} from '../lib/firebase';
 
 export interface VideoQualityInfo {
   width: number;
@@ -16,6 +20,8 @@ export interface ProductVideoPlayerProps {
   loop?: boolean;
   title?: string;
   aspectRatio?: 'auto' | '9:16' | '16:9' | '1:1' | '4:3';
+  unmutedOnMount?: boolean;
+  useNativeControls?: boolean;
   /**
    * Disables browser/player downscaling and compression artifacts, locking renderer
    * to 100% native source pixels.
@@ -128,6 +134,8 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
   loop = false,
   title = 'Product Video',
   aspectRatio = 'auto',
+  unmutedOnMount = false,
+  useNativeControls = false,
   disableDownscaling = true,
   maintainSourceResolution = true,
   showResolutionBadge = false,
@@ -136,8 +144,51 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
   onRatioDetected,
   onQualityDetected,
 }) => {
+  const [resolvedMediaUrl, setResolvedMediaUrl] = useState<string>(() => {
+    if (videoUrl && videoUrl.startsWith('media://productVideoMedia/')) {
+      return getSynchronouslyResolvedVideoMedia(videoUrl) || '';
+    }
+    return videoUrl || '';
+  });
+  const [isResolvingMedia, setIsResolvingMedia] = useState<boolean>(() =>
+    Boolean(videoUrl && videoUrl.startsWith('media://productVideoMedia/') && !getSynchronouslyResolvedVideoMedia(videoUrl))
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setHasError(false);
+    if (!videoUrl) {
+      setResolvedMediaUrl('');
+      setIsResolvingMedia(false);
+      return;
+    }
+    if (videoUrl.startsWith('media://productVideoMedia/')) {
+      const sync = getSynchronouslyResolvedVideoMedia(videoUrl);
+      if (sync) {
+        setResolvedMediaUrl(sync);
+        setIsResolvingMedia(false);
+        return;
+      }
+      setIsResolvingMedia(true);
+      resolveProductVideoMedia(videoUrl).then((val) => {
+        if (!cancelled) {
+          setResolvedMediaUrl(val);
+          setIsResolvingMedia(false);
+          if (!val) setHasError(true);
+        }
+      });
+    } else {
+      setResolvedMediaUrl(videoUrl);
+      setIsResolvingMedia(false);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [videoUrl]);
+
+  const effectiveUrl = resolvedMediaUrl || '';
   const [isPlaying, setIsPlaying] = useState<boolean>(autoPlay);
-  const [isMuted, setIsMuted] = useState<boolean>(true);
+  const [isMuted, setIsMuted] = useState<boolean>(!unmutedOnMount);
   const [useDriveIframeFallback, setUseDriveIframeFallback] = useState<boolean>(false);
   const [hasError, setHasError] = useState<boolean>(false);
   const [showControls, setShowControls] = useState<boolean>(true);
@@ -150,16 +201,16 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
 
   const [detectedRatio, setDetectedRatio] = useState<'9:16' | '16:9' | '1:1' | '4:3'>(() => {
     if (aspectRatio && aspectRatio !== 'auto') return aspectRatio;
-    return detectVideoAspectRatio(videoUrl);
+    return detectVideoAspectRatio(effectiveUrl);
   });
 
   useEffect(() => {
     if (aspectRatio && aspectRatio !== 'auto') {
       setDetectedRatio(aspectRatio);
     } else {
-      setDetectedRatio(detectVideoAspectRatio(videoUrl));
+      setDetectedRatio(detectVideoAspectRatio(effectiveUrl));
     }
-  }, [aspectRatio, videoUrl]);
+  }, [aspectRatio, effectiveUrl]);
 
   const effectiveRatio = (aspectRatio && aspectRatio !== 'auto') ? aspectRatio : detectedRatio;
 
@@ -188,14 +239,14 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const hideTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  const ytId = extractYouTubeId(videoUrl);
-  const driveId = extractGoogleDriveId(videoUrl);
-  const tiktokId = extractTikTokId(videoUrl);
-  const fbUrl = extractFacebookVideoUrl(videoUrl);
+  const ytId = extractYouTubeId(effectiveUrl);
+  const driveId = extractGoogleDriveId(effectiveUrl);
+  const tiktokId = extractTikTokId(effectiveUrl);
+  const fbUrl = extractFacebookVideoUrl(effectiveUrl);
 
   const isYouTube = Boolean(ytId);
   const isGoogleDrive = !isYouTube && Boolean(driveId);
-  const isTikTok = !isYouTube && !isGoogleDrive && (Boolean(tiktokId) || videoUrl.toLowerCase().includes('tiktok.com'));
+  const isTikTok = !isYouTube && !isGoogleDrive && (Boolean(tiktokId) || effectiveUrl.toLowerCase().includes('tiktok.com'));
   const isFacebook = !isYouTube && !isGoogleDrive && !isTikTok && Boolean(fbUrl);
   const isDirectVideo = !isYouTube && !isGoogleDrive && !isTikTok && !isFacebook;
 
@@ -238,9 +289,9 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
 
   // Resolve TikTok direct stream to strip logos, titles, watermarks and enable super fast native MP4 video playback
   useEffect(() => {
-    if (isTikTok) {
+    if (isTikTok && effectiveUrl) {
       setIsResolvingTikTok(true);
-      resolveTikTokDirectMp4(videoUrl).then((streamUrl) => {
+      resolveTikTokDirectMp4(effectiveUrl).then((streamUrl) => {
         setTiktokDirectStreamUrl(streamUrl);
         setIsResolvingTikTok(false);
       }).catch(() => {
@@ -250,7 +301,7 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
       setTiktokDirectStreamUrl(null);
       setIsResolvingTikTok(false);
     }
-  }, [isTikTok, videoUrl]);
+  }, [isTikTok, effectiveUrl]);
 
   // Direct stream link for Google Drive video tag
   const driveDirectStreamUrl = driveId
@@ -266,21 +317,23 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
   const fbEmbedUrl = fbUrl
     ? `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(fbUrl)}&show_text=false&autoplay=${
         autoPlay ? 1 : 0
-      }&mute=${isMuted ? 1 : 0}&controls=0`
+      }&mute=${isMuted ? 1 : 0}&controls=${useNativeControls ? 1 : 0}`
     : '';
 
   // Fallback TikTok Embed URL if direct stream resolution fails
   const tiktokEmbedUrl = tiktokId
     ? `https://www.tiktok.com/embed/v2/${tiktokId}?lang=en-US`
-    : videoUrl.includes('/embed/')
-    ? videoUrl
-    : `https://www.tiktok.com/embed/v2/${videoUrl}?lang=en-US`;
+    : effectiveUrl.includes('/embed/')
+    ? effectiveUrl
+    : `https://www.tiktok.com/embed/v2/${effectiveUrl}?lang=en-US`;
 
-  // YouTube Embed URL formatted for Max Quality (1080p/Highres), No Controls, No Title/Logo branding
+  // YouTube Embed URL formatted for Max Quality (1080p/Highres)
   const ytEmbedUrl = ytId
     ? `https://www.youtube-nocookie.com/embed/${ytId}?enablejsapi=1&autoplay=${
         autoPlay ? 1 : 0
-      }&controls=0&modestbranding=1&rel=0&showinfo=0&iv_load_policy=3&fs=0&disablekb=1&playsinline=1&loop=${
+      }&controls=${useNativeControls ? 1 : 0}&modestbranding=1&rel=0&showinfo=0&iv_load_policy=3&fs=${
+        useNativeControls ? 1 : 0
+      }&disablekb=${useNativeControls ? 0 : 1}&playsinline=1&loop=${
         loop ? 1 : 0
       }${loop ? `&playlist=${ytId}` : ''}&vq=highres&highres=1&origin=${typeof window !== 'undefined' ? window.location.origin : ''}`
     : '';
@@ -441,9 +494,18 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
     triggerUserInteraction();
   };
 
-  if (hasError) {
+  if (isResolvingMedia) {
     return (
-      <div className="w-full h-full min-h-[280px] bg-slate-900 text-white flex flex-col items-center justify-center p-6 text-center">
+      <div className="w-full h-full min-h-[220px] bg-slate-900 text-white flex flex-col items-center justify-center p-6 text-center">
+        <Loader2 className="w-8 h-8 animate-spin text-teal-400 mb-2" />
+        <p className="text-xs font-semibold text-slate-300">ভিডিও লোড হচ্ছে...</p>
+      </div>
+    );
+  }
+
+  if (hasError || !effectiveUrl) {
+    return (
+      <div className="w-full h-full min-h-[220px] bg-slate-900 text-white flex flex-col items-center justify-center p-6 text-center">
         <AlertCircle className="w-10 h-10 text-rose-400 mb-2 animate-bounce" />
         <p className="text-sm font-bold text-slate-200">Unable to load video stream</p>
         <p className="text-xs text-slate-400 mt-1 max-w-xs">
@@ -459,7 +521,7 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
       onTouchStart={triggerUserInteraction}
       className={`relative group overflow-hidden bg-black select-none ${className}`}
     >
-      {/* 1. YOUTUBE PLAYER (100% UNBRANDED, ZERO YOUTUBE LOGO, ZERO TITLE, ZERO WATERMARK) */}
+      {/* 1. YOUTUBE PLAYER */}
       {isYouTube && (
         <div
           className={`relative w-full h-full overflow-hidden bg-black flex items-center justify-center ${
@@ -470,30 +532,41 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
               : ''
           }`}
         >
-          {/* Zoomed & Studio-Cropped frame: Crops out YouTube top title header, avatar, share buttons, and bottom-right YouTube watermark completely outside visible bounds */}
-          <div className="absolute inset-0 overflow-hidden flex items-center justify-center pointer-events-none">
+          {useNativeControls ? (
             <iframe
               ref={iframeRef}
               src={ytEmbedUrl}
               title={title}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              className="w-[140%] h-[140%] max-w-none pointer-events-none transition-opacity duration-300"
-              style={{
-                border: 'none',
-                transform: 'scale(1.05)',
-                transformOrigin: 'center center',
-              }}
-              onLoad={() => {
-                if (isMuted) sendYouTubeCommand('mute');
-                sendYouTubeCommand('setPlaybackQuality', 'hd1080');
-                sendYouTubeCommand('setPlaybackQuality', 'highres');
-                if (autoPlay) sendYouTubeCommand('playVideo');
-                sendYouTubeCommand('addEventListener', 'onStateChange');
-              }}
+              allowFullScreen
+              className="w-full h-full border-0"
             />
-          </div>
-          {/* Transparent overlay over iframe so clicking video does NOT trigger YouTube native pause/seek */}
-          <div className="absolute inset-0 z-10 bg-transparent pointer-events-auto" />
+          ) : (
+            <>
+              <div className="absolute inset-0 overflow-hidden flex items-center justify-center pointer-events-none">
+                <iframe
+                  ref={iframeRef}
+                  src={ytEmbedUrl}
+                  title={title}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  className="w-[140%] h-[140%] max-w-none pointer-events-none transition-opacity duration-300"
+                  style={{
+                    border: 'none',
+                    transform: 'scale(1.05)',
+                    transformOrigin: 'center center',
+                  }}
+                  onLoad={() => {
+                    if (isMuted) sendYouTubeCommand('mute');
+                    sendYouTubeCommand('setPlaybackQuality', 'hd1080');
+                    sendYouTubeCommand('setPlaybackQuality', 'highres');
+                    if (autoPlay) sendYouTubeCommand('playVideo');
+                    sendYouTubeCommand('addEventListener', 'onStateChange');
+                  }}
+                />
+              </div>
+              <div className="absolute inset-0 z-10 bg-transparent pointer-events-auto" />
+            </>
+          )}
         </div>
       )}
 
@@ -630,14 +703,13 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
         }`}>
           <video
             ref={videoRef}
-            src={videoUrl}
+            src={effectiveUrl}
             autoPlay={autoPlay}
             loop={loop}
             muted={isMuted}
             playsInline
             preload="auto"
-            crossOrigin="anonymous"
-            controls={false}
+            controls={useNativeControls}
             style={losslessVideoStyle}
             className="w-full h-full object-contain"
             onPlay={() => setIsPlaying(true)}
@@ -651,6 +723,10 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
           />
         </div>
       )}
+
+      {/* CENTER & BOTTOM CUSTOM OVERLAY CONTROLS (Hidden when native controls are enabled) */}
+      {!useNativeControls && (
+        <>
 
       {/* CENTER PAUSE / PLAY ICON (AUTOMATICALLY FADES OUT AFTER 1 SECOND OF PLAYING) */}
       <div
@@ -708,6 +784,8 @@ export const ProductVideoPlayer: React.FC<ProductVideoPlayerProps> = ({
           )}
         </button>
       </div>
+        </>
+      )}
 
       {/* Top-Right Source Resolution & Lossless Status Badge (Hidden when showResolutionBadge is false) */}
       {showResolutionBadge && (

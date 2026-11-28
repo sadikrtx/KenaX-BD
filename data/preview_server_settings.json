@@ -23,35 +23,833 @@
   "enableDeliveryOnlyPayment": true,
   "paymentGateways": [
     {
+      "txType": "Send Money",
       "id": "bkash",
       "name": "bKash",
-      "accountNumber": "01719143897",
-      "accountType": "Personal",
-      "txType": "Send Money",
-      "instructions": "Send Money from your bKash App or dial *247#. Enter your bKash mobile number and Transaction ID (TrxID) below.",
       "isEnabled": true,
-      "assignedTo": "all"
+      "instructions": "Send Money from your bKash App or dial *247#. Enter your bKash mobile number and Transaction ID (TrxID) below.",
+      "assignedTo": "all",
+      "accountNumber": "01719143897",
+      "accountType": "Personal"
     },
     {
-      "id": "nagad",
-      "name": "Nagad",
+      "isEnabled": true,
+      "assignedTo": "all",
       "accountNumber": "01887713212",
+      "name": "Nagad",
+      "id": "nagad",
       "accountType": "Merchant",
       "txType": "Payment",
-      "instructions": "Make Payment or Send Money from your Nagad App or dial *167#. Enter your mobile number and Transaction ID (TrxID) below.",
-      "isEnabled": true,
-      "assignedTo": "all"
+      "instructions": "Make Payment or Send Money from your Nagad App or dial *167#. Enter your mobile number and Transaction ID (TrxID) below."
     },
     {
-      "id": "rocket",
-      "name": "Rocket",
-      "accountNumber": "01912-345678-9",
-      "accountType": "Personal",
-      "txType": "Send Money",
-      "instructions": "Send Money from your Rocket App or dial *322#. Enter your Rocket account number and Transaction ID (TrxID) below.",
       "isEnabled": true,
-      "assignedTo": "all"
+      "assignedTo": "all",
+      "accountNumber": "01912-345678-9",
+      "instructions": "Send Money from your Rocket App or dial *322#. Enter your Rocket account number and Transaction ID (TrxID) below.",
+      "id": "rocket",
+      "txType": "Send Money",
+      "name": "Rocket",
+      "accountType": "Personal"
     }
   ],
-  "paymentInstructionsNotice": "Please verify all transaction details and send correct amount to avoid order delays."
+  "paymentInstructionsNotice": "Please verify all transaction details and send correct amount to avoid order delays.",
+  "heroSideBanner": {
+    "showButton": true,
+    "buttonVariant": "secondary",
+    "bgType": "gradient",
+    "buttonText": "Order Now",
+    "bgImage": "",
+    "enabled": true,
+    "title": "Cash on Delivery Nationwide",
+    "footerText": "100% Guaranteed",
+    "bgColor": "from-sky-700 via-blue-800 to-slate-900",
+    "buttonLink": "shop",
+    "tagText": "Nationwide Delivery",
+    "description": "Order directly to your doorstep, inspect your package, and pay safely upon delivery anywhere in Bangladesh."
+  },
+  "aiBotName": "KenaX AI Bot",
+  "steadfastWebhookEnabled": false,
+  "refundPolicy": "## 1. 7-Day Replacement & Return Guarantee\nAt KenaX BD, customer satisfaction is our top priority. We offer a hassle-free **7-Day Return and Replacement Policy** for all eligible products.\n\n## 2. Conditions for Returns\nYou are eligible for a replacement or full refund if:\n- You received a physically damaged, broken, or defective item upon delivery.\n- The item delivered does not match the product specifications, model, color, or size ordered.\n- The product has an internal manufacturing defect within 7 days of delivery.\n- The package is missing advertised accessories or parts.\n\n## 3. Non-Returnable Items\nFor hygiene and safety reasons, the following items are non-returnable unless received in a damaged or non-functional state:\n- Personal care, beauty, skincare, and grooming items once opened or seal is broken.\n- Undergarments, innerwear, and intimate apparel.\n- Consumables and digital download codes.\n\n## 4. Return Process\n1. Contact KenaX BD Customer Support via WhatsApp or phone at **+880 1700-123456** or email **support@kenaxbd.com** within 7 days of parcel delivery.\n2. Provide your **Order Number (#KB-XXXXX)** and clear photos or a short video showing the issue/defect.\n3. Once verified by our support team, our courier partner will pick up the parcel from your address, or you may return it via your nearest courier hub.\n4. Keep the original product packaging, manuals, warranty card, and all accessories intact.\n\n## 5. Refund Method & Timelines\n- Once the returned parcel arrives at our inspection warehouse and passes physical verification, your refund will be initiated within **24 to 48 hours**.\n- **bKash / Nagad / Rocket Refunds**: Received within 24–48 hours after approval.\n- **Bank / Card Refunds**: May take 3–7 working days depending on your bank's processing cycle.\n- In case of defective or wrongly sent items, KenaX BD bears all return courier delivery charges.",
+  "whatsappSuperAdminNumber": "01887713212",
+  "advertiserSettings": {
+    "tiktok": {
+      "enabled": true,
+      "events": {
+        "viewContent": false,
+        "search": false,
+        "initiateCheckout": false,
+        "pageView": false,
+        "addToCart": false,
+        "contact": false,
+        "completeRegistration": false,
+        "purchase": false
+      },
+      "testEventCode": "",
+      "enableAdvancedMatching": true,
+      "pixelId": ""
+    },
+    "meta": {
+      "enabled": true,
+      "hasCapiToken": true,
+      "catalogBrandFallback": "KenaX BD",
+      "pixelId": "666689477545450",
+      "domainVerification": "",
+      "enableAdvancedMatching": true,
+      "testEventCode": "",
+      "catalogFeedEnabled": true,
+      "additionalPixelIds": [],
+      "catalogUpdateFrequency": "hourly",
+      "datasetId": "",
+      "events": {
+        "viewContent": true,
+        "search": true,
+        "purchase": true,
+        "contact": true,
+        "initiateCheckout": true,
+        "addToCart": true,
+        "pageView": true
+      },
+      "status": "connected",
+      "capiTokenLast4": "erer",
+      "apiVersion": "v19.0"
+    }
+  },
+  "autoUpdateOrderStatusFromWebhook": true,
+  "courierKhataData": {
+    "claims": [],
+    "settlements": [],
+    "profiles": {
+      "redx": {
+        "defaultCourierFeeOutside": 125,
+        "hubPhone": "09610-007339",
+        "alertThreshold": 40000,
+        "codPercentage": 1,
+        "hubAddress": "তেজগাঁও, ঢাকা",
+        "zoneRates": {
+          "sub_dhaka": 100,
+          "inside_dhaka": 60,
+          "outside_dhaka": 125
+        },
+        "hubName": "RedX তেজগাঁও সেন্ট্রাল হাব",
+        "returnFeePerOrder": 0,
+        "courierId": "redx",
+        "defaultCourierFeeInside": 60,
+        "privateNote": "জেলা পর্যায়ে কভারেজ ভালো।",
+        "defaultCourierFeeSub": 100,
+        "starRating": 4
+      },
+      "carrybee": {
+        "defaultCourierFeeInside": 60,
+        "hubAddress": "ঢাকা",
+        "defaultCourierFeeOutside": 120,
+        "zoneRates": {
+          "inside_dhaka": 60,
+          "sub_dhaka": 95,
+          "outside_dhaka": 120
+        },
+        "defaultCourierFeeSub": 95,
+        "hubPhone": "",
+        "returnFeePerOrder": 0,
+        "starRating": 3,
+        "privateNote": "বিকল্প কুরিয়ার পার্টনার।",
+        "codPercentage": 1,
+        "alertThreshold": 30000,
+        "courierId": "carrybee",
+        "hubName": "Carrybee ঢাকা হাব"
+      },
+      "pathao": {
+        "starRating": 4,
+        "codPercentage": 1,
+        "privateNote": "ঢাকার ভেতরে দ্রুত ডেলিভারির জন্য উপযোগী।",
+        "hubPhone": "09610-003030",
+        "hubName": "Pathao গুলশান / তেজগাঁও হাব",
+        "defaultCourierFeeInside": 65,
+        "zoneRates": {
+          "inside_dhaka": 65,
+          "sub_dhaka": 105,
+          "outside_dhaka": 130
+        },
+        "defaultCourierFeeSub": 105,
+        "returnFeePerOrder": 30,
+        "alertThreshold": 50000,
+        "courierId": "pathao",
+        "hubAddress": "তেজগাঁও শিল্প এলাকা, ঢাকা",
+        "defaultCourierFeeOutside": 130
+      },
+      "steadfast": {
+        "defaultCourierFeeSub": 100,
+        "hubAddress": "ঢাকা মেট্রো হাব",
+        "returnFeePerOrder": 0,
+        "hubName": "SteadFast মিরপুর / মেইন হাব",
+        "defaultCourierFeeInside": 60,
+        "zoneRates": {
+          "sub_dhaka": 100,
+          "outside_dhaka": 120,
+          "inside_dhaka": 60
+        },
+        "courierId": "steadfast",
+        "starRating": 5,
+        "hubPhone": "09678-045045",
+        "privateNote": "দ্রুত COD পেমেন্ট ও প্যাকজি এপিআই সংযুক্ত।",
+        "alertThreshold": 50000,
+        "codPercentage": 1,
+        "defaultCourierFeeOutside": 120
+      }
+    },
+    "orderLedgerMap": {
+      "KB-404403": {
+        "rtoReceivedAt": "2026-11-23T17:47:38.582Z",
+        "rtoReceivedBack": true,
+        "orderId": "KB-404403"
+      }
+    }
+  },
+  "heroFeatures": [
+    {
+      "text": "Premium Quality Products",
+      "icon": "shield",
+      "enabled": true,
+      "id": "feat-1"
+    },
+    {
+      "enabled": true,
+      "id": "feat-2",
+      "text": "Cash on Delivery",
+      "icon": "card"
+    },
+    {
+      "id": "feat-3",
+      "text": "Trusted & Secure",
+      "enabled": true,
+      "icon": "check"
+    },
+    {
+      "enabled": true,
+      "text": "Express Courier BD",
+      "id": "feat-4",
+      "icon": "truck"
+    }
+  ],
+  "privacyPolicy": "## 1. Information We Collect\nAt KenaX BD, we value your trust and privacy. When you visit our website, place an order, or register an account, we collect necessary personal information to process and fulfill your orders smoothly:\n- **Contact & Identification Data**: Your full name, delivery address, phone number, and email address.\n- **Order & Transaction Data**: Purchased items, delivery location snapshots, order value, payment method (Cash on Delivery, bKash, Nagad, Rocket), and transaction reference numbers.\n- **Technical & Device Information**: Device type, IP address, and browser cookies used strictly to maintain your active cart, session preferences, and fast page loading.\n\n## 2. How We Use Your Information\nWe use your data solely for legitimate business operations:\n- To verify, process, package, and deliver your orders accurately to your doorstep.\n- To send instant SMS and email notifications regarding order confirmation, dispatch, courier tracking IDs, and delivery updates.\n- To prevent fraudulent transactions, duplicate orders, and ensure safety on Cash on Delivery parcels.\n- To provide prompt customer support, handle warranty claims, and process approved returns or refunds.\n\n## 3. Data Protection & Sharing\n- We **NEVER** sell, rent, or trade your personal information to any third-party marketing companies.\n- Your delivery information (name, address, phone number) is securely shared strictly with our authorized delivery logistics partners (such as Steadfast Courier, Pathao, RedX, and Sundarban Courier) for courier dispatch.\n- Mobile financial transactions (bKash, Nagad, Rocket) are processed directly through authorized gateways; we never store your private PINs or bank passwords.\n\n## 4. Security & Storage\nWe implement industry-standard encryption, SSL/TLS protocols, and role-based access control (RBAC) to ensure your personal details are safely stored.\n\n## 5. Contact Us Regarding Your Privacy\nIf you have any questions or wish to request data updates or deletion, contact our privacy team at:\n- **Email**: privacy@kenaxbd.com\n- **Phone / WhatsApp**: +880 1700-123456\n- **Address**: Level 4, House 12, Road 27, Dhanmondi, Dhaka 1209, Bangladesh.",
+  "fraudAlertThresholdPercent": 70,
+  "courierCredentials": {
+    "pathaoBaseUrl": "https://api-hermes.pathao.com",
+    "zoneDefaultCouriers": {},
+    "verifications": {},
+    "khataData": {
+      "settlements": [],
+      "profiles": {
+        "steadfast": {
+          "defaultCourierFeeOutside": 120,
+          "alertThreshold": 50000,
+          "defaultCourierFeeInside": 60,
+          "hubPhone": "09678-045045",
+          "hubName": "SteadFast মিরপুর / মেইন হাব",
+          "defaultCourierFeeSub": 100,
+          "courierId": "steadfast",
+          "starRating": 5,
+          "returnFeePerOrder": 0,
+          "zoneRates": {
+            "sub_dhaka": 100,
+            "outside_dhaka": 120,
+            "inside_dhaka": 60
+          },
+          "hubAddress": "ঢাকা মেট্রো হাব",
+          "codPercentage": 1,
+          "privateNote": "দ্রুত COD পেমেন্ট ও প্যাকজি এপিআই সংযুক্ত।"
+        },
+        "carrybee": {
+          "defaultCourierFeeOutside": 120,
+          "hubAddress": "ঢাকা",
+          "courierId": "carrybee",
+          "returnFeePerOrder": 0,
+          "hubPhone": "",
+          "codPercentage": 1,
+          "defaultCourierFeeInside": 60,
+          "hubName": "Carrybee ঢাকা হাব",
+          "starRating": 3,
+          "zoneRates": {
+            "sub_dhaka": 95,
+            "outside_dhaka": 120,
+            "inside_dhaka": 60
+          },
+          "privateNote": "বিকল্প কুরিয়ার পার্টনার।",
+          "defaultCourierFeeSub": 95,
+          "alertThreshold": 30000
+        },
+        "pathao": {
+          "privateNote": "ঢাকার ভেতরে দ্রুত ডেলিভারির জন্য উপযোগী।",
+          "hubName": "Pathao গুলশান / তেজগাঁও হাব",
+          "starRating": 4,
+          "courierId": "pathao",
+          "alertThreshold": 50000,
+          "hubPhone": "09610-003030",
+          "hubAddress": "তেজগাঁও শিল্প এলাকা, ঢাকা",
+          "defaultCourierFeeSub": 105,
+          "defaultCourierFeeInside": 65,
+          "zoneRates": {
+            "sub_dhaka": 105,
+            "outside_dhaka": 130,
+            "inside_dhaka": 65
+          },
+          "defaultCourierFeeOutside": 130,
+          "codPercentage": 1,
+          "returnFeePerOrder": 30
+        },
+        "redx": {
+          "defaultCourierFeeOutside": 125,
+          "zoneRates": {
+            "sub_dhaka": 100,
+            "inside_dhaka": 60,
+            "outside_dhaka": 125
+          },
+          "starRating": 4,
+          "privateNote": "জেলা পর্যায়ে কভারেজ ভালো।",
+          "alertThreshold": 40000,
+          "courierId": "redx",
+          "defaultCourierFeeInside": 60,
+          "hubAddress": "তেজগাঁও, ঢাকা",
+          "codPercentage": 1,
+          "hubPhone": "09610-007339",
+          "returnFeePerOrder": 0,
+          "defaultCourierFeeSub": 100,
+          "hubName": "RedX তেজগাঁও সেন্ট্রাল হাব"
+        }
+      },
+      "claims": [],
+      "orderLedgerMap": {
+        "KB-404403": {
+          "orderId": "KB-404403",
+          "rtoReceivedBack": true,
+          "rtoReceivedAt": "2026-11-23T17:47:38.582Z"
+        }
+      }
+    },
+    "weightTierEnabled": false,
+    "webhookLogs": [
+      {
+        "invoice": "KB-SAMPLE",
+        "id": "wh_sample_1795454947213",
+        "status": "delivered",
+        "phone": "017****0000",
+        "httpStatus": 200,
+        "timestamp": "2026-11-23T17:29:07.213Z",
+        "amount": 1260,
+        "isSample": true,
+        "eventType": "delivery_status (নমুনা)",
+        "note": "অভ্যন্তরীণ টেস্ট ইভেন্ট (নমুনা) — টোকেন ও পেলোড রুট যাচাই সফল (200 OK)",
+        "consignment_id": "SF-SAMPLE-476955",
+        "delivery_status": "Delivered"
+      }
+    ],
+    "subDhakaAreas": [
+      "Savar",
+      "Keraniganj",
+      "Ashulia",
+      "Dhamrai",
+      "Dohar",
+      "Nawabganj",
+      "Gazipur",
+      "Tongi",
+      "Narayanganj",
+      "Siddhirganj",
+      "Fatullah",
+      "Rupganj",
+      "Sonargaon",
+      "সাভার",
+      "কেরানীগঞ্জ",
+      "আশুলিয়া",
+      "ধামরাই",
+      "দোহার",
+      "নবাবগঞ্জ",
+      "গাজীপুর",
+      "টঙ্গী"
+    ],
+    "carrybeeStoreId": "",
+    "carrybeeBaseUrl": "https://api.carrybee.com/v1",
+    "steadfastBaseUrl": "https://portal.packzy.com/api/v1",
+    "pathaoClientId": "",
+    "redxBaseUrl": "https://openapi.redx.com.bd/v1.0.0-beta",
+    "weightTiers": [
+      {
+        "label": "০–১ কেজি",
+        "id": "wt_0_1",
+        "minKg": 0,
+        "maxKg": 1,
+        "extraFee": 0
+      },
+      {
+        "extraFee": 20,
+        "label": "১–২ কেজি",
+        "minKg": 1,
+        "maxKg": 2,
+        "id": "wt_1_2"
+      },
+      {
+        "id": "wt_3_plus",
+        "extraFee": 40,
+        "label": "৩+ কেজি",
+        "minKg": 3,
+        "maxKg": null
+      }
+    ],
+    "carrybeeClientId": "",
+    "pathaoUsername": "",
+    "pathaoStoreId": "",
+    "lastSavedAt": "2026-11-23T17:29:07.822Z"
+  },
+  "messengerLink": "https://m.me/kenaxbd",
+  "seoSettings": {
+    "metaDescription": "Shop curated fashion, lifestyle, and home essentials at fair prices in Bangladesh with nationwide Cash on Delivery from KenaX BD.",
+    "ogType": "website",
+    "ogImage": "https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1200&auto=format&fit=crop&q=80",
+    "ogTitle": "KenaX BD | Smart Shopping, Better Living",
+    "metaKeywords": "kena x bd, KenaX, kenaxbd, KenaX BD, online shopping bangladesh, fashion bangladesh, home essentials bd",
+    "ogDescription": "Quality fashion, lifestyle, and home essentials with fast Cash on Delivery across Bangladesh.",
+    "googleSiteVerification": "oDWELWT2DC5Y0wsoDioQaSks9CW8jsZ-GEZy-wZcwDA",
+    "metaTitle": "KenaX BD - Online Shopping in Bangladesh | Fashion & Home Essentials",
+    "twitterCard": "summary_large_image",
+    "canonicalUrl": "https://kenaxbd.com"
+  },
+  "announcementBarText": "",
+  "flashSaleBanner": {
+    "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
+    "discount": "SPECIAL DEALS",
+    "enabled": true,
+    "title": "Curated Fashion & Home Essentials Delivered Nationwide",
+    "subtitle": "Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.",
+    "badge": "CURATED COLLECTION",
+    "buttonText": "Shop Collection"
+  },
+  "promoGrid": {
+    "banners": [
+      {
+        "subtitle": "Curated Quality | Nationwide COD",
+        "badge": "Featured Picks",
+        "highlightText": "",
+        "showBadge": true,
+        "badgeIcon": "zap",
+        "showButton": true,
+        "showOnMobile": true,
+        "buttonText": "Shop Now",
+        "enabled": true,
+        "showSubtitle": true,
+        "overlayOpacity": 20,
+        "buttonVariant": "primary",
+        "id": "promo-banner-1",
+        "badgeColor": "sky",
+        "title": "Everyday Essentials",
+        "gradientTheme": "from-blue-900 to-sky-900",
+        "description": "Handpicked fashion and home products delivered across Bangladesh.",
+        "showOnDesktop": true,
+        "buttonLink": "shop"
+      },
+      {
+        "buttonVariant": "secondary",
+        "showSubtitle": true,
+        "enabled": true,
+        "buttonLink": "category:Fashion & Clothing",
+        "overlayOpacity": 20,
+        "highlightText": "",
+        "badge": "Fashion Collection",
+        "subtitle": "Trendy Styles | Best Quality Bangladeshi Fits",
+        "showOnMobile": true,
+        "buttonText": "Explore Fashion",
+        "showOnDesktop": true,
+        "showButton": true,
+        "gradientTheme": "from-slate-900 via-sky-950 to-slate-900",
+        "id": "promo-banner-2",
+        "title": "For Everyone",
+        "badgeColor": "rose",
+        "showBadge": true,
+        "badgeIcon": "sparkles",
+        "description": "Curated apparel, stylish streetwear, and premium lifestyle choices."
+      },
+      {
+        "subtitle": "Modern Kitchen & Living | Great Deals",
+        "showOnMobile": true,
+        "description": "Smart appliances, kitchen essentials, and comfort furniture upgrades.",
+        "title": "For Better Living",
+        "highlightText": "",
+        "id": "promo-banner-3",
+        "buttonLink": "category:Home & Living",
+        "showBadge": true,
+        "badgeIcon": "flame",
+        "buttonVariant": "primary",
+        "showSubtitle": true,
+        "overlayOpacity": 20,
+        "badge": "Home Essentials",
+        "enabled": true,
+        "badgeColor": "amber",
+        "gradientTheme": "from-amber-700 via-amber-800 to-slate-900",
+        "buttonText": "Shop Home",
+        "showButton": true,
+        "showOnDesktop": true
+      }
+    ],
+    "showOnMobile": true,
+    "showOnDesktop": true,
+    "enabled": true,
+    "sectionTitle": "",
+    "placements": {
+      "showOnCategoryPages": false,
+      "showOnHomepage": true,
+      "showOnShopPage": false,
+      "tagFilterMode": "all",
+      "selectedTags": [
+        "Flash Sale",
+        "Trending",
+        "New Arrivals"
+      ],
+      "categoryPosition": "top_above_products",
+      "categoryFilterMode": "all",
+      "homepagePosition": "after_category_nav",
+      "selectedCategoryNames": [
+        "Electronics & Gadgets",
+        "Fashion & Clothing"
+      ],
+      "tagPosition": "top_above_products",
+      "showOnTagPages": false,
+      "showOnFlashSalePage": false,
+      "shopPosition": "between_categories_and_products",
+      "flashSalePosition": "top_below_countdown"
+    }
+  },
+  "navigationItems": [
+    {
+      "id": "nav-home",
+      "priority": 1,
+      "enabled": true,
+      "targetView": "home",
+      "label": "Home"
+    },
+    {
+      "priority": 2,
+      "targetView": "shop",
+      "id": "nav-shop",
+      "enabled": true,
+      "label": "Shop"
+    },
+    {
+      "id": "nav-flash-sale",
+      "priority": 3,
+      "targetView": "tag:Flash Sale",
+      "enabled": true,
+      "badgeColor": "bg-red-500",
+      "label": "Flash Sale",
+      "isHot": true,
+      "badgeText": "HOT"
+    },
+    {
+      "isHot": true,
+      "enabled": true,
+      "priority": 4,
+      "label": "Trending",
+      "badgeText": "TRENDING",
+      "id": "nav-trending",
+      "targetView": "tag:Trending",
+      "badgeColor": "bg-amber-500"
+    },
+    {
+      "enabled": true,
+      "priority": 5,
+      "targetView": "tag:New Arrivals",
+      "id": "nav-new-arrivals",
+      "label": "New Arrivals"
+    },
+    {
+      "enabled": true,
+      "priority": 6,
+      "id": "nav-deals",
+      "label": "Deals",
+      "targetView": "tag:Deals"
+    },
+    {
+      "priority": 7,
+      "label": "Best Sellers",
+      "targetView": "tag:Best Sellers",
+      "id": "nav-bestsellers",
+      "enabled": true
+    }
+  ],
+  "faqs": [
+    {
+      "id": "faq-1",
+      "question": "How do I place an order on KenaX BD?",
+      "category": "Ordering",
+      "answer": "Browse our catalog, select your desired items, and click \"Add to Cart\" or \"Buy Now\". When ready, proceed to checkout, enter your delivery address, choose your payment method (Cash on Delivery, bKash, Nagad, or Rocket), and click \"Confirm Order\". You will immediately receive an SMS confirmation with your Order ID."
+    },
+    {
+      "id": "faq-2",
+      "question": "What are your delivery charges and delivery times across Bangladesh?",
+      "category": "Delivery",
+      "answer": "We deliver to all 64 districts in Bangladesh. Delivery inside Dhaka Metro is ৳60 (delivered within 24 to 48 hours). Delivery outside Dhaka / nationwide is ৳120 (delivered within 3 to 5 business days). Orders above ৳5,000 qualify for Free Delivery!"
+    },
+    {
+      "question": "How does Cash on Delivery (COD) work?",
+      "category": "Payment",
+      "id": "faq-3",
+      "answer": "With Cash on Delivery, you do not need to pay anything in advance. When our delivery partner brings your parcel to your address, you can inspect the package condition and hand over the exact cash amount to the delivery rider."
+    },
+    {
+      "question": "Can I check and inspect my parcel before paying the courier agent?",
+      "category": "Inspection",
+      "id": "faq-4",
+      "answer": "Yes! We encourage open-box inspection in front of the courier delivery rider. Check that the parcel is intact, genuine, and contains the correct model and accessories before paying the rider."
+    },
+    {
+      "id": "faq-5",
+      "question": "What is your return and warranty replacement policy?",
+      "answer": "We provide a 7-Day Replacement Guarantee on manufacturing defects and damages. If you receive an issue with your product, simply contact our WhatsApp support (+880 1700-123456) with a short video or photo, and we will arrange a free exchange or full refund.",
+      "category": "Warranty & Returns"
+    },
+    {
+      "question": "Are the gadgets and products 100% authentic?",
+      "category": "Authenticity",
+      "id": "faq-6",
+      "answer": "Yes, absolutely. Every product listed on KenaX BD is 100% genuine and sourced directly from official brand importers and authorized distributors. Products come with official warranty where applicable."
+    },
+    {
+      "answer": "Click on \"Track Order\" in the top navigation or footer, enter your Order ID (e.g. KB-89241) or phone number, and you will see live status updates including packing, dispatch, courier consignment ID, and current location.",
+      "question": "How can I track my order in real-time?",
+      "id": "faq-7",
+      "category": "Tracking"
+    }
+  ],
+  "updatedAtServer": {
+    "type": "firestore/timestamp/1.0",
+    "seconds": 1795541031,
+    "nanoseconds": 143000000
+  },
+  "telegramBotUsername": "kenaxbd_bot",
+  "aiBotAllowOrdering": true,
+  "whatsappNumber": "01719143897",
+  "storageSettings": {
+    "cloudResellerUploadEnabled": false,
+    "cloudSellerUploadEnabled": false,
+    "individualResellerOverrides": {},
+    "googleDriveEnabled": true,
+    "allowedFileTypes": [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "image/gif"
+    ],
+    "maxFileSizeMB": 5,
+    "allowedSellerPlans": [
+      "premium"
+    ],
+    "individualSellerOverrides": {},
+    "allowedResellerPlans": [
+      "premium"
+    ]
+  },
+  "emailNotificationsEnabled": true,
+  "pathaoStoreId": "",
+  "sheetsSyncEnabled": false,
+  "aiBotEnabled": true,
+  "termsOfService": "## 1. Agreement to Terms\nBy browsing, accessing, or placing an order on KenaX BD (kenaxbd.com), you agree to be bound by these Terms of Service. If you do not agree with any part of these terms, please do not use our website.\n\n## 2. Product Authenticity & Pricing\n- All products listed on KenaX BD are 100% genuine, authentic, and sourced directly from verified manufacturers and authorized regional distributors.\n- All prices are listed in Bangladeshi Taka (৳ BDT) and include applicable taxes unless specifically stated otherwise.\n- We strive for accuracy in product descriptions, images, and prices. In the rare event of a pricing or typographical error, KenaX BD reserves the right to cancel or adjust the order after contacting the customer.\n\n## 3. Ordering & Verification\n- When you place an order, you will receive an automated order confirmation via SMS and email.\n- For high-value orders or first-time Cash on Delivery deliveries, our customer verification team may place a short confirmation phone call before dispatch.\n- Providing false contact details, unreachable phone numbers, or repeated refused deliveries without valid cause may lead to account suspension.\n\n## 4. Shipping & Delivery\n- **Inside Dhaka City**: Standard delivery within 24 to 48 hours (Delivery Fee: ৳60).\n- **Outside Dhaka / All 64 Districts**: Standard delivery within 3 to 5 business days (Delivery Fee: ৳120).\n- Orders exceeding our promotional threshold qualify for Free Shipping.\n- Delivery timelines may be slightly extended during national holidays, adverse weather conditions, or political strikes.\n\n## 5. Cash on Delivery (COD) Policy\n- We offer Cash on Delivery across all 64 districts in Bangladesh.\n- Customers have the right to inspect the external packaging and product condition in front of the courier delivery rider before completing payment.\n- If a parcel appears opened, broken, or tampered with prior to delivery, customers are encouraged to reject the parcel immediately and notify KenaX BD support.\n\n## 6. Intellectual Property\nAll logos, trademarks, website design, product photography, icons, and software code on KenaX BD are the proprietary property of KenaX BD and protected under applicable copyright and intellectual property laws.",
+  "officialWhatsAppAgentNumber": "01719143897",
+  "heroBanners": [
+    {
+      "title": "Smart Shopping",
+      "badgeColor": "sky",
+      "buttons": [
+        {
+          "link": "shop",
+          "variant": "primary",
+          "id": "btn-1",
+          "text": "Shop Deals"
+        },
+        {
+          "id": "btn-2",
+          "link": "trending",
+          "variant": "secondary",
+          "text": "Trending"
+        }
+      ],
+      "image": "https://images.unsplash.com/photo-1550009158-9ebf69173e03?w=1600&auto=format&fit=crop&q=85",
+      "buttonText": "Shop Now",
+      "bengali": "দেশজুড়ে দ্রুততম ডেলিভারি ও অরিজিনাল কোয়ালিটি নিশ্চয়তা।",
+      "description": "Your Need, Our Promise. Genuine Products Delivered Nationwide.",
+      "badge": "Welcome to KenaX BD",
+      "buttonLink": "",
+      "mobileImage": "https://images.unsplash.com/photo-1550009158-9ebf69173e03?w=800&auto=format&fit=crop&q=85",
+      "subtitle": "Better Living",
+      "mediaType": "image",
+      "theme": "from-blue-900 via-sky-900 to-slate-950",
+      "id": "slide-1",
+      "badges": [
+        {
+          "id": "b-1",
+          "text": "🔥 Hot Deals",
+          "icon": "flame",
+          "color": "rose"
+        },
+        {
+          "id": "b-2",
+          "text": "🚚 Nationwide Delivery",
+          "color": "sky",
+          "icon": "truck"
+        }
+      ]
+    },
+    {
+      "buttonLink": "",
+      "badge": "Curated Collection",
+      "bengali": "ফ্যাশন ও হোম এসেনশিয়ালস দেশজুড়ে দ্রুত ক্যাশ অন ডেলিভারিতে।",
+      "description": "Handpicked apparel and home essentials delivered nationwide with Cash on Delivery.",
+      "mobileImage": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=800&auto=format&fit=crop&q=85",
+      "theme": "from-indigo-900 via-slate-900 to-sky-950",
+      "badges": [
+        {
+          "id": "b-3",
+          "color": "amber",
+          "text": "✨ Fresh Arrivals",
+          "icon": "zap"
+        },
+        {
+          "text": "⭐ Quality Checked",
+          "color": "emerald",
+          "icon": "shield",
+          "id": "b-4"
+        }
+      ],
+      "mediaType": "image",
+      "id": "slide-2",
+      "badgeColor": "sky",
+      "title": "Everyday Fashion & Home",
+      "buttons": [
+        {
+          "id": "btn-3",
+          "link": "shop",
+          "variant": "primary",
+          "text": "Explore Collection"
+        },
+        {
+          "text": "New Arrivals",
+          "variant": "secondary",
+          "id": "btn-4",
+          "link": "new-arrivals"
+        }
+      ],
+      "buttonText": "Explore Collection",
+      "subtitle": "Quality Essentials",
+      "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1600&auto=format&fit=crop&q=85"
+    }
+  ],
+  "deliveryZones": [
+    {
+      "charge": 60,
+      "name": "Inside Dhaka",
+      "id": "inside_dhaka",
+      "isDefault": true,
+      "deliveryTime": "24-48 Hours"
+    },
+    {
+      "id": "sub_dhaka",
+      "name": "Sub-Dhaka / Adjacent Areas",
+      "charge": 100,
+      "isDefault": true,
+      "deliveryTime": "48-72 Hours"
+    },
+    {
+      "name": "Outside Dhaka",
+      "id": "outside_dhaka",
+      "isDefault": true,
+      "charge": 120,
+      "deliveryTime": "2-3 Days"
+    }
+  ],
+  "aiBotWelcomeMessage": "হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!",
+  "categoryDisplayStyle": "box",
+  "advanceDeliveryFeeAmount": 120,
+  "heroTransition": "zoom",
+  "heroRotationSeconds": 5,
+  "offerPopup": {
+    "enabled": true,
+    "delaySeconds": 2.5,
+    "autoSlideInterval": 4.5,
+    "showOncePerSession": true,
+    "slides": [
+      {
+        "subtitleEn": "Enjoy massive instant discounts and verified Cash on Delivery across Bangladesh on all original gadgets.",
+        "viewsCount": 1,
+        "titleEn": "Limited-Time Exclusive Deal for You!",
+        "id": "slide_1_mega_sale",
+        "badgeTextEn": "🔥 MEGA FLASH SALE & SUPER DEALS",
+        "buttonTextEn": "🛍️ Claim Offer Now",
+        "title": "সীমিত সময়ের জন্য বিশেষ এক্সক্লুসিভ অফার!",
+        "actionType": "shop",
+        "imageUrl": "https://lh3.googleusercontent.com/d/1jqpOLOcf_ie4rnptDVx7CgrlSibsSvaP",
+        "buttonText": "🛍️ এখনই অফারটি উপভোগ করুন",
+        "couponDiscountText": "33% পর্যন্ত ছাড়",
+        "couponCode": "OFFER33",
+        "couponDiscountTextEn": "Up to 50% OFF",
+        "badgeText": "🔥 মেগা ফ্ল্যাশ সেল ও সুপার ডিসকাউন্ট",
+        "subtitle": "আমাদের যেকোনো ট্রেন্ডি স্মার্ট গ্যাজেট ও অ্যাক্সেসরিজ অর্ডারে উপভোগ করুন আকর্ষণীয় ক্যাশব্যাক ও ফ্ল্যাট ডিসকাউন্ট।",
+        "highlightType": "none",
+        "actionTarget": "",
+        "enabled": true
+      },
+      {
+        "badgeText": "⚡ ফ্ল্যাশ সেল কাউন্টডাউন",
+        "title": "আজকের ফ্ল্যাশ সেল অফার শেষ হতে আর কিছুক্ষণ!",
+        "buttonText": "⚡ ফ্ল্যাশ সেল পণ্যগুলো দেখুন",
+        "id": "slide_2_flash_deal",
+        "highlightType": "countdown",
+        "countdownHours": 12,
+        "actionTarget": "",
+        "enabled": true,
+        "imageUrl": "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=80",
+        "titleEn": "Today’s Flash Deals Ending Very Soon!",
+        "subtitleEn": "Grab top trending smartwatches and audio accessories at unbeatable prices before stock runs out.",
+        "badgeTextEn": "⚡ FLASH SALE COUNTDOWN",
+        "buttonTextEn": "⚡ View Flash Sale Items",
+        "subtitle": "স্টক সীমিত! আপনার পছন্দের স্মার্ট ওয়াচ ও হেডফোন লুফে নিন সেরা মূল্যে ক্যাশ অন ডেলিভারিতে।",
+        "actionType": "flash_sale",
+        "customHighlightTitle": "⚡ অফার শেষ হতে বাকি:",
+        "customHighlightTitleEn": "⚡ Offer ends in:",
+        "viewsCount": 1
+      },
+      {
+        "customHighlightTitleEn": "🎁 Free Express Delivery Nationwide",
+        "buttonTextEn": "📦 Order with Free Delivery",
+        "badgeTextEn": "🚚 FREE DELIVERY PROMO",
+        "subtitleEn": "Zero shipping cost on all orders. Safe packaging and instant verified Cash on Delivery.",
+        "customHighlightTitle": "🎁 ফ্রি এক্সপ্রেস ডেলিভারি সারা বাংলাদেশ",
+        "titleEn": "Free Express Home Delivery Nationwide!",
+        "actionType": "shop",
+        "badgeText": "🚚 ফ্রি ডেলিভারি অফার",
+        "highlightType": "free_delivery",
+        "customHighlightSubtitleEn": "No minimum order required today only",
+        "subtitle": "যেকোনো প্রিমিয়াম গ্যাজেট ও গ্যাজেট এক্সেসরিজ অর্ডারে কোনো ডেলিভারি চার্জ লাগবে না।",
+        "enabled": true,
+        "buttonText": "📦 ফ্রি ডেলিভারিতে অর্ডার করুন",
+        "title": "সারাদেশে সম্পূর্ণ ফ্রি হোম ডেলিভারি অফার!",
+        "id": "slide_3_free_delivery",
+        "actionTarget": "",
+        "imageUrl": "https://images.unsplash.com/photo-1546868871-7041f2a55e12?w=800&auto=format&fit=crop&q=80",
+        "customHighlightSubtitle": "শর্তহীন ফ্রি হোম ডেলিভারি ও দ্রুত সার্ভিস"
+      }
+    ],
+    "badgeText": "🔥 মেগা ফ্ল্যাশ সেল ও সুপার ডিসকাউন্ট",
+    "badgeTextEn": "🔥 MEGA FLASH SALE & SUPER DEALS",
+    "title": "সীমিত সময়ের জন্য বিশেষ এক্সক্লুসিভ অফার!",
+    "titleEn": "Limited-Time Exclusive Deal for You!",
+    "subtitle": "আমাদের যেকোনো ট্রেন্ডি স্মার্ট গ্যাজেট ও অ্যাক্সেসরিজ অর্ডারে উপভোগ করুন আকর্ষণীয় ক্যাশব্যাক ও ফ্ল্যাট ডিসকাউন্ট।",
+    "subtitleEn": "Enjoy massive instant discounts and verified Cash on Delivery across Bangladesh on all original gadgets.",
+    "imageUrl": "https://lh3.googleusercontent.com/d/1jqpOLOcf_ie4rnptDVx7CgrlSibsSvaP",
+    "couponCode": "OFFER33",
+    "couponDiscountText": "33% পর্যন্ত ছাড়",
+    "couponDiscountTextEn": "Up to 50% OFF",
+    "buttonText": "🛍️ এখনই অফারটি উপভোগ করুন",
+    "buttonTextEn": "🛍️ Claim Offer Now",
+    "actionType": "shop",
+    "actionTarget": "",
+    "frequency": "once_per_session",
+    "triggerType": "delay",
+    "updatedAt": "2026-11-24T17:16:46.317Z"
+  }
 }

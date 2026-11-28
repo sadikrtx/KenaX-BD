@@ -1,42 +1,74 @@
 import React, { useState, useMemo } from 'react';
 import {
-  SaasDonutChart,
-  SaasBarChart,
-  CollapsibleAnalyticsPanel,
-  SAAS_CHART_COLORS,
-} from './charts/AdminCharts';
-import {
   CreditCard,
   Smartphone,
   CheckCircle2,
   Save,
   AlertCircle,
+  AlertTriangle,
   ShieldCheck,
   RefreshCw,
-  Sparkles,
   Plus,
   Trash2,
   Edit3,
   X,
   Check,
   Building,
-  Layers,
-  HelpCircle,
+  Eye,
+  EyeOff,
+  ChevronDown,
+  ChevronUp,
+  BarChart3,
+  Clock,
+  SlidersHorizontal,
+  Lock,
+  ExternalLink,
 } from 'lucide-react';
 import {
+  Order,
   SiteSettings,
   PaymentGatewayConfig,
-  PaymentGatewayAccountType,
-  PaymentGatewayTxType,
   PaymentAssignedCategory,
 } from '../../types';
 import { saveSettingsToDB } from '../../lib/firebase';
 import { triggerWhatsAppEvent } from '../../lib/whatsappService';
+import {
+  fetchAdminPayVerifySyncState,
+  fetchIntegrationsSummary,
+  INTEGRATIONS_UPDATED_EVENT,
+  syncAdminPayVerifyNow,
+} from '../../lib/integrationsApiClient';
+import { useHistoryModal } from '../../utils/navigationHistory';
+import { useLanguage } from '../../context/LanguageContext';
+import { IntegrationLogo } from './integrations/IntegrationLogo';
+import {
+  buildAccountTypeSplitSlices,
+  computeCollectionsByGateway,
+  evaluateGatewayCompleteness,
+  formatPgCurrency,
+  formatPgDigits,
+  hasNonStandardBDMobileWarning,
+  isMobileMoneyGateway,
+  maskGatewayAccountNumber,
+  summarizeGatewayScopes,
+} from '../../utils/paymentGatewaysHelpers';
+import {
+  formatPayVerifySyncTimestamp,
+  resolveEffectivePaymentGateways,
+  type EffectivePaymentGatewayConfig,
+  type PayVerifyPublicSyncState,
+} from '../../utils/payverifySyncHelper';
+import {
+  patchMasterPaymentOptions,
+  resolveMasterPaymentOptions,
+} from '../../utils/paymentOptionsMaster';
 
 interface AdminPaymentGatewaysProps {
   settings: SiteSettings;
+  orders?: Order[];
   onUpdateSettings: (newSettings: SiteSettings) => void;
   onRecordAudit?: (action: string, module: string, target: string, details: string) => void;
+  onNavigateToIntegration?: () => void;
 }
 
 const DEFAULT_GATEWAYS: PaymentGatewayConfig[] = [
@@ -118,12 +150,36 @@ const PRESET_METHODS = [
   },
 ];
 
+function formatSavedTimestamp(iso: string | undefined, isBn: boolean): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  try {
+    const formatted = new Intl.DateTimeFormat(isBn ? 'bn-BD' : 'en-GB', {
+      timeZone: 'Asia/Dhaka',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(dt);
+    return isBn ? formatPgDigits(formatted, true) : formatted;
+  } catch {
+    return formatPgDigits(dt.toLocaleString(), isBn);
+  }
+}
+
 export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   settings,
+  orders = [],
   onUpdateSettings,
   onRecordAudit,
+  onNavigateToIntegration,
 }) => {
-  // Initialize gateways from settings or fallback defaults
+  const { language, t } = useLanguage();
+  const isBn = language === 'bn';
+
   const [gateways, setGateways] = useState<PaymentGatewayConfig[]>(() => {
     if (settings.paymentGateways && settings.paymentGateways.length > 0) {
       const existing = [...settings.paymentGateways];
@@ -137,51 +193,145 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     return DEFAULT_GATEWAYS;
   });
 
-  const [enableCod, setEnableCod] = useState<boolean>(settings.enableCod ?? true);
+  const initialMasterOptions = resolveMasterPaymentOptions(settings);
+  const [enableCod, setEnableCod] = useState<boolean>(initialMasterOptions.enableCod);
   const [enableFullPayment, setEnableFullPayment] = useState<boolean>(
-    settings.enableFullPayment ?? true
+    initialMasterOptions.enableFullPayment
   );
   const [enableDeliveryOnlyPayment, setEnableDeliveryOnlyPayment] = useState<boolean>(
-    settings.enableDeliveryOnlyPayment ?? true
+    initialMasterOptions.enableDeliveryOnlyPayment
   );
   const [paymentNotice, setPaymentNotice] = useState<string>(
     settings.paymentInstructionsNotice ??
       'Please verify all transaction details and send correct amount to avoid order delays.'
   );
+  const [lastSavedAt, setLastSavedAt] = useState<string | undefined>(
+    settings.paymentGatewaysUpdatedAt
+  );
 
-  // Sync state when settings change in Firestore real-time listener (e.g. from other staff or database updates)
   React.useEffect(() => {
     if (settings.paymentGateways && settings.paymentGateways.length > 0) {
       setGateways(settings.paymentGateways);
     }
-    if (settings.enableCod !== undefined) setEnableCod(settings.enableCod);
-    if (settings.enableFullPayment !== undefined) setEnableFullPayment(settings.enableFullPayment);
-    if (settings.enableDeliveryOnlyPayment !== undefined) setEnableDeliveryOnlyPayment(settings.enableDeliveryOnlyPayment);
-    if (settings.paymentInstructionsNotice !== undefined) setPaymentNotice(settings.paymentInstructionsNotice);
+    const resolvedMaster = resolveMasterPaymentOptions(settings);
+    setEnableCod(resolvedMaster.enableCod);
+    setEnableFullPayment(resolvedMaster.enableFullPayment);
+    setEnableDeliveryOnlyPayment(resolvedMaster.enableDeliveryOnlyPayment);
+    if (settings.paymentInstructionsNotice !== undefined) {
+      setPaymentNotice(settings.paymentInstructionsNotice);
+    }
+    if (settings.paymentGatewaysUpdatedAt !== undefined) {
+      setLastSavedAt(settings.paymentGatewaysUpdatedAt);
+    }
   }, [
     settings.paymentGateways,
     settings.enableCod,
+    settings.enableCOD,
     settings.enableFullPayment,
     settings.enableDeliveryOnlyPayment,
     settings.paymentInstructionsNotice,
+    settings.paymentGatewaysUpdatedAt,
   ]);
 
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [analyticsOpen, setAnalyticsOpen] = useState(true);
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [hoveredDonutIdx, setHoveredDonutIdx] = useState<number | null>(null);
+  const [onlineHubGateways, setOnlineHubGateways] = useState<
+    Array<{ id: string; name: string; status: string; disconnected: boolean; environment: string }>
+  >([]);
+  const [payverifyState, setPayverifyState] = useState<PayVerifyPublicSyncState | null>(null);
+  const [isSyncingPayverify, setIsSyncingPayverify] = useState(false);
+  const [payverifySyncFeedback, setPayverifySyncFeedback] = useState<string | null>(null);
 
-  // Modal states for Adding / Editing a Payment Method
+  React.useEffect(() => {
+    let active = true;
+    const paymentIds = new Set(['bkash', 'nagad', 'rocket', 'sslcommerz', 'shurjopay', 'aamarpay', 'payverify']);
+    const load = async () => {
+      try {
+        const res = await fetchIntegrationsSummary();
+        if (active && Array.isArray(res?.integrations)) {
+          const rows = res.integrations
+            .filter((item) => paymentIds.has(item.id))
+            .map((item) => ({
+              id: item.id,
+              name: item.name,
+              status: item.status,
+              disconnected: item.disconnected,
+              environment: String(item.publicConfig?.environment || 'sandbox'),
+            }));
+          setOnlineHubGateways(rows);
+        }
+      } catch {
+        // Silent if non-super-admin or offline
+      }
+
+      try {
+        const pv = await fetchAdminPayVerifySyncState(false);
+        if (active) setPayverifyState(pv);
+      } catch {
+        // Silent fallback
+      }
+    };
+    load();
+    const handler = () => load();
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, handler);
+    return () => {
+      active = false;
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, handler);
+    };
+  }, []);
+
+  const handleManualPayverifySync = async () => {
+    if (isSyncingPayverify) return;
+    setIsSyncingPayverify(true);
+    setPayverifySyncFeedback(null);
+    try {
+      const pv = await syncAdminPayVerifyNow();
+      setPayverifyState(pv);
+      if (pv.stale && pv.errorMessageBn) {
+        setPayverifySyncFeedback(pv.errorMessageBn);
+      } else if (pv.connected) {
+        setPayverifySyncFeedback(
+          t('PayVerify থেকে সর্বশেষ নম্বর সিঙ্ক হয়েছে।', 'Synced latest receiving numbers from PayVerify.')
+        );
+      }
+      setTimeout(() => setPayverifySyncFeedback(null), 4000);
+    } catch {
+      setPayverifySyncFeedback(
+        t('PayVerify সিঙ্ক করা যায়নি — আগের সংরক্ষিত নম্বর দেখানো হচ্ছে।', 'Unable to reach PayVerify — showing last synced numbers.')
+      );
+    } finally {
+      setIsSyncingPayverify(false);
+    }
+  };
+
+  // Add / Edit Modal states
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingGatewayId, setEditingGatewayId] = useState<string | null>(null);
+  const [pendingDeleteGateway, setPendingDeleteGateway] = useState<{ id: string; name: string } | null>(
+    null
+  );
+
+  useHistoryModal(isModalOpen, () => setIsModalOpen(false), 'payment-gateways-modal');
+  useHistoryModal(
+    Boolean(pendingDeleteGateway),
+    () => setPendingDeleteGateway(null),
+    'payment-gateways-delete-modal'
+  );
 
   // Form states
   const [formName, setFormName] = useState('');
   const [formAccountNumber, setFormAccountNumber] = useState('');
+  const [formAccountHolderName, setFormAccountHolderName] = useState('');
   const [formAccountType, setFormAccountType] = useState<string>('Personal');
   const [formTxType, setFormTxType] = useState<string>('Send Money');
   const [formAssignedTo, setFormAssignedTo] = useState<PaymentAssignedCategory>('all');
   const [formInstructions, setFormInstructions] = useState('');
   const [formIsEnabled, setFormIsEnabled] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
+  const [formPayverifyLocked, setFormPayverifyLocked] = useState(false);
 
   const persistSettings = async (
     customGateways: PaymentGatewayConfig[],
@@ -191,32 +341,42 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     customNotice = paymentNotice
   ) => {
     setIsSaving(true);
+    const savedAtIso = new Date().toISOString();
     try {
-      const bkashItem = customGateways.find((g) => g.id === 'bkash' || g.name.toLowerCase().includes('bkash'));
-      const nagadItem = customGateways.find((g) => g.id === 'nagad' || g.name.toLowerCase().includes('nagad'));
-      const rocketItem = customGateways.find((g) => g.id === 'rocket' || g.name.toLowerCase().includes('rocket'));
+      const bkashItem = customGateways.find(
+        (g) => g.id === 'bkash' || g.name.toLowerCase().includes('bkash')
+      );
+      const nagadItem = customGateways.find(
+        (g) => g.id === 'nagad' || g.name.toLowerCase().includes('nagad')
+      );
+      const rocketItem = customGateways.find(
+        (g) => g.id === 'rocket' || g.name.toLowerCase().includes('rocket')
+      );
 
-      const updatedSettings: SiteSettings = {
-        ...settings,
-        paymentGateways: customGateways,
-        enableCod: customEnableCod,
-        enableFullPayment: customEnableFull,
-        enableDeliveryOnlyPayment: customEnableDeliveryOnly,
-        paymentInstructionsNotice: customNotice,
-        // Overwrite and permanently save top-level fields with new numbers
-        bkashNumber: bkashItem?.accountNumber || settings.bkashNumber,
-        bkashType: bkashItem?.accountType || settings.bkashType,
-        nagadNumber: nagadItem?.accountNumber || settings.nagadNumber,
-        nagadType: nagadItem?.accountType || settings.nagadType,
-        rocketNumber: rocketItem?.accountNumber || settings.rocketNumber,
-      };
+      const updatedSettings: SiteSettings = patchMasterPaymentOptions(
+        {
+          ...settings,
+          paymentGateways: customGateways,
+          paymentGatewaysUpdatedAt: savedAtIso,
+          paymentInstructionsNotice: customNotice,
+          bkashNumber: bkashItem?.accountNumber || settings.bkashNumber,
+          bkashType: bkashItem?.accountType || settings.bkashType,
+          nagadNumber: nagadItem?.accountNumber || settings.nagadNumber,
+          nagadType: nagadItem?.accountType || settings.nagadType,
+          rocketNumber: rocketItem?.accountNumber || settings.rocketNumber,
+        },
+        {
+          enableCod: customEnableCod,
+          enableFullPayment: customEnableFull,
+          enableDeliveryOnlyPayment: customEnableDeliveryOnly,
+        }
+      );
 
-      // 1. Immediately update global state (Live update across components)
+      setLastSavedAt(savedAtIso);
       if (onUpdateSettings) {
         onUpdateSettings(updatedSettings);
       }
 
-      // 2. Persist to Firestore DB permanently
       await Promise.race([
         saveSettingsToDB(updatedSettings),
         new Promise((resolve) => setTimeout(resolve, 2500)),
@@ -227,11 +387,12 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           'Payment Gateways Updated',
           'settings',
           'payment-gateways',
-          `Staff updated payment methods: ${customGateways.map((g) => `${g.name}: ${g.accountNumber} (${g.accountType})`).join(', ')}.`
+          `Staff updated payment methods: ${customGateways
+            .map((g) => `${g.name}: ${g.accountNumber} (${g.accountType})`)
+            .join(', ')}.`
         );
       }
 
-      // Trigger WhatsApp Security Alert for Payment Gateway Update
       triggerWhatsAppEvent({
         event: 'payment_number_updated',
         paymentUpdate: {
@@ -254,11 +415,13 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     }
   };
 
-  const handleOpenAddModal = (preset?: typeof PRESET_METHODS[0]) => {
+  const handleOpenAddModal = (preset?: (typeof PRESET_METHODS)[0]) => {
     setEditingGatewayId(null);
+    setFormPayverifyLocked(false);
     if (preset) {
       setFormName(preset.name);
       setFormAccountNumber(preset.accountNumber);
+      setFormAccountHolderName('');
       setFormAccountType(preset.accountType);
       setFormTxType(preset.txType);
       setFormAssignedTo(preset.assignedTo);
@@ -266,20 +429,25 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     } else {
       setFormName('');
       setFormAccountNumber('');
+      setFormAccountHolderName('');
       setFormAccountType('Personal');
       setFormTxType('Send Money');
       setFormAssignedTo('all');
-      setFormInstructions('Complete payment using details above and enter your Transaction ID (TrxID) below.');
+      setFormInstructions(
+        'Complete payment using details above and enter your Transaction ID (TrxID) below.'
+      );
     }
     setFormIsEnabled(true);
     setFormError(null);
     setIsModalOpen(true);
   };
 
-  const handleOpenEditModal = (gw: PaymentGatewayConfig) => {
+  const handleOpenEditModal = (gw: EffectivePaymentGatewayConfig) => {
     setEditingGatewayId(gw.id);
+    setFormPayverifyLocked(Boolean(gw.payverifyLocked));
     setFormName(gw.name);
     setFormAccountNumber(gw.accountNumber);
+    setFormAccountHolderName(gw.accountHolderName || '');
     setFormAccountType(gw.accountType);
     setFormTxType(gw.txType);
     setFormAssignedTo(gw.assignedTo || 'all');
@@ -292,33 +460,55 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formName.trim()) {
-      setFormError('Payment Method Name is required');
+      setFormError(t('পেমেন্ট মেথডের নাম আবশ্যক', 'Payment Method Name is required'));
       return;
     }
-    if (!formAccountNumber.trim()) {
-      setFormError('Account or Card Number is required');
+    if (!formPayverifyLocked && !formAccountNumber.trim()) {
+      setFormError(t('অ্যাকাউন্ট নম্বর আবশ্যক', 'Account Number is required'));
       return;
     }
 
+    const trimmedHolder = formAccountHolderName.trim();
     let nextGateways: PaymentGatewayConfig[];
     if (editingGatewayId) {
-      // Update existing
-      nextGateways = gateways.map((g) =>
-        g.id === editingGatewayId
-          ? {
-              ...g,
-              name: formName.trim(),
-              accountNumber: formAccountNumber.trim(),
-              accountType: formAccountType,
-              txType: formTxType,
-              assignedTo: formAssignedTo,
-              instructions: formInstructions.trim(),
-              isEnabled: formIsEnabled,
-            }
-          : g
-      );
+      const existsInManual = gateways.some((g) => g.id === editingGatewayId);
+      if (existsInManual) {
+        nextGateways = gateways.map((g) => {
+          if (g.id !== editingGatewayId) return g;
+          const updated: PaymentGatewayConfig = {
+            ...g,
+            name: formName.trim(),
+            // Never overwrite stored manual accountNumber with PayVerify synced number while locked
+            accountNumber: formPayverifyLocked ? g.accountNumber : formAccountNumber.trim(),
+            accountType: formAccountType,
+            txType: formTxType,
+            assignedTo: formAssignedTo,
+            instructions: formInstructions.trim(),
+            isEnabled: formIsEnabled,
+          };
+          if (trimmedHolder) {
+            updated.accountHolderName = trimmedHolder;
+          } else {
+            delete updated.accountHolderName;
+          }
+          return updated;
+        });
+      } else {
+        // Gateway was auto-added from PayVerify; store non-number preferences cleanly without overwriting manual copy
+        const prefEntry: PaymentGatewayConfig = {
+          id: editingGatewayId,
+          name: formName.trim(),
+          accountNumber: '',
+          accountType: formAccountType,
+          txType: formTxType,
+          assignedTo: formAssignedTo,
+          instructions: formInstructions.trim(),
+          isEnabled: formIsEnabled,
+          ...(trimmedHolder ? { accountHolderName: trimmedHolder } : {}),
+        };
+        nextGateways = [...gateways, prefEntry];
+      }
     } else {
-      // Add new
       const newId =
         formName.toLowerCase().replace(/[^a-z0-9]/g, '-') + '-' + Date.now().toString().slice(-4);
       const newGateway: PaymentGatewayConfig = {
@@ -331,6 +521,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
         instructions: formInstructions.trim(),
         isEnabled: formIsEnabled,
         isCustom: true,
+        ...(trimmedHolder ? { accountHolderName: trimmedHolder } : {}),
       };
       nextGateways = [...gateways, newGateway];
     }
@@ -340,16 +531,20 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     await persistSettings(nextGateways);
   };
 
-  const handleDeleteGateway = async (id: string, name: string) => {
-    if (confirm(`Are you sure you want to delete payment method "${name}"?`)) {
-      const nextGateways = gateways.filter((g) => g.id !== id);
-      setGateways(nextGateways);
-      await persistSettings(nextGateways);
-    }
+  const confirmDeleteGateway = async () => {
+    if (!pendingDeleteGateway) return;
+    const { id } = pendingDeleteGateway;
+    setPendingDeleteGateway(null);
+    const nextGateways = gateways.filter((g) => g.id !== id);
+    setGateways(nextGateways);
+    await persistSettings(nextGateways);
   };
 
   const handleToggleGateway = async (id: string) => {
-    const nextGateways = gateways.map((g) => (g.id === id ? { ...g, isEnabled: !g.isEnabled } : g));
+    const exists = gateways.some((g) => g.id === id);
+    const nextGateways = exists
+      ? gateways.map((g) => (g.id === id ? { ...g, isEnabled: !g.isEnabled } : g))
+      : gateways;
     setGateways(nextGateways);
     await persistSettings(nextGateways);
   };
@@ -359,60 +554,65 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     await persistSettings(gateways);
   };
 
+  const toggleRevealNumber = (id: string) => {
+    setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  // Brand identity stays small: thin top brand strip + small icon chip ONLY
   const getProviderBrand = (id: string, name: string) => {
     const lower = (id + ' ' + name).toLowerCase();
     if (lower.includes('bkash')) {
       return {
-        badge: 'bg-pink-100 text-pink-700 border-pink-200',
-        border: 'border-pink-200 focus-within:border-pink-500',
-        iconColor: 'text-pink-600',
+        stripColor: '#E2136E',
+        chipBg: 'bg-pink-50 dark:bg-pink-950/50 border-pink-200 dark:border-pink-800/60',
+        iconColor: 'text-[#E2136E] dark:text-pink-400',
         icon: Smartphone,
       };
     }
     if (lower.includes('nagad')) {
       return {
-        badge: 'bg-orange-100 text-orange-700 border-orange-200',
-        border: 'border-orange-200 focus-within:border-orange-500',
-        iconColor: 'text-orange-600',
+        stripColor: '#F97316',
+        chipBg: 'bg-orange-50 dark:bg-orange-950/50 border-orange-200 dark:border-orange-800/60',
+        iconColor: 'text-[#F97316] dark:text-orange-400',
         icon: Smartphone,
       };
     }
     if (lower.includes('rocket')) {
       return {
-        badge: 'bg-purple-100 text-purple-700 border-purple-200',
-        border: 'border-purple-200 focus-within:border-purple-500',
-        iconColor: 'text-purple-600',
+        stripColor: '#7C3AED',
+        chipBg: 'bg-purple-50 dark:bg-purple-950/50 border-purple-200 dark:border-purple-800/60',
+        iconColor: 'text-[#7C3AED] dark:text-purple-400',
+        icon: Smartphone,
+      };
+    }
+    if (lower.includes('upay')) {
+      return {
+        stripColor: '#D97706',
+        chipBg: 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/60',
+        iconColor: 'text-amber-600 dark:text-amber-400',
         icon: Smartphone,
       };
     }
     if (lower.includes('visa') || lower.includes('master') || lower.includes('card')) {
       return {
-        badge: 'bg-blue-100 text-blue-700 border-blue-200',
-        border: 'border-blue-200 focus-within:border-blue-500',
-        iconColor: 'text-blue-600',
+        stripColor: '#2563EB',
+        chipBg: 'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800/60',
+        iconColor: 'text-blue-600 dark:text-blue-400',
         icon: CreditCard,
-      };
-    }
-    if (lower.includes('upay')) {
-      return {
-        badge: 'bg-amber-100 text-amber-700 border-amber-200',
-        border: 'border-amber-200 focus-within:border-amber-500',
-        iconColor: 'text-amber-600',
-        icon: Smartphone,
       };
     }
     if (lower.includes('bank') || lower.includes('cellfin') || lower.includes('islamic')) {
       return {
-        badge: 'bg-emerald-100 text-emerald-700 border-emerald-200',
-        border: 'border-emerald-200 focus-within:border-emerald-500',
-        iconColor: 'text-emerald-600',
+        stripColor: '#0F766E',
+        chipBg: 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800/60',
+        iconColor: 'text-[#0F766E] dark:text-teal-400',
         icon: Building,
       };
     }
     return {
-      badge: 'bg-sky-100 text-sky-700 border-sky-200',
-      border: 'border-slate-200 focus-within:border-sky-500',
-      iconColor: 'text-sky-600',
+      stripColor: '#0F766E',
+      chipBg: 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800/60',
+      iconColor: 'text-[#0F766E] dark:text-teal-400',
       icon: CreditCard,
     };
   };
@@ -420,153 +620,924 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   const getAssignedLabel = (assigned?: PaymentAssignedCategory) => {
     switch (assigned) {
       case 'full':
-        return { label: 'Full Payment Only', bg: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+        return {
+          label: t('শুধু সম্পূর্ণ অগ্রিম', 'Full Payment Only'),
+          bg: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+        };
       case 'delivery_only':
-        return { label: 'Delivery Charge Only', bg: 'bg-amber-50 text-amber-700 border-amber-200' };
+        return {
+          label: t('শুধু ডেলিভারি চার্জ', 'Delivery Charge Only'),
+          bg: 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+        };
       case 'cod':
-        return { label: 'COD Only', bg: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+        return {
+          label: t('শুধু ক্যাশ অন ডেলিভারি', 'COD Only'),
+          bg: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+        };
       case 'all':
       default:
-        return { label: 'All Checkouts', bg: 'bg-sky-50 text-sky-700 border-sky-200' };
+        return {
+          label: t('সব চেকআউটে দৃশ্যমান', 'All Checkouts'),
+          bg: 'bg-teal-50 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300 border-teal-200 dark:border-teal-800',
+        };
     }
   };
 
-  const gatewayAnalytics = useMemo(() => {
-    const accountMap: Record<string, number> = {};
-    gateways.forEach((g) => {
-      const key = g.accountType || 'Other';
-      accountMap[key] = (accountMap[key] || 0) + 1;
-    });
-    const accountTypeSlices = Object.entries(accountMap).map(([label, value], idx) => ({
-      id: label,
-      label,
-      value,
-      color: SAAS_CHART_COLORS[idx % SAAS_CHART_COLORS.length],
-    }));
+  const getAccountNumberFieldLabel = (accountType: string) => {
+    const lower = String(accountType || '').toLowerCase();
+    if (lower === 'card') return t('কার্ড নম্বর', 'Card Number');
+    if (lower === 'bank') return t('অ্যাকাউন্ট / IBAN নম্বর', 'Account / IBAN Number');
+    return t('অ্যাকাউন্ট নম্বর', 'Account Number');
+  };
 
-    const scopeBuckets: { key: PaymentAssignedCategory; label: string }[] = [
-      { key: 'all', label: 'All Checkouts' },
-      { key: 'full', label: 'Full Payment' },
-      { key: 'delivery_only', label: 'Delivery Fee' },
-      { key: 'cod', label: 'COD Only' },
-    ];
-    const scopeBars = scopeBuckets.map((b) => {
-      const matching = gateways.filter((g) => (g.assignedTo || 'all') === b.key);
-      return {
-        id: b.key,
-        label: b.label,
-        value: matching.filter((g) => g.isEnabled).length,
-        secondaryValue: matching.length,
-      };
-    });
+  const getAccountTypeDisplayLabel = (accountType: string) => {
+    const lower = String(accountType || '').toLowerCase();
+    if (!isBn) return accountType;
+    if (lower === 'personal') return 'পার্সোনাল';
+    if (lower === 'merchant') return 'মার্চেন্ট';
+    if (lower === 'agent') return 'এজেন্ট';
+    if (lower === 'card') return 'কার্ড';
+    if (lower === 'bank') return 'ব্যাংক';
+    return accountType;
+  };
 
-    const statusSlices = [
-      {
-        id: 'enabled',
-        label: 'Enabled',
-        value: gateways.filter((g) => g.isEnabled).length,
-        color: '#059669',
-      },
-      {
-        id: 'disabled',
-        label: 'Disabled',
-        value: gateways.filter((g) => !g.isEnabled).length,
-        color: '#64748B',
-      },
-    ];
+  const getTxTypeDisplayLabel = (txType: string) => {
+    const lower = String(txType || '').toLowerCase();
+    if (!isBn) return txType;
+    if (lower === 'send money') return 'সেন্ড মানি';
+    if (lower === 'payment') return 'পেমেন্ট';
+    if (lower === 'cash out') return 'ক্যাশ আউট';
+    if (lower === 'card payment') return 'কার্ড পেমেন্ট';
+    if (lower === 'bank transfer') return 'ব্যাংক ট্রান্সফার';
+    return txType;
+  };
 
-    return { accountTypeSlices, scopeBars, statusSlices };
-  }, [gateways]);
+  const effectiveGateways = useMemo(
+    () => resolveEffectivePaymentGateways(gateways, payverifyState),
+    [gateways, payverifyState]
+  );
 
-  return (
-    <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <CreditCard className="w-5 h-5 text-sky-600 dark:text-sky-400" />
-            <h2 className="text-sm sm:text-lg font-black text-slate-900 dark:text-white whitespace-nowrap">
-              Payment Gateways & Methods Settings
-            </h2>
-            <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              Live Syncing
-            </span>
+  const activeGateways = useMemo(
+    () => effectiveGateways.filter((g) => g.isEnabled !== false && (!g.payverifySynced || g.payverifyHasNumber)),
+    [effectiveGateways]
+  );
+  const disabledGateways = useMemo(
+    () => effectiveGateways.filter((g) => g.isEnabled === false || (g.payverifySynced && !g.payverifyHasNumber)),
+    [effectiveGateways]
+  );
+
+  const accountTypeSlices = useMemo(() => buildAccountTypeSplitSlices(effectiveGateways), [effectiveGateways]);
+  const scopeSummary = useMemo(() => summarizeGatewayScopes(effectiveGateways), [effectiveGateways]);
+  const collectionsSummary = useMemo(
+    () => computeCollectionsByGateway(effectiveGateways, orders, enableCod),
+    [effectiveGateways, orders, enableCod]
+  );
+
+  // Configured gateway names for Full Advance Payment description (lists ONLY configured methods)
+  const configuredGatewayNames = useMemo(() => {
+    const list = (activeGateways.length > 0 ? activeGateways : effectiveGateways)
+      .map((g) => g.name.trim())
+      .filter(Boolean);
+    return list.length > 0 ? list.join(', ') : 'bKash, Nagad, Rocket';
+  }, [activeGateways, effectiveGateways]);
+
+  const formattedSavedAt = useMemo(() => formatSavedTimestamp(lastSavedAt, isBn), [lastSavedAt, isBn]);
+  const formattedPvSyncedAt = useMemo(
+    () => formatPayVerifySyncTimestamp(payverifyState?.lastSyncedAt, isBn),
+    [payverifyState?.lastSyncedAt, isBn]
+  );
+
+  // Donut SVG geometry (C2)
+  const donutSize = 152;
+  const strokeWidth = 20;
+  const radius = (donutSize - strokeWidth * 2) / 2 + 4;
+  const center = donutSize / 2;
+  const circumference = 2 * Math.PI * radius;
+  const totalGatewaysCount = effectiveGateways.length;
+
+  let cumulativeOffset = 0;
+  const donutSegments = accountTypeSlices.map((slice, idx) => {
+    const ratio = totalGatewaysCount > 0 ? slice.value / totalGatewaysCount : 0;
+    const dashLen = Math.max(0, ratio * circumference);
+    const offset = cumulativeOffset;
+    cumulativeOffset += dashLen;
+    return {
+      ...slice,
+      idx,
+      dashArray: `${Math.max(dashLen - 1.5, 0)} ${circumference}`,
+      dashOffset: -offset,
+    };
+  });
+  const hoveredSlice = hoveredDonutIdx !== null ? donutSegments[hoveredDonutIdx] : null;
+
+  const renderGatewayCard = (gw: EffectivePaymentGatewayConfig) => {
+    const brand = getProviderBrand(gw.id, gw.name);
+    const IconComponent = brand.icon;
+    const assignedInfo = getAssignedLabel(gw.assignedTo);
+    const isRevealed = Boolean(revealedIds[gw.id]) || Boolean(gw.payverifySynced);
+    const hasPvMissingNumber = Boolean(gw.payverifySynced && gw.payverifyHasNumber === false);
+    const displayNumber = hasPvMissingNumber
+      ? ''
+      : isRevealed
+        ? gw.accountNumber || '—'
+        : maskGatewayAccountNumber(gw.accountNumber);
+    const showMobileWarning = !hasPvMissingNumber && hasNonStandardBDMobileWarning(gw);
+    const completeness = evaluateGatewayCompleteness(gw);
+
+    return (
+      <div
+        key={gw.id}
+        className={`bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 shadow-xs overflow-hidden flex flex-col justify-between transition-all hover:shadow-sm min-w-0 ${
+          !gw.isEnabled ? 'opacity-90' : ''
+        }`}
+      >
+        {/* Thin Brand Strip */}
+        <div className="h-1 w-full" style={{ backgroundColor: brand.stripColor }} />
+
+        {/* Card Header */}
+        <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-800/50 border-b border-[#EAE0C8]/70 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {gw.payverifyMethodKey ? (
+              <IntegrationLogo id={gw.payverifyMethodKey} size="sm" />
+            ) : (
+              <div
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${brand.chipBg}`}
+              >
+                <IconComponent className={`w-4 h-4 ${brand.iconColor}`} />
+              </div>
+            )}
+            <div className="min-w-0">
+              <span className="text-sm font-bold text-slate-900 dark:text-white truncate block">
+                {gw.name}
+              </span>
+              {gw.payverifySynced && (
+                <span className="text-[10px] font-bold text-[#0F766E] dark:text-teal-300 flex items-center gap-1">
+                  <Lock className="w-2.5 h-2.5 shrink-0" />
+                  <span>{t('PayVerify থেকে নেওয়া', 'Synced from PayVerify')}</span>
+                </span>
+              )}
+            </div>
           </div>
-          <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
-            Configure payment methods (bKash, Nagad, Rocket, Visa Card, Mastercard, Bank, POS), define transaction types (Send Money, Cash Out, Payment), and set checkout visibility.
-          </p>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {!hasPvMissingNumber && (
+              <button
+                type="button"
+                onClick={() => handleToggleGateway(gw.id)}
+                className={`px-2 py-0.5 rounded-full text-[11px] font-bold border cursor-pointer transition-colors ${
+                  gw.isEnabled
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+                    : 'bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
+                }`}
+              >
+                {gw.isEnabled ? t('সক্রিয়', 'Enabled') : t('নিষ্ক্রিয়', 'Disabled')}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleOpenEditModal(gw)}
+              className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-[#0F766E] dark:hover:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 rounded-lg transition-colors cursor-pointer"
+              aria-label={t('মেথড এডিট করুন', 'Edit payment method')}
+              title={t('মেথড এডিট করুন', 'Edit payment method')}
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+            </button>
+
+            {!gw.payverifySynced && (
+              <button
+                type="button"
+                onClick={() => setPendingDeleteGateway({ id: gw.id, name: gw.name })}
+                className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                aria-label={t('মেথড মুছুন', 'Delete payment method')}
+                title={t('মেথড মুছুন', 'Delete payment method')}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-row items-center gap-2 shrink-0 w-full sm:w-auto overflow-x-auto">
+        {/* Card Body */}
+        <div className="p-4 space-y-3 flex-1 text-xs min-w-0">
+          {/* Status Badges Row: Visibility + Completeness */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                {t('চেকআউট দৃশ্যমানতা', 'Checkout Visibility')}
+              </span>
+              <span
+                className={`inline-block px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${assignedInfo.bg}`}
+              >
+                {hasPvMissingNumber
+                  ? t('চেকআউটে বন্ধ আছে', 'Hidden at Checkout')
+                  : assignedInfo.label}
+              </span>
+            </div>
+
+            <div className="text-right">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                {t('সেটআপ অবস্থা', 'Setup')}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border ${
+                  hasPvMissingNumber
+                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                    : completeness.isComplete
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                }`}
+              >
+                {hasPvMissingNumber
+                  ? t('নম্বর নেই', 'No Number')
+                  : completeness.isComplete
+                    ? t('সম্পূর্ণ', 'Complete')
+                    : t('অসম্পূর্ণ', 'Incomplete')}
+              </span>
+            </div>
+          </div>
+
+          {/* Account Number (PayVerify-locked OR Masked with Reveal/Hide) */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                {getAccountNumberFieldLabel(gw.accountType)}
+              </span>
+              {gw.payverifySynced && (
+                <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                  {t('সর্বশেষ সিঙ্ক:', 'Synced:')} {formattedPvSyncedAt}
+                </span>
+              )}
+            </div>
+
+            {hasPvMissingNumber ? (
+              <div className="px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-xs font-semibold flex items-center justify-between gap-2">
+                <span>{t('PayVerify-তে নম্বর সেট করা হয়নি', 'No number set in PayVerify')}</span>
+                {payverifyState?.accountUrl && (
+                  <a
+                    href={payverifyState.accountUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E] dark:text-teal-300 hover:underline shrink-0"
+                  >
+                    <span>PayVerify</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                <p
+                  data-testid={`pg-number-${gw.id}`}
+                  className="font-mono font-bold text-slate-900 dark:text-slate-100 text-sm tracking-wide truncate"
+                >
+                  {displayNumber}
+                </p>
+                {gw.payverifyLocked ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-teal-50 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 border border-teal-200 dark:border-teal-800 shrink-0">
+                    <Lock className="w-3 h-3" />
+                    <span>PayVerify</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => toggleRevealNumber(gw.id)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#0F766E] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/60 transition-colors cursor-pointer shrink-0"
+                    aria-label={isRevealed ? t('নম্বর লুকান', 'Hide number') : t('নম্বর দেখুন', 'Reveal number')}
+                  >
+                    {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{isRevealed ? t('লুকান', 'Hide') : t('দেখুন', 'Show')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {gw.payverifyLocked && !hasPvMissingNumber && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                <span>{t('নম্বর বদলাতে PayVerify-তে যান', 'Change this number in PayVerify')}</span>
+                {payverifyState?.accountUrl && (
+                  <a
+                    href={payverifyState.accountUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-bold text-[#0F766E] dark:text-teal-300 hover:underline shrink-0"
+                  >
+                    <span>PayVerify</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            )}
+
+            {showMobileWarning && (
+              <div className="mt-1.5 flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-medium leading-snug">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {t(
+                    'নম্বরটি যাচাই করুন — সাধারণ ১১-সংখ্যার মোবাইল নম্বর নয়',
+                    'Verify number — not a standard 11-digit mobile number'
+                  )}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Optional Account Holder Name (omitted when empty) */}
+          {gw.accountHolderName && gw.accountHolderName.trim() !== '' && (
+            <div>
+              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
+                {t('অ্যাকাউন্ট হোল্ডার', 'Account Holder')}
+              </span>
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 break-words">
+                {gw.accountHolderName}
+              </p>
+            </div>
+          )}
+
+          {/* Account Type & Transaction Type Tags */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+              {t('লেনদেনের ধরন:', 'Transaction:')} {getTxTypeDisplayLabel(gw.txType)}
+            </span>
+            <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+              {t('অ্যাকাউন্ট:', 'Account:')} {getAccountTypeDisplayLabel(gw.accountType)}
+            </span>
+          </div>
+
+          {/* Customer Instructions */}
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 block mb-1">
+              {t(
+                'ক্রেতার জন্য নির্দেশনা — চেকআউট পেজে দেখানো হয়',
+                'Customer instructions — shown on the checkout page'
+              )}
+            </span>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3 break-words">
+              {gw.instructions || '—'}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="bg-[#FFF9EC] dark:bg-slate-950/60 rounded-3xl border border-[#EAE0C8] dark:border-slate-800 p-3 sm:p-5 space-y-5 min-w-0 max-w-full overflow-x-hidden">
+      {/* Header Card (Single Deep Teal Save Button, Clean Header) */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-[#EAE0C8] dark:border-slate-800 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-center shrink-0">
+              <CreditCard className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+              {t('পেমেন্ট গেটওয়ে ও মেথড সেটিংস', 'Payment Gateways & Methods Settings')}
+            </h2>
+          </div>
+
+          {formattedSavedAt && (
+            <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+              <Clock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              <span>
+                {t('সর্বশেষ সেভ:', 'Last saved:')} {formattedSavedAt}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0 w-full lg:w-auto">
           <button
             type="button"
             onClick={() => handleOpenAddModal()}
-            className="flex-1 sm:flex-initial px-3 sm:px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-slate-200 text-white dark:text-slate-900 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 shadow-sm transition-all cursor-pointer whitespace-nowrap"
+            className="px-3.5 py-2.5 rounded-xl border border-[#0F766E] dark:border-teal-500 bg-white dark:bg-slate-900 hover:bg-teal-50 dark:hover:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400 dark:text-sky-600" />
-            <span>Add Payment Method</span>
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>{t('পেমেন্ট মেথড যোগ করুন', 'Add Payment Method')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => handleSave()}
             disabled={isSaving}
-            className="flex-1 sm:flex-initial px-3 sm:px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 active:bg-sky-700 text-white text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 shadow-md shadow-sky-600/20 transition-all cursor-pointer shrink-0 disabled:opacity-50 whitespace-nowrap"
+            className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] active:bg-[#0B554F] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             {isSaving ? (
-              <RefreshCw className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" />
+              <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
             ) : (
-              <Save className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <Save className="w-4 h-4 shrink-0" />
             )}
-            <span>Save Changes</span>
+            <span>{t('সব পেমেন্ট সেটিংস সেভ করুন', 'Save All Payment Settings')}</span>
           </button>
         </div>
       </div>
 
       {saveSuccess && (
-        <div className="p-4 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 rounded-2xl flex items-center gap-3 text-xs font-bold text-emerald-800 dark:text-emerald-300 animate-in fade-in duration-200 shadow-xs">
+        <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-2xl flex items-center gap-3 text-xs font-bold text-emerald-800 dark:text-emerald-300 shadow-xs">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <div>
-            <p className="font-extrabold text-sm text-emerald-900 dark:text-emerald-200">
-              Payment Gateway Settings Updated Successfully!
-            </p>
-            <p className="text-emerald-700 dark:text-emerald-400 font-normal mt-0.5">
-              Payment methods have been saved. Customers will immediately see updated payment options in checkout.
-            </p>
-          </div>
+          <p className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200">
+            {t('পেমেন্ট গেটওয়ে সেটিংস সফলভাবে সেভ হয়েছে।', 'Payment gateway settings saved successfully.')}
+          </p>
         </div>
       )}
 
-      {/* Payment Gateway Analytics */}
-      <CollapsibleAnalyticsPanel title="Payment Gateways Overview" defaultOpen={true}>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <SaasDonutChart
-            title="Gateway Status"
-            subtitle="Active vs disabled methods"
-            data={gatewayAnalytics.statusSlices}
-            centerLabel="Gateways"
-          />
-          <SaasDonutChart
-            title="Account Type Split"
-            subtitle="Configured account categories"
-            data={gatewayAnalytics.accountTypeSlices}
-            centerLabel="Accounts"
-          />
-          <SaasBarChart
-            title="Checkout Scope Coverage"
-            subtitle="Active vs configured per checkout rule"
-            data={gatewayAnalytics.scopeBars}
-            primaryLabel="Enabled"
-            secondaryLabel="Total"
-          />
-        </div>
-      </CollapsibleAnalyticsPanel>
+      {/* PayVerify Single Source of Truth Sync Banner */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-[#EAE0C8] dark:border-slate-800 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <IntegrationLogo id="payverify" size="sm" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  PayVerify
+                </h3>
+                <span
+                  data-testid="payverify-connection-badge"
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                    payverifyState?.connected
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {payverifyState?.connected
+                    ? t('সংযুক্ত', 'Connected')
+                    : t('বিচ্ছিন্ন', 'Not Connected')}
+                </span>
+                {payverifyState?.connected && payverifyState.storeName && (
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">
+                    · {payverifyState.storeName}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {payverifyState?.connected
+                  ? `${t('সর্বশেষ সিঙ্ক:', 'Last synced:')} ${formattedPvSyncedAt}`
+                  : t(
+                      'PayVerify সংযুক্ত করলে রিসিভিং নম্বর স্বয়ংক্রিয়ভাবে সিঙ্ক হবে।',
+                      'Connect PayVerify in Integrations to sync receiving numbers automatically.'
+                    )}
+              </p>
+            </div>
+          </div>
 
-      {/* Quick Add Presets Row */}
-      <div className="hidden sm:block bg-slate-50 dark:bg-slate-800/80 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2">
-        <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-          Quick Add Preset Methods:
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {payverifyState?.connected && (
+              <button
+                type="button"
+                onClick={handleManualPayverifySync}
+                disabled={isSyncingPayverify}
+                className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPayverify ? 'animate-spin' : ''}`} />
+                <span>{t('এখনই সিঙ্ক করুন', 'Sync Now')}</span>
+              </button>
+            )}
+
+            {payverifyState?.connected && payverifyState.accountUrl && (
+              <a
+                href={payverifyState.accountUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+              >
+                <span>{t('PayVerify-তে যান', 'Open PayVerify')}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+
+            {onNavigateToIntegration && (
+              <button
+                type="button"
+                onClick={onNavigateToIntegration}
+                className="px-3 py-2 rounded-xl border border-[#0F766E]/30 dark:border-teal-700 bg-teal-50/60 dark:bg-teal-950/30 hover:bg-teal-100/70 text-[#0F766E] dark:text-teal-300 text-xs font-bold cursor-pointer transition-colors"
+              >
+                {t('ইন্টিগ্রেশন ট্যাব', 'Integrations Tab')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {payverifyState?.connected && payverifyState.stale && (
+          <div className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              {payverifyState.errorMessageBn ||
+                t(
+                  `PayVerify সার্ভারের সাথে সংযোগ নেই — সর্বশেষ সিঙ্ক: ${formattedPvSyncedAt}`,
+                  `PayVerify unreachable — showing last sync: ${formattedPvSyncedAt}`
+                )}
+            </span>
+          </div>
+        )}
+
+        {payverifySyncFeedback && !payverifyState?.stale && (
+          <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{payverifySyncFeedback}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Online Payment Gateways API Status (from Integration Hub) */}
+      {(onlineHubGateways.length > 0 || onNavigateToIntegration) && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-[#EAE0C8] dark:border-slate-800 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {t('অনলাইন পেমেন্ট গেটওয়ে সংযোগ', 'Online Payment Gateways API Connection')}
+              </h3>
+            </div>
+            {onNavigateToIntegration && (
+              <button
+                type="button"
+                onClick={onNavigateToIntegration}
+                className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold cursor-pointer transition-colors"
+              >
+                {t('ইন্টিগ্রেশনে ম্যানেজ করুন', 'Manage in SYSTEM Integrations')}
+              </button>
+            )}
+          </div>
+          {onlineHubGateways.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              {onlineHubGateways.map((gw) => {
+                const isConnected = gw.status === 'connected' && !gw.disconnected;
+                const isPartial = gw.status === 'partial' && !gw.disconnected;
+                return (
+                  <div
+                    key={gw.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 p-2.5 space-y-1 min-w-0"
+                  >
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {gw.name}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span
+                        className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          gw.disconnected
+                            ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'
+                            : isConnected
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                              : isPartial
+                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {gw.disconnected
+                          ? t('বিচ্ছিন্ন', 'Disconnected')
+                          : isConnected
+                            ? t('সংযুক্ত', 'Connected')
+                            : isPartial
+                              ? t('আংশিক', 'Partial')
+                              : t('সংযুক্ত নয়', 'Not Connected')}
+                      </span>
+                      {isConnected && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-50 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                          {gw.environment === 'live' ? t('লাইভ', 'Live') : t('স্যান্ডবক্স', 'Sandbox')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Overview & Health Analytics (C1 Status Summary, C2 Account Type Split Donut, C4 Collections by Gateway) */}
+      <div className="bg-white/75 dark:bg-slate-900/70 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setAnalyticsOpen((prev) => !prev)}
+          className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+            <BarChart3 className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+            <span>{t('পেমেন্ট গেটওয়ে ওভারভিউ', 'Payment Gateways Overview')}</span>
+          </span>
+          {analyticsOpen ? (
+            <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+          )}
+        </button>
+
+        {analyticsOpen && (
+          <div className="p-4 sm:p-5 pt-1 space-y-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* C1: Gateway Status Summary Strip/Card + Single Scope Line (Fix 3 / C3) */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between gap-4">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {t('গেটওয়ে স্ট্যাটাস সারসংক্ষেপ', 'Gateway Status Summary')}
+                </h3>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 p-3">
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+                      {t('মোট গেটওয়ে', 'Total')}
+                    </span>
+                    <span className="text-xl font-bold text-slate-900 dark:text-white tabular-nums mt-1 block">
+                      {formatPgDigits(gateways.length, isBn)}
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-3">
+                    <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 block">
+                      {t('সক্রিয়', 'Enabled')}
+                    </span>
+                    <span className="text-xl font-bold text-emerald-700 dark:text-emerald-300 tabular-nums mt-1 block">
+                      {formatPgDigits(activeGateways.length, isBn)}
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl border border-rose-200/80 dark:border-rose-800/60 bg-rose-50/50 dark:bg-rose-950/30 p-3">
+                    <span className="text-[11px] font-semibold text-rose-800 dark:text-rose-300 block">
+                      {t('নিষ্ক্রিয়', 'Disabled')}
+                    </span>
+                    <span className="text-xl font-bold text-rose-700 dark:text-rose-300 tabular-nums mt-1 block">
+                      {formatPgDigits(disabledGateways.length, isBn)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Single Scope Line (C3) */}
+                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                  <span>
+                    {scopeSummary.allVisibleEverywhere
+                      ? t('সব গেটওয়ে সব চেকআউটে দৃশ্যমান', 'All gateways are visible on all checkouts')
+                      : isBn
+                        ? `সব চেকআউটে ${formatPgDigits(scopeSummary.counts.all, true)}টি · শুধু সম্পূর্ণ অগ্রিমে ${formatPgDigits(scopeSummary.counts.full, true)}টি · শুধু ডেলিভারি চার্জে ${formatPgDigits(scopeSummary.counts.delivery_only, true)}টি · শুধু ক্যাশ অন ডেলিভারিতে ${formatPgDigits(scopeSummary.counts.cod, true)}টি`
+                        : `All checkouts: ${scopeSummary.counts.all} · Full Payment: ${scopeSummary.counts.full} · Delivery Fee: ${scopeSummary.counts.delivery_only} · COD Only: ${scopeSummary.counts.cod}`}
+                  </span>
+                </div>
+              </div>
+
+              {/* C2: Improved Account Type Split Donut (Palette-only Deep Teal + Slate, no duplicate badge) */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3">
+                  {t('অ্যাকাউন্ট ধরন বিভাজন', 'Account Type Split')}
+                </h3>
+
+                {totalGatewaysCount === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {t('কোনো গেটওয়ে যুক্ত নেই', 'No gateways configured')}
+                  </div>
+                ) : (
+                  <div className="flex flex-col sm:flex-row items-center gap-4">
+                    <div className="relative shrink-0" style={{ width: donutSize, height: donutSize }}>
+                      <svg
+                        width={donutSize}
+                        height={donutSize}
+                        viewBox={`0 0 ${donutSize} ${donutSize}`}
+                        className="-rotate-90"
+                      >
+                        <circle
+                          cx={center}
+                          cy={center}
+                          r={radius}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={strokeWidth}
+                          className="text-slate-100 dark:text-slate-800"
+                        />
+                        {donutSegments.map((seg) => {
+                          const isHovered = hoveredDonutIdx === seg.idx;
+                          return (
+                            <circle
+                              key={seg.id}
+                              cx={center}
+                              cy={center}
+                              r={radius}
+                              fill="none"
+                              stroke={seg.color}
+                              strokeWidth={isHovered ? strokeWidth + 3 : strokeWidth}
+                              strokeDasharray={seg.dashArray}
+                              strokeDashoffset={seg.dashOffset}
+                              strokeLinecap="butt"
+                              onMouseEnter={() => setHoveredDonutIdx(seg.idx)}
+                              onMouseLeave={() => setHoveredDonutIdx(null)}
+                              className="transition-all duration-150"
+                              style={{
+                                opacity: hoveredDonutIdx !== null && !isHovered ? 0.55 : 1,
+                              }}
+                            />
+                          );
+                        })}
+                      </svg>
+
+                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-3">
+                        {hoveredSlice ? (
+                          <>
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate max-w-[92px]">
+                              {getAccountTypeDisplayLabel(hoveredSlice.label)}
+                            </span>
+                            <span className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                              {formatPgDigits(hoveredSlice.value, isBn)} ({formatPgDigits(hoveredSlice.pct, isBn)}%)
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                            {isBn
+                              ? `${formatPgDigits(totalGatewaysCount, true)}টি অ্যাকাউন্ট`
+                              : `${totalGatewaysCount} Accounts`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="w-full flex-1 space-y-2">
+                      {donutSegments.map((seg) => {
+                        const isHovered = hoveredDonutIdx === seg.idx;
+                        return (
+                          <div
+                            key={seg.id}
+                            onMouseEnter={() => setHoveredDonutIdx(seg.idx)}
+                            onMouseLeave={() => setHoveredDonutIdx(null)}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                              isHovered
+                                ? 'bg-slate-100 dark:bg-slate-800'
+                                : 'bg-slate-50/70 dark:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: seg.color }}
+                              />
+                              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                {getAccountTypeDisplayLabel(seg.label)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {formatPgDigits(seg.value, isBn)}
+                              </span>
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                ({formatPgDigits(seg.pct, isBn)}%)
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* C4: Compact Collections by Gateway Health Summary (COD listed separately) */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {t('গেটওয়ে অনুযায়ী সংগ্রহ সারসংক্ষেপ', 'Collections by Gateway')}
+              </h3>
+
+              {/* Desktop / Tablet Table */}
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
+                      <th className="py-2 pr-3 font-bold">{t('গেটওয়ে', 'Gateway')}</th>
+                      <th className="py-2 px-3 font-bold">{t('অবস্থা', 'Status')}</th>
+                      <th className="py-2 px-3 font-bold text-right">{t('অর্ডার সংখ্যা', 'Orders')}</th>
+                      <th className="py-2 pl-3 font-bold text-right">{t('সংগৃহীত পরিমাণ', 'Amount Collected')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {collectionsSummary.rows.map((row) => (
+                      <tr key={row.gatewayId}>
+                        <td className="py-2.5 pr-3 font-bold text-slate-900 dark:text-white">
+                          {row.name}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                              row.isEnabled
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                : 'bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                            }`}
+                          >
+                            {row.isEnabled ? t('সক্রিয়', 'Enabled') : t('নিষ্ক্রিয়', 'Disabled')}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                          {formatPgDigits(row.ordersCount, isBn)}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right font-bold text-slate-900 dark:text-white tabular-nums">
+                          {formatPgCurrency(row.amountCollected, isBn)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40">
+                      <td className="py-2.5 pr-3 pl-2 font-bold text-slate-900 dark:text-white">
+                        <span>{t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery (COD)')}</span>
+                        <span className="ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                          {t('নন-গেটওয়ে মেথড', 'Non-gateway method')}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                            collectionsSummary.codRow.isEnabled
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                              : 'bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                          }`}
+                        >
+                          {collectionsSummary.codRow.isEnabled
+                            ? t('সক্রিয়', 'Enabled')
+                            : t('নিষ্ক্রিয়', 'Disabled')}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                        {formatPgDigits(collectionsSummary.codRow.ordersCount, isBn)}
+                      </td>
+                      <td className="py-2.5 pl-3 pr-2 text-right font-bold text-slate-900 dark:text-white tabular-nums">
+                        {formatPgCurrency(collectionsSummary.codRow.amountCollected, isBn)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+
+              {/* Mobile (<640px) Stacked Rows */}
+              <div className="sm:hidden space-y-2">
+                {collectionsSummary.rows.map((row) => (
+                  <div
+                    key={row.gatewayId}
+                    className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/50 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block truncate">
+                        {row.name}
+                      </span>
+                      <span
+                        className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          row.isEnabled
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                        }`}
+                      >
+                        {row.isEnabled ? t('সক্রিয়', 'Enabled') : t('নিষ্ক্রিয়', 'Disabled')}
+                      </span>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                        {formatPgCurrency(row.amountCollected, isBn)}
+                      </span>
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                        {isBn
+                          ? `${formatPgDigits(row.ordersCount, true)}টি অর্ডার`
+                          : `${row.ordersCount} orders`}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+
+                <div className="p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-800/80 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                      {t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery (COD)')}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                        {t('নন-গেটওয়ে মেথড', 'Non-gateway method')}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          collectionsSummary.codRow.isEnabled
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                        }`}
+                      >
+                        {collectionsSummary.codRow.isEnabled
+                          ? t('সক্রিয়', 'Enabled')
+                          : t('নিষ্ক্রিয়', 'Disabled')}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0 tabular-nums">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                      {formatPgCurrency(collectionsSummary.codRow.amountCollected, isBn)}
+                    </span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                      {isBn
+                        ? `${formatPgDigits(collectionsSummary.codRow.ordersCount, true)}টি অর্ডার`
+                        : `${collectionsSummary.codRow.ordersCount} orders`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Quick Add Presets Row (Shows Added or Not Configured cleanly) */}
+      <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 shadow-xs space-y-2.5">
+        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block">
+          {t('দ্রুত প্রিসেট মেথড যোগ করুন', 'Quick Add Preset Methods')}
         </span>
         <div className="flex flex-wrap gap-2">
           {PRESET_METHODS.map((preset) => {
@@ -578,13 +1549,17 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 key={preset.name}
                 type="button"
                 onClick={() => handleOpenAddModal(preset)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-sky-400 dark:hover:border-sky-500 hover:bg-sky-50/50 dark:hover:bg-sky-950/50 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-all cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/60 hover:border-[#0F766E] dark:hover:border-teal-500 hover:bg-teal-50/50 dark:hover:bg-teal-950/40 text-xs font-semibold text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <Plus className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
                 <span>{preset.name}</span>
-                {alreadyExists && (
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/80 px-1.5 py-0.2 rounded">
-                    Added
+                {alreadyExists ? (
+                  <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded">
+                    {t('যুক্ত আছে', 'Added')}
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-slate-600 dark:text-slate-300 font-semibold bg-slate-200/70 dark:bg-slate-700 px-1.5 py-0.5 rounded">
+                    {t('কনফিগার করা হয়নি', 'Not Configured')}
                   </span>
                 )}
               </button>
@@ -594,24 +1569,26 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
       </div>
 
       {/* Checkout Payment Options Toggles */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-[#EAE0C8] dark:border-slate-800 shadow-xs space-y-4">
         <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-amber-500" />
+          <span className="w-2 h-2 rounded-full bg-[#F2A007] shrink-0" />
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Available Checkout Payment Methods
+            {t('পেমেন্ট অপশন (চেকআউট ও ল্যান্ডিং পেজ)', 'Payment Options (Checkout & Landing Pages)')}
           </h3>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           {/* 1. Cash on Delivery */}
-          <div
-            className={`p-4 rounded-xl border transition-all ${
-              enableCod ? 'bg-sky-50/50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 opacity-60'
+          <label
+            className={`p-4 rounded-xl border transition-colors cursor-pointer block ${
+              enableCod
+                ? 'bg-teal-50/45 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800'
+                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 opacity-75'
             }`}
           >
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                1. Cash on Delivery (COD)
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {t('১. ক্যাশ অন ডেলিভারি', '1. Cash on Delivery (COD)')}
               </span>
               <input
                 type="checkbox"
@@ -619,25 +1596,36 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 onChange={(e) => {
                   const val = e.target.checked;
                   setEnableCod(val);
-                  persistSettings(gateways, val, enableFullPayment, enableDeliveryOnlyPayment, paymentNotice);
+                  persistSettings(
+                    gateways,
+                    val,
+                    enableFullPayment,
+                    enableDeliveryOnlyPayment,
+                    paymentNotice
+                  );
                 }}
-                className="w-4 h-4 accent-sky-600 rounded cursor-pointer"
+                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
               />
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Customer pays 100% amount in cash or via rider POS device upon doorstep parcel handover.
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              {t(
+                'ক্রেতা পার্সেল হাতে পেয়ে ডেলিভারি রাইডারের কাছে সম্পূর্ণ টাকা পরিশোধ করবেন।',
+                'Customer pays 100% of the order amount upon doorstep parcel delivery.'
+              )}
             </p>
-          </div>
+          </label>
 
-          {/* 2. Full Payment */}
-          <div
-            className={`p-4 rounded-xl border transition-all ${
-              enableFullPayment ? 'bg-sky-50/50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 opacity-60'
+          {/* 2. Full Advance Payment (lists ONLY configured methods) */}
+          <label
+            className={`p-4 rounded-xl border transition-colors cursor-pointer block ${
+              enableFullPayment
+                ? 'bg-teal-50/45 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800'
+                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 opacity-75'
             }`}
           >
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                2. Full Advance Payment
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {t('২. সম্পূর্ণ অগ্রিম পেমেন্ট', '2. Full Advance Payment')}
               </span>
               <input
                 type="checkbox"
@@ -645,25 +1633,35 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 onChange={(e) => {
                   const val = e.target.checked;
                   setEnableFullPayment(val);
-                  persistSettings(gateways, enableCod, val, enableDeliveryOnlyPayment, paymentNotice);
+                  persistSettings(
+                    gateways,
+                    enableCod,
+                    val,
+                    enableDeliveryOnlyPayment,
+                    paymentNotice
+                  );
                 }}
-                className="w-4 h-4 accent-sky-600 rounded cursor-pointer"
+                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
               />
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Customer pays 100% total amount in advance using bKash, Nagad, Rocket, or Card.
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isBn
+                ? `ক্রেতা ${configuredGatewayNames}-এর মাধ্যমে মোট টাকার ১০০% অগ্রিম পরিশোধ করবেন।`
+                : `Customer pays 100% total amount in advance using ${configuredGatewayNames}.`}
             </p>
-          </div>
+          </label>
 
-          {/* 3. Only Delivery Charge */}
-          <div
-            className={`p-4 rounded-xl border transition-all ${
-              enableDeliveryOnlyPayment ? 'bg-sky-50/50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 opacity-60'
+          {/* 3. Delivery Charge Only */}
+          <label
+            className={`p-4 rounded-xl border transition-colors cursor-pointer block ${
+              enableDeliveryOnlyPayment
+                ? 'bg-teal-50/45 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800'
+                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 opacity-75'
             }`}
           >
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                3. Delivery Charge Only
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {t('৩. শুধু ডেলিভারি চার্জ', '3. Delivery Charge Only')}
               </span>
               <input
                 type="checkbox"
@@ -671,211 +1669,127 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 onChange={(e) => {
                   const val = e.target.checked;
                   setEnableDeliveryOnlyPayment(val);
-                  persistSettings(gateways, enableCod, enableFullPayment, val, paymentNotice);
+                  persistSettings(
+                    gateways,
+                    enableCod,
+                    enableFullPayment,
+                    val,
+                    paymentNotice
+                  );
                 }}
-                className="w-4 h-4 accent-sky-600 rounded cursor-pointer"
+                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
               />
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Customer pays only the delivery fee in advance, with product cost due upon delivery.
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              {t(
+                'ক্রেতা শুধু ডেলিভারি চার্জ অগ্রিম পরিশোধ করবেন এবং পণ্যের মূল্য ডেলিভারির সময় দেবেন।',
+                'Customer pays only the delivery fee in advance, with product cost due upon delivery.'
+              )}
             </p>
-          </div>
+          </label>
         </div>
 
-        {/* Global checkout notice */}
-        <div className="pt-2">
-          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-            General Payment Notice / Instructions Banner
+        {/* Global checkout notice (Fix 8: dark slate readable contrast) */}
+        <div className="pt-1">
+          <label
+            htmlFor="general-payment-notice-input"
+            className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5"
+          >
+            {t(
+              'সাধারণ পেমেন্ট নোটিশ ও নির্দেশনা ব্যানার',
+              'General Payment Notice / Instructions Banner'
+            )}
           </label>
           <input
+            id="general-payment-notice-input"
             type="text"
             value={paymentNotice}
             onChange={(e) => setPaymentNotice(e.target.value)}
-            placeholder="e.g. Enter correct transaction ID and sender number to avoid order delays."
-            className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 focus:ring-2 focus:ring-sky-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+            placeholder={t(
+              'যেমন: অর্ডার বিলম্ব এড়াতে সঠিক TrxID ও প্রেরকের নম্বর দিন।',
+              'e.g. Enter correct transaction ID and sender number to avoid order delays.'
+            )}
+            className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 focus:outline-hidden focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
           />
         </div>
       </div>
 
-      {/* Gateway Cards Grid */}
+      {/* Active Payment Gateways Grid */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-            <span>Active Payment Gateways ({gateways.length})</span>
+        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+          {isBn
+            ? `সক্রিয় পেমেন্ট গেটওয়ে (${formatPgDigits(activeGateways.length, true)})`
+            : `Active Payment Gateways (${activeGateways.length})`}
+        </h3>
+
+        {activeGateways.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-6 text-center text-xs text-slate-600 dark:text-slate-400">
+            {t('কোনো সক্রিয় পেমেন্ট গেটওয়ে নেই।', 'No active payment gateways configured.')}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+            {activeGateways.map(renderGatewayCard)}
+          </div>
+        )}
+      </div>
+
+      {/* Disabled / Inactive Gateways Section — rendered ONLY when disabled gateways exist */}
+      {disabledGateways.length > 0 && (
+        <div className="space-y-3 pt-1">
+          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
+            {isBn
+              ? `নিষ্ক্রিয় পেমেন্ট গেটওয়ে (${formatPgDigits(disabledGateways.length, true)})`
+              : `Inactive Payment Gateways (${disabledGateways.length})`}
           </h3>
-          <span className="hidden sm:inline text-xs text-slate-500">
-            Click Edit on any card to update credentials, transaction types, or visibility
-          </span>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+            {disabledGateways.map(renderGatewayCard)}
+          </div>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {gateways.map((gw) => {
-            const brand = getProviderBrand(gw.id, gw.name);
-            const IconComponent = brand.icon;
-            const assignedInfo = getAssignedLabel(gw.assignedTo);
-
-            return (
-              <div
-                key={gw.id}
-                className={`bg-white rounded-2xl border ${brand.border} shadow-xs overflow-hidden flex flex-col justify-between transition-all hover:shadow-sm`}
-              >
-                {/* Card Header */}
-                <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <IconComponent className={`w-4 h-4 ${brand.iconColor}`} />
-                    <span className="text-sm font-black text-slate-800">{gw.name}</span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleGateway(gw.id)}
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition-colors ${
-                        gw.isEnabled
-                          ? 'bg-emerald-100 text-emerald-700 border border-emerald-200 hover:bg-emerald-200'
-                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                      }`}
-                    >
-                      {gw.isEnabled ? 'Active' : 'Disabled'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditModal(gw)}
-                      className="p-1 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded-lg transition-colors cursor-pointer"
-                      title="Edit this payment method"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteGateway(gw.id, gw.name)}
-                      className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                      title="Delete payment method"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Card Body */}
-                <div className="p-4 space-y-3 flex-1 text-xs">
-                  {/* Assigned to checkout category banner */}
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-500 block mb-1">
-                      Checkout Visibility:
-                    </span>
-                    <span
-                      className={`inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold border ${assignedInfo.bg}`}
-                    >
-                      {assignedInfo.label}
-                    </span>
-                  </div>
-
-                  {/* Account / Card Number */}
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-500 block mb-0.5">
-                      Account / Card / IBAN Number:
-                    </span>
-                    <p className="font-mono font-black text-slate-900 text-sm bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200 inline-block">
-                      {gw.accountNumber || 'N/A'}
-                    </p>
-                  </div>
-
-                  {/* Tags */}
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                      Transaction Type: {gw.txType}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                      Account Type: {gw.accountType}
-                    </span>
-                  </div>
-
-                  {/* Instructions */}
-                  <div className="pt-2 border-t border-slate-100">
-                    <span className="text-[10px] font-bold text-slate-500 block mb-1">
-                      Customer Instructions:
-                    </span>
-                    <p className="text-[11px] text-slate-600 italic leading-relaxed line-clamp-2">
-                      {gw.instructions}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Quick Save Footer */}
-      <div className="p-4 bg-slate-900 text-white rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 shadow-lg">
-        <div className="flex items-center gap-2 text-xs text-slate-300">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>
-            Changes made here are permanently saved to Firestore & synced real-time with customer checkouts.
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => handleSave()}
-          disabled={isSaving}
-          className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:bg-emerald-600 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50"
-        >
-          {isSaving ? (
-            <RefreshCw className="w-4 h-4 animate-spin" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4" />
-          )}
-          <span>Apply & Save All Changes</span>
-        </button>
-      </div>
+      )}
 
       {/* ADD / EDIT PAYMENT METHOD MODAL */}
       {isModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setIsModalOpen(false);
           }}
         >
-          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md sm:max-w-lg w-full max-h-[92vh] sm:max-h-[88vh] flex flex-col p-3.5 sm:p-5 shadow-2xl border border-slate-200 animate-in slide-in-from-bottom-6 sm:zoom-in-95 duration-150 my-0 sm:my-auto">
-            {/* Header */}
-            <div className="flex justify-between items-center pb-2.5 border-b border-slate-100 shrink-0">
-              <div className="flex items-center gap-2">
-                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
-                  <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-md sm:max-w-lg w-full max-h-[92vh] sm:max-h-[88vh] flex flex-col p-4 sm:p-5 shadow-2xl border border-[#EAE0C8] dark:border-slate-800 my-0 sm:my-auto">
+            {/* Modal Header (No subtitle) */}
+            <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-[#0F766E] dark:text-teal-400 flex items-center justify-center shrink-0">
+                  <CreditCard className="w-4 h-4" />
                 </div>
-                <div>
-                  <h4 className="text-sm sm:text-base font-black text-slate-900 leading-tight">
-                    {editingGatewayId ? 'Edit Payment Method' : 'Add Payment Method'}
-                  </h4>
-                  <p className="text-[10px] sm:text-[11px] text-slate-500">
-                    Set up payment account details for checkout
-                  </p>
-                </div>
+                <h4 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  {editingGatewayId
+                    ? t('পেমেন্ট মেথড এডিট করুন', 'Edit Payment Method')
+                    : t('পেমেন্ট মেথড যোগ করুন', 'Add Payment Method')}
+                </h4>
               </div>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label={t('বন্ধ করুন', 'Close')}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {formError && (
-              <div className="mt-2 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-bold flex items-center gap-2 shrink-0">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span className="text-[11px]">{formError}</span>
+              <div className="mt-2.5 p-2.5 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 font-bold flex items-center gap-2 shrink-0">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{formError}</span>
               </div>
             )}
 
-            {/* Quick Auto-Fill Chips for Mobile Efficiency */}
-            <div className="py-2 overflow-x-auto no-scrollbar flex items-center gap-1.5 border-b border-slate-100 shrink-0">
-              <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 shrink-0 mr-0.5">Quick Auto-Fill:</span>
+            {/* Quick Auto-Fill Chips */}
+            <div className="py-2.5 overflow-x-auto no-scrollbar flex items-center gap-1.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
+              <span className="text-[10px] font-bold text-slate-600 dark:text-slate-400 shrink-0 mr-1">
+                {t('দ্রুত নির্বাচন:', 'Quick Fill:')}
+              </span>
               {[
                 { name: 'bKash Personal', type: 'Personal', tx: 'Send Money' },
                 { name: 'Nagad Personal', type: 'Personal', tx: 'Send Money' },
@@ -883,7 +1797,6 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 { name: 'Upay Personal', type: 'Personal', tx: 'Send Money' },
                 { name: 'Visa / Mastercard', type: 'Card', tx: 'Card Payment' },
                 { name: 'Bank Account', type: 'Bank', tx: 'Bank Transfer' },
-                { name: 'Cash on Delivery', type: 'Personal', tx: 'Payment' },
               ].map((chip) => (
                 <button
                   key={chip.name}
@@ -893,209 +1806,301 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                     setFormAccountType(chip.type);
                     setFormTxType(chip.tx);
                   }}
-                  className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-sky-100 hover:text-sky-700 text-slate-700 text-[10px] font-bold shrink-0 transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/60 hover:text-[#0F766E] dark:hover:text-teal-300 text-slate-700 dark:text-slate-200 text-[11px] font-semibold shrink-0 transition-colors cursor-pointer"
                 >
                   {chip.name}
                 </button>
               ))}
             </div>
 
-            {/* Form Fields - Scrollable Body */}
-            <form onSubmit={handleSaveModal} className="mt-2.5 space-y-2.5 text-xs overflow-y-auto flex-1 pr-0.5">
-              {/* Name & Account Number Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <form
+              onSubmit={handleSaveModal}
+              className="mt-3 space-y-3 text-xs overflow-y-auto flex-1 pr-0.5"
+            >
+              {/* Name & Account Number */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-                    Payment Method Name *
+                  <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                    {t('পেমেন্ট মেথডের নাম', 'Payment Method Name')} *
                   </label>
                   <input
                     type="text"
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder="e.g. bKash Personal, Visa Card"
-                    className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-sky-500 bg-white font-medium"
+                    placeholder={t('যেমন: bKash, Nagad', 'e.g. bKash, Nagad')}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 focus:outline-hidden focus:border-[#0F766E] bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
                     required
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-                    Account / Card Number *
+                  <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                    {getAccountNumberFieldLabel(formAccountType)} {!formPayverifyLocked && '*'}
                   </label>
                   <input
                     type="text"
                     value={formAccountNumber}
-                    onChange={(e) => setFormAccountNumber(e.target.value)}
-                    placeholder="e.g. 01712-XXXXXX"
-                    className="w-full px-2.5 py-1.5 text-xs font-mono rounded-xl border border-slate-200 focus:outline-hidden focus:border-sky-500 bg-white font-bold"
-                    required
+                    onChange={(e) => {
+                      if (!formPayverifyLocked) setFormAccountNumber(e.target.value);
+                    }}
+                    readOnly={formPayverifyLocked}
+                    disabled={formPayverifyLocked}
+                    placeholder={formPayverifyLocked ? t('PayVerify-তে সেট করা নেই', 'Not set in PayVerify') : '017XXXXXXXX'}
+                    className={`w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 focus:outline-hidden font-bold ${
+                      formPayverifyLocked
+                        ? 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 cursor-not-allowed'
+                        : 'focus:border-[#0F766E] bg-white dark:bg-slate-800 text-slate-900 dark:text-white'
+                    }`}
+                    required={!formPayverifyLocked}
                   />
+                  {formPayverifyLocked && (
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[#0F766E] dark:text-teal-300 font-semibold">
+                      <span>{t('নম্বর বদলাতে PayVerify-তে যান', 'Change this number in PayVerify')}</span>
+                      {payverifyState?.accountUrl && (
+                        <a
+                          href={payverifyState.accountUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 hover:underline shrink-0"
+                        >
+                          <span>PayVerify</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Where to show (Category Assignment) */}
-              <div className="p-2 sm:p-2.5 bg-sky-50/60 rounded-xl border border-sky-100 space-y-1">
-                <label className="block text-[10px] sm:text-[11px] font-black text-sky-950">
-                  Where to Show on Checkout? *
+              {/* Non-blocking mobile format warning inside modal when applicable */}
+              {formAccountNumber.trim() !== '' &&
+                isMobileMoneyGateway({
+                  id: editingGatewayId || formName,
+                  name: formName,
+                  accountType: formAccountType,
+                }) &&
+                hasNonStandardBDMobileWarning({
+                  id: editingGatewayId || formName,
+                  name: formName,
+                  accountType: formAccountType,
+                  accountNumber: formAccountNumber,
+                }) && (
+                  <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      {t(
+                        'নম্বরটি যাচাই করুন — সাধারণ ১১-সংখ্যার মোবাইল নম্বর নয়',
+                        'Verify number — not a standard 11-digit mobile number'
+                      )}
+                    </span>
+                  </div>
+                )}
+
+              {/* Optional Account Holder Name */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                  {t('অ্যাকাউন্ট হোল্ডারের নাম (ঐচ্ছিক)', 'Account Holder Name (Optional)')}
                 </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <label className="flex items-center gap-1.5 p-1.5 bg-white rounded-lg border border-slate-200 cursor-pointer hover:border-sky-300">
-                    <input
-                      type="radio"
-                      name="assignedTo"
-                      value="all"
-                      checked={formAssignedTo === 'all'}
-                      onChange={() => setFormAssignedTo('all')}
-                      className="accent-sky-600 w-3 h-3"
-                    />
-                    <span className="text-[10px] sm:text-[11px] font-bold text-slate-800">
-                      All Checkouts
-                    </span>
-                  </label>
+                <input
+                  type="text"
+                  value={formAccountHolderName}
+                  onChange={(e) => setFormAccountHolderName(e.target.value)}
+                  placeholder={t('যেমন: KenaX BD Enterprise', 'e.g. KenaX BD Enterprise')}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 focus:outline-hidden focus:border-[#0F766E] bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
+                />
+              </div>
 
-                  <label className="flex items-center gap-1.5 p-1.5 bg-white rounded-lg border border-slate-200 cursor-pointer hover:border-sky-300">
-                    <input
-                      type="radio"
-                      name="assignedTo"
-                      value="full"
-                      checked={formAssignedTo === 'full'}
-                      onChange={() => setFormAssignedTo('full')}
-                      className="accent-sky-600 w-3 h-3"
-                    />
-                    <span className="text-[10px] sm:text-[11px] font-bold text-slate-800">
-                      Full Payment Only
-                    </span>
-                  </label>
-
-                  <label className="flex items-center gap-1.5 p-1.5 bg-white rounded-lg border border-slate-200 cursor-pointer hover:border-sky-300">
-                    <input
-                      type="radio"
-                      name="assignedTo"
-                      value="delivery_only"
-                      checked={formAssignedTo === 'delivery_only'}
-                      onChange={() => setFormAssignedTo('delivery_only')}
-                      className="accent-sky-600 w-3 h-3"
-                    />
-                    <span className="text-[10px] sm:text-[11px] font-bold text-slate-800">
-                      Delivery Charge Only
-                    </span>
-                  </label>
-
-                  <label className="flex items-center gap-1.5 p-1.5 bg-white rounded-lg border border-slate-200 cursor-pointer hover:border-sky-300">
-                    <input
-                      type="radio"
-                      name="assignedTo"
-                      value="cod"
-                      checked={formAssignedTo === 'cod'}
-                      onChange={() => setFormAssignedTo('cod')}
-                      className="accent-sky-600 w-3 h-3"
-                    />
-                    <span className="text-[10px] sm:text-[11px] font-bold text-slate-800">
-                      COD Only
-                    </span>
-                  </label>
+              {/* Where to Show on Checkout */}
+              <div className="p-3 bg-teal-50/50 dark:bg-teal-950/25 rounded-xl border border-teal-200/70 dark:border-teal-800/60 space-y-2">
+                <label className="block text-[11px] font-bold text-slate-900 dark:text-white">
+                  {t('চেকআউটে কোথায় দেখাবে?', 'Where to Show on Checkout?')} *
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { value: 'all' as PaymentAssignedCategory, label: t('সব চেকআউটে', 'All Checkouts') },
+                    { value: 'full' as PaymentAssignedCategory, label: t('শুধু সম্পূর্ণ অগ্রিম', 'Full Payment Only') },
+                    {
+                      value: 'delivery_only' as PaymentAssignedCategory,
+                      label: t('শুধু ডেলিভারি চার্জ', 'Delivery Charge Only'),
+                    },
+                    { value: 'cod' as PaymentAssignedCategory, label: t('শুধু ক্যাশ অন ডেলিভারি', 'COD Only') },
+                  ].map((opt) => (
+                    <label
+                      key={opt.value}
+                      className="flex items-center gap-2 p-2 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:border-[#0F766E]"
+                    >
+                      <input
+                        type="radio"
+                        name="assignedTo"
+                        value={opt.value}
+                        checked={formAssignedTo === opt.value}
+                        onChange={() => setFormAssignedTo(opt.value)}
+                        className="accent-[#0F766E] w-3.5 h-3.5"
+                      />
+                      <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                        {opt.label}
+                      </span>
+                    </label>
+                  ))}
                 </div>
               </div>
 
-              {/* Account Type & Transaction Type Grid */}
-              <div className="grid grid-cols-2 gap-2">
+              {/* Account Type & Transaction Type */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-                    Account Type
+                  <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                    {t('অ্যাকাউন্টের ধরন', 'Account Type')}
                   </label>
                   <select
                     value={formAccountType}
                     onChange={(e) => setFormAccountType(e.target.value)}
-                    className="w-full px-2 py-1.5 text-xs rounded-xl border border-slate-200 bg-white font-semibold focus:outline-hidden focus:border-sky-500"
+                    className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:border-[#0F766E]"
                   >
-                    <option value="Personal">Personal</option>
-                    <option value="Merchant">Merchant</option>
-                    <option value="Agent">Agent</option>
-                    <option value="Card">Card (Visa/MC)</option>
-                    <option value="Bank">Bank Account</option>
+                    <option value="Personal">{t('পার্সোনাল', 'Personal')}</option>
+                    <option value="Merchant">{t('মার্চেন্ট', 'Merchant')}</option>
+                    <option value="Agent">{t('এজেন্ট', 'Agent')}</option>
+                    <option value="Card">{t('কার্ড', 'Card')}</option>
+                    <option value="Bank">{t('ব্যাংক অ্যাকাউন্ট', 'Bank Account')}</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-                    Transaction Type
+                  <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                    {t('লেনদেনের ধরন', 'Transaction Type')}
                   </label>
                   <input
                     type="text"
                     value={formTxType}
                     onChange={(e) => setFormTxType(e.target.value)}
-                    placeholder="e.g. Send Money"
-                    className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 bg-white font-semibold focus:outline-hidden focus:border-sky-500"
+                    placeholder="Send Money"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:border-[#0F766E]"
                   />
                 </div>
               </div>
 
               {/* Quick Transaction Type Tags */}
-              <div className="flex flex-wrap gap-1">
-                {['Send Money', 'Cash Out', 'Payment', 'Card Payment', 'Bank Transfer'].map((t) => (
+              <div className="flex flex-wrap gap-1.5">
+                {['Send Money', 'Payment', 'Card Payment', 'Bank Transfer'].map((txOpt) => (
                   <button
-                    key={t}
+                    key={txOpt}
                     type="button"
-                    onClick={() => setFormTxType(t)}
-                    className={`px-1.5 py-0.5 text-[9px] rounded font-bold transition-colors cursor-pointer ${
-                      formTxType === t ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    onClick={() => setFormTxType(txOpt)}
+                    className={`px-2 py-1 text-[10px] rounded-lg font-bold transition-colors cursor-pointer ${
+                      formTxType === txOpt
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
-                    {t}
+                    {getTxTypeDisplayLabel(txOpt)}
                   </button>
                 ))}
               </div>
 
-              {/* Customer Instructions */}
+              {/* Customer Instructions (Fix 7: clear admin help text) */}
               <div>
-                <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-                  Customer Instructions
+                <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                  {t(
+                    'ক্রেতার জন্য নির্দেশনা — চেকআউট পেজে দেখানো হয়',
+                    'Customer instructions — shown on the checkout page'
+                  )}
                 </label>
                 <textarea
                   rows={2}
                   value={formInstructions}
                   onChange={(e) => setFormInstructions(e.target.value)}
-                  placeholder="e.g. Send Money to this account and provide your Transaction ID."
-                  className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-sky-500 bg-white"
+                  placeholder={t(
+                    'যেমন: এই নম্বরে টাকা পাঠিয়ে ট্রানজেকশন আইডি দিন।',
+                    'e.g. Send Money to this account and provide your Transaction ID.'
+                  )}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 focus:outline-hidden focus:border-[#0F766E] bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
               </div>
 
               {/* Status Toggle */}
-              <div className="flex items-center justify-between p-2 sm:p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+              <label className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer">
                 <div>
-                  <span className="text-xs font-bold text-slate-800 block">
-                    Active Status
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block">
+                    {t('সক্রিয় অবস্থা', 'Active Status')}
                   </span>
-                  <span className="text-[9px] sm:text-[10px] text-slate-500">
-                    Enable for checkout visibility
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {t('চেকআউটে প্রদর্শনের জন্য চালু রাখুন', 'Enable for checkout visibility')}
                   </span>
                 </div>
                 <input
                   type="checkbox"
                   checked={formIsEnabled}
                   onChange={(e) => setFormIsEnabled(e.target.checked)}
-                  className="w-4 h-4 accent-sky-600 rounded cursor-pointer"
+                  className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
                 />
-              </div>
+              </label>
 
               {/* Modal Action Buttons */}
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 shrink-0">
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="px-3 py-1.5 sm:px-4 sm:py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                  className="px-4 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
                 >
-                  Cancel
+                  {t('বাতিল', 'Cancel')}
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 sm:px-5 sm:py-2 text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 active:bg-sky-700 rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                  className="px-5 py-2 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#0D655E] rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>{editingGatewayId ? 'Update Method' : 'Add Method'}</span>
+                  <span>
+                    {editingGatewayId
+                      ? t('আপডেট করুন', 'Update Method')
+                      : t('যোগ করুন', 'Add Method')}
+                  </span>
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* IN-APP DELETE CONFIRMATION MODAL (replaces window.confirm) */}
+      {pendingDeleteGateway && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingDeleteGateway(null);
+          }}
+        >
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-[#EAE0C8] dark:border-slate-800 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {t('পেমেন্ট মেথড মুছবেন?', 'Delete Payment Method?')}
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 break-words">
+                  {isBn
+                    ? `আপনি কি "${pendingDeleteGateway.name}" পেমেন্ট মেথডটি মুছে ফেলতে চান?`
+                    : `Are you sure you want to delete "${pendingDeleteGateway.name}"?`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteGateway(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {t('বাতিল', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteGateway}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 cursor-pointer"
+              >
+                {t('মুছে ফেলুন', 'Delete')}
+              </button>
+            </div>
           </div>
         </div>
       )}

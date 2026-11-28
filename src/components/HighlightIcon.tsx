@@ -18,8 +18,6 @@ import {
   Gift,
   BatteryCharging,
   Tag,
-  Check,
-  HelpCircle,
 } from 'lucide-react';
 import { PRESET_HIGHLIGHT_COLORS } from '../utils/highlightConstants';
 

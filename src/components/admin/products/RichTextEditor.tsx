@@ -1,0 +1,1160 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bold,
+  Italic,
+  Underline,
+  List,
+  ListOrdered,
+  Table as TableIcon,
+  Link2,
+  RemoveFormatting,
+  Palette,
+  Minus,
+  Plus,
+  Check,
+  X,
+  ImagePlus,
+  Video,
+  Upload,
+  Loader2,
+} from 'lucide-react';
+import {
+  compressImage,
+  getSynchronouslyResolvedMedia,
+  getSynchronouslyResolvedVideoMedia,
+  resolveOriginalImageMedia,
+  resolveProductVideoMedia,
+  saveOriginalImageMedia,
+  saveProductVideoMedia,
+} from '../../../lib/firebase';
+import {
+  countWordsAndChars,
+  extractCanonicalYouTubeEmbedUrl,
+  sanitizeLinkUrl,
+  sanitizeMediaImageUrl,
+  sanitizeRichHtml,
+  sanitizeVideoUrl,
+} from '../../../utils/richTextSanitizer';
+
+interface RichTextEditorProps {
+  id?: string;
+  label: string;
+  value: string;
+  onChange: (sanitizedHtml: string) => void;
+  placeholder?: string;
+  minHeight?: number;
+  isBn: boolean;
+  error?: string;
+  showWordCharCount?: boolean;
+  recommendedCharRange?: [number, number];
+  allowMediaInsert?: boolean;
+}
+
+const FONT_SIZE_STEPS = [12, 14, 16, 18, 20, 24, 28];
+const MAX_DESC_VIDEO_BYTES = 25 * 1024 * 1024; // 25MB
+
+const TEXT_COLOR_SWATCHES = [
+  { hex: '#0f172a', label: 'Slate' },
+  { hex: '#334155', label: 'Body' },
+  { hex: '#0f766e', label: 'Teal' },
+  { hex: '#b45309', label: 'Marigold' },
+  { hex: '#b91c1c', label: 'Crimson' },
+  { hex: '#15803d', label: 'Forest' },
+  { hex: '#1d4ed8', label: 'Cobalt' },
+  { hex: '#6d28d9', label: 'Plum' },
+];
+
+function escapeAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const RichTextEditor: React.FC<RichTextEditorProps> = ({
+  id,
+  label,
+  value,
+  onChange,
+  placeholder,
+  minHeight = 180,
+  isBn,
+  error,
+  showWordCharCount = false,
+  recommendedCharRange,
+  allowMediaInsert = false,
+}) => {
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const lastEmittedRef = useRef<string>(value || '');
+  const savedRangeRef = useRef<Range | null>(null);
+  const descImageInputRef = useRef<HTMLInputElement | null>(null);
+  const descVideoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [activeBlock, setActiveBlock] = useState<'p' | 'h2' | 'h3'>('p');
+  const [fontSizeIdx, setFontSizeIdx] = useState<number>(1);
+  const [isColorOpen, setIsColorOpen] = useState(false);
+  const [customColor, setCustomColor] = useState('#0f766e');
+
+  // Insert Table popover state
+  const [isTableOpen, setIsTableOpen] = useState(false);
+  const [tableRows, setTableRows] = useState(3);
+  const [tableCols, setTableCols] = useState(2);
+  const [tableHasHeader, setTableHasHeader] = useState(true);
+
+  // Insert Link popover state
+  const [isLinkOpen, setIsLinkOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState('https://');
+  const [linkText, setLinkText] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  // Insert Description Image popover state
+  const [isImageModalOpen, setIsImageModalOpen] = useState(false);
+  const [descImageUrl, setDescImageUrl] = useState('');
+  const [descImageAlt, setDescImageAlt] = useState('');
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [descImageError, setDescImageError] = useState<string | null>(null);
+
+  // Insert Description Video popover state
+  const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
+  const [descVideoUrl, setDescVideoUrl] = useState('');
+  const [isProcessingVideo, setIsProcessingVideo] = useState(false);
+  const [descVideoError, setDescVideoError] = useState<string | null>(null);
+
+  const hydrateMediaNodesInEditor = () => {
+    const el = editorRef.current;
+    if (!el) return;
+
+    const imgs = Array.from(el.querySelectorAll('img'));
+    imgs.forEach((img) => {
+      const ref = img.getAttribute('data-media-ref') || img.getAttribute('src') || '';
+      if (!ref.startsWith('media://')) return;
+      if (img.getAttribute('src')?.startsWith('data:image')) return;
+      const sync = getSynchronouslyResolvedMedia(ref);
+      if (sync && !sync.startsWith('media://')) {
+        img.setAttribute('data-media-ref', ref);
+        img.src = sync;
+        return;
+      }
+      resolveOriginalImageMedia(ref).then((resolved) => {
+        if (resolved && !resolved.startsWith('media://')) {
+          img.setAttribute('data-media-ref', ref);
+          img.src = resolved;
+        }
+      });
+    });
+
+    const videos = Array.from(el.querySelectorAll('video'));
+    videos.forEach((vid) => {
+      const ref = vid.getAttribute('data-media-ref') || vid.getAttribute('src') || '';
+      if (!ref.startsWith('media://productVideoMedia/')) return;
+      if (vid.getAttribute('src')?.startsWith('data:video')) return;
+      const sync = getSynchronouslyResolvedVideoMedia(ref);
+      if (sync && !sync.startsWith('media://')) {
+        vid.setAttribute('data-media-ref', ref);
+        vid.src = sync;
+        return;
+      }
+      resolveProductVideoMedia(ref).then((resolved) => {
+        if (resolved) {
+          vid.setAttribute('data-media-ref', ref);
+          vid.src = resolved;
+        }
+      });
+    });
+  };
+
+  // Sync external value changes (initial load, draft restore, product switch)
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    if (value !== lastEmittedRef.current && el.innerHTML !== value) {
+      el.innerHTML = value || '';
+      lastEmittedRef.current = value || '';
+      hydrateMediaNodesInEditor();
+    }
+  }, [value]);
+
+  const closeAllPopovers = () => {
+    setIsColorOpen(false);
+    setIsTableOpen(false);
+    setIsLinkOpen(false);
+    setIsImageModalOpen(false);
+    setIsVideoModalOpen(false);
+  };
+
+  const saveSelection = () => {
+    if (typeof window === 'undefined') return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (editorRef.current && editorRef.current.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
+
+  const restoreSelection = () => {
+    if (typeof window === 'undefined') return;
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    const sel = window.getSelection();
+    if (!sel) return;
+    if (savedRangeRef.current) {
+      sel.removeAllRanges();
+      sel.addRange(savedRangeRef.current);
+    }
+  };
+
+  const emitSanitized = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const clean = sanitizeRichHtml(el.innerHTML);
+    lastEmittedRef.current = clean;
+    onChange(clean);
+  };
+
+  const insertHtmlAtCursor = (html: string) => {
+    restoreSelection();
+    const el = editorRef.current;
+    if (!el) return;
+
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      const temp = document.createElement('div');
+      temp.innerHTML = html;
+      const frag = document.createDocumentFragment();
+      let lastInserted: Node | null = null;
+      while (temp.firstChild) {
+        lastInserted = temp.firstChild;
+        frag.appendChild(temp.firstChild);
+      }
+      range.insertNode(frag);
+      if (lastInserted) {
+        const after = document.createRange();
+        after.setStartAfter(lastInserted);
+        after.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(after);
+        savedRangeRef.current = after.cloneRange();
+      }
+    } else {
+      el.insertAdjacentHTML('beforeend', html);
+    }
+    emitSanitized();
+  };
+
+  const updateToolbarState = () => {
+    saveSelection();
+    if (typeof document === 'undefined') return;
+    try {
+      const block = (document.queryCommandValue('formatBlock') || 'p')
+        .toLowerCase()
+        .replace(/[<>]/g, '');
+      if (block === 'h2' || block === 'h3') {
+        setActiveBlock(block);
+      } else {
+        setActiveBlock('p');
+      }
+    } catch {
+      // Ignore queryCommandValue errors in unsupported browsers
+    }
+  };
+
+  const execCmd = (command: string, val?: string) => {
+    restoreSelection();
+    try {
+      document.execCommand(command, false, val);
+    } catch {
+      // No-op if browser blocks execCommand
+    }
+    updateToolbarState();
+    emitSanitized();
+  };
+
+  const handleHeadingChange = (nextTag: 'p' | 'h2' | 'h3') => {
+    setActiveBlock(nextTag);
+    execCmd('formatBlock', `<${nextTag}>`);
+  };
+
+  const applyFontSizePx = (px: number) => {
+    restoreSelection();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!editorRef.current?.contains(range.commonAncestorContainer)) return;
+
+    if (range.collapsed) {
+      let node: Node | null = range.startContainer;
+      while (node && node !== editorRef.current) {
+        if (node.nodeType === 1) {
+          const tag = (node as HTMLElement).tagName.toLowerCase();
+          if (['p', 'div', 'li', 'h2', 'h3', 'td', 'th', 'span'].includes(tag)) {
+            (node as HTMLElement).style.fontSize = `${px}px`;
+            emitSanitized();
+            return;
+          }
+        }
+        node = node.parentNode;
+      }
+      return;
+    }
+
+    const span = document.createElement('span');
+    span.style.fontSize = `${px}px`;
+    try {
+      const contents = range.extractContents();
+      span.appendChild(contents);
+      range.insertNode(span);
+      const newRange = document.createRange();
+      newRange.selectNodeContents(span);
+      sel.removeAllRanges();
+      sel.addRange(newRange);
+      savedRangeRef.current = newRange.cloneRange();
+    } catch {
+      document.execCommand('fontSize', false, '4');
+    }
+    emitSanitized();
+  };
+
+  const handleStepFontSize = (delta: -1 | 1) => {
+    const nextIdx = Math.max(0, Math.min(FONT_SIZE_STEPS.length - 1, fontSizeIdx + delta));
+    setFontSizeIdx(nextIdx);
+    applyFontSizePx(FONT_SIZE_STEPS[nextIdx]);
+  };
+
+  const handleApplyColor = (hex: string) => {
+    setCustomColor(hex);
+    execCmd('foreColor', hex);
+    setIsColorOpen(false);
+  };
+
+  const handleClearFormatting = () => {
+    restoreSelection();
+    try {
+      document.execCommand('removeFormat', false);
+      document.execCommand('formatBlock', false, '<p>');
+    } catch {
+      // Ignore
+    }
+    setActiveBlock('p');
+    setFontSizeIdx(1);
+    emitSanitized();
+  };
+
+  const handleInsertTable = () => {
+    const rows = Math.max(1, Math.min(10, tableRows));
+    const cols = Math.max(1, Math.min(6, tableCols));
+
+    const headerCells = Array.from({ length: cols }, (_, c) =>
+      `<th>${isBn ? `শিরোনাম ${c + 1}` : `Header ${c + 1}`}</th>`
+    ).join('');
+
+    const bodyRowsCount = tableHasHeader ? Math.max(1, rows - 1) : rows;
+    const bodyRows = Array.from({ length: bodyRowsCount }, () => {
+      const cells = Array.from({ length: cols }, () => `<td>&nbsp;</td>`).join('');
+      return `<tr>${cells}</tr>`;
+    }).join('');
+
+    const tableHtml = `<table>${
+      tableHasHeader ? `<thead><tr>${headerCells}</tr></thead>` : ''
+    }<tbody>${bodyRows}</tbody></table><p><br /></p>`;
+
+    insertHtmlAtCursor(tableHtml);
+    setIsTableOpen(false);
+  };
+
+  const handleInsertLink = () => {
+    const candidate = linkUrl.trim();
+    const normalized =
+      /^https?:\/\//i.test(candidate) || /^mailto:/i.test(candidate)
+        ? candidate
+        : candidate.includes('.') && !/^[a-z]+:/i.test(candidate)
+        ? `https://${candidate}`
+        : candidate;
+
+    const safeHref = sanitizeLinkUrl(normalized);
+    if (!safeHref) {
+      setLinkError(
+        isBn
+          ? 'শুধুমাত্র বৈধ https:// বা http:// লিংক গ্রহণযোগ্য।'
+          : 'Only valid https:// or http:// links are allowed.'
+      );
+      return;
+    }
+
+    restoreSelection();
+    const sel = window.getSelection();
+    const selectedText = sel ? sel.toString().trim() : '';
+    const displayLabel = linkText.trim() || selectedText || safeHref;
+
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', safeHref);
+    anchor.setAttribute('target', '_blank');
+    anchor.setAttribute('rel', 'noopener noreferrer');
+    anchor.textContent = displayLabel;
+
+    if (sel && sel.rangeCount > 0 && editorRef.current?.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(anchor);
+      const after = document.createRange();
+      after.setStartAfter(anchor);
+      after.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(after);
+    } else if (editorRef.current) {
+      editorRef.current.appendChild(anchor);
+    }
+
+    setLinkUrl('https://');
+    setLinkText('');
+    setLinkError(null);
+    setIsLinkOpen(false);
+    emitSanitized();
+  };
+
+  const handleDescriptionImageFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setDescImageError(null);
+    if (!file.type.startsWith('image/')) {
+      setDescImageError(isBn ? 'অনুগ্রহ করে একটি সঠিক ছবি নির্বাচন করুন।' : 'Please choose an image file.');
+      return;
+    }
+
+    setIsProcessingImage(true);
+    try {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      const compressed = await compressImage(rawDataUrl, 1280, 1280, 0.88);
+      const mediaId = `desc_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const mediaRef = await saveOriginalImageMedia(mediaId, compressed);
+      const altAttr = descImageAlt.trim() ? ` alt="${escapeAttr(descImageAlt.trim())}"` : '';
+      const html = `<figure class="kenax-rt-figure"><img src="${escapeAttr(
+        compressed
+      )}" data-media-ref="${escapeAttr(mediaRef)}"${altAttr} class="kenax-rt-img" /></figure><p><br /></p>`;
+      insertHtmlAtCursor(html);
+      setDescImageAlt('');
+      setDescImageUrl('');
+      setIsImageModalOpen(false);
+    } catch {
+      setDescImageError(isBn ? 'ছবি যোগ করা যায়নি, আবার চেষ্টা করুন।' : 'Could not insert image.');
+    } finally {
+      setIsProcessingImage(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleInsertDescriptionImageUrl = () => {
+    const safeUrl = sanitizeMediaImageUrl(descImageUrl.trim());
+    if (!safeUrl) {
+      setDescImageError(
+        isBn ? 'বৈধ https:// বা http:// ছবির লিংক দিন।' : 'Enter a valid http(s):// image URL.'
+      );
+      return;
+    }
+    const altAttr = descImageAlt.trim() ? ` alt="${escapeAttr(descImageAlt.trim())}"` : '';
+    const html = `<figure class="kenax-rt-figure"><img src="${escapeAttr(
+      safeUrl
+    )}"${altAttr} class="kenax-rt-img" /></figure><p><br /></p>`;
+    insertHtmlAtCursor(html);
+    setDescImageUrl('');
+    setDescImageAlt('');
+    setDescImageError(null);
+    setIsImageModalOpen(false);
+  };
+
+  const handleDescriptionVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setDescVideoError(null);
+    if (!file.type.startsWith('video/')) {
+      setDescVideoError(isBn ? 'অনুগ্রহ করে একটি ভিডিও ফাইল বেছে নিন।' : 'Please choose a video file.');
+      return;
+    }
+    if (file.size > MAX_DESC_VIDEO_BYTES) {
+      setDescVideoError(
+        isBn
+          ? 'ভিডিও সাইজ সর্বোচ্চ ২৫ এমবি হতে পারবে।'
+          : 'Video file must be 25 MB or smaller.'
+      );
+      e.target.value = '';
+      return;
+    }
+
+    setIsProcessingVideo(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const mediaId = `desc_vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const mediaRef = await saveProductVideoMedia(mediaId, dataUrl);
+      const html = `<video src="${escapeAttr(dataUrl)}" data-media-ref="${escapeAttr(
+        mediaRef
+      )}" controls="controls" playsinline="playsinline" preload="metadata" class="kenax-rt-video"></video><p><br /></p>`;
+      insertHtmlAtCursor(html);
+      setDescVideoUrl('');
+      setIsVideoModalOpen(false);
+    } catch {
+      setDescVideoError(isBn ? 'ভিডিও আপলোড ব্যর্থ হয়েছে।' : 'Video upload failed.');
+    } finally {
+      setIsProcessingVideo(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleInsertDescriptionVideoUrl = () => {
+    const raw = descVideoUrl.trim();
+    const ytEmbed = extractCanonicalYouTubeEmbedUrl(raw);
+    if (ytEmbed) {
+      const html = `<iframe src="${escapeAttr(
+        ytEmbed
+      )}" title="Product video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen="allowfullscreen" loading="lazy" class="kenax-rt-iframe"></iframe><p><br /></p>`;
+      insertHtmlAtCursor(html);
+      setDescVideoUrl('');
+      setDescVideoError(null);
+      setIsVideoModalOpen(false);
+      return;
+    }
+
+    const safeVideo = sanitizeVideoUrl(raw);
+    if (!safeVideo) {
+      setDescVideoError(
+        isBn
+          ? 'বৈধ YouTube লিংক বা সরাসরি ভিডিও (https://...mp4) লিংক দিন।'
+          : 'Enter a valid YouTube or direct video URL.'
+      );
+      return;
+    }
+
+    const html = `<video src="${escapeAttr(
+      safeVideo
+    )}" controls="controls" playsinline="playsinline" preload="metadata" class="kenax-rt-video"></video><p><br /></p>`;
+    insertHtmlAtCursor(html);
+    setDescVideoUrl('');
+    setDescVideoError(null);
+    setIsVideoModalOpen(false);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const html = e.clipboardData.getData('text/html');
+    const text = e.clipboardData.getData('text/plain');
+    if (html) {
+      const clean = sanitizeRichHtml(html);
+      document.execCommand('insertHTML', false, clean);
+      hydrateMediaNodesInEditor();
+    } else if (text) {
+      document.execCommand('insertText', false, text);
+    }
+    emitSanitized();
+  };
+
+  const stats = showWordCharCount ? countWordsAndChars(value) : null;
+  const isWithinRec =
+    stats && recommendedCharRange
+      ? stats.chars >= recommendedCharRange[0] && stats.chars <= recommendedCharRange[1]
+      : false;
+  const isOverRec =
+    stats && recommendedCharRange ? stats.chars > recommendedCharRange[1] : false;
+
+  return (
+    <div className="space-y-1.5">
+      <label
+        htmlFor={id}
+        className="block text-xs font-bold text-slate-700 tracking-wide"
+      >
+        {label}
+      </label>
+
+      <div
+        className={`rounded-xl border bg-white overflow-visible transition-colors ${
+          error
+            ? 'border-red-500 ring-2 ring-red-100'
+            : 'border-slate-200 focus-within:border-[#0F766E] focus-within:ring-2 focus-within:ring-[#0F766E]/15'
+        }`}
+      >
+        {/* Formatting Toolbar */}
+        <div className="flex flex-wrap items-center gap-1 px-2 py-2 bg-[#FAF8F2] border-b border-slate-200 rounded-t-xl relative">
+          {/* Heading selector */}
+          <select
+            aria-label={isBn ? 'হেডিং স্তর' : 'Heading level'}
+            value={activeBlock}
+            onChange={(e) => handleHeadingChange(e.target.value as 'p' | 'h2' | 'h3')}
+            className="h-8 px-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F766E] cursor-pointer"
+          >
+            <option value="p">{isBn ? 'প্যারাগ্রাফ' : 'Paragraph'}</option>
+            <option value="h2">{isBn ? 'শিরোনাম ২ (H2)' : 'Heading 2 (H2)'}</option>
+            <option value="h3">{isBn ? 'শিরোনাম ৩ (H3)' : 'Heading 3 (H3)'}</option>
+          </select>
+
+          <div className="w-px h-5 bg-slate-200 mx-0.5 hidden sm:block" />
+
+          {/* Font size - / + */}
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white h-8 overflow-hidden">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleStepFontSize(-1)}
+              disabled={fontSizeIdx === 0}
+              title={isBn ? 'ফন্ট ছোট করুন' : 'Smaller font'}
+              className="px-1.5 h-full text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1.5 text-[11px] font-bold text-slate-700 tabular-nums select-none">
+              {FONT_SIZE_STEPS[fontSizeIdx]}px
+            </span>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleStepFontSize(1)}
+              disabled={fontSizeIdx === FONT_SIZE_STEPS.length - 1}
+              title={isBn ? 'ফন্ট বড় করুন' : 'Larger font'}
+              className="px-1.5 h-full text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="w-px h-5 bg-slate-200 mx-0.5 hidden sm:block" />
+
+          {/* Bold / Italic / Underline */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => execCmd('bold')}
+            title={isBn ? 'বোল্ড (Ctrl+B)' : 'Bold'}
+            className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+          >
+            <Bold className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => execCmd('italic')}
+            title={isBn ? 'ইটালিক (Ctrl+I)' : 'Italic'}
+            className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+          >
+            <Italic className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => execCmd('underline')}
+            title={isBn ? 'আন্ডারলাইন (Ctrl+U)' : 'Underline'}
+            className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+          >
+            <Underline className="w-4 h-4" />
+          </button>
+
+          {/* Text Color Picker */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveSelection();
+              }}
+              onClick={() => {
+                const next = !isColorOpen;
+                closeAllPopovers();
+                setIsColorOpen(next);
+              }}
+              title={isBn ? 'লেখার রঙ' : 'Text color'}
+              className="h-8 px-2 inline-flex items-center gap-1 rounded-lg text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+            >
+              <Palette className="w-4 h-4" />
+              <span
+                className="w-2.5 h-2.5 rounded-full border border-slate-300"
+                style={{ backgroundColor: customColor }}
+              />
+            </button>
+            {isColorOpen && (
+              <div className="absolute left-0 top-10 z-30 w-52 p-3 rounded-xl bg-white border border-slate-200 shadow-lg space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-700">
+                    {isBn ? 'লেখার রঙ নির্বাচন' : 'Text color'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsColorOpen(false)}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {TEXT_COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      onClick={() => handleApplyColor(swatch.hex)}
+                      className="h-7 rounded-lg border border-slate-200 hover:scale-105 transition-transform cursor-pointer"
+                      style={{ backgroundColor: swatch.hex }}
+                      title={swatch.label}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+                  <input
+                    type="color"
+                    value={customColor}
+                    onChange={(e) => handleApplyColor(e.target.value)}
+                    className="w-8 h-7 p-0 border border-slate-200 rounded cursor-pointer"
+                  />
+                  <span className="text-[11px] font-mono text-slate-500">{customColor}</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="w-px h-5 bg-slate-200 mx-0.5 hidden sm:block" />
+
+          {/* Bullet & Numbered lists */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => execCmd('insertUnorderedList')}
+            title={isBn ? 'বুলেট তালিকা' : 'Bullet list'}
+            className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+          >
+            <List className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => execCmd('insertOrderedList')}
+            title={isBn ? 'নম্বরযুক্ত তালিকা' : 'Numbered list'}
+            className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+          >
+            <ListOrdered className="w-4 h-4" />
+          </button>
+
+          {/* Insert Table */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveSelection();
+              }}
+              onClick={() => {
+                const next = !isTableOpen;
+                closeAllPopovers();
+                setIsTableOpen(next);
+              }}
+              title={isBn ? 'টেবিল যোগ করুন' : 'Insert table'}
+              className="h-8 px-2 inline-flex items-center gap-1 rounded-lg text-xs font-semibold text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+            >
+              <TableIcon className="w-4 h-4" />
+              <span className="hidden sm:inline">{isBn ? 'টেবিল' : 'Table'}</span>
+            </button>
+            {isTableOpen && (
+              <div className="absolute left-0 sm:right-0 sm:left-auto top-10 z-30 w-64 p-3.5 rounded-xl bg-white border border-slate-200 shadow-lg space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">
+                    {isBn ? 'টেবিল যোগ করুন' : 'Insert Table'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsTableOpen(false)}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {isBn ? 'সারি' : 'Rows'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={tableRows}
+                      onChange={(e) => setTableRows(Math.max(1, Math.min(10, Number(e.target.value) || 2)))}
+                      className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {isBn ? 'কলাম' : 'Columns'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={6}
+                      value={tableCols}
+                      onChange={(e) => setTableCols(Math.max(1, Math.min(6, Number(e.target.value) || 2)))}
+                      className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={tableHasHeader}
+                    onChange={(e) => setTableHasHeader(e.target.checked)}
+                    className="rounded accent-[#0F766E]"
+                  />
+                  <span>{isBn ? 'শিরোনাম সারি রাখুন' : 'Include header row'}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleInsertTable}
+                  className="w-full h-8 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {isBn ? 'টেবিল বসান' : 'Insert Table'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Insert Link */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveSelection();
+              }}
+              onClick={() => {
+                const next = !isLinkOpen;
+                closeAllPopovers();
+                setLinkError(null);
+                const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+                if (sel && sel.toString().trim()) {
+                  setLinkText(sel.toString().trim());
+                }
+                setIsLinkOpen(next);
+              }}
+              title={isBn ? 'লিংক যোগ করুন' : 'Insert link'}
+              className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:text-[#0F766E] border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+            >
+              <Link2 className="w-4 h-4" />
+            </button>
+            {isLinkOpen && (
+              <div className="absolute right-0 top-10 z-30 w-68 p-3.5 rounded-xl bg-white border border-slate-200 shadow-lg space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">
+                    {isBn ? 'লিংক যোগ করুন' : 'Insert Link'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsLinkOpen(false)}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <input
+                  type="url"
+                  value={linkUrl}
+                  onChange={(e) => {
+                    setLinkUrl(e.target.value);
+                    setLinkError(null);
+                  }}
+                  placeholder="https://example.com"
+                  className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                />
+                <input
+                  type="text"
+                  value={linkText}
+                  onChange={(e) => setLinkText(e.target.value)}
+                  placeholder={isBn ? 'লিংকের লেখা (ঐচ্ছিক)' : 'Link label (optional)'}
+                  className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                />
+                {linkError && <p className="text-[11px] text-red-600 font-medium">{linkError}</p>}
+                <button
+                  type="button"
+                  onClick={handleInsertLink}
+                  className="w-full h-8 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {isBn ? 'লিংক বসান' : 'Apply Link'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Description Media Controls ("ছবি যোগ করুন" & "ভিডিও যোগ করুন") */}
+          {allowMediaInsert && (
+            <>
+              <div className="w-px h-5 bg-slate-200 mx-0.5 hidden sm:block" />
+
+              {/* ছবি যোগ করুন */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    saveSelection();
+                  }}
+                  onClick={() => {
+                    const next = !isImageModalOpen;
+                    closeAllPopovers();
+                    setDescImageError(null);
+                    setIsImageModalOpen(next);
+                  }}
+                  className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-bold bg-white text-[#0F766E] border border-[#0F766E]/30 hover:bg-[#0F766E]/5 transition-colors cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'ছবি যোগ করুন' : 'Add Photo'}</span>
+                </button>
+                {isImageModalOpen && (
+                  <div className="absolute left-0 sm:left-auto sm:right-0 top-10 z-40 w-72 max-w-[calc(100vw-2rem)] p-3.5 rounded-xl bg-white border border-slate-200 shadow-xl space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900">
+                        {isBn ? 'বর্ণনায় ছবি যোগ করুন' : 'Insert Photo in Description'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsImageModalOpen(false)}
+                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <input
+                      ref={descImageInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleDescriptionImageFileSelect}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={isProcessingImage}
+                      onClick={() => descImageInputRef.current?.click()}
+                      className="w-full h-9 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                    >
+                      {isProcessingImage ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isProcessingImage
+                          ? isBn
+                            ? 'ছবি যোগ হচ্ছে...'
+                            : 'Uploading...'
+                          : isBn
+                          ? 'ডিভাইস থেকে ছবি আপলোড'
+                          : 'Upload from Device'}
+                      </span>
+                    </button>
+
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                      <input
+                        type="text"
+                        value={descImageAlt}
+                        onChange={(e) => setDescImageAlt(e.target.value)}
+                        placeholder={isBn ? 'ছবির বিবরণ (Alt — ঐচ্ছিক)' : 'Alt text (optional)'}
+                        className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="url"
+                          value={descImageUrl}
+                          onChange={(e) => {
+                            setDescImageUrl(e.target.value);
+                            setDescImageError(null);
+                          }}
+                          placeholder={isBn ? 'অথবা ছবির URL বসান...' : 'Or paste image URL...'}
+                          className="flex-1 min-w-0 h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleInsertDescriptionImageUrl}
+                          className="h-8 px-2.5 rounded-lg bg-[#FAF6EC] hover:bg-slate-100 text-slate-800 border border-slate-200 text-xs font-bold shrink-0 cursor-pointer"
+                        >
+                          {isBn ? 'বসান' : 'Insert'}
+                        </button>
+                      </div>
+                    </div>
+                    {descImageError && (
+                      <p className="text-[11px] font-medium text-red-600">{descImageError}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* ভিডিও যোগ করুন */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    saveSelection();
+                  }}
+                  onClick={() => {
+                    const next = !isVideoModalOpen;
+                    closeAllPopovers();
+                    setDescVideoError(null);
+                    setIsVideoModalOpen(next);
+                  }}
+                  className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-bold bg-white text-[#0F766E] border border-[#0F766E]/30 hover:bg-[#0F766E]/5 transition-colors cursor-pointer"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'ভিডিও যোগ করুন' : 'Add Video'}</span>
+                </button>
+                {isVideoModalOpen && (
+                  <div className="absolute left-0 sm:left-auto sm:right-0 top-10 z-40 w-72 max-w-[calc(100vw-2rem)] p-3.5 rounded-xl bg-white border border-slate-200 shadow-xl space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900">
+                        {isBn ? 'বর্ণনায় ভিডিও যোগ করুন' : 'Insert Video in Description'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsVideoModalOpen(false)}
+                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <input
+                      ref={descVideoInputRef}
+                      type="file"
+                      accept="video/*"
+                      onChange={handleDescriptionVideoFileSelect}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={isProcessingVideo}
+                      onClick={() => descVideoInputRef.current?.click()}
+                      className="w-full h-9 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                    >
+                      {isProcessingVideo ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isProcessingVideo
+                          ? isBn
+                            ? 'ভিডিও সংরক্ষণ হচ্ছে...'
+                            : 'Uploading Video...'
+                          : isBn
+                          ? 'ডিভাইস থেকে ভিডিও আপলোড'
+                          : 'Upload Video (Max 25MB)'}
+                      </span>
+                    </button>
+
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="url"
+                          value={descVideoUrl}
+                          onChange={(e) => {
+                            setDescVideoUrl(e.target.value);
+                            setDescVideoError(null);
+                          }}
+                          placeholder="YouTube বা সরাসরি ভিডিও URL..."
+                          className="flex-1 min-w-0 h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleInsertDescriptionVideoUrl}
+                          className="h-8 px-2.5 rounded-lg bg-[#FAF6EC] hover:bg-slate-100 text-slate-800 border border-slate-200 text-xs font-bold shrink-0 cursor-pointer"
+                        >
+                          {isBn ? 'বসান' : 'Insert'}
+                        </button>
+                      </div>
+                    </div>
+                    {descVideoError && (
+                      <p className="text-[11px] font-medium text-red-600">{descVideoError}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Clear Formatting */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleClearFormatting}
+            title={isBn ? 'ফরম্যাটিং মুছুন' : 'Clear formatting'}
+            className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-white hover:text-red-600 border border-transparent hover:border-slate-200 transition-colors cursor-pointer ml-auto"
+          >
+            <RemoveFormatting className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Editable WYSIWYG Surface */}
+        <div className="relative">
+          {!value && placeholder && (
+            <div className="pointer-events-none absolute top-3 left-3.5 right-3.5 text-sm text-slate-400 select-none">
+              {placeholder}
+            </div>
+          )}
+          <div
+            id={id}
+            ref={editorRef}
+            contentEditable
+            suppressContentEditableWarning
+            onInput={emitSanitized}
+            onBlur={emitSanitized}
+            onKeyUp={updateToolbarState}
+            onMouseUp={updateToolbarState}
+            onPaste={handlePaste}
+            style={{ minHeight: `${minHeight}px` }}
+            className="kenax-richtext px-3.5 py-3 text-sm text-slate-800 focus:outline-none overflow-x-auto"
+          />
+        </div>
+
+        {/* Optional Character & Word Count Bar */}
+        {showWordCharCount && stats && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#FAF8F2] border-t border-slate-100 rounded-b-xl text-[11px]">
+            <div className="flex items-center gap-3 text-slate-600 font-medium tabular-nums">
+              <span>
+                {isBn ? `${stats.chars} অক্ষর` : `${stats.chars} chars`}
+              </span>
+              <span>·</span>
+              <span>
+                {isBn ? `${stats.words} শব্দ` : `${stats.words} words`}
+              </span>
+            </div>
+            {recommendedCharRange && (
+              <span
+                className={`font-semibold ${
+                  isOverRec
+                    ? 'text-[#B45309]'
+                    : isWithinRec
+                    ? 'text-[#0F766E]'
+                    : 'text-slate-500'
+                }`}
+              >
+                {isBn
+                  ? `প্রস্তাবিত: ${recommendedCharRange[0]}–${recommendedCharRange[1]} অক্ষর`
+                  : `Recommended: ${recommendedCharRange[0]}–${recommendedCharRange[1]} chars`}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <p className="text-xs font-semibold text-red-600 flex items-center gap-1">
+          <span>{error}</span>
+        </p>
+      )}
+    </div>
+  );
+};

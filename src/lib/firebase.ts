@@ -19,21 +19,24 @@ import {
   where,
   orderBy,
   limit,
-  startAfter,
-  getCountFromServer,
   onSnapshot,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
   getAuth,
+  setPersistence,
+  browserLocalPersistence,
+  onAuthStateChanged,
   signInWithCustomToken,
   signInWithEmailAndPassword,
   signInWithPopup,
   GoogleAuthProvider,
   signOut,
+  type User,
 } from 'firebase/auth';
-import { safeSetLocalStorage, safeSetCartActivitiesCache, getIdbItem, setIdbItem } from './storage.ts';
-import { getEnvCollectionName, getEnvStorageKey, getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper.ts';
+import { safeSetLocalStorage, getIdbItem, setIdbItem } from './storage.ts';
+import { getEnvCollectionName, getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper.ts';
 import {
   stripStaffSecrets,
   saveStaffSession,
@@ -42,8 +45,16 @@ import {
   getStaffAuthBearerToken,
 } from './passwordHash.ts';
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
-import type { Product, Order, OrderStatus, Category, SubCategoryItem, WebsiteSettings, DeliveryZone, Coupon, OrderItem, HeroBannerItem, Review, Supplier, SourcingLocation } from '../types/index.ts';
-import { INITIAL_PRODUCTS, PRODUCTION_PRODUCTS, DEMO_PRODUCT_IDS, isDemoProductId } from '../data/initialProducts.ts';
+import type { Product, Order, OrderStatus, Category, SubCategoryItem, WebsiteSettings, OrderItem, HeroBannerItem, Review, Supplier, SourcingLocation, CustomerStaffNote, BrandRecord, BlockedIpEntry, IpBlockingRule, LandingPageRecord, IncompleteOrderRecord, CourierInvoiceRecord } from '../types/index.ts';
+import { isIncompleteOrderExpired } from './landingPageRouteUtils.ts';
+import { normalizeBDPhoneNumber } from '../utils/phoneUtils.ts';
+import {
+  CHECKOUT_IP_BLOCKED_MESSAGE_BN,
+  DEFAULT_IP_BLOCKING_RULES,
+  ipToSafeDocKey,
+  normalizeClientIp,
+} from '../utils/ipBlockSystem.ts';
+import { INITIAL_PRODUCTS, isDemoProductId } from '../data/initialProducts.ts';
 import { INITIAL_SUPPLIERS } from '../data/initialSuppliers.ts';
 import { INITIAL_SOURCING_LOCATIONS } from '../data/initialSourcingLocations.ts';
 import {
@@ -51,17 +62,13 @@ import {
   INITIAL_WEBSITE_SETTINGS,
   INITIAL_DELIVERY_ZONES,
   INITIAL_COUPONS,
-  INITIAL_ORDERS,
   INITIAL_CUSTOMERS,
-  INITIAL_ACTIVITY_LOGS,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_STOCK_LOGS,
-  INITIAL_OTHER_PROFITS,
-  INITIAL_REVIEWS,
 } from '../data/initialSettings.ts';
 import type {
   StaffUser,
   ActivityLog,
+  ActivityLogRetentionDays,
+  ActivityLogRetentionSettings,
   StockLog,
   AdminNotification,
   CustomerRecord,
@@ -73,8 +80,14 @@ import type {
   SMSSettings,
   SMSLog,
   NewsletterSubscriber,
+  VariantLibraryType,
+  StaffPerformanceSettings,
+  StaffPerformanceMemberConfig,
+  StaffAttendanceRecord,
+  StaffLeaveRequest,
 } from '../types/index.ts';
 import { isDemoOtherProfit } from '../types/index.ts';
+import { DEFAULT_VARIANT_TYPES } from '../utils/variantSystem.ts';
 import { NEUTRAL_PRODUCT_PLACEHOLDER } from '../utils/imageOptimizer.ts';
 
 // Initialize Firebase App
@@ -196,6 +209,67 @@ async function getCachedDeletedCustomerIds(envCollectionName?: string): Promise<
 }
 
 export const auth = getAuth(app);
+if (typeof window !== 'undefined') {
+  setPersistence(auth, browserLocalPersistence).catch(() => {});
+}
+
+/**
+ * Waits for Firebase Auth persistence hydration (`auth.authStateReady()`) and returns
+ * the authenticated Firebase User, or `null` if no Firebase Auth session is active.
+ */
+export async function waitForFirebaseAuthUser(timeoutMs = 2000): Promise<User | null> {
+  if (!auth) return null;
+  try {
+    if (typeof (auth as any).authStateReady === 'function') {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+      ]);
+    }
+  } catch {}
+  return auth.currentUser || null;
+}
+
+/**
+ * Attaches a protected Firestore real-time listener ONLY after Firebase Auth has resolved
+ * and an authenticated user is present. Automatically detaches on sign-out and re-attaches
+ * immediately when a user signs in (e.g. via Google Super Admin login or Custom Token).
+ */
+export function subscribeWhenFirebaseAuthenticated(
+  attach: (user: User) => Unsubscribe
+): Unsubscribe {
+  if (!auth) return () => {};
+  let innerUnsub: Unsubscribe | null = null;
+  let disposed = false;
+
+  const detachInner = () => {
+    if (innerUnsub) {
+      try {
+        innerUnsub();
+      } catch {}
+      innerUnsub = null;
+    }
+  };
+
+  const authUnsub = onAuthStateChanged(auth, (user) => {
+    if (disposed) return;
+    detachInner();
+    if (!user) return;
+    try {
+      innerUnsub = attach(user);
+    } catch (err) {
+      console.warn('[KenaX BD] Authenticated listener setup notice:', err);
+    }
+  });
+
+  return () => {
+    disposed = true;
+    try {
+      authUnsub();
+    } catch {}
+    detachInner();
+  };
+}
 
 export const OperationType = {
   CREATE: 'create',
@@ -359,17 +433,17 @@ export async function generateNextOrderId(prefix: 'KB' | 'INC' = 'KB'): Promise<
 }
 
 // Test connection on boot according to skill guidelines
+let _connectionTestStarted = false;
 export async function testConnection() {
+  if (_connectionTestStarted) return;
+  _connectionTestStarted = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-    console.log('[KenaX BD] Connected to Cloud Firestore successfully.');
   } catch (error: any) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     } else if (String(error?.code || '').includes('permission-denied')) {
       console.warn('[KenaX BD] Firestore connection check permission notice:', error?.message);
-    } else {
-      console.log('[KenaX BD] Firestore initialized.');
     }
   }
 }
@@ -585,10 +659,12 @@ export function mergeCategoriesLists(
           };
         }
         return {
+          ...subItem,
           id: subItem.id || `sub-${c.id}-${sIdx}`,
           name: subItem.name || '',
           icon: subItem.icon || 'Layers',
           subSubcategories: Array.isArray(subItem.subSubcategories) ? subItem.subSubcategories : [],
+          children: Array.isArray(subItem.children) ? subItem.children : undefined,
         };
       });
 
@@ -755,6 +831,10 @@ purgeDemoProducts();
 // Push initial baseline catalog data to Cloud Firestore ONLY when collections are empty
 export async function seedAllDataToFirestore(force = false): Promise<{ success: boolean; message: string }> {
   try {
+    const fbUser = await waitForFirebaseAuthUser();
+    if (!fbUser) {
+      return { success: false, message: 'Firebase Auth session not active; skipped Firestore seeding.' };
+    }
     if (!force) {
       const seedDoc = await getDoc(doc(db, 'system', 'seedInfo'));
       if (seedDoc.exists() && seedDoc.data()?.seeded) {
@@ -836,6 +916,8 @@ export async function seedAllDataToFirestore(force = false): Promise<{ success: 
 
 // Memory cache for resolved image media strings
 const imageMediaMemoryCache = new Map<string, string>();
+// Memory cache for resolved uploaded product video media strings
+const videoMediaMemoryCache = new Map<string, string>();
 
 // Preload any key media into memory cache asynchronously from IndexedDB
 if (typeof window !== 'undefined') {
@@ -915,8 +997,6 @@ export async function saveOriginalImageMedia(mediaId: string, base64Data: string
     return `media://productImageMedia/${mediaId}`;
   }
 }
-
-const DEFAULT_FALLBACK_PRODUCT_IMAGE = NEUTRAL_PRODUCT_PLACEHOLDER;
 
 // Helper to synchronously get resolved image media if already cached in memory or localStorage
 export function getSynchronouslyResolvedMedia(mediaUrl: string): string | null {
@@ -1010,6 +1090,123 @@ export async function resolveOriginalImageMedia(mediaUrl: string, productId?: st
 
   // 5. Ultimate Fallback: return neutral placeholder
   return NEUTRAL_PRODUCT_PLACEHOLDER;
+}
+
+// Helper to store uploaded product videos in chunked Firestore docs + IndexedDB (never bloats product doc > 1MB)
+export async function saveProductVideoMedia(mediaId: string, base64Data: string): Promise<string> {
+  if (!base64Data || !base64Data.startsWith('data:video')) {
+    return base64Data;
+  }
+
+  videoMediaMemoryCache.set(mediaId, base64Data);
+  try {
+    await setIdbItem(`kenax_vid_media_${mediaId}`, base64Data);
+  } catch {}
+
+  const CHUNK_SIZE = 600000;
+  const colName = getEnvCollectionName('productVideoMedia');
+  if (base64Data.length <= CHUNK_SIZE) {
+    try {
+      await setDoc(doc(db, colName, mediaId), {
+        id: mediaId,
+        data: base64Data,
+        isChunked: false,
+        updatedAt: new Date().toISOString(),
+      });
+      return `media://productVideoMedia/${mediaId}`;
+    } catch (err) {
+      console.warn('[KenaX BD] Error saving product video media to Firestore:', err);
+      return `media://productVideoMedia/${mediaId}`;
+    }
+  }
+
+  const totalChunks = Math.ceil(base64Data.length / CHUNK_SIZE);
+  try {
+    const metaRef = doc(db, colName, mediaId);
+    await setDoc(metaRef, {
+      id: mediaId,
+      isChunked: true,
+      totalChunks,
+      length: base64Data.length,
+      updatedAt: new Date().toISOString(),
+    });
+
+    for (let i = 0; i < totalChunks; i++) {
+      const chunkStr = base64Data.substring(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+      const chunkRef = doc(db, colName, mediaId, 'chunks', `chunk_${i}`);
+      await setDoc(chunkRef, {
+        index: i,
+        data: chunkStr,
+      });
+    }
+    return `media://productVideoMedia/${mediaId}`;
+  } catch (err) {
+    console.warn('[KenaX BD] Error saving chunked product video media to Firestore:', err);
+    return `media://productVideoMedia/${mediaId}`;
+  }
+}
+
+export function getSynchronouslyResolvedVideoMedia(mediaUrl: string): string | null {
+  if (!mediaUrl || typeof mediaUrl !== 'string' || !mediaUrl.startsWith('media://productVideoMedia/')) {
+    return mediaUrl || null;
+  }
+  const mediaId = mediaUrl.replace('media://productVideoMedia/', '').trim();
+  return videoMediaMemoryCache.get(mediaId) || null;
+}
+
+export async function resolveProductVideoMedia(mediaUrl: string): Promise<string> {
+  if (!mediaUrl || typeof mediaUrl !== 'string' || !mediaUrl.startsWith('media://productVideoMedia/')) {
+    return mediaUrl || '';
+  }
+
+  const mediaId = mediaUrl.replace('media://productVideoMedia/', '').trim();
+  if (!mediaId) return '';
+
+  if (videoMediaMemoryCache.has(mediaId)) {
+    return videoMediaMemoryCache.get(mediaId)!;
+  }
+
+  try {
+    const idbCached = await getIdbItem(`kenax_vid_media_${mediaId}`);
+    if (idbCached && idbCached.startsWith('data:video')) {
+      videoMediaMemoryCache.set(mediaId, idbCached);
+      return idbCached;
+    }
+  } catch {}
+
+  if (!isQuotaExceededFlag) {
+    try {
+      const colName = getEnvCollectionName('productVideoMedia');
+      const docRef = doc(db, colName, mediaId);
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        const data = snap.data();
+        let fullBase64 = '';
+        if (!data.isChunked) {
+          fullBase64 = data.data || '';
+        } else {
+          const totalChunks = data.totalChunks || 0;
+          const chunkPromises = [];
+          for (let i = 0; i < totalChunks; i++) {
+            chunkPromises.push(getDoc(doc(db, colName, mediaId, 'chunks', `chunk_${i}`)));
+          }
+          const chunkSnaps = await Promise.all(chunkPromises);
+          fullBase64 = chunkSnaps.map((c) => (c.exists() ? c.data().data || '' : '')).join('');
+        }
+        if (fullBase64) {
+          videoMediaMemoryCache.set(mediaId, fullBase64);
+          try {
+            setIdbItem(`kenax_vid_media_${mediaId}`, fullBase64);
+          } catch {}
+          return fullBase64;
+        }
+      }
+    } catch (err) {
+      console.warn(`[KenaX BD] Failed to fetch product video media ${mediaId} from Firestore:`, err);
+    }
+  }
+
+  return '';
 }
 
 // Batch resolve all media URLs in a product object
@@ -1158,12 +1355,22 @@ export async function saveProductToDB(product: Product): Promise<void> {
     );
   }
 
+  let cloudVideoUrl = product.videoUrl;
+  let cloudVideoSourceType = product.videoSourceType;
+  if (typeof cloudVideoUrl === 'string' && cloudVideoUrl.startsWith('data:video')) {
+    const vidMediaId = `vid_${productId}_${Math.random().toString(36).substring(2, 7)}`;
+    cloudVideoUrl = await saveProductVideoMedia(vidMediaId, cloudVideoUrl);
+    if (!cloudVideoSourceType) cloudVideoSourceType = 'upload';
+  }
+
   const nowIso = new Date().toISOString();
   const cloudProduct: Product = {
     ...product,
     id: productId,
     images: cloudImages,
     colors: cloudColors,
+    ...(cloudVideoUrl !== undefined ? { videoUrl: cloudVideoUrl } : {}),
+    ...(cloudVideoSourceType ? { videoSourceType: cloudVideoSourceType } : {}),
     createdAt: product.createdAt || nowIso,
     updatedAt: nowIso,
   };
@@ -1482,7 +1689,7 @@ async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<vo
     }
   } catch {}
 
-  // 5. Trigger background email & sheets sync
+  // 5. Trigger background order confirmation email
   try {
     fetch('/api/email/send', {
       method: 'POST',
@@ -1493,12 +1700,6 @@ async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<vo
         template: 'Order Confirmation',
         data: order,
       }),
-    }).catch(() => {});
-
-    fetch('/api/sheets/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
-      body: JSON.stringify(order),
     }).catch(() => {});
   } catch {}
 }
@@ -1519,8 +1720,20 @@ export async function saveOrderToDB(order: Order): Promise<void> {
   await runPostOrderSaveEffects(order, nowIso);
 }
 
+// Permanently delete a stamped test order from Cloud Firestore (Admin/Super Admin only)
+export async function deleteOrderFromDB(orderId: string): Promise<void> {
+  if (!orderId) return;
+  try {
+    await deleteDoc(doc(db, 'orders', orderId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `orders/${orderId}`);
+  }
+}
+
 // Fetch all Orders directly from Cloud Firestore (Single Source of Truth — never localStorage)
 export async function getOrdersFromDB(): Promise<Order[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'orders');
     const snapshot = await getDocs(colRef);
@@ -1539,28 +1752,30 @@ export async function getOrdersFromDB(): Promise<Order[]> {
 
 // Subscribe to real-time order updates directly from Cloud Firestore (Single Source of Truth)
 export function subscribeToOrders(onOrdersChanged: (orders: Order[]) => void): Unsubscribe {
-  try {
-    const colRef = collection(db, 'orders');
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const remoteOrders: Order[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          if (data && (data.isV2Order || data.id || docSnap.id)) {
-            remoteOrders.push(normalizeOrderRecord(data, docSnap.id));
-          }
-        });
-        onOrdersChanged(mergeOrdersLists([], remoteOrders));
-      },
-      (error) => {
-        console.error('[KenaX BD] Orders real-time listener error:', error);
-      }
-    );
-  } catch (e) {
-    console.warn('[KenaX BD] subscribeToOrders setup failed:', e);
-    return () => {};
-  }
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'orders');
+      return onSnapshot(
+        colRef,
+        (snapshot) => {
+          const remoteOrders: Order[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (data && (data.isV2Order || data.id || docSnap.id)) {
+              remoteOrders.push(normalizeOrderRecord(data, docSnap.id));
+            }
+          });
+          onOrdersChanged(mergeOrdersLists([], remoteOrders));
+        },
+        (error) => {
+          console.error('[KenaX BD] Orders real-time listener error:', error);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToOrders setup failed:', e);
+      return () => {};
+    }
+  });
 }
 
 // Fetch specific Customer's Orders directly from Cloud Firestore using targeted single-field queries
@@ -1803,7 +2018,7 @@ export async function updateOrderInDB(orderId: string, updates: Partial<Order>):
 // ----------------------------------------------------
 // STAFF OPERATIONS (Server-Verified Firebase Auth + RBAC)
 // ----------------------------------------------------
-async function buildStaffAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+export async function buildStaffAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -1843,14 +2058,159 @@ function normalizeStaffLoginIdentifier(raw: string): string {
   return clean;
 }
 
+const STAFF_ROLE_SORT_RANK: Record<string, number> = {
+  super_admin: 0,
+  admin: 1,
+  manager: 2,
+  moderator: 3,
+};
+
+export function sortStaffListDeterministically(list: StaffUser[]): StaffUser[] {
+  return [...list].sort((a, b) => {
+    const remA = a.isRemoved ? 1 : 0;
+    const remB = b.isRemoved ? 1 : 0;
+    if (remA !== remB) return remA - remB;
+
+    const suspA = a.isActive === false || a.status === 'suspended' ? 1 : 0;
+    const suspB = b.isActive === false || b.status === 'suspended' ? 1 : 0;
+    if (suspA !== suspB) return suspA - suspB;
+
+    const rankA = STAFF_ROLE_SORT_RANK[String(a.role || '').toLowerCase()] ?? 9;
+    const rankB = STAFF_ROLE_SORT_RANK[String(b.role || '').toLowerCase()] ?? 9;
+    if (rankA !== rankB) return rankA - rankB;
+
+    const timeA = a.createdAt ? Date.parse(a.createdAt) : Number.MAX_SAFE_INTEGER;
+    const timeB = b.createdAt ? Date.parse(b.createdAt) : Number.MAX_SAFE_INTEGER;
+    const safeA = Number.isFinite(timeA) ? timeA : Number.MAX_SAFE_INTEGER;
+    const safeB = Number.isFinite(timeB) ? timeB : Number.MAX_SAFE_INTEGER;
+    if (safeA !== safeB) return safeA - safeB;
+
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+
 /**
- * Ensure the Super Admin staff document (`staff/staff-super-2`, `sadikrtx3060@gmail.com`) exists in `(default)` Firestore
- * whenever the verified Super Admin is signed into Firebase Auth. Never writes passwords or hashes to Firestore.
+ * Build a strictly sanitized Firestore `staff/{staffId}` payload:
+ * - Strips password / passwordHash and all `undefined` / `null` fields (Firestore rejects `undefined`)
+ * - Keeps strictly allowlisted keys (<= 17 keys, always complying with `firestore.rules` `keys().size() <= 25`)
+ * - Guarantees `id === staffId` and normalized email/status fields
+ */
+export function buildCleanFirestoreStaffDoc(
+  staff: Partial<StaffUser>,
+  staffId: string,
+  nowIso: string = new Date().toISOString()
+): Record<string, any> {
+  const safe = stripStaffSecrets(staff) as Partial<StaffUser>;
+  const rawEmail = String(safe.email || '').trim().toLowerCase();
+  const cleanEmail =
+    rawEmail === 'super@kenaxbd.com' || rawEmail === 'superadmin@kenaxbd.com'
+      ? 'sadikrtx3060@gmail.com'
+      : rawEmail;
+  const isSuspended = safe.isActive === false || safe.status === 'suspended';
+  const docData: Record<string, any> = {
+    id: staffId,
+    name: String(safe.name || '').trim() || 'Staff Member',
+    email: cleanEmail,
+    phone: typeof safe.phone === 'string' ? safe.phone.trim() : '',
+    role: String(safe.role || 'moderator').trim().toLowerCase(),
+    permissions: Array.isArray(safe.permissions) ? safe.permissions.filter((p) => typeof p === 'string') : [],
+    status: isSuspended ? 'suspended' : 'active',
+    isActive: !isSuspended,
+    isRemoved: Boolean(safe.isRemoved),
+    createdAt: typeof safe.createdAt === 'string' && safe.createdAt.trim() ? safe.createdAt : nowIso,
+    updatedAt: nowIso,
+  };
+  if (typeof safe.avatar === 'string' && safe.avatar.trim()) {
+    docData.avatar = safe.avatar;
+  }
+  if (typeof safe.ownerNote === 'string' && safe.ownerNote.trim()) {
+    docData.ownerNote = safe.ownerNote.slice(0, 2000);
+  }
+  if (typeof safe.lastLogin === 'string' && safe.lastLogin.trim()) {
+    docData.lastLogin = safe.lastLogin;
+  }
+  if (typeof safe.createdBy === 'string' && safe.createdBy.trim()) {
+    docData.createdBy = safe.createdBy;
+  }
+  if (safe.isRemoved && typeof safe.removedAt === 'string' && safe.removedAt.trim()) {
+    docData.removedAt = safe.removedAt;
+  }
+  if (safe.isRemoved && typeof safe.removedBy === 'string' && safe.removedBy.trim()) {
+    docData.removedBy = safe.removedBy;
+  }
+  return docData;
+}
+
+/**
+ * Find any active, non-tombstoned Super Admin documents for `sadikrtx3060@gmail.com` in `(default)` Firestore.
+ * Used by seeding & sign-in sync so an existing surviving owner doc is ALWAYS reused and `staff-super-2`
+ * is NEVER resurrected after being merged away.
+ */
+async function findActiveOwnerStaffDocsInFirestore(): Promise<{
+  activeOwnerDocs: StaffUser[];
+  deletedIds: Set<string>;
+}> {
+  const deletedIds = new Set<string>();
+  try {
+    const delSnap = await getDocs(collection(db, 'deletedStaff'));
+    delSnap.forEach((d) => deletedIds.add(d.id));
+  } catch {}
+
+  const activeOwnerDocs: StaffUser[] = [];
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'staff'), where('email', '==', 'sadikrtx3060@gmail.com'))
+    );
+    snap.forEach((docSnap) => {
+      const raw = docSnap.data() as StaffUser;
+      const id = raw?.id || docSnap.id;
+      if (!id || deletedIds.has(id) || raw?.isRemoved) return;
+      activeOwnerDocs.push(
+        stripStaffSecrets({
+          ...raw,
+          id,
+          email: 'sadikrtx3060@gmail.com',
+          isActive: raw.isActive !== false && raw.status !== 'suspended',
+          status: raw.status || (raw.isActive === false ? 'suspended' : 'active'),
+          createdAt:
+            normalizeFirestoreTimestampValue((raw as any).createdAtServer) ||
+            normalizeFirestoreTimestampValue(raw.createdAt) ||
+            new Date().toISOString(),
+          lastLogin:
+            normalizeFirestoreTimestampValue((raw as any).lastLoginServer) ||
+            normalizeFirestoreTimestampValue(raw.lastLogin),
+        }) as StaffUser
+      );
+    });
+  } catch {}
+
+  return {
+    activeOwnerDocs: sortStaffListDeterministically(activeOwnerDocs),
+    deletedIds,
+  };
+}
+
+/**
+ * Ensure at least one Super Admin document for `sadikrtx3060@gmail.com` exists in `(default)` Firestore
+ * ONLY when zero active owner records exist. Never resurrects `staff-super-2` if another surviving
+ * owner record exists or if `staff-super-2` was tombstoned by a duplicate merge.
  */
 export async function ensureInitialStaffSeeded(): Promise<void> {
   try {
-    const currentEmail = auth?.currentUser?.email?.trim().toLowerCase();
+    const fbUser = await waitForFirebaseAuthUser();
+    const currentEmail = fbUser?.email?.trim().toLowerCase();
     if (currentEmail !== 'sadikrtx3060@gmail.com') return;
+
+    const { activeOwnerDocs, deletedIds } = await findActiveOwnerStaffDocsInFirestore();
+    if (activeOwnerDocs.length > 0) {
+      // An active owner Super Admin record already exists (under ANY ID) — never seed a duplicate!
+      return;
+    }
+
+    // If `staff-super-2` was explicitly merged away and no doc was returned (e.g., transient read), do not resurrect it
+    if (deletedIds.has('staff-super-2')) {
+      return;
+    }
 
     const nowIso = new Date().toISOString();
     const superRef = doc(db, 'staff', 'staff-super-2');
@@ -1858,21 +2218,24 @@ export async function ensureInitialStaffSeeded(): Promise<void> {
     const existing = snap?.exists() ? (snap.data() as Record<string, any>) : null;
 
     if (!existing || String(existing.email || '').trim().toLowerCase() !== 'sadikrtx3060@gmail.com') {
-      const sanitizedSuperDoc: Record<string, any> = {
-        id: 'staff-super-2',
-        name: existing?.name || auth.currentUser?.displayName || 'Super Admin',
-        email: 'sadikrtx3060@gmail.com',
-        phone: existing?.phone || '+880 1887713212',
-        role: 'super_admin',
-        permissions: ['*'],
-        isActive: true,
-        status: 'active',
-        isRemoved: false,
-        createdAt: existing?.createdAt || nowIso,
-        updatedAt: nowIso,
-        lastLogin: nowIso,
-        createdBy: 'System Root',
-      };
+      const sanitizedSuperDoc = buildCleanFirestoreStaffDoc(
+        {
+          id: 'staff-super-2',
+          name: existing?.name || auth.currentUser?.displayName || 'Super Admin',
+          email: 'sadikrtx3060@gmail.com',
+          phone: existing?.phone || '+880 1887713212',
+          role: 'super_admin',
+          permissions: ['*'],
+          isActive: true,
+          status: 'active',
+          isRemoved: false,
+          createdAt: existing?.createdAt || nowIso,
+          lastLogin: nowIso,
+          createdBy: 'System Root',
+        },
+        'staff-super-2',
+        nowIso
+      );
       await setDoc(superRef, sanitizedSuperDoc, { merge: true });
     }
   } catch {}
@@ -1891,7 +2254,10 @@ async function fetchRawStaffDocsFromFirestore(): Promise<{
     delSnap.forEach((docSnap) => {
       deletedIds.add(docSnap.id);
       const d = docSnap.data();
-      if (d?.email) deletedEmails.add(String(d.email).trim().toLowerCase());
+      // Merge tombstones (`mergedIntoId`) are strictly ID-only — NEVER hide the surviving record's shared email!
+      if (d?.email && !d?.mergedIntoId) {
+        deletedEmails.add(String(d.email).trim().toLowerCase());
+      }
     });
   } catch {}
 
@@ -1922,27 +2288,59 @@ async function fetchRawStaffDocsFromFirestore(): Promise<{
     );
   });
 
-  return { docs, deletedIds, deletedEmails };
+  return { docs: sortStaffListDeterministically(docs), deletedIds, deletedEmails };
 }
 
 // Fetch all Staff (Super Admin only — strips secrets, falls back to server API if needed)
 export async function getStaffFromDB(): Promise<StaffUser[]> {
   try {
+    const fbUser = await waitForFirebaseAuthUser();
+    if (fbUser) {
+      const { docs } = await fetchRawStaffDocsFromFirestore();
+      if (docs.length > 0) return docs.map((s) => stripStaffSecrets(s) as StaffUser);
+    }
     const serverStaff = await fetchServerStaff();
-    if (serverStaff.length > 0) return serverStaff;
-    const { docs } = await fetchRawStaffDocsFromFirestore();
-    return docs.map((s) => stripStaffSecrets(s) as StaffUser);
+    if (serverStaff.length > 0) return sortStaffListDeterministically(serverStaff);
+    return [];
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'staff');
   }
 }
 
 /**
- * Helper to build & persist the verified Super Admin StaffUser record in `(default)` Firestore
+ * Helper to resolve & sync the verified Super Admin StaffUser record in `(default)` Firestore
  * after Firebase Auth verification for `sadikrtx3060@gmail.com`.
+ * Always reuses the existing surviving owner document ID if one exists (never resurrects `staff-super-2`).
  */
 async function buildAndSyncVerifiedSuperAdminStaff(): Promise<StaffUser> {
   const nowIso = new Date().toISOString();
+  const { activeOwnerDocs } = await findActiveOwnerStaffDocsInFirestore();
+
+  if (activeOwnerDocs.length > 0) {
+    const existingOwner = activeOwnerDocs[0];
+    const updatedOwner: StaffUser = stripStaffSecrets({
+      ...existingOwner,
+      email: 'sadikrtx3060@gmail.com',
+      role: 'super_admin',
+      isActive: true,
+      status: 'active',
+      isRemoved: false,
+      lastLogin: nowIso,
+      updatedAt: nowIso,
+    }) as StaffUser;
+
+    try {
+      await setDoc(
+        doc(db, 'staff', updatedOwner.id),
+        buildCleanFirestoreStaffDoc(updatedOwner, updatedOwner.id, nowIso),
+        { merge: true }
+      );
+    } catch {}
+
+    saveStaffSession(updatedOwner);
+    return updatedOwner;
+  }
+
   const superStaff: StaffUser = {
     id: 'staff-super-2',
     name: auth?.currentUser?.displayName || 'Super Admin',
@@ -1960,21 +2358,7 @@ async function buildAndSyncVerifiedSuperAdminStaff(): Promise<StaffUser> {
   try {
     await setDoc(
       doc(db, 'staff', 'staff-super-2'),
-      {
-        id: superStaff.id,
-        name: superStaff.name,
-        email: superStaff.email,
-        phone: superStaff.phone,
-        role: superStaff.role,
-        permissions: superStaff.permissions,
-        isActive: true,
-        status: 'active',
-        isRemoved: false,
-        createdAt: superStaff.createdAt,
-        updatedAt: nowIso,
-        lastLogin: nowIso,
-        createdBy: 'System Root',
-      },
+      buildCleanFirestoreStaffDoc(superStaff, 'staff-super-2', nowIso),
       { merge: true }
     );
   } catch {}
@@ -2001,6 +2385,7 @@ export async function authenticateSuperAdminWithGoogle(): Promise<{
       login_hint: 'sadikrtx3060@gmail.com',
     });
 
+    await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const cred = await signInWithPopup(auth, provider);
     const signedInEmail = cred.user?.email?.trim().toLowerCase() || '';
 
@@ -2012,7 +2397,21 @@ export async function authenticateSuperAdminWithGoogle(): Promise<{
         );
         if (!snap.empty) {
           const staffDoc = snap.docs[0].data() as StaffUser;
-          if (staffDoc && staffDoc.isActive !== false && staffDoc.status !== 'suspended' && !staffDoc.isRemoved) {
+          if (staffDoc && staffDoc.isRemoved) {
+            await signOut(auth).catch(() => {});
+            return {
+              success: false,
+              error: 'এই স্টাফ অ্যাকাউন্টটি অপসারণ করা হয়েছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।',
+            };
+          }
+          if (staffDoc && (staffDoc.isActive === false || staffDoc.status === 'suspended')) {
+            await signOut(auth).catch(() => {});
+            return {
+              success: false,
+              error: 'আপনার স্টাফ অ্যাকাউন্টটি স্থগিত করা হয়েছে। পুনরায় সক্রিয় করতে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।',
+            };
+          }
+          if (staffDoc) {
             const safeStaff = stripStaffSecrets({
               ...staffDoc,
               id: staffDoc.id || snap.docs[0].id,
@@ -2080,6 +2479,7 @@ export async function authenticateStaffFromDB(
       // Complete Firebase Auth sign-in with Custom Claims when server returns a Firebase Custom Token
       if (data.customToken && auth) {
         try {
+          await setPersistence(auth, browserLocalPersistence).catch(() => {});
           await signInWithCustomToken(auth, data.customToken);
           await auth.currentUser?.getIdToken(true);
         } catch (firebaseAuthErr) {
@@ -2104,6 +2504,18 @@ export async function authenticateStaffFromDB(
       return { success: true, staff: safeStaff };
     }
 
+    // Immediately enforce suspension / removal refusal — NEVER fall through when the server confirms account is blocked
+    if (res.status === 403 && (data?.error === 'staff_suspended' || data?.error === 'staff_removed')) {
+      return {
+        success: false,
+        error:
+          data?.message ||
+          (data?.error === 'staff_removed'
+            ? 'এই স্টাফ অ্যাকাউন্টটি অপসারণ করা হয়েছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
+            : 'আপনার স্টাফ অ্যাকাউন্টটি স্থগিত করা হয়েছে। পুনরায় সক্রিয় করতে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'),
+      };
+    }
+
     // If the server explicitly responded with JSON error (and it wasn't an unseeded/missing backend on static Hosting),
     // try Firebase Auth fallback before returning an error.
   } catch (err) {
@@ -2113,6 +2525,7 @@ export async function authenticateStaffFromDB(
   // 2. Fallback path for Firebase Hosting: Firebase Authentication (`signInWithEmailAndPassword`)
   if (cleanInput.includes('@')) {
     try {
+      await setPersistence(auth, browserLocalPersistence).catch(() => {});
       const cred = await signInWithEmailAndPassword(auth, cleanInput, plainPassword);
       const authedEmail = cred.user?.email?.trim().toLowerCase() || cleanInput;
       await cred.user.getIdToken(true);
@@ -2131,11 +2544,17 @@ export async function authenticateStaffFromDB(
         const rawStaff = docSnap.data() as StaffUser;
         if (rawStaff.isRemoved) {
           await signOut(auth).catch(() => {});
-          return { success: false, error: 'This staff account has been removed.' };
+          return {
+            success: false,
+            error: 'এই স্টাফ অ্যাকাউন্টটি অপসারণ করা হয়েছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।',
+          };
         }
         if (rawStaff.isActive === false || rawStaff.status === 'suspended') {
           await signOut(auth).catch(() => {});
-          return { success: false, error: 'Your staff account has been suspended by the Super Admin.' };
+          return {
+            success: false,
+            error: 'আপনার স্টাফ অ্যাকাউন্টটি স্থগিত করা হয়েছে। পুনরায় সক্রিয় করতে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।',
+          };
         }
         const safeStaff = stripStaffSecrets({
           ...rawStaff,
@@ -2182,6 +2601,130 @@ export async function signOutStaffAuth(): Promise<void> {
 }
 
 /**
+ * Re-validate a restored 3-day staff session against server/Firestore on app load or reload.
+ * - Waits for Firebase Auth initial state hydration (`auth.authStateReady()`).
+ * - Checks that the staff account still exists, is active, and has the current role/permissions.
+ * - Never extends the fixed 3-day `expiresAt` timestamp.
+ * - Only returns `{ valid: false }` when the server or Firestore explicitly confirms the account
+ *   was deleted, removed, or suspended.
+ */
+export async function revalidateStaffSessionFromDB(
+  sessionStaff: StaffUser
+): Promise<{ valid: boolean; staff?: StaffUser }> {
+  if (!sessionStaff || (!sessionStaff.id && !sessionStaff.email)) {
+    return { valid: false };
+  }
+
+  // Wait for Firebase Auth browserLocalPersistence rehydration before hitting Firestore
+  try {
+    if (typeof (auth as any)?.authStateReady === 'function') {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
+    }
+  } catch {}
+
+  const staffId = sessionStaff.id;
+  const rawEmail = (sessionStaff.email || '').trim().toLowerCase();
+  const emailLower = rawEmail === 'super@kenaxbd.com' ? 'sadikrtx3060@gmail.com' : rawEmail;
+  const isBootstrapSuper = emailLower === 'sadikrtx3060@gmail.com' || staffId === 'staff-super-2';
+
+  // 1. Check Firestore `(default)` database FIRST when Firebase Auth is signed in (authoritative source of truth)
+  try {
+    if (auth?.currentUser) {
+      // Check deletedStaff tombstone for non-bootstrap staff
+      if (!isBootstrapSuper && staffId) {
+        try {
+          const delSnap = await getDoc(doc(db, 'deletedStaff', staffId));
+          if (delSnap.exists()) {
+            return { valid: false };
+          }
+        } catch {}
+      }
+
+      if (staffId) {
+        const docSnap = await getDoc(doc(db, 'staff', staffId));
+        if (docSnap.exists()) {
+          const raw = docSnap.data() as StaffUser;
+          if (raw.isRemoved === true || raw.isActive === false || raw.status === 'suspended') {
+            return { valid: false };
+          }
+          const cleanStaff = stripStaffSecrets({
+            ...sessionStaff,
+            ...raw,
+            id: raw.id || docSnap.id,
+            email: (raw.email || emailLower).trim().toLowerCase(),
+            isActive: true,
+            status: 'active',
+          }) as StaffUser;
+          return { valid: true, staff: cleanStaff };
+        }
+      }
+
+      // If the owner's previous ID (e.g. `staff-super-2`) was merged into another surviving owner doc,
+      // seamlessly resolve to that surviving doc instead of resurrecting `staff-super-2`!
+      if (isBootstrapSuper && auth.currentUser.email?.trim().toLowerCase() === 'sadikrtx3060@gmail.com') {
+        const { activeOwnerDocs } = await findActiveOwnerStaffDocsInFirestore();
+        if (activeOwnerDocs.length > 0) {
+          return { valid: true, staff: activeOwnerDocs[0] };
+        }
+        await ensureInitialStaffSeeded().catch(() => {});
+        return {
+          valid: true,
+          staff: stripStaffSecrets({
+            ...sessionStaff,
+            id: sessionStaff.id || 'staff-super-2',
+            email: 'sadikrtx3060@gmail.com',
+            role: 'super_admin',
+            isActive: true,
+            status: 'active',
+          }) as StaffUser,
+        };
+      }
+    }
+  } catch {}
+
+  // 2. Fallback: Check server `/api/staff-auth/me` if a Bearer token is available
+  try {
+    const headers = await buildStaffAuthHeaders();
+    if (headers['Authorization']) {
+      const res = await fetch('/api/staff-auth/me', {
+        method: 'GET',
+        headers,
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+      if (res.ok && data?.ok && data?.staff) {
+        const srv = data.staff;
+        if (srv.isRemoved === true || srv.isActive === false || srv.status === 'suspended') {
+          return { valid: false };
+        }
+        const cleanStaff = stripStaffSecrets({
+          ...sessionStaff,
+          ...srv,
+          email:
+            String(srv.email || emailLower).trim().toLowerCase() === 'super@kenaxbd.com'
+              ? 'sadikrtx3060@gmail.com'
+              : srv.email || emailLower,
+        }) as StaffUser;
+        return { valid: true, staff: cleanStaff };
+      }
+      if ((res.status === 401 || res.status === 403) && data?.error && !isBootstrapSuper) {
+        const msg = String(data.message || data.error || '').toLowerCase();
+        if (msg.includes('suspended') || msg.includes('removed') || msg.includes('not found') || msg.includes('revoked')) {
+          return { valid: false };
+        }
+      }
+    }
+  } catch {}
+
+  // If offline or Firebase Auth client token is not used (e.g. local Express token mode),
+  // preserve the unexpired 3-day session rather than kicking the admin out on reload.
+  return { valid: true, staff: stripStaffSecrets(sessionStaff) as StaffUser };
+}
+
+/**
  * Create or Update Staff via server-verified Super Admin endpoint (`/api/staff-auth/staff`),
  * with direct Firestore fallback on static Firebase Hosting when signed in as verified Super Admin (`sadikrtx3060@gmail.com`).
  */
@@ -2200,10 +2743,16 @@ export async function saveStaffToDB(staff: StaffUser, isNew = false): Promise<vo
     phone: staff.phone || '',
     role: staff.role,
     permissions: Array.isArray(staff.permissions) ? staff.permissions : [],
-    status: staff.isActive === false ? 'suspended' : staff.status || 'active',
+    status: staff.isActive === false || staff.status === 'suspended' ? 'suspended' : 'active',
     isActive: staff.isActive !== false && staff.status !== 'suspended',
     isRemoved: Boolean(staff.isRemoved),
   };
+  if (staff.avatar !== undefined) {
+    payload.avatar = staff.avatar;
+  }
+  if (staff.ownerNote !== undefined) {
+    payload.ownerNote = staff.ownerNote;
+  }
   if (staff.password && staff.password.trim().length > 0) {
     payload.password = staff.password.trim();
   }
@@ -2253,24 +2802,32 @@ export async function saveStaffToDB(staff: StaffUser, isNew = false): Promise<vo
     }
   }
 
-  if (!savedOnServer) {
-    // Fallback for static Firebase Hosting when signed in as verified Super Admin (`sadikrtx3060@gmail.com`)
+  const fbUser = await waitForFirebaseAuthUser();
+  let persistedToFirestore = false;
+
+  // ALWAYS persist to Cloud Firestore when authenticated in Firebase Auth (never skip just because
+  // server disk sync succeeded — server uses unauthenticated client SDK and cannot write Firestore!)
+  if (fbUser || !savedOnServer) {
     const nowIso = new Date().toISOString();
-    const sanitizedFirestoreDoc = stripStaffSecrets({
-      id: staffId,
-      name: staff.name,
-      email: cleanEmail,
-      phone: staff.phone || '',
-      role: staff.role,
-      permissions: Array.isArray(staff.permissions) ? staff.permissions : [],
-      status: staff.isActive === false ? 'suspended' : staff.status || 'active',
-      isActive: staff.isActive !== false && staff.status !== 'suspended',
-      isRemoved: Boolean(staff.isRemoved),
-      createdAt: staff.createdAt || nowIso,
-      updatedAt: nowIso,
-    });
+    const sanitizedFirestoreDoc = buildCleanFirestoreStaffDoc(
+      {
+        ...staff,
+        id: staffId,
+        email: cleanEmail,
+      },
+      staffId,
+      nowIso
+    );
     await setDoc(doc(db, 'staff', staffId), sanitizedFirestoreDoc, { merge: true });
-    serverStaffData = sanitizedFirestoreDoc;
+    if (!sanitizedFirestoreDoc.isRemoved) {
+      await deleteDoc(doc(db, 'deletedStaff', staffId)).catch(() => {});
+    }
+    persistedToFirestore = true;
+    serverStaffData = serverStaffData || sanitizedFirestoreDoc;
+  }
+
+  if (!savedOnServer && !persistedToFirestore) {
+    throw new Error('স্টাফ তথ্য সংরক্ষণ করা যায়নি। পুনরায় লগইন করে চেষ্টা করুন।');
   }
 
   // Refresh active browser session metadata (WITHOUT any secrets) if this is the logged-in user
@@ -2278,11 +2835,8 @@ export async function saveStaffToDB(staff: StaffUser, isNew = false): Promise<vo
     const activeSessionRaw = localStorage.getItem('kenax_staff_session');
     if (activeSessionRaw && serverStaffData) {
       const parsed = JSON.parse(activeSessionRaw);
-      if (
-        parsed?.id === staffId ||
-        (parsed?.email && cleanEmail && parsed.email.toLowerCase() === cleanEmail)
-      ) {
-        saveStaffSession(stripStaffSecrets(serverStaffData) as StaffUser);
+      if (parsed?.id === staffId) {
+        saveStaffSession(stripStaffSecrets(serverStaffData) as StaffUser, { preserveExpiry: true });
       }
     }
   } catch {}
@@ -2336,13 +2890,21 @@ export async function deleteStaffFromDB(staffId: string, staffEmail?: string): P
     } catch {}
   }
 
-  if (!deletedOnServer) {
+  const fbUser = await waitForFirebaseAuthUser();
+  let deletedInFirestore = false;
+
+  if (fbUser || !deletedOnServer) {
     await setDoc(doc(db, 'deletedStaff', staffId), {
       id: staffId,
       email: lowerEmail,
       deletedAt: new Date().toISOString(),
     });
     await deleteDoc(doc(db, 'staff', staffId));
+    deletedInFirestore = true;
+  }
+
+  if (!deletedOnServer && !deletedInFirestore) {
+    throw new Error('স্টাফ অ্যাকাউন্ট মুছে ফেলা যায়নি। পুনরায় লগইন করে চেষ্টা করুন।');
   }
 
   // Clear active browser session if the deleted staff member was signed in on this browser
@@ -2350,45 +2912,251 @@ export async function deleteStaffFromDB(staffId: string, staffEmail?: string): P
     const activeRaw = localStorage.getItem('kenax_staff_session');
     if (activeRaw) {
       const active = JSON.parse(activeRaw);
-      if (active && (active.id === staffId || (lowerEmail && active.email?.toLowerCase() === lowerEmail))) {
+      if (active && active.id === staffId) {
         await signOutStaffAuth();
       }
     }
   } catch {}
 }
 
+/**
+ * Owner-operated duplicate merge: saves the surviving staff record, migrates any server
+ * credential from the duplicate ID if the survivor lacks one, and permanently removes ONLY
+ * the duplicate document ID in BOTH server store AND Cloud Firestore (writing an ID-only
+ * tombstone WITHOUT email so the surviving record's shared email is never filtered out).
+ * Never swallows persistence errors.
+ */
+export async function mergeDuplicateStaffInDB(
+  keepStaff: StaffUser,
+  removeStaffId: string
+): Promise<{
+  ok: boolean;
+  staff: StaffUser;
+  credentialMigrated?: boolean;
+  usedServer?: boolean;
+  persistedToFirestore?: boolean;
+}> {
+  if (!keepStaff?.id || !removeStaffId || keepStaff.id === removeStaffId) {
+    throw new Error('দুটি ভিন্ন স্টাফ রেকর্ড নির্বাচন করা আবশ্যক।');
+  }
+
+  const nowIso = new Date().toISOString();
+  const headers = await buildStaffAuthHeaders();
+  const rawEmail = (keepStaff.email || '').trim().toLowerCase();
+  const cleanEmail =
+    rawEmail === 'super@kenaxbd.com' || rawEmail === 'superadmin@kenaxbd.com'
+      ? 'sadikrtx3060@gmail.com'
+      : rawEmail;
+
+  const safeKeep: StaffUser = stripStaffSecrets({
+    ...keepStaff,
+    email: cleanEmail,
+    status: keepStaff.isActive === false || keepStaff.status === 'suspended' ? 'suspended' : 'active',
+    isActive: keepStaff.isActive !== false && keepStaff.status !== 'suspended',
+    isRemoved: false,
+    updatedAt: nowIso,
+  }) as StaffUser;
+
+  const cleanFirestoreKeep = buildCleanFirestoreStaffDoc(safeKeep, safeKeep.id, nowIso);
+
+  let mergedOnServer = false;
+  let serverResult: any = null;
+  let serverErrorMessage = '';
+
+  // 1. Server credential migration + server staff store sync
+  if (headers['Authorization']) {
+    try {
+      const res = await fetch('/api/staff-auth/merge', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          keepStaff: cleanFirestoreKeep,
+          removeStaffId,
+        }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+      if (res.ok && data?.ok) {
+        mergedOnServer = true;
+        serverResult = data;
+        if (data.token) {
+          setServerStaffToken(data.token);
+        }
+      } else if (data?.error && res.status >= 400 && res.status < 500 && res.status !== 404) {
+        throw new Error(data.message || data.error);
+      } else if (!res.ok) {
+        serverErrorMessage = data?.message || data?.error || `HTTP ${res.status}`;
+      }
+    } catch (err: any) {
+      if (err?.message && !err.message.includes('Failed to fetch') && !err.message.includes('NetworkError')) {
+        if (auth?.currentUser?.email?.trim().toLowerCase() !== 'sadikrtx3060@gmail.com') {
+          throw err;
+        }
+        serverErrorMessage = err.message;
+      }
+    }
+  }
+
+  // 2. Authoritative Cloud Firestore write/delete (ALWAYS executed when Firebase Auth is signed in,
+  // never skipped when `mergedOnServer === true`, and errors are NEVER swallowed!)
+  const fbUser = await waitForFirebaseAuthUser();
+  let persistedToFirestore = false;
+
+  if (fbUser) {
+    try {
+      // Save surviving record cleanly (full overwrite without any `undefined` or secret fields)
+      await setDoc(doc(db, 'staff', safeKeep.id), cleanFirestoreKeep);
+      // Tombstone ONLY the removed duplicate ID — NEVER include `email` on a merge tombstone!
+      await setDoc(doc(db, 'deletedStaff', removeStaffId), {
+        id: removeStaffId,
+        mergedIntoId: safeKeep.id,
+        deletedAt: nowIso,
+      });
+      // Permanently delete the duplicate record from `/staff`
+      await deleteDoc(doc(db, 'staff', removeStaffId));
+      // Ensure the surviving ID is not blocked by any stale tombstone
+      await deleteDoc(doc(db, 'deletedStaff', safeKeep.id)).catch(() => {});
+      persistedToFirestore = true;
+    } catch (firestoreErr: any) {
+      const code = firestoreErr?.code ? ` (${firestoreErr.code})` : '';
+      throw new Error(
+        `মার্জ Firestore ডাটাবেসে সেভ করা যায়নি${code}। অনুগ্রহ করে পুনরায় লগইন করে আবার চেষ্টা করুন।`
+      );
+    }
+  }
+
+  if (!mergedOnServer && !persistedToFirestore) {
+    throw new Error(
+      serverErrorMessage ||
+        'সার্ভার বা Firestore সংযোগ না থাকায় মার্জ সেভ করা যায়নি। পুনরায় লগইন করে চেষ্টা করুন।'
+    );
+  }
+
+  const finalSurvivor = stripStaffSecrets(
+    serverResult?.staff ? { ...safeKeep, ...serverResult.staff, id: safeKeep.id } : safeKeep
+  ) as StaffUser;
+
+  // 3. Keep the surviving owner's active browser session & custom token intact (never lock out the owner)
+  try {
+    const activeRaw = localStorage.getItem('kenax_staff_session');
+    if (activeRaw) {
+      const parsed = JSON.parse(activeRaw);
+      if (
+        parsed?.id === removeStaffId ||
+        parsed?.id === finalSurvivor.id ||
+        (parsed?.email && cleanEmail && String(parsed.email).trim().toLowerCase() === cleanEmail)
+      ) {
+        saveStaffSession(finalSurvivor, { preserveExpiry: true });
+      }
+    }
+  } catch {}
+
+  if (
+    serverResult?.customToken &&
+    auth?.currentUser &&
+    auth.currentUser.uid === removeStaffId &&
+    auth.currentUser.email?.trim().toLowerCase() !== 'sadikrtx3060@gmail.com'
+  ) {
+    try {
+      await signInWithCustomToken(auth, serverResult.customToken);
+      await auth.currentUser?.getIdToken(true);
+    } catch {}
+  }
+
+  return {
+    ok: true,
+    staff: finalSurvivor,
+    credentialMigrated: Boolean(serverResult?.credentialMigrated),
+    usedServer: mergedOnServer,
+    persistedToFirestore,
+  };
+}
+
 // Real-time Firestore listener for Staff collection (Single Source of Truth — strips secrets)
 export function subscribeToStaff(callback: (staff: StaffUser[]) => void): () => void {
-  try {
-    // Ensure initial Super Admin exists if collection is brand-new
-    ensureInitialStaffSeeded().catch(() => {});
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      // Ensure initial Super Admin exists ONLY if zero active owner records exist
+      ensureInitialStaffSeeded().catch(() => {});
 
-    const unsub = onSnapshot(
-      collection(db, 'staff'),
-      async (snapshot) => {
-        const deletedIds = new Set<string>();
-        const deletedEmails = new Set<string>();
-        try {
-          const delSnap = await getDocs(collection(db, 'deletedStaff'));
-          delSnap.forEach((d) => {
-            deletedIds.add(d.id);
-            const data = d.data();
-            if (data?.email) deletedEmails.add(String(data.email).trim().toLowerCase());
+      const unsub = onSnapshot(
+        collection(db, 'staff'),
+        async (snapshot) => {
+          const deletedIds = new Set<string>();
+          const deletedEmails = new Set<string>();
+          try {
+            const delSnap = await getDocs(collection(db, 'deletedStaff'));
+            delSnap.forEach((d) => {
+              deletedIds.add(d.id);
+              const data = d.data();
+              // Defensive guard: merge tombstones (`mergedIntoId`) are strictly ID-only
+              if (data?.email && !data?.mergedIntoId) {
+                deletedEmails.add(String(data.email).trim().toLowerCase());
+              }
+            });
+          } catch {}
+
+          const list: StaffUser[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as StaffUser;
+            const id = raw?.id || docSnap.id;
+            const rawEmailLower = (raw?.email || '').trim().toLowerCase();
+            const emailLower =
+              rawEmailLower === 'super@kenaxbd.com' ? 'sadikrtx3060@gmail.com' : rawEmailLower;
+            if (!id) return;
+            if (deletedIds.has(id) || (emailLower && deletedEmails.has(emailLower))) return;
+            list.push(
+              stripStaffSecrets({
+                ...raw,
+                id,
+                email: emailLower || raw.email,
+                isActive: raw.isActive !== false && raw.status !== 'suspended',
+                status: raw.status || (raw.isActive === false ? 'suspended' : 'active'),
+                createdAt:
+                  normalizeFirestoreTimestampValue((raw as any).createdAtServer) ||
+                  normalizeFirestoreTimestampValue(raw.createdAt) ||
+                  new Date().toISOString(),
+                lastLogin:
+                  normalizeFirestoreTimestampValue((raw as any).lastLoginServer) ||
+                  normalizeFirestoreTimestampValue(raw.lastLogin),
+              }) as StaffUser
+            );
           });
-        } catch {}
+          callback(sortStaffListDeterministically(list));
+        },
+        (err) => {
+          console.error('[KenaX BD] Staff real-time listener error:', err);
+        }
+      );
+      return unsub;
+    } catch {
+      return () => {};
+    }
+  });
+}
 
-        const list: StaffUser[] = [];
-        snapshot.forEach((docSnap) => {
+// Real-time Firestore listener for a single staff member's own document (used by Moderator/Manager/Admin)
+export function subscribeToOwnStaffDoc(
+  staffId: string,
+  callback: (staff: StaffUser | null) => void
+): () => void {
+  if (!staffId) return () => {};
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      return onSnapshot(
+        doc(db, 'staff', staffId),
+        (docSnap) => {
+          if (!docSnap.exists()) {
+            callback(null);
+            return;
+          }
           const raw = docSnap.data() as StaffUser;
           const id = raw?.id || docSnap.id;
-          const emailLower = (raw?.email || '').trim().toLowerCase();
-          if (!id) return;
-          if (deletedIds.has(id) || (emailLower && deletedEmails.has(emailLower))) return;
-          list.push(
+          callback(
             stripStaffSecrets({
               ...raw,
               id,
-              email: emailLower || raw.email,
+              email: (raw?.email || '').trim().toLowerCase() || raw.email,
               isActive: raw.isActive !== false && raw.status !== 'suspended',
               status: raw.status || (raw.isActive === false ? 'suspended' : 'active'),
               createdAt:
@@ -2400,59 +3168,15 @@ export function subscribeToStaff(callback: (staff: StaffUser[]) => void): () => 
                 normalizeFirestoreTimestampValue(raw.lastLogin),
             }) as StaffUser
           );
-        });
-        callback(list);
-      },
-      (err) => {
-        console.error('[KenaX BD] Staff real-time listener error:', err);
-      }
-    );
-    return unsub;
-  } catch {
-    return () => {};
-  }
-}
-
-// Real-time Firestore listener for a single staff member's own document (used by Moderator/Manager/Admin)
-export function subscribeToOwnStaffDoc(
-  staffId: string,
-  callback: (staff: StaffUser | null) => void
-): () => void {
-  if (!staffId) return () => {};
-  try {
-    return onSnapshot(
-      doc(db, 'staff', staffId),
-      (docSnap) => {
-        if (!docSnap.exists()) {
-          callback(null);
-          return;
+        },
+        (err) => {
+          console.warn('[KenaX BD] Own staff doc real-time listener notice:', err);
         }
-        const raw = docSnap.data() as StaffUser;
-        const id = raw?.id || docSnap.id;
-        callback(
-          stripStaffSecrets({
-            ...raw,
-            id,
-            email: (raw?.email || '').trim().toLowerCase() || raw.email,
-            isActive: raw.isActive !== false && raw.status !== 'suspended',
-            status: raw.status || (raw.isActive === false ? 'suspended' : 'active'),
-            createdAt:
-              normalizeFirestoreTimestampValue((raw as any).createdAtServer) ||
-              normalizeFirestoreTimestampValue(raw.createdAt) ||
-              new Date().toISOString(),
-            lastLogin:
-              normalizeFirestoreTimestampValue((raw as any).lastLoginServer) ||
-              normalizeFirestoreTimestampValue(raw.lastLogin),
-          }) as StaffUser
-        );
-      },
-      (err) => {
-        console.warn('[KenaX BD] Own staff doc real-time listener notice:', err);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+      );
+    } catch {
+      return () => {};
+    }
+  });
 }
 
 // ----------------------------------------------------
@@ -2501,6 +3225,8 @@ export async function fetchServerCustomers(): Promise<CustomerRecord[]> {
 }
 
 export async function getCustomersFromDB(): Promise<CustomerRecord[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   const deletedCustomerIds = new Set<string>();
   try {
     const cachedDeletedIds = await getCachedDeletedCustomerIds('deletedCustomers');
@@ -2714,7 +3440,6 @@ export async function syncPendingActivityLogs(): Promise<void> {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
-    console.log('[KenaX BD] Online detected - Flushing pending activity logs to Cloud Firestore...');
     syncPendingActivityLogs().catch(() => {});
   });
 }
@@ -2756,7 +3481,75 @@ function mergeActivityLogLists(primary: ActivityLog[], secondary: ActivityLog[])
   );
 }
 
-export async function getActivityLogsFromDB(maxLimit: number = 100): Promise<ActivityLog[]> {
+let cachedClientNetworkInfo: { ip?: string; device?: string } | null = null;
+let pendingClientNetworkPromise: Promise<{ ip?: string; device?: string }> | null = null;
+
+export function getClientDeviceSummary(): string | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  const ua = navigator.userAgent || '';
+  if (!ua) return undefined;
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+  let os = '';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return os ? `${browser} · ${os}` : browser;
+}
+
+export async function resolveRealClientNetworkInfo(): Promise<{ ip?: string; device?: string }> {
+  if (cachedClientNetworkInfo) return cachedClientNetworkInfo;
+  if (pendingClientNetworkPromise) return pendingClientNetworkPromise;
+  const fallbackDevice = getClientDeviceSummary();
+  if (typeof window === 'undefined') {
+    return { device: fallbackDevice };
+  }
+  pendingClientNetworkPromise = fetch('/api/client-ip', { headers: getEnvApiHeaders() })
+    .then(async (res) => {
+      if (!res.ok) return { device: fallbackDevice };
+      const data = await res.json().catch(() => ({}));
+      const ip = typeof data?.ip === 'string' && data.ip.trim() ? data.ip.trim() : undefined;
+      const device =
+        typeof data?.device === 'string' && data.device.trim()
+          ? data.device.trim()
+          : fallbackDevice;
+      cachedClientNetworkInfo = { ip, device };
+      return cachedClientNetworkInfo;
+    })
+    .catch(() => ({ device: fallbackDevice }))
+    .finally(() => {
+      pendingClientNetworkPromise = null;
+    });
+  return pendingClientNetworkPromise;
+}
+
+export async function fetchServerActivityLogs(): Promise<ActivityLog[]> {
+  try {
+    const headers = await buildStaffAuthHeaders();
+    if (!headers['Authorization']) return [];
+    const res = await fetch('/api/activity-logs', { headers });
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !ct.includes('application/json')) return [];
+    const data = await res.json();
+    if (!Array.isArray(data)) return [];
+    return data.filter((item) => item && !isLegacyFakeActivityLog(item));
+  } catch {
+    return [];
+  }
+}
+
+export async function getActivityLogsFromDB(maxLimit: number = 1000): Promise<ActivityLog[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   await syncPendingActivityLogs().catch(() => {});
 
   try {
@@ -2772,11 +3565,12 @@ export async function getActivityLogsFromDB(maxLimit: number = 100): Promise<Act
         items.push({
           ...raw,
           id: raw.id || docSnap.id,
+          _firestoreDocId: docSnap.id,
           timestamp:
             normalizeFirestoreTimestampValue((raw as any).timestampServer) ||
             normalizeFirestoreTimestampValue(raw.timestamp) ||
             new Date().toISOString(),
-        });
+        } as ActivityLog);
       }
     });
     return mergeActivityLogLists([], items);
@@ -2791,22 +3585,33 @@ export async function logActivityToDB(
 ): Promise<ActivityLog> {
   const logId = (log as ActivityLog).id || `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
   const timestamp = (log as ActivityLog).timestamp || new Date().toISOString();
+  const netInfo: { ip?: string; device?: string } =
+    cachedClientNetworkInfo || (await resolveRealClientNetworkInfo().catch(() => ({} as { ip?: string; device?: string })));
+  const resolvedIp = (log as any).ipAddress || (log as any).ip || netInfo.ip || undefined;
+  const resolvedDevice = (log as any).device || netInfo.device || getClientDeviceSummary() || undefined;
 
   const newLog: ActivityLog = {
     ...log,
+    staffEmail: log.staffEmail ? log.staffEmail.trim().toLowerCase() : undefined,
     id: logId,
     timestamp,
-    ipAddress: (log as any).ipAddress || (log as any).ip || '103.145.118.24',
+    ...(resolvedIp ? { ipAddress: resolvedIp } : {}),
+    ...(resolvedDevice ? { device: resolvedDevice } : {}),
   };
 
   const cleaned = cleanFirestoreData(newLog);
 
   try {
-    fetch('/api/activity-logs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newLog),
-    }).catch(() => {});
+    buildStaffAuthHeaders()
+      .then((headers) => {
+        if (!headers['Authorization']) return;
+        return fetch('/api/activity-logs', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(newLog),
+        });
+      })
+      .catch(() => {});
   } catch {}
 
   try {
@@ -2825,44 +3630,271 @@ export async function logActivityToDB(
 
 export function subscribeToActivityLogs(
   onLogsChanged: (logs: ActivityLog[]) => void,
-  maxLimit: number = 100
+  maxLimit: number = 1000
 ): Unsubscribe {
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'activityLogs');
+      const boundedQuery = query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit));
+      return onSnapshot(
+        boundedQuery,
+        (snapshot) => {
+          const items: ActivityLog[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as ActivityLog;
+            if (!isLegacyFakeActivityLog(raw)) {
+              items.push({
+                ...raw,
+                id: raw.id || docSnap.id,
+                _firestoreDocId: docSnap.id,
+                timestamp:
+                  normalizeFirestoreTimestampValue((raw as any).timestampServer) ||
+                  normalizeFirestoreTimestampValue(raw.timestamp) ||
+                  new Date().toISOString(),
+              } as ActivityLog);
+            }
+          });
+          onLogsChanged(mergeActivityLogLists([], items));
+        },
+        (error) => {
+          console.error('[KenaX BD] Activity logs real-time listener error:', error);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToActivityLogs setup failed:', e);
+      return () => {};
+    }
+  });
+}
+
+// ----------------------------------------------------
+// ACTIVITY LOG RETENTION SETTINGS & SUPER-ADMIN PURGE
+// ----------------------------------------------------
+const ACTIVITY_RETENTION_DOC_ID = 'activityLogRetention';
+const VALID_RETENTION_DAYS = new Set<ActivityLogRetentionDays>([0, 7, 10, 30]);
+
+export async function getActivityLogRetentionSettingsFromDB(): Promise<ActivityLogRetentionSettings> {
+  const fallback: ActivityLogRetentionSettings = { retentionDays: 0 };
   try {
-    const colRef = collection(db, 'activityLogs');
-    const boundedQuery = query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit));
-    return onSnapshot(
-      boundedQuery,
-      (snapshot) => {
-        const items: ActivityLog[] = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data() as ActivityLog;
-          if (!isLegacyFakeActivityLog(raw)) {
-            items.push({
-              ...raw,
-              id: raw.id || docSnap.id,
-              timestamp:
-                normalizeFirestoreTimestampValue((raw as any).timestampServer) ||
-                normalizeFirestoreTimestampValue(raw.timestamp) ||
-                new Date().toISOString(),
-            });
-          }
-        });
-        onLogsChanged(mergeActivityLogLists([], items));
-      },
-      (error) => {
-        console.error('[KenaX BD] Activity logs real-time listener error:', error);
-      }
-    );
-  } catch (e) {
-    console.warn('[KenaX BD] subscribeToActivityLogs setup failed:', e);
-    return () => {};
+    const fbUser = await waitForFirebaseAuthUser();
+    if (!fbUser) return fallback;
+    const snap = await getDoc(doc(db, 'system_settings', ACTIVITY_RETENTION_DOC_ID));
+    if (!snap.exists()) return fallback;
+    const data = snap.data() as Partial<ActivityLogRetentionSettings>;
+    const rawDays = Number(data.retentionDays) as ActivityLogRetentionDays;
+    return {
+      retentionDays: VALID_RETENTION_DAYS.has(rawDays) ? rawDays : 0,
+      lastAutoCleanupAt: typeof data.lastAutoCleanupAt === 'string' ? data.lastAutoCleanupAt : undefined,
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+      updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+      updatedByEmail: typeof data.updatedByEmail === 'string' ? data.updatedByEmail : undefined,
+    };
+  } catch (err) {
+    console.warn('[KenaX BD] getActivityLogRetentionSettingsFromDB error:', err);
+    return fallback;
   }
+}
+
+export async function saveActivityLogRetentionSettingsToDB(
+  settings: ActivityLogRetentionSettings
+): Promise<ActivityLogRetentionSettings> {
+  const cleanDays: ActivityLogRetentionDays = VALID_RETENTION_DAYS.has(settings.retentionDays)
+    ? settings.retentionDays
+    : 0;
+  const payload: ActivityLogRetentionSettings = {
+    retentionDays: cleanDays,
+    ...(settings.lastAutoCleanupAt ? { lastAutoCleanupAt: settings.lastAutoCleanupAt } : {}),
+    updatedAt: settings.updatedAt || new Date().toISOString(),
+    ...(settings.updatedBy ? { updatedBy: settings.updatedBy } : {}),
+    ...(settings.updatedByEmail ? { updatedByEmail: settings.updatedByEmail.trim().toLowerCase() } : {}),
+  };
+  await setDoc(
+    doc(db, 'system_settings', ACTIVITY_RETENTION_DOC_ID),
+    cleanFirestoreData(payload),
+    { merge: true }
+  );
+  return payload;
+}
+
+export function prunePendingActivityLogsQueue(options: {
+  deletedIds?: string[];
+  cutoffIso?: string;
+  deleteAll?: boolean;
+}): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (options.deleteAll) {
+      localStorage.removeItem('kenax_pending_activity_logs');
+      return;
+    }
+    const pendingRaw = localStorage.getItem('kenax_pending_activity_logs');
+    if (!pendingRaw) return;
+    const pendingLogs: ActivityLog[] = JSON.parse(pendingRaw);
+    if (!Array.isArray(pendingLogs)) {
+      localStorage.removeItem('kenax_pending_activity_logs');
+      return;
+    }
+    const idSet = new Set((options.deletedIds || []).map(String));
+    const cutoffMs = options.cutoffIso ? Date.parse(options.cutoffIso) : NaN;
+    const kept = pendingLogs.filter((entry) => {
+      if (!entry || !entry.id) return false;
+      if (entry.isTombstone) return true;
+      if (idSet.has(String(entry.id))) return false;
+      if (!Number.isNaN(cutoffMs)) {
+        const ts = Date.parse(entry.timestamp || '');
+        if (!Number.isNaN(ts) && ts < cutoffMs) return false;
+      }
+      return true;
+    });
+    if (kept.length === 0) {
+      localStorage.removeItem('kenax_pending_activity_logs');
+    } else {
+      safeSetLocalStorage('kenax_pending_activity_logs', JSON.stringify(kept));
+    }
+  } catch (err) {
+    console.warn('[KenaX BD] Failed to prune pending activity logs queue:', err);
+  }
+}
+
+export async function deleteActivityLogsFromDB(
+  targetLogs: ActivityLog[],
+  tombstone: ActivityLog,
+  options?: { cutoffIso?: string; deleteAll?: boolean }
+): Promise<{ deletedCount: number; tombstone: ActivityLog }> {
+  // Defense-in-depth: tombstones are NEVER included in deletion targets
+  const deletable = targetLogs.filter((l) => l && l.id && !l.isTombstone);
+  const deletableIds = Array.from(
+    new Set(
+      deletable.flatMap((l) => {
+        const fsId = (l as any)._firestoreDocId;
+        return fsId && fsId !== l.id ? [String(l.id), String(fsId)] : [String(l.id)];
+      })
+    )
+  );
+  const targetIdSet = new Set(deletableIds);
+  const cutoffMs = options?.cutoffIso ? Date.parse(options.cutoffIso) : NaN;
+
+  // 1. Prune any pending offline localStorage queue so deleted logs can NEVER flush back
+  prunePendingActivityLogsQueue({
+    deletedIds: deletableIds,
+    cutoffIso: options?.cutoffIso,
+    deleteAll: options?.deleteAll,
+  });
+
+  const netInfo: { ip?: string; device?: string } =
+    cachedClientNetworkInfo || (await resolveRealClientNetworkInfo().catch(() => ({} as { ip?: string; device?: string })));
+  const finalTombstone: ActivityLog = {
+    ...tombstone,
+    isTombstone: true,
+    ...(tombstone.ipAddress || netInfo.ip ? { ipAddress: tombstone.ipAddress || netInfo.ip } : {}),
+    ...(tombstone.device || netInfo.device ? { device: tombstone.device || netInfo.device } : {}),
+  };
+
+  let firestoreDeletedCount = 0;
+  let serverDeletedCount = 0;
+
+  // 2. Delete ONLY genuinely existing non-tombstone documents from Cloud Firestore
+  //    (avoids resource == null rule errors on server-only IDs AND captures >1000 docs / mismatched docIds)
+  const fbUser = await waitForFirebaseAuthUser();
+  if (fbUser) {
+    const existingSnap = await getDocs(collection(db, 'activityLogs'));
+    const firestoreDocIdsToDelete: string[] = [];
+    existingSnap.forEach((docSnap) => {
+      const raw = docSnap.data() as ActivityLog | undefined;
+      if (!raw || raw.isTombstone === true) return;
+      const docId = docSnap.id;
+      const rawId = raw.id ? String(raw.id) : '';
+      let matches = false;
+      if (options?.deleteAll) {
+        matches = true;
+      } else if (targetIdSet.has(docId) || (rawId && targetIdSet.has(rawId))) {
+        matches = true;
+      } else if (!Number.isNaN(cutoffMs)) {
+        const resolvedTs =
+          normalizeFirestoreTimestampValue((raw as any).timestampServer) ||
+          normalizeFirestoreTimestampValue(raw.timestamp) ||
+          '';
+        const tsMs = Date.parse(resolvedTs);
+        if (!Number.isNaN(tsMs) && tsMs < cutoffMs) {
+          matches = true;
+        }
+      }
+      if (matches) {
+        firestoreDocIdsToDelete.push(docId);
+      }
+    });
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < firestoreDocIdsToDelete.length; i += CHUNK_SIZE) {
+      const chunk = firestoreDocIdsToDelete.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const docId of chunk) {
+        batch.delete(doc(db, 'activityLogs', docId));
+      }
+      await batch.commit();
+      firestoreDeletedCount += chunk.length;
+    }
+
+    // Write the single permanent tombstone entry into Cloud Firestore
+    await setDoc(
+      doc(db, 'activityLogs', finalTombstone.id),
+      { ...cleanFirestoreData(finalTombstone), timestampServer: serverTimestamp() },
+      { merge: false }
+    );
+  }
+
+  // 3. Mirror deletion + tombstone to persistent Express JSON store and FAIL LOUDLY on HTTP error
+  const headers = await buildStaffAuthHeaders();
+  if (headers['Authorization']) {
+    const res = await fetch('/api/activity-logs', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({
+        ids: deletableIds,
+        cutoffIso: options?.cutoffIso,
+        deleteAll: options?.deleteAll,
+        tombstone: finalTombstone,
+      }),
+    });
+    const payload = await res.json().catch(() => null);
+    if (!res.ok || (payload && payload.ok === false)) {
+      throw new Error(payload?.message || payload?.error || `সার্ভার লগ মুছা ব্যর্থ (${res.status})`);
+    }
+    if (typeof payload?.deletedCount === 'number') {
+      serverDeletedCount = payload.deletedCount;
+    }
+  } else if (!fbUser) {
+    throw new Error('লগ মুছতে সুপার অ্যাডমিন সেশন যাচাই প্রয়োজন।');
+  }
+
+  // 4. Notify live AdminPortal listeners & closures immediately so deleted items cannot return on focus/snapshot
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('kenax:activityLogsDeleted', {
+          detail: {
+            deletedIds: deletableIds,
+            cutoffIso: options?.cutoffIso,
+            deleteAll: options?.deleteAll,
+            tombstone: finalTombstone,
+          },
+        })
+      );
+    } catch {}
+  }
+
+  return {
+    deletedCount: Math.max(deletable.length, firestoreDeletedCount, serverDeletedCount),
+    tombstone: finalTombstone,
+  };
 }
 
 // ----------------------------------------------------
 // INVENTORY LOGS (STOCK ADJUSTMENTS)
 // ----------------------------------------------------
 export async function getStockLogsFromDB(maxLimit: number = 100): Promise<StockLog[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'inventoryLogs');
     let snapshot = await getDocs(query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit)));
@@ -2921,6 +3953,8 @@ export async function logStockAdjustmentToDB(
 // ADMIN NOTIFICATIONS (Cloud Firestore Single Source of Truth)
 // ----------------------------------------------------
 export async function getNotificationsFromDB(maxLimit: number = 100): Promise<AdminNotification[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'notifications');
     let snap = await getDocs(query(colRef, orderBy('createdAt', 'desc'), limit(maxLimit)));
@@ -2985,41 +4019,45 @@ export function subscribeToNotifications(
   onNotificationsChanged: (notifs: AdminNotification[]) => void,
   maxLimit: number = 100
 ): Unsubscribe {
-  try {
-    const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(maxLimit));
-    return onSnapshot(
-      q,
-      (snap) => {
-        const items: AdminNotification[] = [];
-        snap.forEach((docSnap) => {
-          const raw = docSnap.data() as AdminNotification;
-          if (raw) {
-            items.push({
-              ...raw,
-              id: raw.id || docSnap.id,
-              createdAt:
-                normalizeFirestoreTimestampValue((raw as any).createdAtServer) ||
-                normalizeFirestoreTimestampValue(raw.createdAt) ||
-                new Date().toISOString(),
-            });
-          }
-        });
-        items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-        onNotificationsChanged(items);
-      },
-      (err) => {
-        console.warn('[KenaX BD] subscribeToNotifications error:', err);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(maxLimit));
+      return onSnapshot(
+        q,
+        (snap) => {
+          const items: AdminNotification[] = [];
+          snap.forEach((docSnap) => {
+            const raw = docSnap.data() as AdminNotification;
+            if (raw) {
+              items.push({
+                ...raw,
+                id: raw.id || docSnap.id,
+                createdAt:
+                  normalizeFirestoreTimestampValue((raw as any).createdAtServer) ||
+                  normalizeFirestoreTimestampValue(raw.createdAt) ||
+                  new Date().toISOString(),
+              });
+            }
+          });
+          items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+          onNotificationsChanged(items);
+        },
+        (err) => {
+          console.warn('[KenaX BD] subscribeToNotifications error:', err);
+        }
+      );
+    } catch {
+      return () => {};
+    }
+  });
 }
 
 // ----------------------------------------------------
 // CART ACTIVITIES (LIVE CART TRACKING — Cloud Firestore Single Source of Truth)
 // ----------------------------------------------------
 export async function getCartActivitiesFromDB(maxLimit: number = 100): Promise<import('../types').CartActivity[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'cartActivities');
     let snapshot = await getDocs(query(colRef, orderBy('updatedAt', 'desc'), limit(maxLimit)));
@@ -3047,37 +4085,39 @@ export function subscribeToCartActivities(
   maxLimit: number = 100
 ): () => void {
   if (isQuotaExceededFlag) return () => {};
-  try {
-    const colRef = collection(db, 'cartActivities');
-    const boundedQuery = query(colRef, orderBy('updatedAt', 'desc'), limit(maxLimit));
-    const unsub = onSnapshot(
-      boundedQuery,
-      (snapshot) => {
-        const items: import('../types').CartActivity[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as import('../types').CartActivity;
-          if (data && data.items && data.items.length > 0) {
-            items.push({ ...data, id: data.id || docSnap.id });
-          }
-        });
-        items.sort(
-          (a, b) =>
-            new Date(b.updatedAt || b.createdAt).getTime() -
-            new Date(a.updatedAt || a.createdAt).getTime()
-        );
-        onData(items);
-      },
-      (error) => {
-        if (isQuotaExceededError(error)) markQuotaExceeded(error);
-        console.warn('[KenaX BD] subscribeToCartActivities onSnapshot error:', error);
-        if (onError) onError(error);
-      }
-    );
-    return unsub;
-  } catch (err) {
-    console.warn('[KenaX BD] subscribeToCartActivities init error:', err);
-    return () => {};
-  }
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'cartActivities');
+      const boundedQuery = query(colRef, orderBy('updatedAt', 'desc'), limit(maxLimit));
+      const unsub = onSnapshot(
+        boundedQuery,
+        (snapshot) => {
+          const items: import('../types').CartActivity[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as import('../types').CartActivity;
+            if (data && data.items && data.items.length > 0) {
+              items.push({ ...data, id: data.id || docSnap.id });
+            }
+          });
+          items.sort(
+            (a, b) =>
+              new Date(b.updatedAt || b.createdAt).getTime() -
+              new Date(a.updatedAt || a.createdAt).getTime()
+          );
+          onData(items);
+        },
+        (error) => {
+          if (isQuotaExceededError(error)) markQuotaExceeded(error);
+          console.warn('[KenaX BD] subscribeToCartActivities onSnapshot error:', error);
+          if (onError) onError(error);
+        }
+      );
+      return unsub;
+    } catch (err) {
+      console.warn('[KenaX BD] subscribeToCartActivities init error:', err);
+      return () => {};
+    }
+  });
 }
 
 export async function saveCartActivityToDB(cart: import('../types').CartActivity): Promise<void> {
@@ -3146,7 +4186,6 @@ export async function saveHeroVideoToFirestore(slideId: string, videoDataUrl: st
         data: chunkData,
       });
     }
-    console.log(`[KenaX BD] Successfully saved hero banner video (${totalChunks} chunks) to Firestore for slide: ${slideId}`);
   } catch (err) {
     console.error(`[KenaX BD] Error saving hero video to Firestore for slide ${slideId}:`, err);
   }
@@ -3198,7 +4237,6 @@ export async function deleteHeroVideoFromFirestore(slideId: string): Promise<voi
       }
       await deleteDoc(metaRef);
     }
-    console.log(`[KenaX BD] Permanently deleted hero video for slide: ${slideId}`);
   } catch (err) {
     console.error(`[KenaX BD] Error deleting hero video from Firestore for slide ${slideId}:`, err);
   }
@@ -3242,6 +4280,10 @@ export async function getSettingsFromDB(): Promise<WebsiteSettings> {
     const snap = await getDoc(docRef);
     if (snap.exists()) {
       let data = snap.data() as WebsiteSettings;
+      if ('tagCollectionBanners' in (data as Record<string, unknown>)) {
+        delete (data as Record<string, unknown>).tagCollectionBanners;
+        updateDoc(docRef, { tagCollectionBanners: deleteField() }).catch(() => {});
+      }
       data = await hydrateHeroVideosInSettings(data);
       return data;
     }
@@ -3251,19 +4293,94 @@ export async function getSettingsFromDB(): Promise<WebsiteSettings> {
   return INITIAL_WEBSITE_SETTINGS;
 }
 
+const RETIRED_SETTINGS_KEYS = [
+  'tagCollectionBanners',
+  'lpEnableCod',
+  'lpEnableDeliveryAdvance',
+  'lpEnableFullAdvance',
+  ['custom', 'Order', 'StepNames'].join(''),
+  ['sheets', 'Sync', 'Enabled'].join(''),
+  ['google', 'Spreadsheet', 'Id'].join(''),
+  ['google', 'Spreadsheet', 'Url'].join(''),
+  ['autoSync', 'Google', 'Sheets'].join(''),
+  ['google', 'Sheets', 'LastSyncedAt'].join(''),
+];
+
+function sanitizeSiteSettingsForFirestore(input: any): any {
+  if (!input || typeof input !== 'object') return input;
+  const copy = JSON.parse(JSON.stringify(input));
+  for (const key of [
+    'steadfastApiKey',
+    'steadfastSecretKey',
+    'steadfastWebhookSecret',
+    'pathaoApiKey',
+    'pathaoSecretKey',
+    'redxApiToken',
+    'carrybeeApiKey',
+    ...RETIRED_SETTINGS_KEYS,
+  ]) {
+    if (key in copy) delete copy[key];
+  }
+  if (copy.courierCredentials && typeof copy.courierCredentials === 'object') {
+    const cc = copy.courierCredentials;
+    for (const k of [
+      'steadfastApiKey',
+      'steadfastSecretKey',
+      'steadfastWebhookToken',
+      'steadfastWebhookSecret',
+      'pathaoClientSecret',
+      'pathaoPassword',
+      'pathaoApiKey',
+      'pathaoSecretKey',
+      'redxApiToken',
+      'redxAccessToken',
+      'carrybeeApiKey',
+      'carrybeeClientSecret',
+    ]) {
+      if (k in cc) delete cc[k];
+    }
+    if (Array.isArray(cc.customCouriers)) {
+      cc.customCouriers = cc.customCouriers.map((c: any) => {
+        if (!c || typeof c !== 'object') return c;
+        const cleanC = { ...c };
+        delete cleanC.apiKey;
+        delete cleanC.secretKey;
+        delete cleanC.webhookToken;
+        return cleanC;
+      });
+    }
+  }
+  if (copy.advertiserSettings && typeof copy.advertiserSettings === 'object') {
+    if (copy.advertiserSettings.meta && typeof copy.advertiserSettings.meta === 'object') {
+      const m = copy.advertiserSettings.meta;
+      if (m.capiToken) {
+        m.hasCapiToken = true;
+        m.capiTokenLast4 = String(m.capiToken).slice(-4);
+      }
+      delete m.capiToken;
+      delete m.systemUserToken;
+    }
+    if (copy.advertiserSettings.tiktok && typeof copy.advertiserSettings.tiktok === 'object') {
+      const t = copy.advertiserSettings.tiktok;
+      if (t.eventsApiToken) {
+        t.hasEventsApiToken = true;
+        t.eventsApiTokenLast4 = String(t.eventsApiToken).slice(-4);
+      }
+      delete t.eventsApiToken;
+    }
+  }
+  return copy;
+}
+
 export async function saveSettingsToDB(settings: any): Promise<void> {
   let fullMergedSettings = settings;
   try {
     const currentSettings = await getSettingsFromDB().catch(() => INITIAL_WEBSITE_SETTINGS);
-    fullMergedSettings = {
+    fullMergedSettings = sanitizeSiteSettingsForFirestore({
       ...currentSettings,
       ...settings,
       id: settings.id || currentSettings.id || INITIAL_WEBSITE_SETTINGS.id,
-      tagCollectionBanners: {
-        ...(currentSettings.tagCollectionBanners || {}),
-        ...(settings.tagCollectionBanners || {}),
-      },
-    };
+    });
 
     const settingsToSave = JSON.parse(JSON.stringify(fullMergedSettings));
 
@@ -3278,9 +4395,13 @@ export async function saveSettingsToDB(settings: any): Promise<void> {
 
     const cleaned = cleanFirestoreData(settingsToSave);
     const docId = settingsToSave.id || INITIAL_WEBSITE_SETTINGS.id;
+    const retiredFieldDeletes: Record<string, unknown> = {};
+    for (const rk of RETIRED_SETTINGS_KEYS) {
+      retiredFieldDeletes[rk] = deleteField();
+    }
     await setDoc(
       doc(db, 'websiteSettings', docId),
-      { ...cleaned, updatedAtServer: serverTimestamp() },
+      { ...cleaned, ...retiredFieldDeletes, updatedAtServer: serverTimestamp() },
       { merge: true }
     );
 
@@ -3316,6 +4437,10 @@ export function subscribeToSettings(onSettingsChanged: (settings: WebsiteSetting
       async (snap) => {
         if (snap.exists()) {
           let data = snap.data() as WebsiteSettings;
+          if ('tagCollectionBanners' in (data as Record<string, unknown>)) {
+            delete (data as Record<string, unknown>).tagCollectionBanners;
+            updateDoc(docRef, { tagCollectionBanners: deleteField() }).catch(() => {});
+          }
           data = await hydrateHeroVideosInSettings(data);
           onSettingsChanged(data);
         }
@@ -3423,49 +4548,331 @@ export function subscribeToCategories(onCategoriesChanged: (categories: Category
   }
 }
 
-export function subscribeToCustomers(onCustomersChanged: (customers: CustomerRecord[]) => void): Unsubscribe {
+// ----------------------------------------------------
+// VARIANT LIBRARY TYPES (Cloud Firestore Single Source of Truth)
+// ----------------------------------------------------
+let variantDefaultsSeedPromise: Promise<void> | null = null;
+
+export async function ensureDefaultVariantTypesSeeded(): Promise<void> {
+  if (variantDefaultsSeedPromise) return variantDefaultsSeedPromise;
+  variantDefaultsSeedPromise = (async () => {
+    try {
+      const colRef = collection(db, 'variantTypes');
+      const snap = await getDocs(colRef);
+      if (!snap.empty) return;
+      if (!auth.currentUser) return;
+      const nowIso = new Date().toISOString();
+      await Promise.allSettled(
+        DEFAULT_VARIANT_TYPES.map((vt) =>
+          setDoc(
+            doc(db, 'variantTypes', vt.id),
+            cleanFirestoreData({
+              ...vt,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              updatedAtServer: serverTimestamp(),
+            }),
+            { merge: true }
+          )
+        )
+      );
+    } catch (err) {
+      console.warn('[KenaX BD] ensureDefaultVariantTypesSeeded warning:', err);
+    }
+  })();
+  return variantDefaultsSeedPromise;
+}
+
+export async function getVariantTypesFromDB(): Promise<VariantLibraryType[]> {
   try {
-    const colRef = collection(db, 'customers');
+    const snap = await getDocs(collection(db, 'variantTypes'));
+    if (snap.empty) {
+      await ensureDefaultVariantTypesSeeded().catch(() => {});
+      return DEFAULT_VARIANT_TYPES;
+    }
+    const items: VariantLibraryType[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as VariantLibraryType;
+      if (data && (data.id || d.id)) {
+        items.push({
+          ...data,
+          id: data.id || d.id,
+          values: Array.isArray(data.values) ? data.values : [],
+        });
+      }
+    });
+    return items.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+  } catch (err) {
+    console.warn('[KenaX BD] getVariantTypesFromDB error:', err);
+    return DEFAULT_VARIANT_TYPES;
+  }
+}
+
+export async function saveVariantTypeToDB(variantType: VariantLibraryType): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const cleaned = cleanFirestoreData({
+    ...variantType,
+    createdAt: variantType.createdAt || nowIso,
+    updatedAt: nowIso,
+  });
+  try {
+    await setDoc(
+      doc(db, 'variantTypes', variantType.id),
+      { ...cleaned, updatedAtServer: serverTimestamp() },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `variantTypes/${variantType.id}`);
+  }
+}
+
+export async function deleteVariantTypeFromDB(typeId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'variantTypes', typeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `variantTypes/${typeId}`);
+  }
+}
+
+export function subscribeToVariantTypes(
+  onVariantTypesChanged: (types: VariantLibraryType[]) => void
+): Unsubscribe {
+  try {
+    const colRef = collection(db, 'variantTypes');
     return onSnapshot(
       colRef,
-      async (snapshot) => {
-        const deletedCustomerIds = new Set<string>();
-        try {
-          const cachedRemoteDeleted = await getCachedDeletedCustomerIds('deletedCustomers');
-          cachedRemoteDeleted.forEach((id) => deletedCustomerIds.add(id));
-        } catch {}
-
-        const dbItems: CustomerRecord[] = [];
+      (snapshot) => {
+        if (snapshot.empty) {
+          onVariantTypesChanged(DEFAULT_VARIANT_TYPES);
+          ensureDefaultVariantTypesSeeded().catch(() => {});
+          return;
+        }
+        const items: VariantLibraryType[] = [];
         snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as CustomerRecord;
+          const data = docSnap.data() as VariantLibraryType;
           const id = data?.id || docSnap.id;
-          if (deletedCustomerIds.has(docSnap.id) || (id && deletedCustomerIds.has(id))) {
-            deleteDoc(doc(db, 'customers', docSnap.id)).catch(() => {});
-          } else if (data && id) {
-            dbItems.push({ ...data, id });
+          if (data && id) {
+            items.push({
+              ...data,
+              id,
+              values: Array.isArray(data.values) ? data.values : [],
+            });
           }
         });
-
-        try {
-          const activeRaw = localStorage.getItem('kenax_current_customer');
-          if (activeRaw) {
-            const activeCust = JSON.parse(activeRaw);
-            if (activeCust && deletedCustomerIds.has(activeCust.id)) {
-              localStorage.removeItem('kenax_current_customer');
-            }
-          }
-        } catch {}
-
-        onCustomersChanged(mergeCustomersLists([], dbItems).filter((c) => c && c.id && !deletedCustomerIds.has(c.id)));
+        items.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+        onVariantTypesChanged(items);
       },
       (error) => {
-        console.error('[KenaX BD] Customers real-time listener error:', error);
+        console.warn('[KenaX BD] VariantTypes real-time listener notice:', error);
       }
     );
   } catch (e) {
-    console.warn('[KenaX BD] subscribeToCustomers setup failed:', e);
+    console.warn('[KenaX BD] subscribeToVariantTypes setup failed:', e);
     return () => {};
   }
+}
+
+// ----------------------------------------------------
+// BRANDS MASTER LIBRARY (Cloud Firestore Single Source of Truth + Local Cache)
+// ----------------------------------------------------
+const BRANDS_CACHE_KEY = 'kenax_brands_library_v1';
+
+function readCachedBrands(): BrandRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(BRANDS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedBrands(items: BrandRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(BRANDS_CACHE_KEY, JSON.stringify(items));
+  } catch {}
+}
+
+export async function getBrandsFromDB(): Promise<BrandRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'brands'));
+    const items: BrandRecord[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as BrandRecord;
+      const id = data?.id || d.id;
+      if (data && id && data.name) {
+        items.push({
+          ...data,
+          id,
+          name: String(data.name).trim(),
+          isActive: data.isActive !== false,
+        });
+      }
+    });
+    items.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    writeCachedBrands(items);
+    return items;
+  } catch (err) {
+    console.warn('[KenaX BD] getBrandsFromDB fallback to cache:', err);
+    return readCachedBrands();
+  }
+}
+
+export async function saveBrandToDB(brand: BrandRecord): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const payload: BrandRecord = {
+    id: brand.id,
+    name: brand.name.trim(),
+    isActive: brand.isActive !== false,
+    ...(brand.logoUrl ? { logoUrl: brand.logoUrl } : {}),
+    createdAt: brand.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  // Update local cache immediately for responsive UX
+  const cached = readCachedBrands();
+  const nextCache = [...cached.filter((b) => b.id !== payload.id), payload].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+  );
+  writeCachedBrands(nextCache);
+
+  try {
+    await setDoc(
+      doc(db, 'brands', payload.id),
+      cleanFirestoreData({
+        ...payload,
+        updatedAtServer: serverTimestamp(),
+      }),
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('[KenaX BD] saveBrandToDB Firestore notice:', err);
+    handleFirestoreError(err, OperationType.WRITE, `brands/${payload.id}`);
+  }
+}
+
+export async function deleteBrandFromDB(brandId: string): Promise<void> {
+  const cached = readCachedBrands().filter((b) => b.id !== brandId);
+  writeCachedBrands(cached);
+
+  try {
+    await deleteDoc(doc(db, 'brands', brandId));
+  } catch (err) {
+    console.warn('[KenaX BD] deleteBrandFromDB Firestore notice:', err);
+    handleFirestoreError(err, OperationType.DELETE, `brands/${brandId}`);
+  }
+}
+
+export async function seedMissingBrandsToDB(brandsToSeed: BrandRecord[]): Promise<void> {
+  if (!Array.isArray(brandsToSeed) || brandsToSeed.length === 0) return;
+  if (!auth.currentUser) return;
+  const nowIso = new Date().toISOString();
+  await Promise.allSettled(
+    brandsToSeed.map((b) =>
+      setDoc(
+        doc(db, 'brands', b.id),
+        cleanFirestoreData({
+          id: b.id,
+          name: b.name.trim(),
+          isActive: b.isActive !== false,
+          ...(b.logoUrl ? { logoUrl: b.logoUrl } : {}),
+          createdAt: b.createdAt || nowIso,
+          updatedAt: nowIso,
+          updatedAtServer: serverTimestamp(),
+        }),
+        { merge: true }
+      )
+    )
+  );
+}
+
+export function subscribeToBrands(
+  onBrandsChanged: (brands: BrandRecord[]) => void
+): Unsubscribe {
+  const cached = readCachedBrands();
+  if (cached.length > 0) {
+    onBrandsChanged(cached);
+  }
+  try {
+    const colRef = collection(db, 'brands');
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: BrandRecord[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as BrandRecord;
+          const id = data?.id || docSnap.id;
+          if (data && id && data.name) {
+            items.push({
+              ...data,
+              id,
+              name: String(data.name).trim(),
+              isActive: data.isActive !== false,
+            });
+          }
+        });
+        items.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+        writeCachedBrands(items);
+        onBrandsChanged(items);
+      },
+      (error) => {
+        console.warn('[KenaX BD] Brands real-time listener notice:', error);
+      }
+    );
+  } catch (e) {
+    console.warn('[KenaX BD] subscribeToBrands setup failed:', e);
+    return () => {};
+  }
+}
+
+export function subscribeToCustomers(onCustomersChanged: (customers: CustomerRecord[]) => void): Unsubscribe {
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'customers');
+      return onSnapshot(
+        colRef,
+        async (snapshot) => {
+          const deletedCustomerIds = new Set<string>();
+          try {
+            const cachedRemoteDeleted = await getCachedDeletedCustomerIds('deletedCustomers');
+            cachedRemoteDeleted.forEach((id) => deletedCustomerIds.add(id));
+          } catch {}
+
+          const dbItems: CustomerRecord[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as CustomerRecord;
+            const id = data?.id || docSnap.id;
+            if (deletedCustomerIds.has(docSnap.id) || (id && deletedCustomerIds.has(id))) {
+              deleteDoc(doc(db, 'customers', docSnap.id)).catch(() => {});
+            } else if (data && id) {
+              dbItems.push({ ...data, id });
+            }
+          });
+
+          try {
+            const activeRaw = localStorage.getItem('kenax_current_customer');
+            if (activeRaw) {
+              const activeCust = JSON.parse(activeRaw);
+              if (activeCust && deletedCustomerIds.has(activeCust.id)) {
+                localStorage.removeItem('kenax_current_customer');
+              }
+            }
+          } catch {}
+
+          onCustomersChanged(mergeCustomersLists([], dbItems).filter((c) => c && c.id && !deletedCustomerIds.has(c.id)));
+        },
+        (error) => {
+          console.error('[KenaX BD] Customers real-time listener error:', error);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToCustomers setup failed:', e);
+      return () => {};
+    }
+  });
 }
 
 // ----------------------------------------------------
@@ -3509,6 +4916,8 @@ if (typeof window !== 'undefined') {
 }
 
 export async function getEmailLogsFromDB(maxLimit: number = 150): Promise<EmailLog[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   await syncPendingEmailLogs().catch(() => {});
 
   try {
@@ -3543,29 +4952,31 @@ export async function saveEmailLogToDB(log: EmailLog): Promise<void> {
 
 export function subscribeToEmailLogs(callback: (logs: EmailLog[]) => void, maxLimit: number = 150): Unsubscribe {
   if (isQuotaExceededFlag) return () => {};
-  try {
-    const colRef = collection(db, 'emailLogs');
-    const boundedQuery = query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit));
-    return onSnapshot(
-      boundedQuery,
-      (snap) => {
-        const list: EmailLog[] = [];
-        snap.forEach((d) => {
-          const data = d.data() as EmailLog;
-          if (data && (data.id || d.id)) list.push({ ...data, id: data.id || d.id });
-        });
-        list.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
-        callback(list);
-      },
-      (err) => {
-        if (isQuotaExceededError(err)) markQuotaExceeded(err);
-        console.warn('[KenaX BD] subscribeToEmailLogs error:', err);
-      }
-    );
-  } catch (e) {
-    console.warn('[KenaX BD] subscribeToEmailLogs setup failed:', e);
-    return () => {};
-  }
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'emailLogs');
+      const boundedQuery = query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit));
+      return onSnapshot(
+        boundedQuery,
+        (snap) => {
+          const list: EmailLog[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as EmailLog;
+            if (data && (data.id || d.id)) list.push({ ...data, id: data.id || d.id });
+          });
+          list.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+          callback(list);
+        },
+        (err) => {
+          if (isQuotaExceededError(err)) markQuotaExceeded(err);
+          console.warn('[KenaX BD] subscribeToEmailLogs error:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToEmailLogs setup failed:', e);
+      return () => {};
+    }
+  });
 }
 
 export async function getEmailTemplatesFromDB(): Promise<Record<string, EmailTemplate> | null> {
@@ -3608,9 +5019,61 @@ export async function getGmailAlertSettingsFromDB(): Promise<GmailAlertSettings 
 export async function saveGmailAlertSettingsToDB(settings: GmailAlertSettings): Promise<void> {
   try {
     const docRef = doc(db, 'websiteSettings', 'gmailAlerts');
-    await setDoc(docRef, { ...cleanFirestoreData(settings), updatedAtServer: serverTimestamp() }, { merge: true });
+    const safeSettings = {
+      ...settings,
+      smtpPass: '',
+      webhookUrl: '',
+    };
+    await setDoc(docRef, { ...cleanFirestoreData(safeSettings), updatedAtServer: serverTimestamp() }, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'websiteSettings/gmailAlerts');
+  }
+}
+
+export async function deleteEmailLogFromDB(logId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'emailLogs', logId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `emailLogs/${logId}`);
+  }
+}
+
+export async function deleteEmailLogsBatchFromDB(logIds: string[]): Promise<number> {
+  if (!logIds || logIds.length === 0) return 0;
+  let deleted = 0;
+  const chunkSize = 400;
+  for (let i = 0; i < logIds.length; i += chunkSize) {
+    const chunk = logIds.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      batch.delete(doc(db, 'emailLogs', id));
+    }
+    await batch.commit();
+    deleted += chunk.length;
+  }
+  return deleted;
+}
+
+export async function getGmailPermissionsFromDB(): Promise<Record<string, any> | null> {
+  try {
+    const docRef = doc(db, 'websiteSettings', 'gmailPermissions');
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      return snap.data() as Record<string, any>;
+    }
+    return null;
+  } catch (err) {
+    console.warn('[KenaX BD] getGmailPermissionsFromDB failed:', err);
+    return null;
+  }
+}
+
+export async function saveGmailPermissionsToDB(config: Record<string, any>): Promise<void> {
+  try {
+    const docRef = doc(db, 'websiteSettings', 'gmailPermissions');
+    await setDoc(docRef, { ...cleanFirestoreData(config), updatedAtServer: serverTimestamp() }, { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'websiteSettings/gmailPermissions');
   }
 }
 
@@ -3620,6 +5083,8 @@ export async function saveGmailAlertSettingsToDB(settings: GmailAlertSettings): 
 export const INITIAL_EXPENSES: ExpenseRecord[] = [];
 
 export async function getExpensesFromDB(): Promise<ExpenseRecord[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'expenses');
     const snapshot = await getDocs(colRef);
@@ -3663,30 +5128,34 @@ export async function deleteExpenseFromDB(expenseId: string): Promise<boolean> {
 }
 
 export function subscribeToExpenses(onExpensesChanged: (expenses: ExpenseRecord[]) => void): Unsubscribe {
-  try {
-    const colRef = collection(db, 'expenses');
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: ExpenseRecord[] = [];
-        snapshot.forEach((docSnap) => items.push({ ...(docSnap.data() as ExpenseRecord), id: docSnap.data()?.id || docSnap.id }));
-        items.sort((a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
-        onExpensesChanged(items);
-      },
-      (error) => {
-        console.error('[KenaX BD] subscribeToExpenses error:', error);
-      }
-    );
-  } catch (e) {
-    console.warn('[KenaX BD] subscribeToExpenses setup failed:', e);
-    return () => {};
-  }
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'expenses');
+      return onSnapshot(
+        colRef,
+        (snapshot) => {
+          const items: ExpenseRecord[] = [];
+          snapshot.forEach((docSnap) => items.push({ ...(docSnap.data() as ExpenseRecord), id: docSnap.data()?.id || docSnap.id }));
+          items.sort((a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
+          onExpensesChanged(items);
+        },
+        (error) => {
+          console.error('[KenaX BD] subscribeToExpenses error:', error);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToExpenses setup failed:', e);
+      return () => {};
+    }
+  });
 }
 
 // ----------------------------------------------------
 // OTHERS PROFIT / EXTRA INCOME OPERATIONS
 // ----------------------------------------------------
 export async function getOtherProfitsFromDB(): Promise<OtherProfitRecord[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'other_profits');
     const snapshot = await getDocs(colRef);
@@ -3737,31 +5206,33 @@ export async function deleteOtherProfitFromDB(profitId: string): Promise<boolean
 }
 
 export function subscribeToOtherProfits(onProfitsChanged: (profits: OtherProfitRecord[]) => void): Unsubscribe {
-  try {
-    const colRef = collection(db, 'other_profits');
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: OtherProfitRecord[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as OtherProfitRecord;
-          if (isDemoOtherProfit(data)) {
-            deleteDoc(doc(db, 'other_profits', docSnap.id)).catch(() => {});
-          } else {
-            items.push({ ...data, id: data.id || docSnap.id });
-          }
-        });
-        items.sort((a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
-        onProfitsChanged(items);
-      },
-      (error) => {
-        console.error('[KenaX BD] subscribeToOtherProfits error:', error);
-      }
-    );
-  } catch (e) {
-    console.warn('[KenaX BD] subscribeToOtherProfits setup failed:', e);
-    return () => {};
-  }
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'other_profits');
+      return onSnapshot(
+        colRef,
+        (snapshot) => {
+          const items: OtherProfitRecord[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as OtherProfitRecord;
+            if (isDemoOtherProfit(data)) {
+              deleteDoc(doc(db, 'other_profits', docSnap.id)).catch(() => {});
+            } else {
+              items.push({ ...data, id: data.id || docSnap.id });
+            }
+          });
+          items.sort((a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
+          onProfitsChanged(items);
+        },
+        (error) => {
+          console.error('[KenaX BD] subscribeToOtherProfits error:', error);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToOtherProfits setup failed:', e);
+      return () => {};
+    }
+  });
 }
 
 // ==========================================
@@ -3782,9 +5253,14 @@ export async function getSMSSettingsFromDB(): Promise<SMSSettings | null> {
 
 export async function saveSMSSettingsToDB(settings: SMSSettings): Promise<boolean> {
   try {
+    const safeSettings = {
+      ...settings,
+      apiKey: '',
+      apiSecret: '',
+    };
     await setDoc(
       doc(db, 'settings', 'sms'),
-      { ...cleanFirestoreData(settings), updatedAtServer: serverTimestamp() },
+      { ...cleanFirestoreData(safeSettings), updatedAtServer: serverTimestamp() },
       { merge: true }
     );
     return true;
@@ -3795,6 +5271,8 @@ export async function saveSMSSettingsToDB(settings: SMSSettings): Promise<boolea
 }
 
 export async function getSMSLogsFromDB(maxLimit: number = 100): Promise<SMSLog[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'sms_logs');
     let snap = await getDocs(query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit)));
@@ -3823,27 +5301,29 @@ export async function saveSMSLogToDB(log: SMSLog): Promise<boolean> {
 
 export function subscribeToSMSLogs(onLogsChanged: (logs: SMSLog[]) => void, maxLimit: number = 100): Unsubscribe {
   if (isQuotaExceededFlag) return () => {};
-  try {
-    const colRef = collection(db, 'sms_logs');
-    const boundedQuery = query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit));
-    return onSnapshot(
-      boundedQuery,
-      (snapshot) => {
-        const items: SMSLog[] = [];
-        snapshot.forEach((docSnap) => {
-          items.push({ ...(docSnap.data() as SMSLog), id: docSnap.data()?.id || docSnap.id });
-        });
-        items.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
-        onLogsChanged(items);
-      },
-      (error) => {
-        if (isQuotaExceededError(error)) markQuotaExceeded(error);
-        console.warn('[KenaX BD] subscribeToSMSLogs error:', error);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'sms_logs');
+      const boundedQuery = query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit));
+      return onSnapshot(
+        boundedQuery,
+        (snapshot) => {
+          const items: SMSLog[] = [];
+          snapshot.forEach((docSnap) => {
+            items.push({ ...(docSnap.data() as SMSLog), id: docSnap.data()?.id || docSnap.id });
+          });
+          items.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+          onLogsChanged(items);
+        },
+        (error) => {
+          if (isQuotaExceededError(error)) markQuotaExceeded(error);
+          console.warn('[KenaX BD] subscribeToSMSLogs error:', error);
+        }
+      );
+    } catch {
+      return () => {};
+    }
+  });
 }
 
 // ----------------------------------------------------
@@ -3898,17 +5378,9 @@ export async function getReviewsFromDB(): Promise<Review[]> {
     console.warn('[KenaX BD] Firestore getReviewsFromDB error:', err);
   }
 
-  const existingIds = new Set(items.map((r) => r.id));
-  const combined = [...items];
-  INITIAL_REVIEWS.forEach((initRev) => {
-    if (!existingIds.has(initRev.id) && !deletedIds.has(initRev.id)) {
-      combined.push(initRev);
-    }
-  });
-
-  normalizeReviewPhotos(combined);
-  combined.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-  return combined;
+  normalizeReviewPhotos(items);
+  items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  return items;
 }
 
 export function subscribeToReviews(
@@ -3930,17 +5402,9 @@ export function subscribeToReviews(
           }
         });
 
-        const existingIds = new Set(items.map((r) => r.id));
-        const combined = [...items];
-        INITIAL_REVIEWS.forEach((initRev) => {
-          if (!existingIds.has(initRev.id) && !deletedIds.has(initRev.id)) {
-            combined.push(initRev);
-          }
-        });
-
-        normalizeReviewPhotos(combined);
-        combined.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-        onReviewsChanged(combined);
+        normalizeReviewPhotos(items);
+        items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        onReviewsChanged(items);
       },
       (error) => {
         console.warn('[KenaX BD] subscribeToReviews listener notice:', error);
@@ -4065,6 +5529,8 @@ async function getDeletedSupplierIdsFromFirestore(): Promise<Set<string>> {
 }
 
 export async function getSuppliersFromDB(): Promise<Supplier[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return INITIAL_SUPPLIERS;
   try {
     const [snap, deletedIds] = await Promise.all([
       getDocs(collection(db, 'suppliers')),
@@ -4114,32 +5580,34 @@ export async function deleteSupplierFromDB(supplierId: string): Promise<void> {
 }
 
 export function subscribeToSuppliers(callback: (suppliers: Supplier[]) => void): Unsubscribe {
-  try {
-    const q = collection(db, 'suppliers');
-    return onSnapshot(
-      q,
-      async (snap) => {
-        const deletedIds = await getDeletedSupplierIdsFromFirestore();
-        const fetched = snap.docs
-          .map((d) => ({ ...d.data(), id: d.id } as Supplier))
-          .filter((s) => !deletedIds.has(s.id));
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const q = collection(db, 'suppliers');
+      return onSnapshot(
+        q,
+        async (snap) => {
+          const deletedIds = await getDeletedSupplierIdsFromFirestore();
+          const fetched = snap.docs
+            .map((d) => ({ ...d.data(), id: d.id } as Supplier))
+            .filter((s) => !deletedIds.has(s.id));
 
-        const existingIds = new Set(fetched.map((s) => s.id));
-        INITIAL_SUPPLIERS.forEach((initS) => {
-          if (!existingIds.has(initS.id) && !deletedIds.has(initS.id)) {
-            fetched.push(initS);
-          }
-        });
-        callback(fetched);
-      },
-      (err) => {
-        console.warn('[KenaX BD] subscribeToSuppliers listener warning:', err);
-      }
-    );
-  } catch (e) {
-    console.warn('[KenaX BD] subscribeToSuppliers setup error:', e);
-    return () => {};
-  }
+          const existingIds = new Set(fetched.map((s) => s.id));
+          INITIAL_SUPPLIERS.forEach((initS) => {
+            if (!existingIds.has(initS.id) && !deletedIds.has(initS.id)) {
+              fetched.push(initS);
+            }
+          });
+          callback(fetched);
+        },
+        (err) => {
+          console.warn('[KenaX BD] subscribeToSuppliers listener warning:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToSuppliers setup error:', e);
+      return () => {};
+    }
+  });
 }
 
 // ==========================================
@@ -4155,6 +5623,8 @@ async function getDeletedSourcingLocationIdsFromFirestore(): Promise<Set<string>
 }
 
 export async function getSourcingLocationsFromDB(): Promise<SourcingLocation[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return INITIAL_SOURCING_LOCATIONS;
   try {
     const [snap, deletedIds] = await Promise.all([
       getDocs(collection(db, 'sourcingLocations')),
@@ -4204,32 +5674,34 @@ export async function deleteSourcingLocationFromDB(locationId: string): Promise<
 }
 
 export function subscribeToSourcingLocations(callback: (locations: SourcingLocation[]) => void): Unsubscribe {
-  try {
-    const q = collection(db, 'sourcingLocations');
-    return onSnapshot(
-      q,
-      async (snap) => {
-        const deletedIds = await getDeletedSourcingLocationIdsFromFirestore();
-        const fetched = snap.docs
-          .map((d) => ({ ...d.data(), id: d.id } as SourcingLocation))
-          .filter((s) => !deletedIds.has(s.id));
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const q = collection(db, 'sourcingLocations');
+      return onSnapshot(
+        q,
+        async (snap) => {
+          const deletedIds = await getDeletedSourcingLocationIdsFromFirestore();
+          const fetched = snap.docs
+            .map((d) => ({ ...d.data(), id: d.id } as SourcingLocation))
+            .filter((s) => !deletedIds.has(s.id));
 
-        const existingIds = new Set(fetched.map((s) => s.id));
-        INITIAL_SOURCING_LOCATIONS.forEach((initLoc) => {
-          if (!existingIds.has(initLoc.id) && !deletedIds.has(initLoc.id)) {
-            fetched.push(initLoc);
-          }
-        });
-        callback(fetched);
-      },
-      (err) => {
-        console.warn('[KenaX BD] subscribeToSourcingLocations listener warning:', err);
-      }
-    );
-  } catch (e) {
-    console.warn('[KenaX BD] subscribeToSourcingLocations setup error:', e);
-    return () => {};
-  }
+          const existingIds = new Set(fetched.map((s) => s.id));
+          INITIAL_SOURCING_LOCATIONS.forEach((initLoc) => {
+            if (!existingIds.has(initLoc.id) && !deletedIds.has(initLoc.id)) {
+              fetched.push(initLoc);
+            }
+          });
+          callback(fetched);
+        },
+        (err) => {
+          console.warn('[KenaX BD] subscribeToSourcingLocations listener warning:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('[KenaX BD] subscribeToSourcingLocations setup error:', e);
+      return () => {};
+    }
+  });
 }
 
 // ----------------------------------------------------
@@ -4278,6 +5750,8 @@ export async function deleteNewsletterSubscriber(subscriberId: string): Promise<
 }
 
 export async function getNewsletterSubscribersFromDB(): Promise<NewsletterSubscriber[]> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return [];
   try {
     const colRef = collection(db, 'newsletter_subscribers');
     const snap = await getDocs(colRef);
@@ -4291,27 +5765,1243 @@ export async function getNewsletterSubscribersFromDB(): Promise<NewsletterSubscr
 }
 
 export function subscribeToNewsletterSubscribers(callback: (subs: NewsletterSubscriber[]) => void): Unsubscribe {
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'newsletter_subscribers');
+      return onSnapshot(
+        colRef,
+        (snap) => {
+          const items = snap.docs.map((d) => ({ ...d.data(), id: d.id } as NewsletterSubscriber));
+          items.sort((a, b) => new Date(b.subscribedAt || 0).getTime() - new Date(a.subscribedAt || 0).getTime());
+          callback(items);
+        },
+        (err) => {
+          console.warn('[KenaX BD] subscribeToNewsletterSubscribers snapshot error:', err);
+        }
+      );
+    } catch (err) {
+      console.warn('[KenaX BD] subscribeToNewsletterSubscribers setup error:', err);
+      return () => {};
+    }
+  });
+}
+
+// ----------------------------------------------------
+// Per-Staff UI Preferences (Orders Table Column Layout)
+// ----------------------------------------------------
+export interface StoredOrdersTableLayout {
+  order: string[];
+  hidden: string[];
+  updatedAt?: string;
+}
+
+export async function getStaffOrdersTableLayoutFromDB(
+  staffId: string
+): Promise<StoredOrdersTableLayout | null> {
+  if (!staffId || !auth?.currentUser) return null;
   try {
-    const colRef = collection(db, 'newsletter_subscribers');
+    const snap = await getDoc(doc(db, 'staffPreferences', staffId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const layout = data?.ordersTableLayout;
+    if (layout && Array.isArray(layout.order)) {
+      return {
+        order: layout.order,
+        hidden: Array.isArray(layout.hidden) ? layout.hidden : [],
+        updatedAt: typeof layout.updatedAt === 'string' ? layout.updatedAt : undefined,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStaffOrdersTableLayoutToDB(
+  staffId: string,
+  layout: StoredOrdersTableLayout
+): Promise<void> {
+  if (!staffId || !auth?.currentUser) return;
+  try {
+    await setDoc(
+      doc(db, 'staffPreferences', staffId),
+      {
+        staffId,
+        ordersTableLayout: {
+          order: layout.order,
+          hidden: layout.hidden,
+          updatedAt: layout.updatedAt || new Date().toISOString(),
+        },
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Gracefully keep localStorage copy if offline or non-Firebase-Auth local dev
+  }
+}
+
+// ----------------------------------------------------
+// Customer Internal Staff Notes (Staff-Only Collection)
+// ----------------------------------------------------
+export function subscribeToCustomerStaffNotes(
+  callback: (notes: CustomerStaffNote[]) => void
+): () => void {
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'customerStaffNotes');
+      return onSnapshot(
+        colRef,
+        (snapshot) => {
+          const list: CustomerStaffNote[] = snapshot.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) } as CustomerStaffNote))
+            .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+          callback(list);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'customerStaffNotes');
+        }
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'customerStaffNotes');
+      return () => {};
+    }
+  });
+}
+
+export async function addCustomerStaffNoteToDB(
+  note: CustomerStaffNote
+): Promise<CustomerStaffNote> {
+  const safeId = String(note.id || `cnote_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
+    .replace(/[^a-zA-Z0-9_\-]/g, '')
+    .slice(0, 160);
+  const nowIso = note.createdAt || new Date().toISOString();
+  const payload: CustomerStaffNote = {
+    id: safeId,
+    identityKey: String(note.identityKey || '').trim().slice(0, 200),
+    normalizedPhone: note.normalizedPhone ? String(note.normalizedPhone).trim().slice(0, 30) : undefined,
+    customerEmail: note.customerEmail ? String(note.customerEmail).trim().toLowerCase().slice(0, 200) : undefined,
+    text: String(note.text || '').trim().slice(0, 2000),
+    authorId: String(note.authorId || 'staff').trim().slice(0, 160),
+    authorName: String(note.authorName || 'Staff').trim().slice(0, 160),
+    authorRole: note.authorRole ? String(note.authorRole).trim().slice(0, 40) : undefined,
+    createdAt: nowIso.slice(0, 64),
+    updatedAt: nowIso.slice(0, 64),
+  };
+
+  const cleaned = cleanFirestoreData(payload);
+  try {
+    await setDoc(doc(db, 'customerStaffNotes', safeId), {
+      ...cleaned,
+      createdAtServer: serverTimestamp(),
+      updatedAtServer: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `customerStaffNotes/${safeId}`);
+  }
+  return payload;
+}
+
+export async function updateCustomerStaffNoteInDB(
+  noteId: string,
+  text: string
+): Promise<void> {
+  const safeId = String(noteId || '').trim();
+  const safeText = String(text || '').trim().slice(0, 2000);
+  if (!safeId || !safeText) return;
+  try {
+    await updateDoc(doc(db, 'customerStaffNotes', safeId), {
+      text: safeText,
+      updatedAt: new Date().toISOString().slice(0, 64),
+      updatedAtServer: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `customerStaffNotes/${safeId}`);
+  }
+}
+
+export async function deleteCustomerStaffNoteFromDB(noteId: string): Promise<void> {
+  const safeId = String(noteId || '').trim();
+  if (!safeId) return;
+  try {
+    await deleteDoc(doc(db, 'customerStaffNotes', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `customerStaffNotes/${safeId}`);
+  }
+}
+
+// ============================================================================
+// IP MANAGEMENT — SINGLE STORE BLOCK LIST & RULES (Super Admin Only + Zero-PII Checkout Index)
+// ============================================================================
+
+export function subscribeToBlockedIps(
+  callback: (entries: BlockedIpEntry[]) => void
+): Unsubscribe {
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'blockedIps');
+      return onSnapshot(
+        colRef,
+        (snap) => {
+          const list: BlockedIpEntry[] = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) } as BlockedIpEntry))
+            .sort(
+              (a, b) =>
+                new Date(b.updatedAt || b.blockedAt || 0).getTime() -
+                new Date(a.updatedAt || a.blockedAt || 0).getTime()
+            );
+          callback(list);
+        },
+        (error) => {
+          console.warn('[KenaX BD] blockedIps subscription warning:', error?.message || error);
+        }
+      );
+    } catch {
+      return () => {};
+    }
+  });
+}
+
+export async function blockIpEntryInDB(params: {
+  ip: string;
+  customerName?: string;
+  reason?: string;
+  blockedBy: string;
+  blockedById?: string;
+  sourceOrderId?: string;
+}): Promise<BlockedIpEntry> {
+  const normIp = normalizeClientIp(params.ip);
+  const safeId = ipToSafeDocKey(normIp);
+  if (!normIp || !safeId) {
+    throw new Error('অবৈধ IP অ্যাড্রেস');
+  }
+  const nowIso = new Date().toISOString();
+  const payload: BlockedIpEntry = {
+    id: safeId,
+    ip: normIp,
+    ...(params.customerName?.trim()
+      ? { customerName: params.customerName.trim().slice(0, 160) }
+      : {}),
+    ...(params.reason?.trim() ? { reason: params.reason.trim().slice(0, 400) } : {}),
+    status: 'blocked',
+    blockedBy: String(params.blockedBy || 'Super Admin').trim().slice(0, 120),
+    ...(params.blockedById ? { blockedById: String(params.blockedById).slice(0, 120) } : {}),
+    blockedAt: nowIso,
+    ...(params.sourceOrderId ? { sourceOrderId: String(params.sourceOrderId).slice(0, 80) } : {}),
+    updatedAt: nowIso,
+  };
+
+  const cleaned = cleanFirestoreData(payload);
+  try {
+    await setDoc(doc(db, 'blockedIps', safeId), cleaned);
+    await setDoc(doc(db, 'blockedIpIndex', safeId), {
+      active: true,
+      updatedAt: nowIso,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `blockedIps/${safeId}`);
+  }
+
+  // Best-effort sync with Express backend IP tracker if running
+  try {
+    fetch('/api/ip-management/block', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+      body: JSON.stringify({
+        ip: normIp,
+        reason: payload.reason || 'Blocked via IP Management',
+        blockedBy: payload.blockedBy,
+      }),
+    }).catch(() => {});
+  } catch {}
+
+  return payload;
+}
+
+export async function unblockIpEntryInDB(params: {
+  entryId: string;
+  ip: string;
+  unblockedBy: string;
+}): Promise<void> {
+  const safeId = String(params.entryId || ipToSafeDocKey(params.ip)).trim();
+  const normIp = normalizeClientIp(params.ip);
+  if (!safeId) return;
+  const nowIso = new Date().toISOString();
+
+  try {
+    await updateDoc(doc(db, 'blockedIps', safeId), {
+      status: 'unblocked',
+      unblockedBy: String(params.unblockedBy || 'Super Admin').trim().slice(0, 120),
+      unblockedAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await setDoc(doc(db, 'blockedIpIndex', safeId), {
+      active: false,
+      updatedAt: nowIso,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `blockedIps/${safeId}`);
+  }
+
+  if (normIp) {
+    try {
+      fetch('/api/ip-management/unblock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+        body: JSON.stringify({
+          ip: normIp,
+          unblockedBy: params.unblockedBy || 'Super Admin',
+        }),
+      }).catch(() => {});
+    } catch {}
+  }
+}
+
+export async function deleteBlockedIpEntryFromDB(entryId: string, ip?: string): Promise<void> {
+  const safeId = String(entryId || (ip ? ipToSafeDocKey(ip) : '')).trim();
+  if (!safeId) return;
+  try {
+    await deleteDoc(doc(db, 'blockedIps', safeId));
+    await deleteDoc(doc(db, 'blockedIpIndex', safeId)).catch(() => {});
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `blockedIps/${safeId}`);
+  }
+
+  const normIp = ip ? normalizeClientIp(ip) : '';
+  if (normIp) {
+    try {
+      fetch(`/api/ip-management/records/${encodeURIComponent(normIp)}`, {
+        method: 'DELETE',
+        headers: { ...getEnvApiHeaders() },
+      }).catch(() => {});
+    } catch {}
+  }
+}
+
+/**
+ * Storefront Checkout Enforcement Check (Part B3):
+ * Checks both the zero-PII Firestore `/blockedIpIndex/{safeKey}` doc AND the Express `/api/ip-management/check` endpoint.
+ * Never throws — if check fails due to network issue, allows checkout gracefully.
+ */
+export async function checkIpBlockedForCheckout(rawIp?: string): Promise<{
+  isBlocked: boolean;
+  ip: string;
+  message: string;
+}> {
+  const normIp = normalizeClientIp(rawIp);
+
+  // 1. Check authoritative Firestore zero-PII active index (single-doc get, works even without Express server)
+  if (normIp) {
+    const safeKey = ipToSafeDocKey(normIp);
+    if (safeKey) {
+      try {
+        const snap = await getDoc(doc(db, 'blockedIpIndex', safeKey));
+        if (snap.exists() && snap.data()?.active === true) {
+          return {
+            isBlocked: true,
+            ip: normIp,
+            message: CHECKOUT_IP_BLOCKED_MESSAGE_BN,
+          };
+        }
+      } catch {
+        // Silent fallback
+      }
+    }
+  }
+
+  // 2. Also check Express server mirror (checks req headers / server store)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch('/api/ip-management/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(normIp ? { ip: normIp } : {}),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const serverIp = normalizeClientIp(data?.ip) || normIp;
+      if (data?.isBlocked) {
+        return {
+          isBlocked: true,
+          ip: serverIp,
+          message: CHECKOUT_IP_BLOCKED_MESSAGE_BN,
+        };
+      }
+      // If server gave us an IP we hadn't checked in Firestore yet, check Firestore index for that IP too
+      if (serverIp && serverIp !== normIp) {
+        const serverKey = ipToSafeDocKey(serverIp);
+        if (serverKey) {
+          try {
+            const snap2 = await getDoc(doc(db, 'blockedIpIndex', serverKey));
+            if (snap2.exists() && snap2.data()?.active === true) {
+              return {
+                isBlocked: true,
+                ip: serverIp,
+                message: CHECKOUT_IP_BLOCKED_MESSAGE_BN,
+              };
+            }
+          } catch {}
+        }
+      }
+    }
+  } catch {
+    // Silent fallback
+  }
+
+  return {
+    isBlocked: false,
+    ip: normIp,
+    message: '',
+  };
+}
+
+export function subscribeToIpBlockingRules(
+  callback: (rules: IpBlockingRule[]) => void
+): Unsubscribe {
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'ipBlockingRules');
+      return onSnapshot(
+        colRef,
+        (snap) => {
+          const list: IpBlockingRule[] = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) } as IpBlockingRule))
+            .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
+          callback(list);
+        },
+        (error) => {
+          console.warn('[KenaX BD] ipBlockingRules subscription warning:', error?.message || error);
+        }
+      );
+    } catch {
+      return () => {};
+    }
+  });
+}
+
+export async function saveIpBlockingRuleToDB(rule: IpBlockingRule): Promise<IpBlockingRule> {
+  const safeId = String(rule.id || `iprule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+    .replace(/[^a-zA-Z0-9_\-]/g, '')
+    .slice(0, 120);
+  const nowIso = new Date().toISOString();
+  const payload: IpBlockingRule = {
+    id: safeId,
+    title: String(rule.title || '').trim().slice(0, 200),
+    description: String(rule.description || '').trim().slice(0, 800),
+    sortOrder: Number.isFinite(Number(rule.sortOrder)) ? Number(rule.sortOrder) : 99,
+    createdAt: rule.createdAt || nowIso,
+    updatedAt: nowIso,
+    ...(rule.createdBy ? { createdBy: String(rule.createdBy).slice(0, 120) } : {}),
+  };
+
+  try {
+    await setDoc(doc(db, 'ipBlockingRules', safeId), cleanFirestoreData(payload));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `ipBlockingRules/${safeId}`);
+  }
+  return payload;
+}
+
+export async function deleteIpBlockingRuleFromDB(ruleId: string): Promise<void> {
+  const safeId = String(ruleId || '').trim();
+  if (!safeId) return;
+  try {
+    await deleteDoc(doc(db, 'ipBlockingRules', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `ipBlockingRules/${safeId}`);
+  }
+}
+
+export async function seedDefaultIpBlockingRulesIfEmpty(actorName?: string): Promise<void> {
+  try {
+    const snap = await getDocs(collection(db, 'ipBlockingRules'));
+    if (!snap.empty) return;
+    const nowIso = new Date().toISOString();
+    for (const def of DEFAULT_IP_BLOCKING_RULES) {
+      await setDoc(doc(db, 'ipBlockingRules', def.id), {
+        ...def,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        createdBy: actorName || 'System',
+      });
+    }
+  } catch (err) {
+    console.warn('[KenaX BD] Default IP rules seed skipped:', err);
+  }
+}
+
+// ============================================================================
+// DEDICATED LANDING PAGES (/landingPages) & INCOMPLETE ORDERS (/incompleteOrders)
+// ============================================================================
+
+export function subscribeToLandingPages(
+  callback: (pages: LandingPageRecord[]) => void
+): Unsubscribe {
+  try {
+    const colRef = collection(db, 'landingPages');
     return onSnapshot(
       colRef,
       (snap) => {
-        const items = snap.docs.map((d) => ({ ...d.data(), id: d.id } as NewsletterSubscriber));
-        items.sort((a, b) => new Date(b.subscribedAt || 0).getTime() - new Date(a.subscribedAt || 0).getTime());
-        callback(items);
+        const list: LandingPageRecord[] = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as LandingPageRecord))
+          .sort(
+            (a, b) =>
+              new Date(b.createdAt || b.updatedAt || 0).getTime() -
+              new Date(a.createdAt || a.updatedAt || 0).getTime()
+          );
+        callback(list);
       },
-      (err) => {
-        console.warn('[KenaX BD] subscribeToNewsletterSubscribers snapshot error:', err);
+      (error) => {
+        console.warn('[KenaX BD] landingPages subscription error:', error?.message || error);
       }
     );
   } catch (err) {
-    console.warn('[KenaX BD] subscribeToNewsletterSubscribers setup error:', err);
+    console.warn('[KenaX BD] subscribeToLandingPages setup failed:', err);
     return () => {};
   }
 }
 
+export async function getLandingPagesFromDB(): Promise<LandingPageRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'landingPages'));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as any) } as LandingPageRecord))
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt || b.updatedAt || 0).getTime() -
+          new Date(a.createdAt || a.updatedAt || 0).getTime()
+      );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'landingPages');
+    return [];
+  }
+}
 
+export async function saveLandingPageToDB(page: LandingPageRecord): Promise<LandingPageRecord> {
+  const safeId = String(page.id || `lp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+    .replace(/[^a-zA-Z0-9_\-]/g, '')
+    .slice(0, 120);
+  const nowIso = new Date().toISOString();
+  const payload: LandingPageRecord = {
+    ...page,
+    id: safeId,
+    name: String(page.name || 'নতুন ল্যান্ডিং পেজ').trim().slice(0, 200),
+    slug: String(page.slug || safeId).trim().slice(0, 160),
+    viewsCount: Number.isFinite(Number(page.viewsCount)) ? Math.max(0, Number(page.viewsCount)) : 0,
+    createdAt: page.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
 
+  try {
+    await setDoc(doc(db, 'landingPages', safeId), cleanFirestoreData(payload));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `landingPages/${safeId}`);
+  }
+  return payload;
+}
 
+export async function deleteLandingPageFromDB(pageId: string): Promise<void> {
+  const safeId = String(pageId || '').trim();
+  if (!safeId) return;
+  try {
+    await deleteDoc(doc(db, 'landingPages', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `landingPages/${safeId}`);
+  }
+}
+
+export async function incrementLandingPageVisitInDB(pageId: string): Promise<void> {
+  const safeId = String(pageId || '').trim();
+  if (!safeId) return;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'landingPages', safeId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const data = snap.data() as any;
+      if (data?.status !== 'active') return;
+      const prevViews = Number.isFinite(Number(data?.viewsCount)) ? Number(data.viewsCount) : 0;
+      tx.update(ref, {
+        viewsCount: prevViews + 1,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  } catch {
+    // Silent non-blocking analytics counter update
+  }
+}
+
+export function subscribeToIncompleteOrders(
+  callback: (leads: IncompleteOrderRecord[]) => void
+): Unsubscribe {
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      const colRef = collection(db, 'incompleteOrders');
+      return onSnapshot(
+        colRef,
+        (snap) => {
+          const list: IncompleteOrderRecord[] = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) } as IncompleteOrderRecord))
+            .sort(
+              (a, b) =>
+                new Date(b.updatedAt || b.createdAt || 0).getTime() -
+                new Date(a.updatedAt || a.createdAt || 0).getTime()
+            );
+          callback(list);
+        },
+        (error) => {
+          console.warn('[KenaX BD] incompleteOrders subscription warning:', error?.message || error);
+        }
+      );
+    } catch {
+      return () => {};
+    }
+  });
+}
+
+export async function upsertIncompleteOrderInDB(
+  lead: IncompleteOrderRecord
+): Promise<IncompleteOrderRecord> {
+  const safeId = String(lead.id || `inc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+    .replace(/[^a-zA-Z0-9_\-]/g, '')
+    .slice(0, 120);
+  const nowIso = new Date().toISOString();
+  const normalizedPhone = lead.customerMobile
+    ? normalizeBDPhoneNumber(lead.customerMobile)
+    : undefined;
+
+  const payload: IncompleteOrderRecord = {
+    id: safeId,
+    sessionKey: String(lead.sessionKey || safeId).slice(0, 120),
+    customerName: String(lead.customerName || '').trim().slice(0, 200),
+    customerMobile: String(lead.customerMobile || '').trim().slice(0, 40),
+    ...(normalizedPhone ? { normalizedPhone: normalizedPhone.slice(0, 32) } : {}),
+    fullAddress: String(lead.fullAddress || '').trim().slice(0, 500),
+    ...(lead.division ? { division: String(lead.division).slice(0, 100) } : {}),
+    ...(lead.district ? { district: String(lead.district).slice(0, 100) } : {}),
+    ...(lead.upazila ? { upazila: String(lead.upazila).slice(0, 100) } : {}),
+    ...(lead.zoneId ? { zoneId: String(lead.zoneId).slice(0, 100) } : {}),
+    sourceType: lead.sourceType === 'landing_page' ? 'landing_page' : 'store',
+    ...(lead.landingPageId ? { landingPageId: String(lead.landingPageId).slice(0, 160) } : {}),
+    ...(lead.landingPageSlug ? { landingPageSlug: String(lead.landingPageSlug).slice(0, 160) } : {}),
+    landingPageName: String(lead.landingPageName || 'স্টোর').trim().slice(0, 200),
+    ...(lead.productId ? { productId: String(lead.productId).slice(0, 160) } : {}),
+    ...(lead.productName ? { productName: String(lead.productName).slice(0, 300) } : {}),
+    ...(lead.variantSummary ? { variantSummary: String(lead.variantSummary).slice(0, 240) } : {}),
+    ...(typeof lead.quantity === 'number' ? { quantity: Math.max(0, lead.quantity) } : {}),
+    ...(typeof lead.estimatedTotal === 'number' ? { estimatedTotal: Math.max(0, lead.estimatedTotal) } : {}),
+    ...(Array.isArray(lead.items) ? { items: lead.items.slice(0, 50) } : {}),
+    ...(lead.customerIp ? { customerIp: String(lead.customerIp).slice(0, 64) } : {}),
+    progressStage: lead.progressStage || 'name_only',
+    status: lead.status || 'abandoned',
+    ...(lead.convertedOrderId ? { convertedOrderId: String(lead.convertedOrderId).slice(0, 120) } : {}),
+    ...(lead.convertedAt ? { convertedAt: String(lead.convertedAt).slice(0, 64) } : {}),
+    createdAt: lead.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  try {
+    await setDoc(doc(db, 'incompleteOrders', safeId), cleanFirestoreData(payload), { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `incompleteOrders/${safeId}`);
+  }
+  return payload;
+}
+
+export async function deleteIncompleteOrderFromDB(leadId: string): Promise<void> {
+  const safeId = String(leadId || '').trim();
+  if (!safeId) return;
+  try {
+    await deleteDoc(doc(db, 'incompleteOrders', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `incompleteOrders/${safeId}`);
+  }
+}
+
+export async function purgeExpiredIncompleteOrdersInDB(
+  leads: IncompleteOrderRecord[]
+): Promise<number> {
+  if (!Array.isArray(leads) || leads.length === 0) return 0;
+  const expired = leads.filter((entry) => isIncompleteOrderExpired(entry));
+  if (expired.length === 0) return 0;
+
+  let removed = 0;
+  try {
+    const batch = writeBatch(db);
+    for (const item of expired.slice(0, 400)) {
+      batch.delete(doc(db, 'incompleteOrders', item.id));
+      removed += 1;
+    }
+    await batch.commit();
+  } catch (err) {
+    console.warn('[KenaX BD] 30-day incomplete orders purge skipped:', err);
+  }
+  return removed;
+}
+
+// ==========================================
+// COURIER INVOICES (Staff-Only Admin Khata Storage)
+// ==========================================
+const COURIER_INVOICE_CHUNK_SIZE = 550000;
+
+export async function getCourierInvoicesFromDB(): Promise<CourierInvoiceRecord[]> {
+  try {
+    const colName = getEnvCollectionName('courierInvoices');
+    const snap = await getDocs(collection(db, colName));
+    const list = snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as CourierInvoiceRecord));
+    return list.sort((a, b) =>
+      String(b.createdAt || b.invoiceDate || '').localeCompare(String(a.createdAt || a.invoiceDate || ''))
+    );
+  } catch (err) {
+    console.warn('[KenaX BD] getCourierInvoicesFromDB error:', err);
+    return [];
+  }
+}
+
+export async function saveCourierInvoiceToDB(invoice: CourierInvoiceRecord): Promise<CourierInvoiceRecord> {
+  const safeId = String(invoice.id || `inv_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const colName = getEnvCollectionName('courierInvoices');
+  const rawDataUrl = String(invoice.dataUrl || '');
+  const isChunked = rawDataUrl.length > COURIER_INVOICE_CHUNK_SIZE;
+
+  try {
+    if (!isChunked) {
+      const payload: CourierInvoiceRecord = {
+        ...invoice,
+        id: safeId,
+        isChunked: false,
+        totalChunks: 0,
+      };
+      await setDoc(doc(db, colName, safeId), cleanFirestoreData(payload), { merge: true });
+      return payload;
+    }
+
+    const totalChunks = Math.ceil(rawDataUrl.length / COURIER_INVOICE_CHUNK_SIZE);
+    const metaPayload: CourierInvoiceRecord = {
+      ...invoice,
+      id: safeId,
+      dataUrl: '',
+      isChunked: true,
+      totalChunks,
+    };
+    await setDoc(doc(db, colName, safeId), cleanFirestoreData(metaPayload), { merge: true });
+    for (let i = 0; i < totalChunks; i++) {
+      const chunkStr = rawDataUrl.substring(
+        i * COURIER_INVOICE_CHUNK_SIZE,
+        (i + 1) * COURIER_INVOICE_CHUNK_SIZE
+      );
+      await setDoc(doc(db, colName, safeId, 'chunks', `chunk_${i}`), {
+        index: i,
+        data: chunkStr,
+      });
+    }
+    return { ...metaPayload, dataUrl: rawDataUrl };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${colName}/${safeId}`);
+    throw err;
+  }
+}
+
+export async function resolveCourierInvoiceDataUrl(invoice: CourierInvoiceRecord): Promise<string> {
+  if (invoice.dataUrl && !invoice.isChunked) return invoice.dataUrl;
+  const colName = getEnvCollectionName('courierInvoices');
+  const totalChunks = Number(invoice.totalChunks || 0);
+  if (!invoice.isChunked || totalChunks <= 0) return invoice.dataUrl || '';
+  const parts: string[] = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const chunkSnap = await getDoc(doc(db, colName, invoice.id, 'chunks', `chunk_${i}`));
+    if (chunkSnap.exists()) {
+      parts.push(String(chunkSnap.data().data || ''));
+    }
+  }
+  return parts.join('');
+}
+
+export async function deleteCourierInvoiceFromDB(invoice: CourierInvoiceRecord): Promise<void> {
+  const colName = getEnvCollectionName('courierInvoices');
+  try {
+    if (invoice.isChunked && Number(invoice.totalChunks || 0) > 0) {
+      const total = Number(invoice.totalChunks || 0);
+      for (let i = 0; i < total; i++) {
+        await deleteDoc(doc(db, colName, invoice.id, 'chunks', `chunk_${i}`)).catch(() => {});
+      }
+    }
+    await deleteDoc(doc(db, colName, invoice.id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `${colName}/${invoice.id}`);
+    throw err;
+  }
+}
+
+// ==========================================
+// STAFF PERFORMANCE, ATTENDANCE & LEAVE HELPERS
+// ==========================================
+
+export const DEFAULT_STAFF_PERFORMANCE_SETTINGS: StaffPerformanceSettings = {
+  id: 'staffPerformanceConfig',
+  weeklyOffDay: 5, // Friday
+  workStartTime: '10:00',
+  absentAlertCutoffTime: '12:00',
+  scoreWeights: {
+    deliveryRate: 40,
+    attendanceRate: 30,
+    targetProgress: 30,
+  },
+  alerts: {
+    pendingThresholdEnabled: false,
+    pendingThresholdCount: 10,
+    successDropEnabled: false,
+    successDropPct: 20,
+    absentAlertEnabled: false,
+  },
+  lastAlertFiredByKey: {},
+};
+
+export function toSafeStaffKeyDocId(rawKey: string): string {
+  return String(rawKey || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_@.-]/g, '_')
+    .slice(0, 120) || 'unknown_staff';
+}
+
+export async function getStaffPerformanceSettingsFromDB(): Promise<StaffPerformanceSettings> {
+  try {
+    const snap = await getDoc(doc(db, 'websiteSettings', 'staffPerformanceConfig'));
+    if (!snap.exists()) return { ...DEFAULT_STAFF_PERFORMANCE_SETTINGS };
+    const data = snap.data() as Partial<StaffPerformanceSettings>;
+    return {
+      ...DEFAULT_STAFF_PERFORMANCE_SETTINGS,
+      ...data,
+      id: 'staffPerformanceConfig',
+      scoreWeights: {
+        ...DEFAULT_STAFF_PERFORMANCE_SETTINGS.scoreWeights,
+        ...(data.scoreWeights || {}),
+      },
+      alerts: {
+        ...DEFAULT_STAFF_PERFORMANCE_SETTINGS.alerts,
+        ...(data.alerts || {}),
+      },
+    };
+  } catch {
+    return { ...DEFAULT_STAFF_PERFORMANCE_SETTINGS };
+  }
+}
+
+export function subscribeToStaffPerformanceSettings(
+  onUpdate: (settings: StaffPerformanceSettings) => void
+): Unsubscribe {
+  try {
+    return onSnapshot(
+      doc(db, 'websiteSettings', 'staffPerformanceConfig'),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate({ ...DEFAULT_STAFF_PERFORMANCE_SETTINGS });
+          return;
+        }
+        const data = snap.data() as Partial<StaffPerformanceSettings>;
+        onUpdate({
+          ...DEFAULT_STAFF_PERFORMANCE_SETTINGS,
+          ...data,
+          id: 'staffPerformanceConfig',
+          scoreWeights: {
+            ...DEFAULT_STAFF_PERFORMANCE_SETTINGS.scoreWeights,
+            ...(data.scoreWeights || {}),
+          },
+          alerts: {
+            ...DEFAULT_STAFF_PERFORMANCE_SETTINGS.alerts,
+            ...(data.alerts || {}),
+          },
+        });
+      },
+      () => {
+        onUpdate({ ...DEFAULT_STAFF_PERFORMANCE_SETTINGS });
+      }
+    );
+  } catch {
+    onUpdate({ ...DEFAULT_STAFF_PERFORMANCE_SETTINGS });
+    return () => {};
+  }
+}
+
+export async function saveStaffPerformanceSettingsToDB(
+  settings: Partial<StaffPerformanceSettings>
+): Promise<void> {
+  const payload: StaffPerformanceSettings = {
+    ...DEFAULT_STAFF_PERFORMANCE_SETTINGS,
+    ...settings,
+    id: 'staffPerformanceConfig',
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(
+      doc(db, 'websiteSettings', 'staffPerformanceConfig'),
+      cleanFirestoreData(payload),
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'websiteSettings/staffPerformanceConfig');
+    throw err;
+  }
+}
+
+export function subscribeToStaffPerformanceProfiles(
+  onUpdate: (profiles: StaffPerformanceMemberConfig[]) => void
+): Unsubscribe {
+  try {
+    const colName = getEnvCollectionName('staffPerformanceProfiles');
+    return onSnapshot(
+      collection(db, colName),
+      (snap) => {
+        const list = snap.docs.map(
+          (d) => ({ ...(d.data() as any), id: d.id } as StaffPerformanceMemberConfig)
+        );
+        onUpdate(list);
+      },
+      () => onUpdate([])
+    );
+  } catch {
+    onUpdate([]);
+    return () => {};
+  }
+}
+
+export async function saveStaffPerformanceProfileToDB(
+  profile: StaffPerformanceMemberConfig
+): Promise<StaffPerformanceMemberConfig> {
+  const colName = getEnvCollectionName('staffPerformanceProfiles');
+  const docId = toSafeStaffKeyDocId(profile.id || profile.staffKey);
+  const payload: StaffPerformanceMemberConfig = {
+    ...profile,
+    id: docId,
+    staffKey: String(profile.staffKey || docId).trim().toLowerCase(),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, colName, docId), cleanFirestoreData(payload), { merge: true });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
+    throw err;
+  }
+}
+
+export function subscribeToStaffAttendance(
+  onUpdate: (records: StaffAttendanceRecord[]) => void
+): Unsubscribe {
+  try {
+    const colName = getEnvCollectionName('staffAttendance');
+    return onSnapshot(
+      collection(db, colName),
+      (snap) => {
+        const list = snap.docs.map(
+          (d) => ({ ...(d.data() as any), id: d.id } as StaffAttendanceRecord)
+        );
+        onUpdate(list);
+      },
+      () => onUpdate([])
+    );
+  } catch {
+    onUpdate([]);
+    return () => {};
+  }
+}
+
+export async function saveStaffAttendanceRecordToDB(
+  record: StaffAttendanceRecord
+): Promise<StaffAttendanceRecord> {
+  const colName = getEnvCollectionName('staffAttendance');
+  const safeKey = toSafeStaffKeyDocId(record.staffKey);
+  const docId = `${safeKey}__${record.dateKey}`;
+  const payload: StaffAttendanceRecord = {
+    ...record,
+    id: docId,
+    staffKey: String(record.staffKey || safeKey).trim().toLowerCase(),
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, colName, docId), cleanFirestoreData(payload), { merge: true });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
+    throw err;
+  }
+}
+
+export function subscribeToStaffLeaveRequests(
+  onUpdate: (requests: StaffLeaveRequest[]) => void
+): Unsubscribe {
+  try {
+    const colName = getEnvCollectionName('staffLeaveRequests');
+    return onSnapshot(
+      collection(db, colName),
+      (snap) => {
+        const list = snap.docs.map(
+          (d) => ({ ...(d.data() as any), id: d.id } as StaffLeaveRequest)
+        );
+        list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        onUpdate(list);
+      },
+      () => onUpdate([])
+    );
+  } catch {
+    onUpdate([]);
+    return () => {};
+  }
+}
+
+export async function saveStaffLeaveRequestToDB(
+  req: StaffLeaveRequest
+): Promise<StaffLeaveRequest> {
+  const colName = getEnvCollectionName('staffLeaveRequests');
+  const docId = String(req.id || `leave_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const payload: StaffLeaveRequest = {
+    ...req,
+    id: docId,
+    staffKey: String(req.staffKey || req.staffEmail || req.staffId).trim().toLowerCase(),
+    updatedAt: req.updatedAt || new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, colName, docId), cleanFirestoreData(payload), { merge: true });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
+    throw err;
+  }
+}
+
+// ==========================================
+// SUPER-ADMIN-ONLY STAFF SALARIES HELPERS
+// ==========================================
+
+export function subscribeToStaffSalaries(
+  onUpdate: (records: import('../types').StaffSalaryRecord[]) => void,
+  isSuperAdmin: boolean
+): Unsubscribe {
+  if (!isSuperAdmin) {
+    onUpdate([]);
+    return () => {};
+  }
+  try {
+    const colName = getEnvCollectionName('staffSalaries');
+    return onSnapshot(
+      collection(db, colName),
+      (snap) => {
+        const list = snap.docs.map(
+          (d) => ({ ...(d.data() as any), id: d.id } as import('../types').StaffSalaryRecord)
+        );
+        onUpdate(list);
+      },
+      () => onUpdate([])
+    );
+  } catch {
+    onUpdate([]);
+    return () => {};
+  }
+}
+
+export function subscribeToStaffSalaryByKey(
+  staffKey: string,
+  onUpdate: (record: import('../types').StaffSalaryRecord | null) => void,
+  isSuperAdmin: boolean
+): Unsubscribe {
+  if (!isSuperAdmin || !staffKey) {
+    onUpdate(null);
+    return () => {};
+  }
+  try {
+    const colName = getEnvCollectionName('staffSalaries');
+    const docId = toSafeStaffKeyDocId(staffKey);
+    return onSnapshot(
+      doc(db, colName, docId),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        onUpdate({
+          ...(snap.data() as any),
+          id: snap.id,
+        } as import('../types').StaffSalaryRecord);
+      },
+      () => onUpdate(null)
+    );
+  } catch {
+    onUpdate(null);
+    return () => {};
+  }
+}
+
+export async function saveStaffSalaryAmountToDB(params: {
+  staffKey: string;
+  staffId?: string;
+  staffName?: string;
+  email?: string;
+  newSalary: number | null;
+  actorName: string;
+  actorId?: string;
+  existingRecord?: import('../types').StaffSalaryRecord | null;
+  legacyPreviousSalary?: number | null;
+}): Promise<import('../types').StaffSalaryRecord> {
+  const {
+    staffKey,
+    staffId,
+    staffName,
+    email,
+    newSalary,
+    actorName,
+    actorId,
+    existingRecord,
+    legacyPreviousSalary,
+  } = params;
+
+  const colName = getEnvCollectionName('staffSalaries');
+  const normalizedKey = String(staffKey || email || staffId || '').trim().toLowerCase();
+  const docId = toSafeStaffKeyDocId(normalizedKey);
+  const nowIso = new Date().toISOString();
+
+  const normalizedNew =
+    newSalary !== null && Number.isFinite(Number(newSalary)) && Number(newSalary) > 0
+      ? Math.round(Number(newSalary))
+      : null;
+
+  const prevSalary =
+    existingRecord && existingRecord.monthlySalary !== undefined
+      ? existingRecord.monthlySalary
+      : legacyPreviousSalary !== undefined && legacyPreviousSalary !== null && legacyPreviousSalary > 0
+      ? Math.round(legacyPreviousSalary)
+      : null;
+
+  const historyEntry: import('../types').StaffSalaryHistoryEntry = {
+    id: `sal_hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: nowIso,
+    previousSalary: prevSalary,
+    newSalary: normalizedNew,
+    changedBy: actorName || 'Super Admin',
+    ...(actorId ? { changedById: actorId } : {}),
+  };
+
+  const prevHistory = Array.isArray(existingRecord?.history) ? existingRecord.history : [];
+  const nextHistory = [historyEntry, ...prevHistory].slice(0, 150);
+
+  const payload: import('../types').StaffSalaryRecord = {
+    id: docId,
+    staffKey: normalizedKey || docId,
+    ...(staffId ? { staffId } : existingRecord?.staffId ? { staffId: existingRecord.staffId } : {}),
+    ...(staffName ? { staffName } : existingRecord?.staffName ? { staffName: existingRecord.staffName } : {}),
+    ...(email ? { email } : existingRecord?.email ? { email: existingRecord.email } : {}),
+    monthlySalary: normalizedNew,
+    history: nextHistory,
+    deductions: Array.isArray(existingRecord?.deductions) ? existingRecord.deductions : [],
+    updatedAt: nowIso,
+    updatedBy: actorName || 'Super Admin',
+  };
+
+  try {
+    await setDoc(doc(db, colName, docId), cleanFirestoreData(payload), { merge: true });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
+    throw err;
+  }
+}
+
+export async function saveStaffSalaryDeductionToDB(params: {
+  staffKey: string;
+  staffId?: string;
+  staffName?: string;
+  email?: string;
+  monthKey: string;
+  amount: number;
+  note: string;
+  actorName: string;
+  existingRecord?: import('../types').StaffSalaryRecord | null;
+}): Promise<import('../types').StaffSalaryRecord> {
+  const {
+    staffKey,
+    staffId,
+    staffName,
+    email,
+    monthKey,
+    amount,
+    note,
+    actorName,
+    existingRecord,
+  } = params;
+
+  const colName = getEnvCollectionName('staffSalaries');
+  const normalizedKey = String(staffKey || email || staffId || '').trim().toLowerCase();
+  const docId = toSafeStaffKeyDocId(normalizedKey);
+  const nowIso = new Date().toISOString();
+
+  const newDeduction: import('../types').StaffSalaryDeduction = {
+    id: `ded_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    monthKey,
+    amount: Math.max(1, Math.round(Number(amount) || 0)),
+    note: String(note || '').trim().slice(0, 300),
+    createdAt: nowIso,
+    createdBy: actorName || 'Super Admin',
+  };
+
+  const prevDeductions = Array.isArray(existingRecord?.deductions)
+    ? existingRecord.deductions
+    : [];
+
+  const payload: import('../types').StaffSalaryRecord = {
+    id: docId,
+    staffKey: normalizedKey || docId,
+    ...(staffId ? { staffId } : existingRecord?.staffId ? { staffId: existingRecord.staffId } : {}),
+    ...(staffName ? { staffName } : existingRecord?.staffName ? { staffName: existingRecord.staffName } : {}),
+    ...(email ? { email } : existingRecord?.email ? { email: existingRecord.email } : {}),
+    monthlySalary: existingRecord?.monthlySalary ?? null,
+    history: Array.isArray(existingRecord?.history) ? existingRecord.history : [],
+    deductions: [newDeduction, ...prevDeductions].slice(0, 400),
+    updatedAt: nowIso,
+    updatedBy: actorName || 'Super Admin',
+  };
+
+  try {
+    await setDoc(doc(db, colName, docId), cleanFirestoreData(payload), { merge: true });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
+    throw err;
+  }
+}
+
+export async function deleteStaffSalaryDeductionFromDB(params: {
+  staffKey: string;
+  deductionId: string;
+  actorName: string;
+  existingRecord: import('../types').StaffSalaryRecord;
+}): Promise<import('../types').StaffSalaryRecord> {
+  const { staffKey, deductionId, actorName, existingRecord } = params;
+  const colName = getEnvCollectionName('staffSalaries');
+  const normalizedKey = String(staffKey || existingRecord.staffKey || '').trim().toLowerCase();
+  const docId = toSafeStaffKeyDocId(normalizedKey || existingRecord.id);
+  const nowIso = new Date().toISOString();
+
+  const nextDeductions = (existingRecord.deductions || []).filter((d) => d.id !== deductionId);
+
+  const payload: import('../types').StaffSalaryRecord = {
+    ...existingRecord,
+    id: docId,
+    staffKey: normalizedKey || docId,
+    deductions: nextDeductions,
+    updatedAt: nowIso,
+    updatedBy: actorName || 'Super Admin',
+  };
+
+  try {
+    await setDoc(doc(db, colName, docId), cleanFirestoreData(payload), { merge: true });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
+    throw err;
+  }
+}
 
 

@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import type { Product } from '../types/index.ts';
 import fs from 'fs';
 import path from 'path';
-import { INITIAL_PRODUCTS, PRODUCTION_PRODUCTS, isDemoProductId } from '../data/initialProducts.ts';
+import { INITIAL_PRODUCTS, isDemoProductId } from '../data/initialProducts.ts';
 
 const SERVER_STORE_DIR = path.join(process.cwd(), 'data');
 

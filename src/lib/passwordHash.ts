@@ -2,15 +2,17 @@ import type { Auth } from 'firebase/auth';
 import type { StaffUser, UserRole } from '../types/index.ts';
 
 export const STAFF_SESSION_KEY = 'kenax_staff_session';
-const SERVER_STAFF_TOKEN_KEY = 'kenax_staff_server_token';
-const DEFAULT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const SERVER_STAFF_TOKEN_KEY = 'kenax_staff_server_token';
+export const ADMIN_SESSION_TTL_MS = 3 * 24 * 60 * 60 * 1000; // Fixed 3 days (259,200,000 ms)
+const DEFAULT_SESSION_TTL_MS = ADMIN_SESSION_TTL_MS;
 
 // In-memory bearer token fallback for local Express dev mode (cleared on logout)
 let inMemoryServerStaffToken: string | null = null;
 
 /**
- * Store a server-issued signed staff token in memory + sessionStorage (never localStorage)
- * for environments where Firebase Custom Token IAM signing is unavailable (local dev).
+ * Store a server-issued signed staff token in memory + sessionStorage + localStorage
+ * so the 3-day admin session survives tab close/reopen and page reload.
+ * Note: This is an HMAC bearer token, NEVER a password or passwordHash.
  */
 export function setServerStaffToken(token: string | null): void {
   inMemoryServerStaffToken = token ? token.trim() : null;
@@ -18,8 +20,10 @@ export function setServerStaffToken(token: string | null): void {
     try {
       if (inMemoryServerStaffToken) {
         window.sessionStorage.setItem(SERVER_STAFF_TOKEN_KEY, inMemoryServerStaffToken);
+        window.localStorage.setItem(SERVER_STAFF_TOKEN_KEY, inMemoryServerStaffToken);
       } else {
         window.sessionStorage.removeItem(SERVER_STAFF_TOKEN_KEY);
+        window.localStorage.removeItem(SERVER_STAFF_TOKEN_KEY);
       }
     } catch {}
   }
@@ -29,7 +33,9 @@ export function getServerStaffToken(): string | null {
   if (inMemoryServerStaffToken) return inMemoryServerStaffToken;
   if (typeof window !== 'undefined') {
     try {
-      const stored = window.sessionStorage.getItem(SERVER_STAFF_TOKEN_KEY);
+      const stored =
+        window.localStorage.getItem(SERVER_STAFF_TOKEN_KEY) ||
+        window.sessionStorage.getItem(SERVER_STAFF_TOKEN_KEY);
       if (stored) {
         inMemoryServerStaffToken = stored;
         return stored;
@@ -92,18 +98,68 @@ export interface StaffSessionData {
   lastLogin?: string;
   loginAt: string;
   expiresAt: string;
+  expiresAtMs?: number;
+}
+
+export interface SaveStaffSessionOptions {
+  ttlMs?: number;
+  preserveExpiry?: boolean;
 }
 
 /**
  * Persist ONLY non-secret staff session metadata in localStorage (staffId, role, loginAt, expiresAt).
- * NEVER stores password, passwordHash, or secrets in localStorage.
+ * - Fixed 3-day expiry from sign-in (`ADMIN_SESSION_TTL_MS`).
+ * - When `options.preserveExpiry` is true (e.g., during Firestore profile/role re-validation),
+ *   the existing `loginAt` and `expiresAt` are preserved so activity or page reloads NEVER
+ *   silently extend the 3-day window.
+ * - NEVER stores password, passwordHash, or secrets in localStorage.
  */
 export function saveStaffSession(
   staff: StaffUser,
-  ttlMs: number = DEFAULT_SESSION_TTL_MS
+  optionsOrTtl: number | SaveStaffSessionOptions = DEFAULT_SESSION_TTL_MS
 ): StaffSessionData {
   const now = Date.now();
   const clean = stripStaffSecrets(staff);
+
+  const opts: SaveStaffSessionOptions =
+    typeof optionsOrTtl === 'number'
+      ? { ttlMs: optionsOrTtl, preserveExpiry: false }
+      : optionsOrTtl || {};
+
+  const ttlMs = typeof opts.ttlMs === 'number' && opts.ttlMs > 0 ? opts.ttlMs : DEFAULT_SESSION_TTL_MS;
+
+  let loginAtIso = new Date(now).toISOString();
+  let expiresAtMs = now + ttlMs;
+
+  if (opts.preserveExpiry && typeof window !== 'undefined') {
+    try {
+      const existingRaw = localStorage.getItem(STAFF_SESSION_KEY);
+      if (existingRaw) {
+        const existing = JSON.parse(existingRaw);
+        if (
+          existing &&
+          (existing.id === clean.id ||
+            (typeof existing.email === 'string' &&
+              typeof clean.email === 'string' &&
+              existing.email.toLowerCase() === clean.email.toLowerCase()))
+        ) {
+          const parsedExp =
+            typeof existing.expiresAtMs === 'number'
+              ? existing.expiresAtMs
+              : existing.expiresAt
+                ? new Date(existing.expiresAt).getTime()
+                : NaN;
+          if (Number.isFinite(parsedExp) && parsedExp > now) {
+            expiresAtMs = parsedExp;
+            if (typeof existing.loginAt === 'string') {
+              loginAtIso = existing.loginAt;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   const session: StaffSessionData = {
     id: clean.id,
     staffId: clean.id,
@@ -118,8 +174,9 @@ export function saveStaffSession(
     firebaseUid: (clean as any).firebaseUid,
     createdAt: clean.createdAt || new Date(now).toISOString(),
     lastLogin: clean.lastLogin || new Date(now).toISOString(),
-    loginAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + ttlMs).toISOString(),
+    loginAt: loginAtIso,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    expiresAtMs,
   };
 
   if (typeof window !== 'undefined') {
@@ -141,7 +198,32 @@ export function saveStaffSession(
 }
 
 /**
+ * Returns the remaining milliseconds before the active staff session expires (0 if expired or none).
+ */
+export function getStaffSessionRemainingMs(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(STAFF_SESSION_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (!parsed.id && !parsed.email)) return 0;
+    const expMs =
+      typeof parsed.expiresAtMs === 'number'
+        ? parsed.expiresAtMs
+        : parsed.expiresAt
+          ? new Date(parsed.expiresAt).getTime()
+          : NaN;
+    if (!Number.isFinite(expMs)) return 0;
+    const remaining = expMs - Date.now();
+    return remaining > 0 ? remaining : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Load active non-expired staff session from localStorage (automatically sanitizes legacy keys).
+ * Clears the session immediately if the 3-day expiry timestamp has passed.
  */
 export function loadStaffSession(): StaffUser | null {
   if (typeof window === 'undefined') return null;
@@ -156,14 +238,26 @@ export function loadStaffSession(): StaffUser | null {
     const parsed = JSON.parse(raw);
     if (!parsed || (!parsed.id && !parsed.email)) return null;
 
-    if (parsed.expiresAt && new Date(parsed.expiresAt).getTime() < Date.now()) {
+    if (parsed.isRemoved === true || parsed.isActive === false || parsed.status === 'suspended') {
+      clearStaffSession();
+      return null;
+    }
+
+    const expMs =
+      typeof parsed.expiresAtMs === 'number'
+        ? parsed.expiresAtMs
+        : parsed.expiresAt
+          ? new Date(parsed.expiresAt).getTime()
+          : NaN;
+
+    if (!Number.isFinite(expMs) || Date.now() >= expMs) {
       clearStaffSession();
       return null;
     }
 
     const sanitized = stripStaffSecrets(parsed) as StaffUser;
     if (!localStorage.getItem(STAFF_SESSION_KEY)) {
-      saveStaffSession(sanitized);
+      saveStaffSession(sanitized, { preserveExpiry: true });
     }
     return sanitized;
   } catch {
@@ -177,6 +271,7 @@ export function clearStaffSession(): void {
   try {
     [
       STAFF_SESSION_KEY,
+      SERVER_STAFF_TOKEN_KEY,
       'kenax_current_staff',
       'kenax_authenticated_staff',
       'preview_kenax_current_staff',
@@ -187,3 +282,4 @@ export function clearStaffSession(): void {
     ].forEach((k) => localStorage.removeItem(k));
   } catch {}
 }
+

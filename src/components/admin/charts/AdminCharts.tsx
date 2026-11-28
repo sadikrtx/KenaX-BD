@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { BarChart3, PieChart as PieChartIcon, TrendingUp, ChevronDown, ChevronUp } from 'lucide-react';
+import { useChartTheme } from '../../../utils/chartTheme';
 
 export interface ChartSliceItem {
   id?: string;
@@ -13,6 +14,7 @@ export interface ChartBarItem {
   id?: string;
   label: string;
   value: number;
+  displayValue?: string;
   secondaryValue?: number;
   color?: string;
   secondaryColor?: string;
@@ -79,6 +81,7 @@ export const SaasDonutChart: React.FC<SaasDonutChartProps> = ({
   className = '',
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const ct = useChartTheme();
 
   const cleanData = data.filter((d) => d.value > 0);
   const total = cleanData.reduce((s, d) => s + d.value, 0);
@@ -155,7 +158,7 @@ export const SaasDonutChart: React.FC<SaasDonutChartProps> = ({
                     cy={center}
                     r={radius}
                     fill="none"
-                    stroke={s.color}
+                    stroke={ct.series(s.color)}
                     strokeWidth={isHovered ? strokeWidth + 4 : strokeWidth}
                     strokeDasharray={s.dashArray}
                     strokeDashoffset={s.dashOffset}
@@ -210,7 +213,7 @@ export const SaasDonutChart: React.FC<SaasDonutChartProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <span
                       className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: s.color }}
+                      style={{ backgroundColor: ct.series(s.color) }}
                     />
                     <span className="text-slate-700 dark:text-slate-300 font-medium truncate">
                       {s.label}
@@ -249,6 +252,7 @@ interface SaasBarChartProps {
   barColor?: string;
   secondaryColor?: string;
   emptyText?: string;
+  hideTotal?: boolean;
   onSelectBar?: (item: ChartBarItem) => void;
   className?: string;
 }
@@ -265,11 +269,16 @@ export const SaasBarChart: React.FC<SaasBarChartProps> = ({
   barColor = '#EA580C',
   secondaryColor = '#0D9488',
   emptyText = 'No chart data available yet',
+  hideTotal = false,
   onSelectBar,
   className = '',
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const ct = useChartTheme();
+  const resolvedBarColor = ct.series(barColor);
+  const resolvedSecondaryColor = ct.series(secondaryColor);
   const items = data.slice(0, 10);
+  const hasDisplayOverride = items.some((d) => Boolean(d.displayValue));
   const hasSecondary = items.some((d) => typeof d.secondaryValue === 'number');
   const maxVal = Math.max(
     1,
@@ -297,23 +306,23 @@ export const SaasBarChart: React.FC<SaasBarChartProps> = ({
 
         <div className="flex items-center gap-2 shrink-0 text-[11px]">
           {hasSecondary && (
-            <div className="hidden sm:flex items-center gap-2 text-slate-500">
+            <div className="hidden sm:flex items-center gap-2 text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rounded-xs" style={{ backgroundColor: barColor }} />
+                <span className="w-2 h-2 rounded-xs" style={{ backgroundColor: resolvedBarColor }} />
                 {primaryLabel}
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rounded-xs" style={{ backgroundColor: secondaryColor }} />
+                <span className="w-2 h-2 rounded-xs" style={{ backgroundColor: resolvedSecondaryColor }} />
                 {secondaryLabel}
               </span>
             </div>
           )}
           {activeBar ? (
-            <span className="px-2 py-0.5 rounded-md bg-orange-50 dark:bg-orange-950/50 text-[#EA580C] font-semibold tabular-nums">
-              {activeBar.label}: {formatChartValue(activeBar.value, valueFormat)}
+            <span className="px-2 py-0.5 rounded-md bg-orange-50 dark:bg-orange-950/50 text-[#EA580C] dark:text-orange-300 font-semibold tabular-nums">
+              {activeBar.label}: {activeBar.displayValue ?? formatChartValue(activeBar.value, valueFormat)}
             </span>
           ) : (
-            totalVal > 0 && (
+            !hideTotal && !hasDisplayOverride && totalVal > 0 && (
               <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold tabular-nums">
                 {formatChartValue(totalVal, valueFormat)}
               </span>
@@ -330,7 +339,7 @@ export const SaasBarChart: React.FC<SaasBarChartProps> = ({
         <div className="space-y-2.5">
           {items.map((item, idx) => {
             const pct = Math.max(2, Math.round((item.value / maxVal) * 100));
-            const color = item.color || barColor;
+            const color = ct.series(item.color || barColor);
             const isHovered = hoveredIdx === idx;
             return (
               <div
@@ -347,7 +356,7 @@ export const SaasBarChart: React.FC<SaasBarChartProps> = ({
                     {item.label}
                   </span>
                   <span className="font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">
-                    {formatChartValue(item.value, valueFormat)}
+                    {item.displayValue ?? formatChartValue(item.value, valueFormat)}
                     {item.hint ? (
                       <span className="text-[10.5px] text-slate-400 ml-1">({item.hint})</span>
                     ) : null}
@@ -387,8 +396,8 @@ export const SaasBarChart: React.FC<SaasBarChartProps> = ({
                   ? Math.max(5, Math.round((item.secondaryValue / maxVal) * 100))
                   : 0;
               const isHovered = hoveredIdx === idx;
-              const c1 = item.color || barColor;
-              const c2 = item.secondaryColor || secondaryColor;
+              const c1 = ct.series(item.color || barColor);
+              const c2 = ct.series(item.secondaryColor || secondaryColor);
 
               return (
                 <div
@@ -403,7 +412,7 @@ export const SaasBarChart: React.FC<SaasBarChartProps> = ({
                   {/* Floating Tooltip on Hover */}
                   {isHovered && (
                     <div className="absolute -top-7 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-700 text-white text-[10px] font-semibold whitespace-nowrap shadow-lg z-20 pointer-events-none tabular-nums">
-                      {formatChartValue(item.value, valueFormat)}
+                      {item.displayValue ?? formatChartValue(item.value, valueFormat)}
                       {typeof item.secondaryValue === 'number'
                         ? ` / ${formatChartValue(item.secondaryValue, secondaryFormat || valueFormat)}`
                         : ''}
@@ -484,6 +493,9 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
   className = '',
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const ct = useChartTheme();
+  const resolvedPrimary = ct.series(primaryColor);
+  const resolvedSecondary = ct.series(secondaryColor);
   const gradId = React.useId().replace(/:/g, '');
 
   const hasData = data.length > 0;
@@ -555,12 +567,12 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
 
         <div className="flex items-center gap-3 text-[11px] shrink-0">
           <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
-            <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: primaryColor }} />
+            <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: resolvedPrimary }} />
             {primaryLabel}
           </span>
           {hasSecondary && (
             <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
-              <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: secondaryColor }} />
+              <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: resolvedSecondary }} />
               {secondaryLabel}
             </span>
           )}
@@ -593,8 +605,8 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
           <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-44 overflow-visible">
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={primaryColor} stopOpacity="0.22" />
-                <stop offset="100%" stopColor={primaryColor} stopOpacity="0.01" />
+                <stop offset="0%" stopColor={resolvedPrimary} stopOpacity="0.22" />
+                <stop offset="100%" stopColor={resolvedPrimary} stopOpacity="0.01" />
               </linearGradient>
             </defs>
 
@@ -621,7 +633,7 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
               <path
                 d={primaryLine}
                 fill="none"
-                stroke={primaryColor}
+                stroke={resolvedPrimary}
                 strokeWidth="2.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -631,7 +643,7 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
               <path
                 d={secondaryLine}
                 fill="none"
-                stroke={secondaryColor}
+                stroke={resolvedSecondary}
                 strokeWidth="2"
                 strokeDasharray="4 3"
                 strokeLinecap="round"
@@ -662,8 +674,8 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
                     cx={p.x}
                     cy={p.y1}
                     r={isActive ? 5 : 3}
-                    fill={primaryColor}
-                    stroke="#fff"
+                    fill={resolvedPrimary}
+                    stroke={ct.dotHaloStroke}
                     strokeWidth={isActive ? 2 : 1}
                   />
                   {p.y2 !== null && (
@@ -671,8 +683,8 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
                       cx={p.x}
                       cy={p.y2}
                       r={isActive ? 4.5 : 2.5}
-                      fill={secondaryColor}
-                      stroke="#fff"
+                      fill={resolvedSecondary}
+                      stroke={ct.dotHaloStroke}
                       strokeWidth={1}
                     />
                   )}

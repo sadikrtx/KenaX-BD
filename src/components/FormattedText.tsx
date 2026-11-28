@@ -1,5 +1,16 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { HighlightIcon } from './HighlightIcon';
+import {
+  getSynchronouslyResolvedMedia,
+  getSynchronouslyResolvedVideoMedia,
+  resolveOriginalImageMedia,
+  resolveProductVideoMedia,
+} from '../lib/firebase';
+import {
+  isRichHtmlContent,
+  sanitizeRichHtml,
+  wrapTablesForResponsiveScroll,
+} from '../utils/richTextSanitizer';
 
 interface FormattedTextProps {
   content?: string;
@@ -143,7 +154,68 @@ export const FormattedText: React.FC<FormattedTextProps> = ({
 }) => {
   const rawText = content && content.trim() ? content : fallback || '';
 
+  const richContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const richHtml = useMemo(() => {
+    if (!rawText || !isRichHtmlContent(rawText)) return null;
+    const clean = sanitizeRichHtml(rawText);
+    return clean ? wrapTablesForResponsiveScroll(clean) : null;
+  }, [rawText]);
+
+  // Resolve media:// references inside rich description HTML (uploaded images & videos)
+  useEffect(() => {
+    const root = richContainerRef.current;
+    if (!root || !richHtml) return;
+    let cancelled = false;
+
+    const imgNodes = Array.from(root.querySelectorAll('img'));
+    imgNodes.forEach((img) => {
+      const ref = img.getAttribute('data-media-ref') || img.getAttribute('src') || '';
+      if (!ref.startsWith('media://')) return;
+      const syncVal = getSynchronouslyResolvedMedia(ref);
+      if (syncVal && !syncVal.startsWith('media://')) {
+        img.src = syncVal;
+        return;
+      }
+      resolveOriginalImageMedia(ref).then((resolved) => {
+        if (!cancelled && resolved && !resolved.startsWith('media://')) {
+          img.src = resolved;
+        }
+      });
+    });
+
+    const videoNodes = Array.from(root.querySelectorAll('video'));
+    videoNodes.forEach((vid) => {
+      const ref = vid.getAttribute('data-media-ref') || vid.getAttribute('src') || '';
+      if (!ref.startsWith('media://productVideoMedia/')) return;
+      const syncVal = getSynchronouslyResolvedVideoMedia(ref);
+      if (syncVal && !syncVal.startsWith('media://')) {
+        vid.src = syncVal;
+        return;
+      }
+      resolveProductVideoMedia(ref).then((resolved) => {
+        if (!cancelled && resolved) {
+          vid.src = resolved;
+        }
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [richHtml]);
+
   if (!rawText) return null;
+
+  if (richHtml) {
+    return (
+      <div
+        ref={richContainerRef}
+        className={`kenax-richtext ${className}`}
+        dangerouslySetInnerHTML={{ __html: richHtml }}
+      />
+    );
+  }
 
   const lines = rawText.split('\n');
 

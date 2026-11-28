@@ -49,12 +49,12 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       root.classList.add('dark');
       root.setAttribute('data-theme', 'dark');
       root.style.colorScheme = 'dark';
-      root.style.backgroundColor = '#0b0f19';
+      root.style.backgroundColor = '#0B1120';
       if (typeof document !== 'undefined' && document.body) {
         document.body.classList.add('dark');
         document.body.setAttribute('data-theme', 'dark');
-        document.body.style.backgroundColor = '#0b0f19';
-        document.body.style.color = '#f8fafc';
+        document.body.style.backgroundColor = '#0B1120';
+        document.body.style.color = '#F1F5F9';
       }
     } else {
       root.classList.remove('dark');

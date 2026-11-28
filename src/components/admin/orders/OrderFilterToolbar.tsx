@@ -7,9 +7,12 @@ import {
   Check,
   RotateCcw,
   Lock,
+  GripVertical,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import {
-  ORDER_COLUMNS,
+  ORDER_COLUMNS_MAP,
   ESSENTIAL_ORDER_COLUMNS,
   type OrderColumnId,
   type OrderFiltersState,
@@ -113,8 +116,10 @@ interface OrderFilterToolbarProps {
   filters: OrderFiltersState;
   onFilterChange: (key: keyof OrderFiltersState, value: string) => void;
   onClearAllFilters: () => void;
-  visibleColumns: OrderColumnId[];
+  columnOrder: OrderColumnId[];
+  hiddenColumns: OrderColumnId[];
   onToggleColumn: (colId: OrderColumnId) => void;
+  onReorderColumns: (fromIndex: number, toIndex: number) => void;
   onResetColumns: () => void;
   isBn?: boolean;
 }
@@ -131,16 +136,20 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
   filters,
   onFilterChange,
   onClearAllFilters,
-  visibleColumns,
+  columnOrder,
+  hiddenColumns,
   onToggleColumn,
+  onReorderColumns,
   onResetColumns,
   isBn = false,
 }) => {
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [popoverCoords, setPopoverCoords] = useState<PopoverCoords>({
     top: 0,
     left: 0,
-    maxHeight: 320,
+    maxHeight: 380,
   });
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -159,9 +168,10 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
     const spaceBelow = vh - rect.bottom - 16;
     const spaceAbove = rect.top - 16;
     const openUpward = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(180, Math.min(340, openUpward ? spaceAbove : spaceBelow));
+    const cap = key === 'columns' ? 420 : 340;
+    const maxHeight = Math.max(180, Math.min(cap, openUpward ? spaceAbove : spaceBelow));
     const top = openUpward
-      ? Math.max(12, rect.top - Math.min(300, maxHeight) - 6)
+      ? Math.max(12, rect.top - Math.min(cap, maxHeight) - 6)
       : rect.bottom + 6;
 
     setPopoverCoords({ top, left, maxHeight });
@@ -172,7 +182,7 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
       setOpenDropdown(null);
       return;
     }
-    computePopoverPosition(key, key === 'columns' ? 228 : 224);
+    computePopoverPosition(key, key === 'columns' ? 288 : 224);
     setOpenDropdown(key);
   };
 
@@ -377,7 +387,7 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
         </div>
       )}
 
-      {/* Fixed-Position Popover for Columns Customizer (Locked Essential Columns) */}
+      {/* Fixed-Position Popover for Columns Customizer (Drag-to-Reorder + Show/Hide + Touch Up/Down) */}
       {openDropdown === 'columns' && (
         <div
           ref={popoverRef}
@@ -386,66 +396,162 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
             left: popoverCoords.left,
             maxHeight: popoverCoords.maxHeight,
           }}
-          className="fixed z-[95] w-60 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xl py-2 overflow-y-auto"
+          className="fixed z-[95] w-72 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xl py-2 flex flex-col overflow-hidden"
         >
-          <div className="px-3 pb-1.5 mb-1 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-              Visible Columns
+          <div className="px-3 pb-2 mb-1 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200">
+              Columns
             </span>
-            <button
-              type="button"
-              onClick={onResetColumns}
-              className="text-[11px] text-[#EA580C] hover:underline flex items-center gap-1 cursor-pointer font-medium"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Reset
-            </button>
-          </div>
-          {ORDER_COLUMNS.map((col) => {
-            const isEssential = Boolean(col.essential) || ESSENTIAL_ORDER_COLUMNS.includes(col.id);
-            const isChecked = isEssential || visibleColumns.includes(col.id);
-
-            return (
-              <label
-                key={col.id}
-                title={isEssential ? `${col.label} is required and cannot be hidden` : col.label}
-                className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors ${
-                  isEssential
-                    ? 'cursor-not-allowed opacity-85 bg-slate-50/60 dark:bg-slate-800/30'
-                    : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onResetColumns}
+                className="text-[11px] text-[#EA580C] hover:underline flex items-center gap-1 cursor-pointer font-medium"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`w-4 h-4 rounded-[4px] flex items-center justify-center border transition-colors shrink-0 ${
-                      isChecked
-                        ? isEssential
-                          ? 'bg-[#EA580C]/85 border-[#EA580C]/85 text-white'
-                          : 'bg-[#EA580C] border-[#EA580C] text-white'
-                        : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600'
-                    }`}
-                  >
-                    {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    disabled={isEssential}
-                    onChange={() => {
-                      if (!isEssential) onToggleColumn(col.id);
-                    }}
-                    className="sr-only"
-                  />
-                  <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
-                    {col.label}
-                  </span>
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset to default</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenDropdown(null)}
+                aria-label="Close columns menu"
+                title="Close"
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-y-auto flex-1 py-0.5">
+            {columnOrder.map((colId, index) => {
+              const col = ORDER_COLUMNS_MAP[colId];
+              if (!col) return null;
+              const isEssential = Boolean(col.essential) || ESSENTIAL_ORDER_COLUMNS.includes(col.id);
+              const isVisible = isEssential || !hiddenColumns.includes(col.id);
+              const isDragging = draggedIndex === index;
+              const isDragTarget = dragOverIndex === index && draggedIndex !== null && draggedIndex !== index;
+
+              return (
+                <div
+                  key={col.id}
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggedIndex(index);
+                    e.dataTransfer.effectAllowed = 'move';
+                    try {
+                      e.dataTransfer.setData('text/plain', String(index));
+                    } catch {}
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverIndex !== index) setDragOverIndex(index);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverIndex === index) setDragOverIndex(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const fromIdx =
+                      draggedIndex !== null
+                        ? draggedIndex
+                        : Number(e.dataTransfer.getData('text/plain'));
+                    if (!Number.isNaN(fromIdx) && fromIdx !== index) {
+                      onReorderColumns(fromIdx, index);
+                    }
+                    setDraggedIndex(null);
+                    setDragOverIndex(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedIndex(null);
+                    setDragOverIndex(null);
+                  }}
+                  className={`px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs select-none transition-colors ${
+                    isDragging ? 'opacity-40 bg-slate-100 dark:bg-slate-800' : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                  } ${
+                    isDragTarget
+                      ? 'border-t-2 border-[#EA580C]'
+                      : 'border-t-2 border-transparent'
+                  }`}
+                >
+                  {/* Drag Handle + Label */}
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 cursor-grab active:cursor-grabbing">
+                    <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span
+                      className={`truncate font-medium ${
+                        isVisible
+                          ? 'text-slate-700 dark:text-slate-200'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {col.label}
+                    </span>
+                  </div>
+
+                  {/* Mobile / Touch Up & Down Reorder Buttons */}
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={index === 0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onReorderColumns(index, index - 1);
+                      }}
+                      aria-label={`Move ${col.label} up`}
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={index === columnOrder.length - 1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onReorderColumns(index, index + 1);
+                      }}
+                      aria-label={`Move ${col.label} down`}
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Show / Hide Toggle or Locked Required Indicator */}
+                  {isEssential ? (
+                    <span
+                      title={`${col.label} is required`}
+                      className="w-8 h-4.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 inline-flex items-center justify-center shrink-0"
+                    >
+                      <Lock className="w-2.5 h-2.5 text-slate-400" />
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isVisible}
+                      aria-label={`Toggle ${col.label} column`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleColumn(col.id);
+                      }}
+                      className={`relative w-8 h-4.5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                        isVisible
+                          ? 'bg-[#EA580C]'
+                          : 'bg-slate-200 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`block w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                          isVisible ? 'translate-x-4' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  )}
                 </div>
-                {isEssential && (
-                  <Lock className="w-3 h-3 text-slate-400 shrink-0" />
-                )}
-              </label>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

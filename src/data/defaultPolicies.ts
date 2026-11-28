@@ -1,12 +1,12 @@
 import type { FAQItem, FlashSaleBannerSettings, StorePolicy } from '../types/index.ts';
 
 export const DEFAULT_FLASH_SALE_BANNER: FlashSaleBannerSettings = {
-  badge: 'MEGA GADGET FEST',
-  discount: 'UP TO 40% OFF',
-  title: 'Mega Gadget Fest: Up to 40% Off on Premium Gadgets!',
-  subtitle: 'Grab authentic smartwatches, wireless earbuds, smart accessories, and lifestyle essentials with verified Cash on Delivery nationwide.',
-  buttonText: 'Shop Flash Sale Now',
-  image: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=1400&auto=format&fit=crop&q=85',
+  badge: 'CURATED COLLECTION',
+  discount: 'SPECIAL DEALS',
+  title: 'Curated Fashion & Home Essentials Delivered Nationwide',
+  subtitle: 'Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.',
+  buttonText: 'Shop Collection',
+  image: 'https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85',
   enabled: true,
 };
 
@@ -25,7 +25,7 @@ At KenaX BD, customer satisfaction is our core commitment. Every product purchas
 - **Unboxing Video Recommendation**: We strongly recommend recording a clear unboxing video when opening your package to ensure instant claim processing.
 
 ## 4. How to Request a Return
-1. Contact our customer helpline at **+880 1700-123456** or email **support@kenaxbd.com** within 7 days of delivery.
+1. Contact our customer helpline at **+880 1887-713212** or email **kenaxbd@gmail.com** within 7 days of delivery.
 2. Provide your **Order ID (#KB-XXXXX)** along with clear photos or a brief video demonstrating the issue.
 3. Our customer support team will verify your claim and schedule a doorstep courier pickup or guide you to send the package via courier.
 
@@ -41,7 +41,7 @@ You can easily exchange any product purchased from KenaX BD within 7 days for a 
 - Products can be exchanged for items of equal or higher value (paying the price difference for higher value items).
 
 ## 3. How to Request an Exchange
-1. Message our WhatsApp support at **+880 1700-123456** with your **Order ID** and the product you wish to exchange.
+1. Message our WhatsApp support at **+880 1887-713212** with your **Order ID** and the product you wish to exchange.
 2. Our customer support team will check stock availability and process your exchange request.
 3. **Doorstep Parcel Swap**: Our courier agent will bring the new exchange item to your doorstep and collect the previous item from you simultaneously.
 
@@ -72,9 +72,9 @@ We implement industry-standard encryption, SSL/TLS protocols, and role-based acc
 
 ## 5. Contact Us Regarding Your Privacy
 If you have any questions or wish to request data updates or deletion, contact our privacy team at:
-- **Email**: privacy@kenaxbd.com
-- **Phone / WhatsApp**: +880 1700-123456
-- **Address**: Level 4, House 12, Road 27, Dhanmondi, Dhaka 1209, Bangladesh.`;
+- **Email**: kenaxbd@gmail.com
+- **Phone / WhatsApp**: +880 1887-713212
+- **Address**: Tangail, Bangladesh.`;
 
 export const DEFAULT_TERMS_OF_SERVICE = `## 1. Agreement to Terms
 By browsing, accessing, or placing an order on KenaX BD (kenaxbd.com), you agree to be bound by these Terms of Service. If you do not agree with any part of these terms, please do not use our website.
@@ -120,7 +120,7 @@ For hygiene and safety reasons, the following items are non-returnable unless re
 - Consumables and digital download codes.
 
 ## 4. Return Process
-1. Contact KenaX BD Customer Support via WhatsApp or phone at **+880 1700-123456** or email **support@kenaxbd.com** within 7 days of parcel delivery.
+1. Contact KenaX BD Customer Support via WhatsApp or phone at **+880 1887-713212** or email **kenaxbd@gmail.com** within 7 days of parcel delivery.
 2. Provide your **Order Number (#KB-XXXXX)** and clear photos or a short video showing the issue/defect.
 3. Once verified by our support team, our courier partner will pick up the parcel from your address, or you may return it via your nearest courier hub.
 4. Keep the original product packaging, manuals, warranty card, and all accessories intact.
@@ -165,7 +165,7 @@ export const DEFAULT_FAQS: FAQItem[] = [
     category: 'Warranty & Returns',
     question: 'What is your return and warranty replacement policy?',
     answer:
-      'We provide a 7-Day Replacement Guarantee on manufacturing defects and damages. If you receive an issue with your product, simply contact our WhatsApp support (+880 1700-123456) with a short video or photo, and we will arrange a free exchange or full refund.',
+      'We provide a 7-Day Replacement Guarantee on manufacturing defects and damages. If you receive an issue with your product, simply contact our WhatsApp support (+880 1887-713212) with a short video or photo, and we will arrange a free exchange or full refund.',
   },
   {
     id: 'faq-6',
@@ -191,9 +191,13 @@ export const DEFAULT_STORE_POLICIES: StorePolicy[] = [
     titleBn: '',
     content: DEFAULT_RETURN_POLICY,
     active: true,
+    status: 'published',
+    showInFooter: true,
+    internalNote: '',
     badgeText: '7-Day Return Guarantee',
     iconName: 'RotateCcw',
     order: 1,
+    updatedAt: '2026-11-22T00:00:00.000Z',
   },
   {
     id: 'pol-exchange',
@@ -202,9 +206,13 @@ export const DEFAULT_STORE_POLICIES: StorePolicy[] = [
     titleBn: '',
     content: DEFAULT_EXCHANGE_POLICY,
     active: true,
+    status: 'published',
+    showInFooter: true,
+    internalNote: '',
     badgeText: '7-Day Easy Exchange',
     iconName: 'RefreshCw',
     order: 2,
+    updatedAt: '2026-11-22T00:00:00.000Z',
   },
   {
     id: 'pol-privacy',
@@ -213,9 +221,13 @@ export const DEFAULT_STORE_POLICIES: StorePolicy[] = [
     titleBn: '',
     content: DEFAULT_PRIVACY_POLICY,
     active: true,
+    status: 'published',
+    showInFooter: true,
+    internalNote: '',
     badgeText: '100% Data Confidentiality',
     iconName: 'ShieldCheck',
     order: 3,
+    updatedAt: '2026-11-22T00:00:00.000Z',
   },
   {
     id: 'pol-terms',
@@ -224,9 +236,13 @@ export const DEFAULT_STORE_POLICIES: StorePolicy[] = [
     titleBn: '',
     content: DEFAULT_TERMS_OF_SERVICE,
     active: true,
+    status: 'published',
+    showInFooter: true,
+    internalNote: '',
     badgeText: 'Transparent E-Commerce',
     iconName: 'FileText',
     order: 4,
+    updatedAt: '2026-11-22T00:00:00.000Z',
   },
   {
     id: 'pol-refund',
@@ -235,9 +251,14 @@ export const DEFAULT_STORE_POLICIES: StorePolicy[] = [
     titleBn: '',
     content: DEFAULT_REFUND_POLICY,
     active: true,
+    status: 'published',
+    showInFooter: true,
+    internalNote: '',
     badgeText: 'Fast Verified Refunds',
     iconName: 'CreditCard',
     order: 5,
+    updatedAt: '2026-11-22T00:00:00.000Z',
   },
 ];
+
 

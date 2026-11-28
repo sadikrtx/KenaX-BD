@@ -45,228 +45,752 @@ body {
   color: #ffffff;
 }
 
-/* Eye-Comfort Dark Mode Luxury Palette */
-html.dark, html[data-theme="dark"], body.dark, body[data-theme="dark"] {
+/* ==========================================================================
+   KENAX BD — UNIFIED DARK MODE DESIGN TOKEN SYSTEM (Admin + Storefront)
+   Stepped Navy-Charcoal Surfaces + Brand Deep Teal (#14B8A6/#2DD4BF) & Marigold (#FBBF24)
+   Print surfaces (.kx-print-root) and explicit light previews (.kx-preserve-light) excluded.
+   Light mode rules remain 100% untouched.
+   ========================================================================== */
+html.dark,
+html[data-theme="dark"] {
+  --kx-bg: #0B1120;
+  --kx-surface: #111827;
+  --kx-surface-subtle: #162033;
+  --kx-surface-raised: #1A253A;
+  --kx-surface-hover: #22304A;
+  --kx-border: #24324A;
+  --kx-border-strong: #334461;
+  --kx-text: #F1F5F9;
+  --kx-text-secondary: #CBD5E1;
+  --kx-text-muted: #94A3B8;
+  --kx-teal: #14B8A6;
+  --kx-teal-text: #2DD4BF;
+  --kx-marigold: #F2A007;
+  --kx-marigold-text: #FBBF24;
+  --kx-success-bg: rgba(16, 185, 129, 0.14);
+  --kx-success-border: rgba(52, 211, 153, 0.30);
+  --kx-success-text: #6EE7B7;
+  --kx-warning-bg: rgba(245, 158, 11, 0.14);
+  --kx-warning-border: rgba(251, 191, 36, 0.30);
+  --kx-warning-text: #FCD34D;
+  --kx-danger-bg: rgba(244, 63, 94, 0.15);
+  --kx-danger-border: rgba(251, 113, 133, 0.32);
+  --kx-danger-text: #FDA4AF;
+  --kx-info-bg: rgba(14, 165, 233, 0.15);
+  --kx-info-border: rgba(56, 189, 248, 0.30);
+  --kx-info-text: #7DD3FC;
+  --kx-purple-bg: rgba(139, 92, 246, 0.15);
+  --kx-purple-border: rgba(167, 139, 250, 0.30);
+  --kx-purple-text: #D8B4FE;
+  --kx-indigo-bg: rgba(99, 102, 241, 0.15);
+  --kx-indigo-border: rgba(129, 140, 248, 0.30);
+  --kx-indigo-text: #A5B4FC;
+  --kx-teal-bg: rgba(20, 184, 166, 0.15);
+  --kx-teal-border: rgba(45, 212, 191, 0.30);
+  --kx-orange-bg: rgba(249, 115, 22, 0.15);
+  --kx-orange-border: rgba(251, 146, 60, 0.30);
+  --kx-orange-text: #FDBA74;
+}
+
+html.dark,
+html[data-theme="dark"],
+body.dark,
+body[data-theme="dark"] {
   color-scheme: dark !important;
-  background-color: #080c14 !important;
+  background-color: var(--kx-bg, #0B1120) !important;
 }
 
-html.dark body, html[data-theme="dark"] body, body.dark, body[data-theme="dark"] {
-  background-color: #080c14 !important;
-  color: #f8fafc !important;
+html.dark body,
+html[data-theme="dark"] body,
+body.dark,
+body[data-theme="dark"] {
+  background-color: var(--kx-bg, #0B1120) !important;
+  color: var(--kx-text, #F1F5F9) !important;
 }
 
-html.dark #root, html[data-theme="dark"] #root {
-  background-color: #080c14 !important;
+html.dark #root,
+html[data-theme="dark"] #root {
+  background-color: var(--kx-bg, #0B1120) !important;
 }
 
-html.dark ::selection, html[data-theme="dark"] ::selection {
-  background-color: #0284c7;
-  color: #ffffff;
+html.dark ::selection,
+html[data-theme="dark"] ::selection {
+  background-color: #0F766E;
+  color: #F8FAFC;
 }
 
-/* Force crystal-clear high contrast for all headings and titles in night mode */
-html.dark h1,
-html.dark h2,
-html.dark h3,
-html.dark h4,
-html.dark h5,
-html.dark h6 {
-  color: #ffffff !important;
+/* Explicit light-paper isolation for print documents, QR codes & light-logo previews */
+.kx-print-root,
+.kx-preserve-light {
+  color-scheme: light !important;
 }
 
-/* Ensure any black/dark text without dark: utility automatically shines bright in night mode */
-html.dark .text-slate-900:not([class*="dark:text-"]):not([class*="dark:bg-"]):not(button.bg-amber-400):not(button.bg-yellow-400),
-html.dark .text-slate-800:not([class*="dark:text-"]):not([class*="dark:bg-"]):not(button.bg-amber-400),
-html.dark .text-gray-900:not([class*="dark:text-"]):not([class*="dark:bg-"]),
-html.dark .text-black:not([class*="dark:text-"]):not([class*="dark:bg-"]) {
-  color: #ffffff !important;
+/* 1. Stepped Dark Surfaces (Admin + Storefront, excluding print & light-preview surfaces) */
+html.dark .bg-white:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface);
 }
 
-html.dark .text-slate-700:not([class*="dark:text-"]) {
-  color: #e2e8f0;
+html.dark .bg-white\/95:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-white\/90:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: rgba(17, 24, 39, 0.94);
 }
 
-html.dark .text-slate-600:not([class*="dark:text-"]) {
-  color: #cbd5e1;
+html.dark .bg-white\/85:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-white\/80:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-white\/75:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-white\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: rgba(17, 24, 39, 0.86);
 }
 
-html.dark .text-slate-500:not([class*="dark:text-"]) {
-  color: #94a3b8;
+/* Neutral light page & card surfaces -> dark canvas / subtle inset */
+html.dark .bg-slate-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-slate-50\/90:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-slate-50\/80:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-slate-50\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-slate-50\/50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-gray-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-stone-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-zinc-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-neutral-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface-subtle);
 }
 
-/* Ensure white and slate backgrounds adapt to rich luxury midnight slate in dark mode if missing dark:bg */
-html.dark .bg-white:not([class*="dark:bg-"]) {
-  background-color: #0f172a;
+html.dark .bg-slate-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-slate-100\/90:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-slate-100\/80:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-gray-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-stone-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-zinc-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-neutral-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface-raised);
 }
 
-html.dark .bg-slate-50:not([class*="dark:bg-"]),
-html.dark .bg-gray-50:not([class*="dark:bg-"]) {
-  background-color: #0b1120;
+html.dark .bg-slate-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-gray-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-stone-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface-hover);
 }
 
-html.dark .bg-slate-100:not([class*="dark:bg-"]),
-html.dark .bg-gray-100:not([class*="dark:bg-"]) {
-  background-color: #0b1120;
+/* Warm-cream & brand-ivory surfaces used across Admin & Storefront -> stepped navy-charcoal */
+html.dark .bg-\[\#FAF6F0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF6F0\]\/95:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF6F0\]\/90:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF6F0\]\/80:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF6F0\]\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF6F0\]\/60:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF6F0\]\/50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-bg);
 }
 
-html.dark .bg-slate-200:not([class*="dark:bg-"]),
-html.dark .bg-gray-200:not([class*="dark:bg-"]) {
-  background-color: #1e293b;
+html.dark .bg-\[\#FFF9EC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/95:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/90:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/80:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/75:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/60:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/40:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF9EC\]\/30:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF6EC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFFDF8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF8F2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FCFBF7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FBF9F4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FDFBF7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFFDF5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F8FAFC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F1F5F9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F3F0EA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#EBEBEB\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF3E3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF8F4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F5F0E4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#EFE8D8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF8EC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF9EE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F5F1E8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F8F6F0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#EFE9DC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFFDF9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF5EA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F4ECDC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFFBEF\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF5E9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFFDF2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F2ECE0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFFBF0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FAF5E8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#ECE5DD\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F1E8D3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F3EBD8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F5ECD4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface-subtle);
 }
 
-/* Ensure light border lines seamlessly adapt to dark mode slate borders */
-html.dark .border-slate-100:not([class*="dark:border-"]),
-html.dark .border-gray-100:not([class*="dark:border-"]),
-html.dark .border-slate-200:not([class*="dark:border-"]),
-html.dark .border-gray-200:not([class*="dark:border-"]) {
-  border-color: #1e293b;
+html.dark .bg-\[\#EAE0C8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#EDE7DD\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#E5DAC2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#E5DEC9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#D8D2C7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#D6CFC3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#D9CCA8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#DFD7C5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#DDD3BF\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface-raised);
 }
 
-html.dark .border-slate-300:not([class*="dark:border-"]),
-html.dark .border-gray-300:not([class*="dark:border-"]) {
-  border-color: #334155;
+html.dark .bg-\[\#ECF5F3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#E6F4F1\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#EBF7F5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#E8F5F3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F0FDFA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F1FAF8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#EEF7F3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#d8eee9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-teal-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-teal-50\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-teal-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-cyan-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-cyan-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-teal-bg);
 }
 
-html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
-html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
-html.dark .divide-gray-100 > :not([hidden]) ~ :not([hidden]),
-html.dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]) {
-  border-color: #1e293b;
+html.dark .bg-\[\#FDF5E4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF6DF\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF6E4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF4D6\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FDF1D6\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF3C7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#fdebbf\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF0C7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF5DF\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF5D6\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF7E6\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FDECC4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-amber-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-amber-50\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-amber-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-yellow-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-yellow-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-warning-bg);
 }
 
-/* Form inputs, textareas, and selects in dark mode */
-html.dark input:not([class*="dark:bg-"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-html.dark textarea:not([class*="dark:bg-"]),
-html.dark select:not([class*="dark:bg-"]) {
-  background-color: #0f172a;
-  color: #f8fafc;
-  border-color: #334155;
+html.dark .bg-emerald-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-emerald-50\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-emerald-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-green-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-green-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#ECFDF5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#D1FAE5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-success-bg);
 }
 
-html.dark input::placeholder,
-html.dark textarea::placeholder {
-  color: #64748b;
+html.dark .bg-sky-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-sky-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-blue-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-blue-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#EBF5FC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F4FAFE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-info-bg);
 }
 
-/* Soft colored status pills and cards in dark mode */
-html.dark .bg-emerald-50:not([class*="dark:bg-"]) {
-  background-color: rgba(6, 78, 59, 0.25);
-}
-html.dark .bg-amber-50:not([class*="dark:bg-"]) {
-  background-color: rgba(120, 53, 15, 0.25);
-}
-html.dark .bg-sky-50:not([class*="dark:bg-"]) {
-  background-color: rgba(12, 74, 110, 0.25);
-}
-html.dark .bg-rose-50:not([class*="dark:bg-"]) {
-  background-color: rgba(136, 19, 55, 0.25);
-}
-html.dark .bg-purple-50:not([class*="dark:bg-"]) {
-  background-color: rgba(88, 28, 135, 0.25);
-}
-html.dark .bg-indigo-50:not([class*="dark:bg-"]) {
-  background-color: rgba(49, 46, 129, 0.25);
-}
-html.dark .bg-teal-50:not([class*="dark:bg-"]) {
-  background-color: rgba(19, 78, 74, 0.25);
+html.dark .bg-rose-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-rose-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-red-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-red-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEF2F2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FEE2E2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FDF2F2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FDF4F5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FDEFF3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF5F7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-danger-bg);
 }
 
-/* Light gradient cards adaptation */
-html.dark [class*="from-emerald-50"],
-html.dark [class*="from-amber-50"],
-html.dark [class*="from-sky-50"],
-html.dark [class*="from-rose-50"],
-html.dark [class*="from-purple-50"],
-html.dark [class*="from-teal-50"],
-html.dark [class*="from-indigo-50"],
-html.dark [class*="from-slate-50"] {
+html.dark .bg-purple-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-purple-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-violet-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-violet-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-pink-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-pink-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F3EEFE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-\[\#F8F5FF\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-purple-bg);
+}
+
+html.dark .bg-indigo-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-indigo-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-indigo-bg);
+}
+
+html.dark .bg-orange-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .bg-orange-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-orange-bg);
+}
+
+/* Light pastel gradients -> calm stepped dark card surface */
+html.dark [class*="from-emerald-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-amber-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-sky-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-blue-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-rose-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-red-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-purple-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-teal-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-indigo-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-orange-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-slate-50"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-\[\#FFF9EC\]"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-\[\#FAF6F0\]"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-\[\#ECF5F3\]"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]),
+html.dark [class*="from-white"]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:from-"]) {
   background-image: none !important;
-  background-color: #0f172a !important;
-  border-color: #1e293b !important;
+  background-color: var(--kx-surface-subtle);
+  border-color: var(--kx-border);
 }
 
-/* High contrast text overrides for badges & highlights in dark mode */
-html.dark .text-emerald-950, html.dark .text-emerald-900, html.dark .text-emerald-800 {
-  color: #6ee7b7 !important;
-}
-html.dark .text-amber-950, html.dark .text-amber-900, html.dark .text-amber-800 {
-  color: #fcd34d !important;
-}
-html.dark .text-teal-950, html.dark .text-teal-900, html.dark .text-teal-800 {
-  color: #5eead4 !important;
-}
-html.dark .text-sky-950, html.dark .text-sky-900, html.dark .text-sky-800 {
-  color: #7dd3fc !important;
-}
-html.dark .text-rose-950, html.dark .text-rose-900, html.dark .text-rose-800 {
-  color: #fda4af !important;
-}
-html.dark .text-purple-950, html.dark .text-purple-900, html.dark .text-purple-800 {
-  color: #d8b4fe !important;
-}
-html.dark .text-indigo-950, html.dark .text-indigo-900, html.dark .text-indigo-800 {
-  color: #a5b4fc !important;
+/* 2. Borders & Dividers (soft visible slate boundaries) */
+html.dark .border-slate-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-slate-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-slate-200\/80:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-slate-200\/70:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-gray-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-gray-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-stone-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-stone-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-stone-200\/90:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-stone-200\/80:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-zinc-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-neutral-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EAE0C8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EDE7DD\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E5DAC2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#DDD1B6\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F0E8D5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E6DEC8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E6DFD1\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#DDD5C4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E5DEC9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EFE9DC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E6DAC0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#DFD7C5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#DDD6CA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EDE5D5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F1E8D3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F1ECE1\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EAE1CE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#DFD3B8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EAE2D0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#D8CEBE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#DFD4BC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EDE4D0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#D8D2C7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E6E1D8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E5DDD0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#D9CFC0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EFE7D5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F4EFE4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E2D9C5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E4DDD0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E6DEC9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#D8CEBA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#DFD6BE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-border);
 }
 
-/* Tables, headers, and rows in dark mode */
-html.dark table {
-  border-color: #1e293b !important;
+html.dark .border-slate-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-gray-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-stone-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#D5C9AE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#D6C7A3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#CFC4AE\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-border-strong);
 }
-html.dark table thead {
-  background-color: #0b1120 !important;
+
+/* Semantic tinted borders in dark mode */
+html.dark .border-emerald-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-emerald-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-green-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#A7F3D0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#BFE2D2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-success-border);
 }
-html.dark table thead th {
-  background-color: #0b1120 !important;
-  color: #94a3b8 !important;
-  border-color: #1e293b !important;
+html.dark .border-amber-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-amber-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-yellow-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F1D59E\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F4D996\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#E6C775\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#EAD3A6\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-warning-border);
+}
+html.dark .border-rose-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-rose-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-red-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-red-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#FECACA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F1C4C4\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F6C4D1\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#F5C2C7\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-danger-border);
+}
+html.dark .border-sky-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-blue-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#BFE0F5\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-info-border);
+}
+html.dark .border-teal-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-teal-300:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#B9E2DA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#0F766E\]\/20:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#0F766E\]\/25:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#0F766E\]\/30:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-teal-border);
+}
+html.dark .border-purple-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-violet-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]),
+html.dark .border-\[\#D8C5FA\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-purple-border);
+}
+html.dark .border-indigo-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-indigo-border);
+}
+html.dark .border-orange-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:border-"]) {
+  border-color: var(--kx-orange-border);
+}
+
+html.dark .divide-slate-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-gray-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-gray-200:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-\[\#EAE0C8\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-\[\#EDE7DD\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--kx-border);
+}
+
+/* 3. Typography Contrast Hierarchy (WCAG AA >= 4.5:1 normal, soft off-white primary) */
+html.dark h1:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="text-"]),
+html.dark h2:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="text-"]),
+html.dark h3:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="text-"]),
+html.dark h4:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="text-"]),
+html.dark h5:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="text-"]),
+html.dark h6:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="text-"]) {
+  color: var(--kx-text);
+}
+
+html.dark .text-slate-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-[#E9A426]"]):not([class*="bg-amber-400"]):not([class*="bg-amber-300"]):not([class*="bg-yellow-400"]):not([class*="bg-yellow-300"]),
+html.dark .text-slate-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-[#E9A426]"]):not([class*="bg-amber-400"]):not([class*="bg-amber-300"]):not([class*="bg-yellow-400"]):not([class*="bg-yellow-300"]),
+html.dark .text-slate-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-[#E9A426]"]):not([class*="bg-amber-400"]):not([class*="bg-amber-300"]):not([class*="bg-yellow-400"]):not([class*="bg-yellow-300"]),
+html.dark .text-gray-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-amber-400"]):not([class*="bg-yellow-400"]),
+html.dark .text-gray-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-amber-400"]):not([class*="bg-yellow-400"]),
+html.dark .text-gray-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-amber-400"]):not([class*="bg-yellow-400"]),
+html.dark .text-stone-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-amber-400"]),
+html.dark .text-stone-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-amber-400"]),
+html.dark .text-zinc-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-neutral-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-black:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-amber-400"]):not([class*="bg-yellow-400"]),
+html.dark .text-\[\#1B1B1B\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]):not([class*="bg-[#F2A007]"]):not([class*="bg-[#E9A426]"]):not([class*="bg-amber-400"]),
+html.dark .text-\[\#111827\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#0F172A\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#1C1917\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#3F3E3B\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-text);
+}
+
+/* Preserve dark ink on bright Marigold / Yellow filled buttons & badges */
+html.dark [class*="bg-\[\#F2A007\]"]:not(.kx-print-root, .kx-print-root *):not(.text-white),
+html.dark [class*="bg-\[\#E9A426\]"]:not(.kx-print-root, .kx-print-root *):not(.text-white),
+html.dark .bg-amber-400:not(.kx-print-root, .kx-print-root *):not(.text-white),
+html.dark .bg-amber-300:not(.kx-print-root, .kx-print-root *):not(.text-white),
+html.dark .bg-yellow-400:not(.kx-print-root, .kx-print-root *):not(.text-white),
+html.dark .bg-yellow-300:not(.kx-print-root, .kx-print-root *):not(.text-white) {
+  color: #0F172A;
+}
+
+html.dark .text-slate-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-gray-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-stone-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-zinc-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-slate-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-gray-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-stone-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#5C5A57\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#4B5563\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#334155\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-text-secondary);
+}
+
+html.dark .text-slate-500:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-gray-500:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-stone-500:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-slate-400:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-gray-400:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-stone-400:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#9A968F\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#7A756D\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#64748B\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-text-muted);
+}
+
+/* Lift overly dim legacy dark:text-slate-500 / 600 classes so muted text always passes WCAG AA */
+html.dark .dark\:text-slate-500:not(.kx-print-root, .kx-print-root *),
+html.dark .dark\:text-slate-600:not(.kx-print-root, .kx-print-root *),
+html.dark .dark\:text-gray-500:not(.kx-print-root, .kx-print-root *),
+html.dark .dark\:text-gray-600:not(.kx-print-root, .kx-print-root *) {
+  color: #94A3B8;
+}
+html.dark .dark\:fill-slate-500:not(.kx-print-root, .kx-print-root *),
+html.dark .dark\:fill-slate-600:not(.kx-print-root, .kx-print-root *),
+html.dark .fill-slate-500:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:fill-"]),
+html.dark .fill-slate-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:fill-"]) {
+  fill: #94A3B8;
+}
+html.dark .fill-slate-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:fill-"]),
+html.dark .fill-slate-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:fill-"]),
+html.dark .fill-slate-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:fill-"]) {
+  fill: #E2E8F0;
+}
+html.dark .fill-\[\#0F766E\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:fill-"]) {
+  fill: #2DD4BF;
+}
+
+/* 4. Semantic & Brand Accent Text Lifting (High contrast on dark surfaces) */
+html.dark .text-\[\#0F766E\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#0E6B5C\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#0B564A\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#0B5D56\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#0D655E\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#115E59\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-teal-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-teal-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-teal-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-teal-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-teal-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-teal-text);
+}
+
+html.dark .text-emerald-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-emerald-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-emerald-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-emerald-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-emerald-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-green-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-green-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-green-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-green-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#1E7A46\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#047857\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#059669\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#15803D\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#065F46\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#166534\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-success-text);
+}
+
+html.dark .text-amber-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-amber-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-amber-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-amber-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-amber-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-yellow-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-yellow-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-yellow-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#B45309\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#b45309\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#B46900\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#92400E\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#92400e\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#C27803\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#9A5B00\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#9A6300\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#926104\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#854D0E\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-warning-text);
+}
+
+html.dark .text-rose-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-rose-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-rose-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-rose-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-rose-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-red-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-red-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-red-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-red-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#BE123C\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#DC2626\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#dc2626\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#E11D48\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#B91C1C\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#991B1B\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#8B0000\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#FF0000\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-danger-text);
+}
+
+html.dark .text-sky-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-sky-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-sky-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-sky-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-sky-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-blue-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-blue-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-blue-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-blue-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#2563EB\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#0369A1\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#1a0dab\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#1877F2\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-info-text);
+}
+
+html.dark .text-purple-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-purple-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-purple-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-purple-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-purple-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-violet-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-violet-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-violet-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#6D28D9\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-purple-text);
+}
+
+html.dark .text-indigo-950:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-indigo-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-indigo-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-indigo-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-indigo-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-indigo-text);
+}
+
+html.dark .text-orange-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-orange-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-orange-700:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-orange-600:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#EA580C\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#9A3412\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]),
+html.dark .text-\[\#C2410C\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:text-"]) {
+  color: var(--kx-orange-text);
+}
+
+/* 5. Form Inputs, Selects, Options, Textareas & Focus States (Admin + Storefront) */
+html.dark input:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([class*="dark:bg-"]),
+html.dark textarea:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark select:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface-raised);
+  color: var(--kx-text);
+  border-color: var(--kx-border-strong);
+}
+
+html.dark input:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+html.dark textarea:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *),
+html.dark select:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) {
+  color: var(--kx-text);
+}
+
+html.dark select:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) option,
+html.dark select:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) optgroup {
+  background-color: #111827;
+  color: #F1F5F9;
+}
+
+html.dark input:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *)::placeholder,
+html.dark textarea:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *)::placeholder {
+  color: #94A3B8;
+}
+
+html.dark .focus\:bg-white:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):focus {
+  background-color: var(--kx-surface-raised) !important;
+}
+
+html.dark input:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html.dark select:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):focus,
+html.dark textarea:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):focus {
+  border-color: #14B8A6 !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.22) !important;
+}
+
+/* 6. Interactive Hover & Secondary Button States (Admin + Storefront) */
+html.dark .hover\:bg-white:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-slate-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-slate-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-gray-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-gray-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-stone-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-stone-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-\[\#FFF9EC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-\[\#FAF6F0\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-\[\#ECF5F3\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-\[\#E6F4F1\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:bg-"]):hover {
+  background-color: var(--kx-surface-hover) !important;
+}
+
+html.dark .hover\:text-slate-900:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:text-"]):hover,
+html.dark .hover\:text-slate-800:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:text-"]):hover,
+html.dark .hover\:text-\[\#1B1B1B\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:text-"]):hover {
+  color: #F8FAFC;
+}
+
+html.dark .hover\:text-\[\#0F766E\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:text-"]):hover,
+html.dark .hover\:text-\[\#0B554F\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:text-"]):hover,
+html.dark .hover\:text-\[\#0E6B5C\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:hover:text-"]):hover {
+  color: #5EEAD4;
+}
+
+/* Admin secondary/neutral buttons */
+html.dark .admin-portal-root button.bg-white:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .admin-portal-root button.bg-slate-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .admin-portal-root button.bg-slate-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]),
+html.dark .admin-portal-root button.bg-\[\#FFF9EC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]) {
+  background-color: var(--kx-surface-raised);
+  color: var(--kx-text);
+  border-color: var(--kx-border-strong);
+}
+
+html.dark .admin-portal-root button.bg-white:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]):hover,
+html.dark .admin-portal-root button.bg-slate-50:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]):hover,
+html.dark .admin-portal-root button.bg-slate-100:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]):hover,
+html.dark .admin-portal-root button.bg-\[\#FFF9EC\]:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *):not([class*="dark:bg-"]):hover {
+  background-color: var(--kx-surface-hover);
+  color: #F8FAFC;
+}
+
+/* 7. Tables, Headers & Rows (Admin + Storefront, strictly excluding print documents) */
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) {
+  border-color: var(--kx-border);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) thead {
+  background-color: var(--kx-surface-subtle);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) thead th {
+  background-color: var(--kx-surface-subtle);
+  color: #CBD5E1;
+  border-color: var(--kx-border);
   font-weight: 700;
 }
-html.dark table tbody {
-  background-color: #0f172a;
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody {
+  background-color: var(--kx-surface);
 }
-html.dark table tbody tr {
-  border-color: #1e293b !important;
-  background-color: #0f172a;
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr {
+  border-color: var(--kx-border);
+  background-color: var(--kx-surface);
 }
-html.dark table tbody tr:hover {
-  background-color: rgba(30, 41, 59, 0.5) !important;
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr:hover {
+  background-color: rgba(34, 48, 74, 0.55);
 }
-html.dark table tbody td {
-  border-color: #1e293b !important;
-  color: #f1f5f9;
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody td {
+  border-color: var(--kx-border);
+  color: #E2E8F0;
 }
 
-/* Admin Portal Specific High-Contrast Semantic UI Rules */
+/* Admin Portal Labels (light mode unchanged, dark mode crisp slate) */
 .admin-portal-root label {
   color: #cbd5e1;
 }
-html.dark .admin-portal-root label {
-  color: #e2e8f0 !important;
-}
-
-/* Admin Button States (Secondary, Outline, Neutral) */
-html.dark .admin-portal-root button.bg-white:not([class*="dark:bg-"]),
-html.dark .admin-portal-root button.bg-slate-50:not([class*="dark:bg-"]),
-html.dark .admin-portal-root button.bg-slate-100:not([class*="dark:bg-"]) {
-  background-color: #1e293b !important;
-  color: #f1f5f9 !important;
-  border-color: #334155 !important;
-}
-
-html.dark .admin-portal-root button.bg-white:hover:not([class*="dark:bg-"]),
-html.dark .admin-portal-root button.bg-slate-50:hover:not([class*="dark:bg-"]),
-html.dark .admin-portal-root button.bg-slate-100:hover:not([class*="dark:bg-"]) {
-  background-color: #334155 !important;
-  color: #ffffff !important;
-}
-
-/* Hover state overrides for light list items & sub-menus in Admin */
-html.dark .admin-portal-root .hover\:bg-slate-50:hover,
-html.dark .admin-portal-root .hover\:bg-slate-100:hover,
-html.dark .admin-portal-root .hover\:bg-gray-50:hover,
-html.dark .admin-portal-root .hover\:bg-gray-100:hover {
-  background-color: #1e293b !important;
+html.dark .admin-portal-root label:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) {
+  color: #CBD5E1 !important;
 }
 
 /* Custom Eye-Comfort Dark Mode Scrollbar */
@@ -275,15 +799,35 @@ html.dark ::-webkit-scrollbar {
   height: 8px;
 }
 html.dark ::-webkit-scrollbar-track {
-  background: #080c14;
+  background: #0B1120;
 }
 html.dark ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #24324A;
   border-radius: 9999px;
-  border: 2px solid #080c14;
+  border: 2px solid #0B1120;
 }
 html.dark ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #334461;
+}
+
+/* Thin, subtle scrollbar strictly for the Admin Sidebar middle scroll area */
+.admin-sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+  overflow-anchor: none;
+}
+.admin-sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.admin-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.admin-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+.admin-sidebar-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.42);
 }
 
 /* Hide horizontal bottom scrollbars completely in Admin Portal & Tables unless opted in via .visible-x-scrollbar */
@@ -336,15 +880,6 @@ img {
   transform: translateZ(0);
 }
 
-/* Native momentum scrolling for horizontal carousels */
-.scrollbar-none {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-.scrollbar-none::-webkit-scrollbar {
-  display: none;
-}
-
 /* Explicit visible horizontal scrollbar opt-in for wide data tables */
 .admin-portal-root .visible-x-scrollbar,
 .visible-x-scrollbar {
@@ -388,15 +923,6 @@ html.dark .visible-x-scrollbar::-webkit-scrollbar-thumb {
   border: 2px solid #0f172a !important;
 }
 
-/* Dark mode glowing card effect */
-.dark .dark-glow-card {
-  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(30, 41, 59, 0.8);
-}
-
-.dark .dark-glow-card:hover {
-  box-shadow: 0 8px 25px -2px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(56, 189, 248, 0.3);
-}
-
 @keyframes shine-sweep {
   0% {
     transform: translateX(-200%) skewX(-25deg);
@@ -408,6 +934,19 @@ html.dark .visible-x-scrollbar::-webkit-scrollbar-thumb {
 
 .animate-shine {
   animation: shine-sweep 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes kenax-view-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.kenax-view-fade {
+  animation: kenax-view-fade 120ms ease-out;
 }
 
 @keyframes dark-pulse-glow {
@@ -434,43 +973,24 @@ html.dark .visible-x-scrollbar::-webkit-scrollbar-thumb {
 }
 
 /* Smart Dark Mode Super Crisp Heading & Category Readability */
-html.dark .font-heading-contrast {
-  color: #ffffff !important;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+html.dark .font-heading-contrast:not(.kx-print-root, .kx-print-root *) {
+  color: #F1F5F9 !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 html.dark .category-badge-glow {
-  box-shadow: 0 0 12px -2px rgba(56, 189, 248, 0.25);
+  box-shadow: 0 0 12px -2px rgba(20, 184, 166, 0.25);
 }
 
-/* High-Contrast Inputs & Form Controls in Dark Mode */
-html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
-html.dark select,
-html.dark textarea {
-  color: #ffffff !important;
-}
-
-html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="color"])::placeholder,
-html.dark textarea::placeholder {
-  color: #94a3b8 !important;
-}
-
-html.dark input:focus,
-html.dark select:focus,
-html.dark textarea:focus {
-  border-color: #38bdf8 !important;
-  box-shadow: 0 0 16px -1px rgba(56, 189, 248, 0.3) !important;
-}
-
-/* Subtle Night Mode Ambient Top Radiance */
-html.dark body::before {
+/* Subtle Night Mode Ambient Top Radiance (Admin only — brand deep teal tint) */
+html.dark .admin-portal-root::before {
   content: '';
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
-  height: 280px;
-  background: radial-gradient(50% 100% at 50% 0%, rgba(14, 165, 233, 0.08) 0%, transparent 100%);
+  height: 240px;
+  background: radial-gradient(50% 100% at 50% 0%, rgba(15, 118, 110, 0.09) 0%, transparent 100%);
   pointer-events: none;
   z-index: 1;
 }
@@ -503,22 +1023,6 @@ html.dark body::before {
     -ms-overflow-style: none !important;
     scrollbar-width: none !important;
   }
-}
-
-/* Reseller Portal Global Clean UI & Invisible Scrollbars */
-.reseller-portal-root,
-.reseller-portal-root * {
-  scrollbar-width: none !important;
-  -ms-overflow-style: none !important;
-}
-
-.reseller-portal-root ::-webkit-scrollbar,
-.reseller-portal-root .overflow-x-auto::-webkit-scrollbar,
-.reseller-portal-root .overflow-y-auto::-webkit-scrollbar,
-.reseller-portal-root table::-webkit-scrollbar {
-  display: none !important;
-  width: 0 !important;
-  height: 0 !important;
 }
 
 /* ==========================================================================
@@ -639,46 +1143,6 @@ html, body {
   }
 }
 
-/* 5. Responsive Fluid Grid Utilities */
-.grid-fluid-products {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(clamp(145px, 46vw, 230px), 1fr));
-  gap: clamp(0.5rem, 1.5vw, 1.25rem);
-}
-
-@media (min-width: 1024px) {
-  .grid-fluid-products {
-    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  }
-}
-
-@media (min-width: 1536px) {
-  .grid-fluid-products {
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  }
-}
-
-@media (min-width: 1920px) {
-  .grid-fluid-products {
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  }
-}
-
-/* 6. Responsive Fluid Spacing Classes */
-.fluid-py-section {
-  padding-top: clamp(1rem, 2.5vw, 2.5rem);
-  padding-bottom: clamp(1rem, 2.5vw, 2.5rem);
-}
-
-.fluid-px-page {
-  padding-left: clamp(0.75rem, 2.5vw, 2rem);
-  padding-right: clamp(0.75rem, 2.5vw, 2rem);
-}
-
-.fluid-gap-grid {
-  gap: clamp(0.5rem, 1.75vw, 1.25rem);
-}
-
 /* 7. Touch & Pointer Capabilities Optimization */
 @media (pointer: coarse) {
   /* Interactive Buttons minimum 40-44px touch target on mobile */
@@ -748,11 +1212,28 @@ html, body {
   }
 }
 
-/* 11. Responsive Print Stylesheet (Invoices, Receipts, Order Summaries) */
+/* 11. Responsive Print Stylesheet (Invoices, Receipts, Order Summaries) — ALWAYS White Paper */
 @media print {
-  body {
+  html,
+  html.dark,
+  html[data-theme="dark"],
+  body,
+  html.dark body,
+  html[data-theme="dark"] body,
+  html.dark #root,
+  html.dark .admin-portal-root,
+  html.dark .storefront-root {
+    color-scheme: light !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
     color: #000000 !important;
+  }
+
+  html.dark .admin-portal-root::before {
+    display: none !important;
+  }
+
+  body {
     font-size: 12pt !important;
   }
 
@@ -810,7 +1291,738 @@ html, body {
   bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* ==========================================================================
+   KENAX BD — STOREFRONT DESIGN SYSTEM (Scoped to .storefront-root)
+   Admin Portal stays completely untouched.
+   ========================================================================== */
+:root,
+.storefront-root {
+  --sf-primary: #0E6B5C;
+  --sf-primary-hover: #0B564A;
+  --sf-primary-soft: #ECF5F3;
+  --sf-accent: #E9A426;
+  --sf-accent-soft: #FDF5E4;
+  --sf-bg: #FAF6F0;
+  --sf-card: #FFFFFF;
+  --sf-border: #EDE7DD;
+  --sf-ink: #1B1B1B;
+  --sf-body: #5C5A57;
+  --sf-muted: #9A968F;
+  --sf-green: #1E7A46;
+  --sf-shadow: 0 4px 20px -4px rgba(27, 27, 27, 0.06);
+  --sf-radius: 12px;
+}
 
+.storefront-root {
+  color-scheme: light;
+  background-color: var(--sf-bg);
+  color: var(--sf-ink);
+  font-family: 'Hind Siliguri', system-ui, -apple-system, sans-serif;
+}
 
+.storefront-root ::selection {
+  background-color: var(--sf-primary);
+  color: #ffffff;
+}
 
+.storefront-root h1,
+.storefront-root h2,
+.storefront-root h3,
+.storefront-root .sf-serif {
+  font-family: 'Noto Serif Bengali', Georgia, serif;
+}
 
+.storefront-root .sf-sans {
+  font-family: 'Hind Siliguri', system-ui, -apple-system, sans-serif;
+}
+
+.storefront-root .sf-card {
+  background-color: var(--sf-card);
+  border: 1px solid var(--sf-border);
+  border-radius: var(--sf-radius);
+  box-shadow: var(--sf-shadow);
+}
+
+.storefront-root .sf-btn-primary {
+  background-color: var(--sf-primary);
+  color: #ffffff;
+  border-radius: var(--sf-radius);
+  font-family: 'Hind Siliguri', system-ui, sans-serif;
+  font-weight: 600;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.storefront-root .sf-btn-primary:hover {
+  background-color: var(--sf-primary-hover);
+}
+
+.storefront-root .sf-btn-secondary {
+  background-color: #ffffff;
+  color: var(--sf-primary);
+  border: 1.5px solid var(--sf-primary);
+  border-radius: var(--sf-radius);
+  font-family: 'Hind Siliguri', system-ui, sans-serif;
+  font-weight: 600;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.storefront-root .sf-btn-secondary:hover {
+  background-color: var(--sf-primary-soft);
+}
+
+.storefront-root input:focus,
+.storefront-root select:focus,
+.storefront-root textarea:focus {
+  outline: none;
+  border-color: var(--sf-primary);
+  box-shadow: 0 0 0 3px rgba(14, 107, 92, 0.14);
+}
+
+/* Storefront Dark Mode Token Overrides (Light mode above stays 100% untouched) */
+html.dark .storefront-root,
+html[data-theme="dark"] .storefront-root {
+  color-scheme: dark;
+  --sf-primary: #14B8A6;
+  --sf-primary-hover: #0D9488;
+  --sf-primary-soft: rgba(20, 184, 166, 0.15);
+  --sf-accent: #FBBF24;
+  --sf-accent-soft: rgba(251, 191, 36, 0.14);
+  --sf-bg: #0B1120;
+  --sf-card: #111827;
+  --sf-border: #24324A;
+  --sf-ink: #F1F5F9;
+  --sf-body: #CBD5E1;
+  --sf-muted: #94A3B8;
+  --sf-green: #34D399;
+  --sf-shadow: 0 8px 28px -6px rgba(0, 0, 0, 0.45);
+}
+
+html.dark .storefront-root .sf-btn-secondary,
+html[data-theme="dark"] .storefront-root .sf-btn-secondary {
+  background-color: #1A253A;
+  color: #2DD4BF;
+  border-color: #2DD4BF;
+}
+
+html.dark .storefront-root .sf-btn-secondary:hover,
+html[data-theme="dark"] .storefront-root .sf-btn-secondary:hover {
+  background-color: rgba(20, 184, 166, 0.18);
+}
+
+/* ==========================================================================
+   KENAX BD — RICH TEXT PRODUCT DESCRIPTION (Editor, Live Preview & Storefront)
+   ========================================================================== */
+.kenax-richtext {
+  line-height: 1.7;
+  color: #334155;
+  word-break: break-word;
+}
+
+.kenax-richtext h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #0f172a;
+  margin-top: 1rem;
+  margin-bottom: 0.45rem;
+  line-height: 1.35;
+}
+
+.kenax-richtext h3 {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #1e293b;
+  margin-top: 0.85rem;
+  margin-bottom: 0.35rem;
+  line-height: 1.4;
+}
+
+.kenax-richtext p {
+  margin-top: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.kenax-richtext p:first-child,
+.kenax-richtext h2:first-child,
+.kenax-richtext h3:first-child {
+  margin-top: 0;
+}
+
+.kenax-richtext p:last-child {
+  margin-bottom: 0;
+}
+
+.kenax-richtext strong,
+.kenax-richtext b {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.kenax-richtext em,
+.kenax-richtext i {
+  font-style: italic;
+}
+
+.kenax-richtext u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.kenax-richtext ul {
+  list-style-type: disc;
+  padding-left: 1.35rem;
+  margin: 0.5rem 0;
+}
+
+.kenax-richtext ol {
+  list-style-type: decimal;
+  padding-left: 1.35rem;
+  margin: 0.5rem 0;
+}
+
+.kenax-richtext li {
+  margin: 0.25rem 0;
+}
+
+.kenax-richtext a {
+  color: #0F766E;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 600;
+}
+
+.kenax-richtext a:hover {
+  color: #0b5d56;
+}
+
+.kenax-rt-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0.75rem 0;
+  border-radius: 0.5rem;
+  border: 1px solid #e2e8f0;
+}
+
+.kenax-richtext table {
+  width: 100%;
+  min-width: 320px;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  background-color: #ffffff;
+}
+
+.kenax-richtext th,
+.kenax-richtext td {
+  border: 1px solid #e2e8f0;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.kenax-richtext th {
+  background-color: #f8fafc;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.kenax-richtext tbody tr:nth-child(even) td {
+  background-color: #fcfcfc;
+}
+
+.kenax-richtext figure.kenax-rt-figure {
+  margin: 0.85rem 0;
+  max-width: 100%;
+}
+
+.kenax-richtext img,
+.kenax-richtext img.kenax-rt-img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  max-height: 520px;
+  margin: 0.75rem auto;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  object-fit: contain;
+  background-color: #faf8f2;
+}
+
+.kenax-richtext video,
+.kenax-richtext video.kenax-rt-video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 460px;
+  margin: 0.75rem 0;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background-color: #0f172a;
+}
+
+.kenax-rt-video-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  margin: 0.75rem 0;
+  background-color: #0f172a;
+}
+
+.kenax-rt-video-wrap iframe,
+.kenax-richtext iframe.kenax-rt-iframe {
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  display: block;
+  border-radius: 0.75rem;
+}
+
+.kenax-rt-video-wrap iframe {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  border-radius: 0;
+}
+
+/* Keep editor canvas readable inside the Product Editor workspace (light + dark) */
+.product-editor-surface label {
+  color: #334155 !important;
+}
+html.dark .product-editor-surface label {
+  color: #CBD5E1 !important;
+}
+
+/* ============================================================================
+   KenaX BD — Policy & Legal Rich-Text Typography (.kenax-policy-prose)
+   Shared identically between Admin Rich-Text Editor and Storefront Policy Page
+   ============================================================================ */
+.kenax-policy-prose {
+  font-family: 'Hind Siliguri', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  color: #1e293b;
+  line-height: 1.78;
+  font-size: 1rem;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.kenax-policy-prose h2 {
+  font-size: 1.35rem;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #0f172a;
+  margin-top: 1.75rem;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid #e2e8f0;
+  scroll-margin-top: 6rem;
+}
+
+.kenax-policy-prose h2:first-child {
+  margin-top: 0.25rem;
+}
+
+.kenax-policy-prose h3 {
+  font-size: 1.125rem;
+  line-height: 1.45;
+  font-weight: 700;
+  color: #1e293b;
+  margin-top: 1.35rem;
+  margin-bottom: 0.5rem;
+  scroll-margin-top: 6rem;
+}
+
+.kenax-policy-prose h4 {
+  font-size: 1rem;
+  line-height: 1.5;
+  font-weight: 700;
+  color: #334155;
+  margin-top: 1rem;
+  margin-bottom: 0.4rem;
+}
+
+.kenax-policy-prose p {
+  margin-top: 0.55rem;
+  margin-bottom: 0.75rem;
+}
+
+/* Storefront single-column responsive typography (Mobile 360px vs Desktop comfortable reading) */
+.kenax-policy-prose.kenax-policy-storefront-prose {
+  font-size: 0.9375rem;
+  line-height: 1.72;
+}
+
+.kenax-policy-prose.kenax-policy-storefront-prose h2 {
+  font-size: 1.1875rem;
+  line-height: 1.38;
+  margin-top: 1.45rem;
+  margin-bottom: 0.6rem;
+}
+
+.kenax-policy-prose.kenax-policy-storefront-prose h2:first-child {
+  margin-top: 0.15rem;
+}
+
+.kenax-policy-prose.kenax-policy-storefront-prose h3 {
+  font-size: 1.03125rem;
+  line-height: 1.42;
+  margin-top: 1.15rem;
+  margin-bottom: 0.45rem;
+}
+
+.kenax-policy-prose.kenax-policy-storefront-prose h4 {
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+@media (min-width: 768px) {
+  .kenax-policy-prose.kenax-policy-storefront-prose {
+    font-size: 1.0625rem;
+    line-height: 1.82;
+  }
+
+  .kenax-policy-prose.kenax-policy-storefront-prose h2 {
+    font-size: 1.425rem;
+    line-height: 1.38;
+    margin-top: 1.9rem;
+    margin-bottom: 0.8rem;
+  }
+
+  .kenax-policy-prose.kenax-policy-storefront-prose h3 {
+    font-size: 1.1875rem;
+    line-height: 1.45;
+    margin-top: 1.45rem;
+    margin-bottom: 0.55rem;
+  }
+
+  .kenax-policy-prose.kenax-policy-storefront-prose h4 {
+    font-size: 1.0625rem;
+    line-height: 1.5;
+  }
+}
+
+@media (min-width: 1024px) {
+  .kenax-policy-prose.kenax-policy-storefront-prose {
+    font-size: 1.09375rem;
+    line-height: 1.85;
+  }
+
+  .kenax-policy-prose.kenax-policy-storefront-prose h2 {
+    font-size: 1.5rem;
+    line-height: 1.36;
+  }
+
+  .kenax-policy-prose.kenax-policy-storefront-prose h3 {
+    font-size: 1.225rem;
+  }
+}
+
+.kenax-policy-prose ul:not(.policy-star-list) {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin: 0.65rem 0 0.9rem;
+}
+
+.kenax-policy-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin: 0.65rem 0 0.9rem;
+}
+
+.kenax-policy-prose li {
+  margin-bottom: 0.35rem;
+}
+
+/* ★ Star-mark list */
+.kenax-policy-prose ul.policy-star-list,
+.kenax-policy-prose ul[data-list-type="star"] {
+  list-style: none;
+  padding-left: 0.25rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.kenax-policy-prose ul.policy-star-list > li,
+.kenax-policy-prose ul[data-list-type="star"] > li {
+  position: relative;
+  padding-left: 1.65rem;
+  margin-bottom: 0.45rem;
+}
+
+.kenax-policy-prose ul.policy-star-list > li::before,
+.kenax-policy-prose ul[data-list-type="star"] > li::before {
+  content: "★";
+  position: absolute;
+  left: 0.15rem;
+  top: 0.02rem;
+  color: #F2A007;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+/* Callout Boxes: লাল সতর্কতা (Red Alert), তথ্য (Info), টিপস (Tip) */
+.kenax-policy-prose .policy-callout,
+.kenax-policy-prose div[data-callout] {
+  border-radius: 0.75rem;
+  padding: 0.95rem 1.15rem;
+  margin: 1rem 0;
+  border-left-width: 4px;
+  border-left-style: solid;
+  font-size: 0.95rem;
+}
+
+.kenax-policy-prose .policy-callout-alert,
+.kenax-policy-prose div[data-callout="alert"] {
+  background-color: #fef2f2;
+  border: 1px solid #fecaca;
+  border-left: 4px solid #dc2626;
+  color: #7f1d1d;
+}
+
+.kenax-policy-prose .policy-callout-info,
+.kenax-policy-prose div[data-callout="info"] {
+  background-color: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-left: 4px solid #0F766E;
+  color: #134e4a;
+}
+
+.kenax-policy-prose .policy-callout-tip,
+.kenax-policy-prose div[data-callout="tip"] {
+  background-color: #FFF9EC;
+  border: 1px solid #fde68a;
+  border-left: 4px solid #F2A007;
+  color: #78350f;
+}
+
+/* Text size helpers */
+.kenax-policy-prose .policy-text-sm,
+.kenax-policy-prose [data-text-size="sm"] {
+  font-size: 0.875rem;
+}
+.kenax-policy-prose .policy-text-base,
+.kenax-policy-prose [data-text-size="base"] {
+  font-size: 1rem;
+}
+.kenax-policy-prose .policy-text-lg,
+.kenax-policy-prose [data-text-size="lg"] {
+  font-size: 1.15rem;
+}
+.kenax-policy-prose .policy-text-xl,
+.kenax-policy-prose [data-text-size="xl"] {
+  font-size: 1.3rem;
+}
+
+/* Highlight marker & links */
+.kenax-policy-prose mark {
+  background-color: #fef08a;
+  color: #0f172a;
+  padding: 0.08rem 0.3rem;
+  border-radius: 0.25rem;
+}
+
+.kenax-policy-prose a {
+  color: #0F766E;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 600;
+}
+
+/* Tables inside Policy Prose — horizontal scroll safe at 360px */
+.kenax-policy-prose .policy-table-scroll-wrapper {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1rem 0;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+}
+
+.kenax-policy-prose table {
+  width: 100%;
+  min-width: 420px;
+  border-collapse: collapse;
+  font-size: 0.925rem;
+  background-color: #ffffff;
+}
+
+.kenax-policy-prose th,
+.kenax-policy-prose td {
+  border: 1px solid #e2e8f0;
+  padding: 0.65rem 0.85rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.kenax-policy-prose th {
+  background-color: #f8fafc;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.kenax-policy-prose figure.policy-figure {
+  margin: 1rem 0;
+  max-width: 100%;
+}
+
+.kenax-policy-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  margin: 0.85rem 0;
+}
+
+.kenax-policy-prose figcaption {
+  margin-top: 0.4rem;
+  font-size: 0.8125rem;
+  color: #64748b;
+}
+
+.kenax-policy-prose video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 480px;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background-color: #0f172a;
+  margin: 0.9rem 0;
+}
+
+.kenax-policy-prose .policy-video-wrapper {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  background-color: #0f172a;
+  margin: 0.9rem 0;
+}
+
+.kenax-policy-prose .policy-video-wrapper iframe,
+.kenax-policy-prose iframe {
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  display: block;
+}
+
+.kenax-policy-prose .policy-video-wrapper iframe {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+
+/* Dark Mode typography & callouts for Rich-Text Product Descriptions & Policy Pages */
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) {
+  color: #CBD5E1;
+}
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) h2,
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) h3,
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) strong,
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) b {
+  color: #F1F5F9;
+}
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) a {
+  color: #2DD4BF;
+}
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) a:hover {
+  color: #5EEAD4;
+}
+html.dark .kenax-rt-table-wrap,
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) th,
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) td,
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) img,
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) video,
+html.dark .kenax-rt-video-wrap {
+  border-color: #24324A;
+}
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) table {
+  background-color: #111827;
+}
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) th {
+  background-color: #162033;
+  color: #F1F5F9;
+}
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) tbody tr:nth-child(even) td {
+  background-color: #162033;
+}
+html.dark .kenax-richtext:not(.kx-print-root, .kx-print-root *) img {
+  background-color: #162033;
+}
+
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) {
+  color: #CBD5E1;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) h2 {
+  color: #F1F5F9;
+  border-bottom-color: #24324A;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) h3,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) h4,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) strong,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) b {
+  color: #F1F5F9;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) a {
+  color: #2DD4BF;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) mark {
+  background-color: rgba(250, 204, 21, 0.24);
+  color: #FEF08A;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) .policy-callout-alert,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) div[data-callout="alert"] {
+  background-color: rgba(244, 63, 94, 0.14);
+  border-color: rgba(251, 113, 133, 0.30);
+  border-left-color: #FB7185;
+  color: #FECDD3;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) .policy-callout-info,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) div[data-callout="info"] {
+  background-color: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.30);
+  border-left-color: #2DD4BF;
+  color: #CCFBF1;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) .policy-callout-tip,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) div[data-callout="tip"] {
+  background-color: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.30);
+  border-left-color: #FBBF24;
+  color: #FDE68A;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) .policy-table-scroll-wrapper,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) th,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) td,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) img,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) video,
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) .policy-video-wrapper {
+  border-color: #24324A;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) table {
+  background-color: #111827;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) th {
+  background-color: #162033;
+  color: #F1F5F9;
+}
+html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) figcaption {
+  color: #94A3B8;
+}
+
+@media print {
+  .kenax-policy-prose {
+    color: #000000 !important;
+    font-size: 11pt;
+  }
+}

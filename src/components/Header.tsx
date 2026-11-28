@@ -1,8 +1,9 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Search,
   Heart,
   ShoppingCart,
+  ShoppingBag,
   User,
   Menu,
   X,
@@ -10,43 +11,36 @@ import {
   ChevronRight,
   Truck,
   ShieldCheck,
-  CreditCard,
   PhoneCall,
-  Sparkles,
   LayoutDashboard,
   LogOut,
   MapPin,
-  CheckCircle,
-  Smartphone,
-  Shirt,
-  Armchair,
-  Dumbbell,
-  Baby,
-  Car,
-  HeartPulse,
-  Headphones,
-  Grid,
-  Flame,
-  Home,
-  Info,
   Layers,
-  ArrowRight,
-  Tag,
-  Zap,
   LogIn,
   UserPlus,
-  Sun,
-  Moon,
-  Shield,
-  Store,
+  RotateCcw,
 } from 'lucide-react';
 import { KenaXLogo } from './KenaXLogo';
-import { ThemeToggle } from './ThemeToggle';
 import { SmartSearchBar } from './SmartSearchBar';
 import { UserRole, CustomerRecord, StaffUser, Category, SubCategoryItem, Product, WebsiteSettings } from '../types';
+import { getVisibleStorefrontCategories } from '../utils/categoryTaxonomy';
 import { getEffectiveNavItems } from '../data/defaultNavItems';
 import { useLanguage } from '../context/LanguageContext';
-import { useTheme } from '../context/ThemeContext';
+import {
+  countProductsForCategory,
+  getStoreContactInfo,
+} from '../utils/storefrontHelpers';
+import {
+  formatHeaderCartBadgeCount,
+  getNavItemBadgeDisplay,
+  isNavItemActive,
+  normalizeHeaderStyle,
+} from '../utils/heroAndNavHelpers';
+import {
+  evaluateAnnouncementBar,
+  evaluateStoreOpenStatus,
+} from '../utils/storeProfileEngine';
+import { useHistoryModal } from '../utils/navigationHistory';
 
 interface HeaderProps {
   cartCount: number;
@@ -90,8 +84,6 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigate,
   onOpenCart,
   onOpenWishlist,
-  onOpenAIAssistant,
-  onRoleChange,
   searchQuery,
   setSearchQuery,
   selectedCategory,
@@ -105,99 +97,107 @@ export const Header: React.FC<HeaderProps> = ({
   siteName,
   siteSettings,
 }) => {
-  const { language, setLanguage, toggleLanguage, t } = useLanguage();
-  const { theme, toggleTheme, isDark } = useTheme();
+  const { language, toggleLanguage, t } = useLanguage();
+  const contactInfo = getStoreContactInfo(siteSettings);
 
   const getLocalizedNavLabel = (label: string) => {
-    const trimmed = label.trim();
+    const trimmed = (label || '').trim();
     const l = trimmed.toLowerCase();
 
-    // These tags and promotional categories must ALWAYS remain in English:
-    // ALL Products, Flash Sale, HOT, Trending/TRENDING, New Arrivals/Collection, Hot Deals/Deals, Best Sell/Best Sellers
-    if (trimmed === 'ফ্ল্যাশ সেল' || l === 'flash sale') return 'Flash Sale';
-    if (trimmed === 'হট ডিল' || l === 'hot deals' || l === 'deals' || l === 'hot deal' || l === 'hot') return 'Hot Deals';
-    if (trimmed === 'নতুন কালেকশন' || l === 'new arrivals' || l === 'new arrival' || l === 'new collection') return 'New Arrivals';
-    if (l === 'trending') return 'Trending';
-    if (trimmed === 'সেরা বিক্রি' || trimmed === 'বেস্ট সেলার' || l === 'best sell' || l === 'best sellers' || l === 'best seller') return 'Best Sellers';
-    if (trimmed === 'সব পণ্য' || trimmed === 'সকল পণ্য' || l === 'all products') return 'All Products';
-
-    if (
-      l === 'all products' ||
-      l === 'flash sale' ||
-      l === 'hot' ||
-      l === 'hot deals' ||
-      l === 'deals' ||
-      l === 'trending' ||
-      l === 'new arrivals' ||
-      l === 'best sell' ||
-      l === 'best sellers'
-    ) {
-      return label;
+    if (language === 'bn') {
+      if (l === 'home' || trimmed === 'হোম') return 'হোম';
+      if (l === 'shop' || trimmed === 'শপ') return 'শপ';
+      if (l === 'all products' || trimmed === 'সব পণ্য' || trimmed === 'সকল পণ্য') return 'সব পণ্য';
+      if (l === 'flash sale' || trimmed === 'ফ্ল্যাশ সেল') return 'ফ্ল্যাশ সেল';
+      if (l === 'hot deals' || l === 'deals' || l === 'hot deal' || l === 'hot' || trimmed === 'হট ডিল') return 'হট ডিল';
+      if (l === 'new arrivals' || l === 'new arrival' || l === 'new collection' || trimmed === 'নতুন কালেকশন') return 'নতুন কালেকশন';
+      if (l === 'trending' || trimmed === 'ট্রেন্ডিং') return 'ট্রেন্ডিং';
+      if (l === 'best sell' || l === 'best sellers' || l === 'best seller' || l === 'best sales' || trimmed === 'সেরা বিক্রি' || trimmed === 'বেস্ট সেলার') return 'বেস্ট সেলার';
+      if (l === 'track order' || l === 'track' || trimmed === 'অর্ডার ট্র্যাক' || trimmed === 'অর্ডার ট্র্যাক করুন') return 'অর্ডার ট্র্যাক';
+      if (l === 'contact' || l === 'contact us' || trimmed === 'যোগাযোগ') return 'যোগাযোগ';
+      if (l === 'about' || l === 'about us' || trimmed === 'আমাদের সম্পর্কে') return 'আমাদের সম্পর্কে';
+      return trimmed;
+    } else {
+      if (trimmed === 'হোম' || l === 'home') return 'Home';
+      if (trimmed === 'শপ' || l === 'shop') return 'Shop';
+      if (trimmed === 'সব পণ্য' || trimmed === 'সকল পণ্য' || l === 'all products') return 'All Products';
+      if (trimmed === 'ফ্ল্যাশ সেল' || l === 'flash sale') return 'Flash Sale';
+      if (trimmed === 'হট ডিল' || l === 'hot deals' || l === 'deals' || l === 'hot deal' || l === 'hot') return 'Hot Deals';
+      if (trimmed === 'নতুন কালেকশন' || l === 'new arrivals' || l === 'new arrival' || l === 'new collection') return 'New Arrivals';
+      if (trimmed === 'ট্রেন্ডিং' || l === 'trending') return 'Trending';
+      if (trimmed === 'সেরা বিক্রি' || trimmed === 'বেস্ট সেলার' || l === 'best sell' || l === 'best sellers' || l === 'best seller') return 'Best Sellers';
+      if (trimmed === 'অর্ডার ট্র্যাক' || trimmed === 'অর্ডার ট্র্যাক করুন' || l === 'track order' || l === 'track') return 'Track Order';
+      if (trimmed === 'যোগাযোগ' || l === 'contact' || l === 'contact us') return 'Contact';
+      if (trimmed === 'আমাদের সম্পর্কে' || l === 'about' || l === 'about us') return 'About Us';
+      return trimmed;
     }
+  };
 
-    if (language !== 'bn') return label;
-    if (l === 'home') return 'হোম';
-    if (l === 'shop') return 'শপ';
-    if (l === 'track order' || l === 'track') return 'অর্ডার ট্র্যাক';
-    if (l === 'contact' || l === 'contact us') return 'যোগাযোগ';
-    return label;
+  const getLocalizedBadgeText = (badge: { type: string; textBn: string }) => {
+    if (language === 'bn') return badge.textBn;
+    if (badge.type === 'hot' || badge.textBn === 'হট') return 'Hot';
+    if (badge.type === 'new' || badge.textBn === 'নতুন') return 'New';
+    if (badge.textBn === 'ছাড়' || badge.textBn === 'অফার') return 'Sale';
+    return badge.textBn;
   };
 
   const [isCategoryMenuOpen, setIsCategoryMenuOpen] = useState(false);
   const [isAccountDropdownOpen, setIsAccountDropdownOpen] = useState(false);
-  const [isMobileAccountOpen, setIsMobileAccountOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isHeaderVisible, setIsHeaderVisible] = useState(true);
-  const [mobileActiveTab, setMobileActiveTab] = useState<'categories' | 'menu'>('categories');
+  const [isStyle2SearchOpen, setIsStyle2SearchOpen] = useState(false);
+
+  useHistoryModal(isMobileMenuOpen, () => setIsMobileMenuOpen(false), 'header-mobile-menu');
+  useHistoryModal(isStyle2SearchOpen, () => setIsStyle2SearchOpen(false), 'header-style2-search');
+  useHistoryModal(isCategoryMenuOpen, () => setIsCategoryMenuOpen(false), 'header-category-menu');
+  const [isHeaderScrolled, setIsHeaderScrolled] = useState(false);
+  const [mobileActiveTab, setMobileActiveTab] = useState<'categories' | 'menu'>('menu');
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
   const [mobileExpandedCatIds, setMobileExpandedCatIds] = useState<Record<string, boolean>>({});
   const [mobileExpandedSubKeys, setMobileExpandedSubKeys] = useState<Record<string, boolean>>({});
+  const [isOfferDismissed, setIsOfferDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('kenax_top_offer_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
 
-  // Scroll tracking refs for smart mobile header hide/reveal with intentional delays
-  const lastScrollY = useRef(0);
-  const hideTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const revealTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const idleScrollTimer = useRef<NodeJS.Timeout | null>(null);
-  const isHeaderVisibleRef = useRef(true);
-
-  // Sync ref with state
-  useEffect(() => {
-    isHeaderVisibleRef.current = isHeaderVisible;
-  }, [isHeaderVisible]);
-
-  // Extract custom admin tags from products to dynamically display in top navigation
-  const dynamicCustomTags = React.useMemo(() => {
-    if (!products || products.length === 0) return [];
-    const tagSet = new Set<string>();
-    const standardSet = new Set(['shop', 'flash sale', 'new arrivals', 'deals', 'hot deals', 'best seller', 'trending', 'featured', 'none']);
-    products.forEach((p) => {
-      if (p.tags && Array.isArray(p.tags)) {
-        p.tags.forEach((t) => {
-          const cleaned = (t || '').trim();
-          if (cleaned && !standardSet.has(cleaned.toLowerCase())) {
-            tagSet.add(cleaned);
-          }
-        });
-      }
-    });
-    return Array.from(tagSet).slice(0, 5);
-  }, [products]);
-
-  // Effective header navigation items sorted by priority
-  const navItems = React.useMemo(() => {
-    return getEffectiveNavItems(siteSettings?.navigationItems).filter((item) => item.enabled !== false);
-  }, [siteSettings?.navigationItems]);
-
-  // Refs for click outside & hover management
   const categoryMenuRef = useRef<HTMLDivElement>(null);
   const accountDropdownRef = useRef<HTMLDivElement>(null);
-  const mobileAccountRef = useRef<HTMLDivElement>(null);
-  const mobileMenuRef = useRef<HTMLDivElement>(null);
-  const categoryHoverTimer = useRef<NodeJS.Timeout | null>(null);
-  const accountHoverTimer = useRef<NodeJS.Timeout | null>(null);
+  const categoryHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const accountHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // All categories displayed cleanly without omissions
-  const displayedCategories = [...categories].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+  // Pick ONE real discounted product for the slim dismissible top offer bar (no fake discounts, no countdown)
+  const featuredDiscountOffer = useMemo(() => {
+    if (!products || products.length === 0) return null;
+    let best: { product: Product; discountPercent: number } | null = null;
+    for (const p of products) {
+      if (!p || p.status === 'draft' || p.status === 'archived') continue;
+      let pct = 0;
+      if (p.originalPrice && p.price && p.originalPrice > p.price) {
+        pct = Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100);
+      } else if (typeof p.discountPercent === 'number' && p.discountPercent > 0) {
+        pct = Math.round(p.discountPercent);
+      }
+      if (pct > 0 && (!best || pct > best.discountPercent)) {
+        best = { product: p, discountPercent: pct };
+      }
+    }
+    return best;
+  }, [products]);
+
+  // Part 2 §9 & Addendum S2: Single Source of Truth — render exact visible items in exact saved order
+  const navItems = useMemo(() => {
+    return getEffectiveNavItems(siteSettings?.navigationItems).filter(
+      (item) => item.enabled !== false
+    );
+  }, [siteSettings?.navigationItems]);
+
+  const displayedCategories = useMemo(() => {
+    const visible = getVisibleStorefrontCategories(categories);
+    if (!products || products.length === 0) return visible;
+    return visible.filter((c) => countProductsForCategory(products, c.name) > 0);
+  }, [categories, products]);
 
   const normalizeSubs = (subs?: (string | SubCategoryItem)[]): SubCategoryItem[] => {
     if (!subs) return [];
@@ -221,1302 +221,1382 @@ export const Header: React.FC<HeaderProps> = ({
 
   const activeHoveredCat = displayedCategories.find((c) => c.id === hoveredCatId) || displayedCategories[0];
 
-  // Category Icon helper
-  const getCategoryIcon = (slug?: string, name?: string) => {
-    const s = `${slug || ''} ${name || ''}`.toLowerCase();
-    if (s.includes('electronic') || s.includes('gadget') || s.includes('phone')) {
-      return <Smartphone className="w-4 h-4 text-sky-600" />;
-    }
-    if (s.includes('fashion') || s.includes('cloth') || s.includes('wear') || s.includes('dress')) {
-      return <Shirt className="w-4 h-4 text-rose-500" />;
-    }
-    if (s.includes('home') || s.includes('living') || s.includes('furniture')) {
-      return <Armchair className="w-4 h-4 text-emerald-600" />;
-    }
-    if (s.includes('beauty') || s.includes('care') || s.includes('cosmetic')) {
-      return <Sparkles className="w-4 h-4 text-purple-500" />;
-    }
-    if (s.includes('sport') || s.includes('fitness') || s.includes('gym')) {
-      return <Dumbbell className="w-4 h-4 text-blue-600" />;
-    }
-    if (s.includes('toy') || s.includes('kid') || s.includes('baby')) {
-      return <Baby className="w-4 h-4 text-amber-500" />;
-    }
-    if (s.includes('auto') || s.includes('car') || s.includes('motor')) {
-      return <Car className="w-4 h-4 text-sky-700" />;
-    }
-    if (s.includes('health') || s.includes('wellness') || s.includes('medical')) {
-      return <HeartPulse className="w-4 h-4 text-red-500" />;
-    }
-    if (s.includes('headphone') || s.includes('audio') || s.includes('accessori')) {
-      return <Headphones className="w-4 h-4 text-indigo-600" />;
-    }
-    return <Grid className="w-4 h-4 text-slate-600" />;
-  };
+  const isStaffLoggedIn =
+    !!currentStaff ||
+    currentRole === 'super_admin' ||
+    currentRole === 'admin' ||
+    currentRole === 'manager' ||
+    currentRole === 'moderator';
 
-  // Category menu hover handlers
-  const handleCategoryMouseEnter = () => {
-    if (categoryHoverTimer.current) {
-      clearTimeout(categoryHoverTimer.current);
-      categoryHoverTimer.current = null;
-    }
-    setIsCategoryMenuOpen(true);
-  };
-
-  const handleCategoryMouseLeave = () => {
-    if (categoryHoverTimer.current) clearTimeout(categoryHoverTimer.current);
-    categoryHoverTimer.current = setTimeout(() => {
-      setIsCategoryMenuOpen(false);
-    }, 180);
-  };
-
-  // Account dropdown hover handlers
-  const handleAccountMouseEnter = () => {
-    if (accountHoverTimer.current) {
-      clearTimeout(accountHoverTimer.current);
-      accountHoverTimer.current = null;
-    }
-  };
-
-  const handleAccountMouseLeave = () => {
-    if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
-    accountHoverTimer.current = setTimeout(() => {
-      setIsAccountDropdownOpen(false);
-    }, 220);
-  };
-
-  // Global click outside & keydown listener
   useEffect(() => {
-    const handleGlobalClick = (event: MouseEvent | TouchEvent) => {
-      const target = event.target as Node;
-      if (categoryMenuRef.current && !categoryMenuRef.current.contains(target)) {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (categoryMenuRef.current && !categoryMenuRef.current.contains(event.target as Node)) {
         setIsCategoryMenuOpen(false);
       }
-      if (accountDropdownRef.current && !accountDropdownRef.current.contains(target)) {
+      if (accountDropdownRef.current && !accountDropdownRef.current.contains(event.target as Node)) {
         setIsAccountDropdownOpen(false);
       }
-      if (mobileAccountRef.current && !mobileAccountRef.current.contains(target)) {
-        setIsMobileAccountOpen(false);
-      }
     };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsCategoryMenuOpen(false);
-        setIsAccountDropdownOpen(false);
-        setIsMobileAccountOpen(false);
-        setIsMobileMenuOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleGlobalClick);
-    document.addEventListener('touchstart', handleGlobalClick);
-    document.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      document.removeEventListener('mousedown', handleGlobalClick);
-      document.removeEventListener('touchstart', handleGlobalClick);
-      document.removeEventListener('keydown', handleKeyDown);
-      if (categoryHoverTimer.current) clearTimeout(categoryHoverTimer.current);
-      if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
-    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Mobile scroll behavior configured per user specification:
-  // - Scroll down: waits 1 second (1000ms) of downward scrolling before hiding header
-  // - Scroll up: waits 2 seconds (2000ms) of upward scrolling before revealing header
-  // - Reaching the very top (<= 25px): instantly reveals header without waiting
-  // - Idle / stationary for 4 seconds (4000ms): auto-reveals header
   useEffect(() => {
-    const clearAllTimers = () => {
-      if (hideTimerRef.current) {
-        clearTimeout(hideTimerRef.current);
-        hideTimerRef.current = null;
-      }
-      if (revealTimerRef.current) {
-        clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = null;
-      }
-      if (idleScrollTimer.current) {
-        clearTimeout(idleScrollTimer.current);
-        idleScrollTimer.current = null;
-      }
-    };
-
-    const resetIdleTimer = () => {
-      if (idleScrollTimer.current) {
-        clearTimeout(idleScrollTimer.current);
-      }
-      idleScrollTimer.current = setTimeout(() => {
-        setIsHeaderVisible(true);
-        idleScrollTimer.current = null;
-      }, 4000); // 4 seconds idle delay
-    };
-
-    const handleScroll = () => {
-      const currentScrollY = window.scrollY;
-
-      // At top of page, always immediately show header
-      if (currentScrollY <= 25) {
-        clearAllTimers();
-        setIsHeaderVisible(true);
-        lastScrollY.current = currentScrollY;
-        return;
-      }
-
-      const diff = currentScrollY - lastScrollY.current;
-
-      // 1. User scrolling DOWN:
-      // Wait 1 second (1000ms) of downward scrolling before sliding up/hiding
-      if (diff > 5) {
-        // If an upward reveal was pending, cancel it
-        if (revealTimerRef.current) {
-          clearTimeout(revealTimerRef.current);
-          revealTimerRef.current = null;
-        }
-
-        // Start 1-second hide timer if header is currently visible and not already counting down
-        if (isHeaderVisibleRef.current && !hideTimerRef.current) {
-          hideTimerRef.current = setTimeout(() => {
-            setIsHeaderVisible(false);
-            setIsMobileAccountOpen(false); // Close mobile account popup when scrolling away
-            hideTimerRef.current = null;
-            resetIdleTimer();
-          }, 1000); // 1 second delay
-        }
-
-        // Reset the 4-second idle reveal timer on every scroll
-        resetIdleTimer();
-      }
-      // 2. User scrolling UP:
-      // Wait 2 seconds (2000ms) of upward scrolling before sliding down/revealing
-      else if (diff < -5) {
-        // If a downward hide was pending, cancel it
-        if (hideTimerRef.current) {
-          clearTimeout(hideTimerRef.current);
-          hideTimerRef.current = null;
-        }
-
-        // Start 2-second reveal timer if header is currently hidden and not already counting down
-        if (!isHeaderVisibleRef.current && !revealTimerRef.current) {
-          revealTimerRef.current = setTimeout(() => {
-            setIsHeaderVisible(true);
-            revealTimerRef.current = null;
-          }, 2000); // 2 seconds delay
-        }
-
-        // Reset the 4-second idle reveal timer on every scroll
-        resetIdleTimer();
-      }
-
-      lastScrollY.current = currentScrollY;
-    };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-
+    if (isMobileMenuOpen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
     return () => {
-      window.removeEventListener('scroll', handleScroll);
-      clearAllTimers();
+      document.body.style.overflow = '';
     };
-  }, []);
+  }, [isMobileMenuOpen]);
 
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = searchQuery.trim().toLowerCase();
-    if (trimmed === '/admin' || trimmed === '/admin-dashboard' || trimmed === '/admin-portal') {
-      setSearchQuery('');
-      try {
-        window.history.pushState({}, '', '/admin');
-      } catch {}
-      onNavigate('admin');
+  const handleNavClick = (rawTargetView: string) => {
+    const targetView = (rawTargetView || 'shop').trim();
+    if (targetView === 'home' || targetView === '/') {
+      onNavigate('home');
+    } else if (targetView === 'shop' || targetView === 'all') {
+      onSelectCategory('All');
+    } else if (targetView.startsWith('category:')) {
+      const catName = targetView.replace('category:', '').trim();
+      const matched = categories.find(
+        (c) =>
+          c.name.toLowerCase() === catName.toLowerCase() ||
+          c.id.toLowerCase() === catName.toLowerCase()
+      );
+      onSelectCategory(matched ? matched.name : catName);
+    } else if (targetView.startsWith('product:')) {
+      const prodId = targetView.replace('product:', '').trim();
+      const matchedProd = products.find((p) => p.id === prodId || p.sku === prodId);
+      if (matchedProd && onOpenProductDetail) {
+        onOpenProductDetail(matchedProd);
+      } else {
+        onNavigate('shop');
+      }
+    } else if (targetView.startsWith('tag:')) {
+      onNavigate(targetView);
+    } else {
+      const cleanCustom = targetView.startsWith('custom:')
+        ? targetView.replace('custom:', '').trim()
+        : targetView;
+      if (cleanCustom.startsWith('http://') || cleanCustom.startsWith('https://')) {
+        window.location.href = cleanCustom;
+      } else {
+        onNavigate(cleanCustom || 'shop');
+      }
+    }
+    setIsMobileMenuOpen(false);
+  };
+
+  const dismissOffer = () => {
+    setIsOfferDismissed(true);
+    try {
+      sessionStorage.setItem('kenax_top_offer_dismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const announcementEval = useMemo(
+    () => evaluateAnnouncementBar(siteSettings as any),
+    [siteSettings]
+  );
+  const openStatusEval = useMemo(
+    () => evaluateStoreOpenStatus(siteSettings as any),
+    [siteSettings]
+  );
+  // Language-invariant canonical brand name — logo must NEVER translate or change with language toggle
+  const canonicalBrandName = useMemo(() => {
+    return (
+      siteSettings?.siteNameEn?.trim() ||
+      siteSettings?.siteName?.trim() ||
+      siteName?.trim() ||
+      'KenaX BD'
+    );
+  }, [siteSettings?.siteNameEn, siteSettings?.siteName, siteName]);
+
+  const effectiveLogoUrl = customLogoUrl || siteSettings?.customLogo;
+  const activeHeaderStyle = normalizeHeaderStyle(siteSettings?.headerStyle);
+  const fimonCartBadgeText = formatHeaderCartBadgeCount(cartCount, language);
+  const showHeaderTrustStrip = siteSettings?.showHeaderTrustStrip !== false;
+  const showHeaderOpenStatusPill = siteSettings?.showHeaderOpenStatusPill !== false;
+
+  useEffect(() => {
+    if (activeHeaderStyle !== 'fimon' || typeof window === 'undefined') {
+      setIsHeaderScrolled(false);
       return;
     }
-    onNavigate('shop');
-  };
+    const handleScroll = () => {
+      setIsHeaderScrolled(window.scrollY > 14);
+    };
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [activeHeaderStyle]);
 
-  return (
-    <>
-      <header
-        className={`sticky top-0 z-40 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-xs transition-transform duration-300 ease-in-out ${
-          isHeaderVisible ? 'translate-y-0' : '-translate-y-full md:translate-y-0'
+  // Shared Account Dropdown Panel (identical actions in Style 1 & Style 2)
+  const renderAccountDropdownPanel = () => (
+    <div className="absolute right-0 mt-2 w-60 bg-white rounded-xl border border-[#EDE7DD] shadow-[0_12px_32px_-8px_rgba(27,27,27,0.12)] py-2 z-50">
+      {currentCustomer ? (
+        <>
+          <div className="px-4 py-2.5 border-b border-[#EDE7DD]">
+            <p className="text-xs font-bold text-[#1B1B1B] truncate">{currentCustomer.name}</p>
+            <p className="text-[11px] text-[#9A968F] truncate">
+              {currentCustomer.phone || currentCustomer.email}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsAccountDropdownOpen(false);
+              onNavigate('customer-dashboard');
+            }}
+            className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#1B1B1B] hover:bg-[#FAF6F0] hover:text-[#0E6B5C] flex items-center gap-2.5 cursor-pointer"
+          >
+            <User className="w-4 h-4 text-[#0E6B5C]" />
+            <span>{t('আমার অ্যাকাউন্ট', 'My Account')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsAccountDropdownOpen(false);
+              onNavigate('track');
+            }}
+            className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#1B1B1B] hover:bg-[#FAF6F0] hover:text-[#0E6B5C] flex items-center gap-2.5 cursor-pointer"
+          >
+            <MapPin className="w-4 h-4 text-[#0E6B5C]" />
+            <span>{t('অর্ডার ট্র্যাক করুন', 'Track Order')}</span>
+          </button>
+          <div className="my-1 border-t border-[#EDE7DD]" />
+          <button
+            type="button"
+            onClick={() => {
+              setIsAccountDropdownOpen(false);
+              onCustomerLogout?.();
+            }}
+            className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#5C5A57] hover:bg-[#FAF6F0] hover:text-[#1B1B1B] flex items-center gap-2.5 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>{t('লগআউট', 'Sign Out')}</span>
+          </button>
+        </>
+      ) : (
+        <div className="px-3.5 py-2 space-y-2">
+          <button
+            type="button"
+            onClick={() => {
+              setIsAccountDropdownOpen(false);
+              if (onOpenCustomerAuth) onOpenCustomerAuth('login');
+              else onNavigate('login');
+            }}
+            className="w-full py-2.5 px-3 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>{t('লগইন করুন', 'Sign In')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsAccountDropdownOpen(false);
+              if (onOpenCustomerAuth) onOpenCustomerAuth('register');
+              else onNavigate('register');
+            }}
+            className="w-full py-2 px-3 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{t('নতুন অ্যাকাউন্ট', 'Create Account')}</span>
+          </button>
+        </div>
+      )}
+
+      {isStaffLoggedIn && (
+        <>
+          <div className="my-1 border-t border-[#EDE7DD]" />
+          <button
+            type="button"
+            onClick={() => {
+              setIsAccountDropdownOpen(false);
+              onNavigate('admin');
+            }}
+            className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#0E6B5C] hover:bg-[#ECF5F3] flex items-center gap-2.5 cursor-pointer"
+          >
+            <LayoutDashboard className="w-4 h-4" />
+            <span>{t('অ্যাডমিন ড্যাশবোর্ড', 'Admin Dashboard')}</span>
+          </button>
+          {onStaffLogout && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsAccountDropdownOpen(false);
+                onStaffLogout();
+              }}
+              className="w-full px-4 py-2 text-left text-xs font-medium text-[#5C5A57] hover:bg-[#FAF6F0] flex items-center gap-2.5 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{t('স্টাফ লগআউট', 'Staff Logout')}</span>
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  // Shared Slide-Out Navigation Drawer (identical menu items, order & badges in Style 1 and Style 2)
+  const renderNavigationDrawer = (allowDesktopDrawer: boolean) =>
+    isMobileMenuOpen ? (
+      <div
+        onClick={() => setIsMobileMenuOpen(false)}
+        data-testid="header-slide-drawer"
+        className={`fixed inset-0 z-50 bg-[#1B1B1B]/45 backdrop-blur-[2px] flex ${
+          allowDesktopDrawer ? '' : 'lg:hidden'
         }`}
       >
-      {/* Main Header Bar */}
-      <div className="max-w-[1536px] mx-auto px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 flex items-center justify-between gap-3 sm:gap-4">
-        {/* Logo at the far left corner */}
         <div
-          onClick={() => {
-            onNavigate('home');
-            window.scrollTo({ top: 0, behavior: 'instant' });
-          }}
-          className="cursor-pointer transition-transform active:scale-95 shrink-0 py-0.5 sm:py-1"
+          onClick={(e) => e.stopPropagation()}
+          className="w-[86%] max-w-xs bg-white h-full flex flex-col shadow-2xl border-r border-[#EDE7DD]"
         >
-          <KenaXLogo
-            size="md"
-            theme={isDark ? 'dark' : 'light'}
-            customLogoUrl={customLogoUrl}
-            customDarkLogoUrl={siteSettings?.customLogoDark}
-            siteName={siteName}
-          />
-        </div>
-
-        {/* Desktop Smart Live Search Bar */}
-        <div className="flex-1 max-w-2xl hidden md:flex items-center relative min-w-0">
-          <SmartSearchBar
-            searchQuery={searchQuery}
-            setSearchQuery={setSearchQuery}
-            products={products}
-            categories={categories}
-            onNavigate={onNavigate}
-            onSelectCategory={onSelectCategory}
-            onOpenProductDetail={onOpenProductDetail}
-            onAddToCart={onAddToCart}
-            onBuyNow={onBuyNow}
-            variant="desktop"
-          />
-        </div>
-
-        {/* Desktop Right Actions: Account, Wishlist, Cart */}
-        <div className="hidden md:flex items-center gap-1.5 sm:gap-2 lg:gap-3 shrink-0">
-          {/* Customer Account or Login / Register for Visitors */}
-          {currentCustomer ? (
-            <div
-              ref={accountDropdownRef}
-              onMouseEnter={handleAccountMouseEnter}
-              onMouseLeave={handleAccountMouseLeave}
-              className="relative shrink-0"
-            >
-              <button
-                onClick={() => setIsAccountDropdownOpen((prev) => !prev)}
-                className="flex items-center gap-1.5 lg:gap-2 p-1.5 sm:px-2.5 lg:px-3 sm:py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer shrink-0"
-                aria-expanded={isAccountDropdownOpen}
-              >
-                <div className="w-8 h-8 rounded-full bg-sky-600 text-white flex items-center justify-center font-bold text-xs shadow-2xs shrink-0">
-                  {currentCustomer.name.charAt(0).toUpperCase()}
-                </div>
-                <div className="hidden lg:flex flex-col text-left leading-tight">
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                    Account
-                  </span>
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center">
-                    {currentCustomer.name.split(' ')[0]}
-                    <ChevronDown className={`w-3 h-3 ml-0.5 text-slate-400 transition-transform duration-200 ${isAccountDropdownOpen ? 'rotate-180' : ''}`} />
-                  </span>
-                </div>
-              </button>
-
-              {/* Dropdown Menu */}
-              {isAccountDropdownOpen && (
-                <div
-                  className="absolute right-0 mt-2 w-60 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 py-2 z-50 text-slate-800 dark:text-slate-100 animate-in fade-in zoom-in-95 duration-100"
-                  onMouseEnter={handleAccountMouseEnter}
-                  onMouseLeave={handleAccountMouseLeave}
-                >
-                  <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Signed in as</p>
-                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{currentCustomer.name}</p>
-                    <p className="text-[11px] text-sky-600 dark:text-sky-400 font-mono truncate">{currentCustomer.email}</p>
-                  </div>
-
-                  <div className="py-1">
-                    <button
-                      onClick={() => {
-                        onNavigate('customer-dashboard');
-                        setIsAccountDropdownOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2 cursor-pointer font-medium"
-                    >
-                      <User className="w-4 h-4 text-sky-600" /> {t('আমার অ্যাকাউন্ট ও অর্ডার', 'My Account & Orders')}
-                    </button>
-                    <button
-                      onClick={() => {
-                        onNavigate('cart-items');
-                        setIsAccountDropdownOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2 cursor-pointer font-medium"
-                    >
-                      <ShoppingCart className="w-4 h-4 text-sky-600" /> {t('আমার কার্ট পণ্য', 'My Cart Items')}
-                    </button>
-                    <button
-                      onClick={() => {
-                        onNavigate('saved-addresses');
-                        setIsAccountDropdownOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2 cursor-pointer font-medium"
-                    >
-                      <MapPin className="w-4 h-4 text-sky-600" /> {t('সংরক্ষিত ঠিকানা', 'Saved Addresses')}
-                    </button>
-                    <button
-                      onClick={() => {
-                        onOpenWishlist();
-                        setIsAccountDropdownOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2 cursor-pointer font-medium"
-                    >
-                      <Heart className="w-4 h-4 text-rose-500" /> {t('পছন্দের তালিকা', 'My Wishlist')}
-                    </button>
-                    <button
-                      onClick={() => {
-                        onNavigate('track');
-                        setIsAccountDropdownOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2 cursor-pointer font-medium"
-                    >
-                      <Truck className="w-4 h-4 text-emerald-600" /> {t('অর্ডার ট্র্যাক করুন', 'Track Live Order')}
-                    </button>
-                  </div>
-
-                  {onCustomerLogout && (
-                    <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
-                      <button
-                        onClick={() => {
-                          onCustomerLogout();
-                          if (onStaffLogout) onStaffLogout();
-                          setIsAccountDropdownOpen(false);
-                        }}
-                        className="w-full text-left px-4 py-2 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2 cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" /> {t('সাইন আউট', 'Sign Out')}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : (
-            /* Visitor Login / Register Buttons (Right Beside Cart) */
-            <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => onOpenCustomerAuth?.('login')}
-                className="flex items-center gap-1 px-2 lg:px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer shadow-2xs active:scale-95 shrink-0"
-                title={t('লগইন করুন', 'Sign In')}
-              >
-                <LogIn className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
-                <span className="hidden lg:inline">{t('লগইন', 'Login')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenCustomerAuth?.('register')}
-                className="flex items-center gap-1 px-2 lg:px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs transition-colors cursor-pointer shadow-2xs active:scale-95 shrink-0"
-                title={t('নতুন অ্যাকাউন্ট তৈরি করুন', 'Register New Account')}
-              >
-                <UserPlus className="w-3.5 h-3.5 text-sky-100 shrink-0" />
-                <span className="hidden lg:inline">{t('রেজিস্টার', 'Register')}</span>
-              </button>
-            </div>
-          )}
-
-          {/* Desktop Track Order Button (Beside Wishlist, and Cart) */}
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate('track');
-              window.scrollTo({ top: 0, behavior: 'instant' });
-            }}
-            className={`relative p-2 rounded-xl transition-all cursor-pointer flex items-center justify-center shrink-0 ${
-              currentView === 'track'
-                ? 'bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 font-bold border border-sky-200 dark:border-sky-800'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-            title={t('অর্ডার ট্র্যাক করুন', 'Track Your Order')}
-            aria-label="Track Order"
-          >
-            <Truck className="w-5 h-5" />
-          </button>
-
-          {/* Desktop Wishlist Button */}
-          <button
-            onClick={onOpenWishlist}
-            className="relative p-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-            aria-label="Wishlist"
-            title={t('পছন্দের তালিকা', 'Wishlist')}
-          >
-            <Heart className="w-5 h-5" />
-            {wishlistCount > 0 && (
-              <span className="absolute -top-1 -right-1 bg-sky-600 text-white text-[10px] font-bold rounded-full w-4 h-4 flex items-center justify-center">
-                {wishlistCount}
-              </span>
-            )}
-          </button>
-
-          {/* Desktop Cart Button */}
-          <button
-            onClick={onOpenCart}
-            className="flex items-center gap-1.5 lg:gap-2 px-2.5 lg:px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-medium text-xs transition-colors cursor-pointer shadow-xs border border-transparent dark:border-slate-700 shrink-0"
-            title={t('শপিং কার্ট', 'Shopping Cart')}
-          >
-            <div className="relative">
-              <ShoppingCart className="w-4 h-4" />
-              {cartCount > 0 && (
-                <span className="absolute -top-2 -right-2 bg-sky-500 text-white text-[10px] font-bold rounded-full w-4 h-4 flex items-center justify-center">
-                  {cartCount}
-                </span>
-              )}
-            </div>
-            <span className="hidden lg:inline font-semibold">{t('কার্ট', 'Cart')}</span>
-          </button>
-
-          {/* Desktop Dark Mode Theme Toggle */}
-          <ThemeToggle variant="compact" />
-
-          {/* Language Switcher (বাংলা / EN) */}
-          <div className="flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold shrink-0 ml-0.5">
+          {/* Drawer Header */}
+          <div className="px-4 py-3.5 bg-[#FAF6F0] border-b border-[#EDE7DD] flex items-center justify-between gap-2">
+            <KenaXLogo
+              size="sm"
+              theme="auto"
+              customLogoUrl={effectiveLogoUrl}
+              customDarkLogoUrl={siteSettings?.customDarkLogo}
+              siteName={canonicalBrandName}
+            />
             <button
               type="button"
-              onClick={() => setLanguage('bn')}
-              className={`px-2 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                language === 'bn' ? 'bg-sky-600 text-white shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="p-1.5 rounded-xl text-[#5C5A57] hover:bg-white cursor-pointer"
+              aria-label="Close menu"
             >
-              বাংলা
-            </button>
-            <button
-              type="button"
-              onClick={() => setLanguage('en')}
-              className={`px-2 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                language === 'en' ? 'bg-sky-600 text-white shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              EN
+              <X className="w-5 h-5" />
             </button>
           </div>
-        </div>
 
-        {/* Mobile View: Right Actions (Dark Toggle, Language Switcher, Track Order, Wishlist, Account Icon Only) */}
-        <div className="md:hidden flex items-center gap-1">
-          {/* Mobile Dark Mode Toggle */}
-          <ThemeToggle variant="mobile" />
-
-          {/* Mobile Language Switcher */}
-          <button
-            type="button"
-            onClick={toggleLanguage}
-            className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:bg-slate-300 dark:active:bg-slate-600 text-slate-800 dark:text-slate-200 text-[11px] font-bold border border-slate-200 dark:border-slate-700 cursor-pointer transition-colors shrink-0"
-            title="Switch Language"
-          >
-            {language === 'bn' ? 'বাংলা' : 'EN'}
-          </button>
-
-          {/* 1. Track Order Button (Beside Wishlist) */}
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate('track');
-              window.scrollTo({ top: 0, behavior: 'instant' });
-            }}
-            className="p-1.5 sm:p-2 rounded-xl text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all cursor-pointer flex items-center justify-center relative"
-            aria-label="Track Your Order"
-            title="Track Your Order"
-          >
-            <Truck className="w-6 h-6 text-slate-900 dark:text-slate-100 stroke-[2.5]" />
-          </button>
-
-          {/* 2. Wishlist Button */}
-          <button
-            type="button"
-            onClick={onOpenWishlist}
-            className="relative p-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all cursor-pointer flex items-center justify-center"
-            aria-label="Wishlist"
-            title="Wishlist"
-          >
-            <Heart className="w-5 h-5 text-rose-500 fill-rose-500/15" />
-            {wishlistCount > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 bg-rose-500 text-white text-[10px] font-black rounded-full min-w-[16px] h-[16px] px-1 flex items-center justify-center shadow-xs">
-                {wishlistCount}
-              </span>
-            )}
-          </button>
-
-          {/* 3. When Logged Out: Show 'Login' & 'Register' buttons. When Logged In: Customer Avatar & Menu */}
-          {!currentCustomer ? (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onOpenCustomerAuth?.('login')}
-                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-[11px] tracking-tight border border-slate-200 dark:border-slate-700 transition-all cursor-pointer flex items-center justify-center shrink-0 active:scale-95"
-                title="Login"
-              >
-                <span>{t('লগইন', 'Login')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenCustomerAuth?.('register')}
-                className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] tracking-tight shadow-xs transition-all cursor-pointer flex items-center justify-center shrink-0 active:scale-95"
-                title="Register"
-              >
-                <span>{t('রেজিস্টার', 'Register')}</span>
-              </button>
-            </div>
-          ) : (
-            <div ref={mobileAccountRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setIsMobileAccountOpen((prev) => !prev)}
-                className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all cursor-pointer flex items-center justify-center"
-                aria-label="Account Menu"
-                title="Account"
-              >
-                <div className="w-7 h-7 rounded-full bg-slate-900 dark:bg-sky-600 text-white flex items-center justify-center font-bold text-xs shadow-2xs">
-                  {currentCustomer.name.charAt(0).toUpperCase()}
-                </div>
-              </button>
-
-              {/* Mobile Account Dropdown Menu */}
-              {isMobileAccountOpen && (
-                <div className="absolute right-0 mt-2 w-56 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 py-2 z-50 text-slate-800 dark:text-slate-100 animate-in fade-in zoom-in-95 duration-150">
-                  <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-850 rounded-t-2xl">
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400">Signed in as</p>
-                    <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">{currentCustomer.name}</p>
-                    <p className="text-[10px] text-sky-600 dark:text-sky-400 font-mono truncate">{currentCustomer.email}</p>
-                  </div>
-
-                  <div className="py-1">
-
-                    {/* 1. Your Account */}
-                    <button
-                      onClick={() => {
-                        onNavigate('customer-dashboard');
-                        setIsMobileAccountOpen(false);
-                      }}
-                      className="w-full text-left px-3.5 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2.5 cursor-pointer font-semibold"
-                    >
-                      <User className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span>Your Account</span>
-                    </button>
-
-                    {/* 2. Your Orders */}
-                    <button
-                      onClick={() => {
-                        onNavigate('customer-dashboard');
-                        setIsMobileAccountOpen(false);
-                      }}
-                      className="w-full text-left px-3.5 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2.5 cursor-pointer font-semibold"
-                    >
-                      <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>Your Orders</span>
-                    </button>
-
-                    {/* 3. Your Wishlist */}
-                    <button
-                      onClick={() => {
-                        onOpenWishlist();
-                        setIsMobileAccountOpen(false);
-                      }}
-                      className="w-full text-left px-3.5 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2.5 cursor-pointer font-semibold"
-                    >
-                      <Heart className="w-4 h-4 text-rose-500 shrink-0" />
-                      <span>Your Wishlist</span>
-                    </button>
-
-                    {/* 4. Your Cart */}
-                    <button
-                      onClick={() => {
-                        onOpenCart();
-                        setIsMobileAccountOpen(false);
-                      }}
-                      className="w-full text-left px-3.5 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400 flex items-center gap-2.5 cursor-pointer font-semibold"
-                    >
-                      <ShoppingCart className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span>Your Cart</span>
-                    </button>
-                  </div>
-
-                  {/* 5. Sign Out */}
-                  <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
-                    <button
-                      onClick={() => {
-                        if (onCustomerLogout) onCustomerLogout();
-                        if (onStaffLogout) onStaffLogout();
-                        setIsMobileAccountOpen(false);
-                      }}
-                      className="w-full text-left px-3.5 py-2 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2 cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>Sign Out</span>
-                    </button>
-                  </div>
-                </div>
-              )}
+          {/* Search bar inside drawer when using Style 2 on mobile so search remains 1 tap away */}
+          {allowDesktopDrawer && (
+            <div className="p-3 border-b border-[#EDE7DD] bg-white lg:hidden">
+              <SmartSearchBar
+                products={products}
+                categories={categories}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                onOpenProductDetail={(p) => {
+                  setIsMobileMenuOpen(false);
+                  onOpenProductDetail?.(p);
+                }}
+                onSelectCategory={(cat) => {
+                  onSelectCategory(cat);
+                  onNavigate('shop');
+                  setIsMobileMenuOpen(false);
+                }}
+                onNavigate={(v) => {
+                  onNavigate(v);
+                  setIsMobileMenuOpen(false);
+                }}
+                onAddToCart={onAddToCart}
+                onBuyNow={onBuyNow}
+                variant="mobile-header"
+              />
             </div>
           )}
-        </div>
-      </div>
 
-      {/* 2. Mobile Header Smart Search Bar */}
-      <div className="md:hidden px-3 pb-2.5 bg-white dark:bg-slate-900">
-        <SmartSearchBar
-          searchQuery={searchQuery}
-          setSearchQuery={setSearchQuery}
-          products={products}
-          categories={categories}
-          onNavigate={onNavigate}
-          onSelectCategory={onSelectCategory}
-          onOpenProductDetail={onOpenProductDetail}
-          onAddToCart={onAddToCart}
-          onBuyNow={onBuyNow}
-          variant="mobile-header"
-        />
-      </div>
-
-      {/* 3. Desktop Sub-Navigation Bar (Placed inside sticky header so it never hides when scrolling down on desktop) */}
-      <div className="bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 hidden md:block">
-        <div className="max-w-[1536px] mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between">
-          <div className="flex items-center gap-1">
-            {/* All Categories Trigger Button */}
-            <div
-              ref={categoryMenuRef}
-              onMouseEnter={handleCategoryMouseEnter}
-              onMouseLeave={handleCategoryMouseLeave}
-              className="relative"
+          {/* Tab Toggle */}
+          <div className="grid grid-cols-2 border-b border-[#EDE7DD] bg-white">
+            <button
+              type="button"
+              onClick={() => setMobileActiveTab('categories')}
+              className={`py-3 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                mobileActiveTab === 'categories'
+                  ? 'border-[#0E6B5C] text-[#0E6B5C]'
+                  : 'border-transparent text-[#5C5A57]'
+              }`}
             >
-              <button
-                type="button"
-                onClick={() => setIsCategoryMenuOpen((prev) => !prev)}
-                className="bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white px-5 py-2.5 rounded-t-lg font-bold text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-colors shadow-xs select-none"
-                aria-expanded={isCategoryMenuOpen}
-              >
-                <Menu className="w-4 h-4" />
-                <span>{t('সব ক্যাটাগরি', 'All Categories')}</span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                    isCategoryMenuOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
+              {t('ক্যাটাগরি', 'Categories')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileActiveTab('menu')}
+              className={`py-3 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                mobileActiveTab === 'menu'
+                  ? 'border-[#0E6B5C] text-[#0E6B5C]'
+                  : 'border-transparent text-[#5C5A57]'
+              }`}
+            >
+              {t('মেনু', 'Menu')}
+            </button>
+          </div>
 
-              {/* Categories Mega Dropdown */}
-              {isCategoryMenuOpen && (
-                <div
-                  className="absolute left-0 top-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-b-2xl shadow-2xl z-50 animate-in fade-in slide-in-from-top-1 duration-150 flex max-h-[80vh] overflow-hidden w-[min(780px,calc(100vw-2rem))] max-w-[calc(100vw-2rem)]"
-                  onMouseEnter={handleCategoryMouseEnter}
-                  onMouseLeave={handleCategoryMouseLeave}
+          {/* Drawer Body */}
+          <div className="flex-1 overflow-y-auto p-3 space-y-1">
+            {mobileActiveTab === 'categories' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectCategory('All');
+                    onNavigate('shop');
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#ECF5F3] text-[#0E6B5C] text-xs font-bold flex items-center justify-between cursor-pointer mb-1.5"
                 >
-                  {/* Left Column: Category List */}
-                  <div className="w-48 sm:w-64 border-r border-slate-100 dark:border-slate-800 py-2 bg-slate-50/50 dark:bg-slate-850 overflow-y-auto scrollbar-thin max-h-[78vh] shrink-0">
-                    <div className="px-3 py-1.5 text-[10px] font-black text-slate-400 uppercase tracking-wider">
-                      {t('ক্যাটাগরি', 'Categories')}
-                    </div>
-                    {displayedCategories.map((cat) => {
-                      const isHovered = (hoveredCatId || displayedCategories[0]?.id) === cat.id;
-                      const subs = normalizeSubs(cat.subcategories);
-                      return (
-                        <div
-                          key={cat.id}
-                          onMouseEnter={() => setHoveredCatId(cat.id)}
-                          onClick={() => {
-                            onSelectCategory(cat.name, 'All', 'All');
-                            onNavigate('shop');
-                            setIsCategoryMenuOpen(false);
-                          }}
-                          className={`w-full text-left px-3.5 py-2.5 text-xs font-bold flex items-center justify-between transition-colors cursor-pointer ${
-                            isHovered
-                              ? 'bg-sky-600 text-white shadow-xs'
-                              : 'text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-sky-700 dark:hover:text-sky-400'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 truncate">
-                            <span className={isHovered ? 'text-white' : ''}>
-                              {getCategoryIcon(cat.slug, cat.name)}
-                            </span>
-                            <span className="truncate">{cat.name}</span>
-                          </div>
-                          {subs.length > 0 && (
-                            <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isHovered ? 'text-white' : 'text-slate-400 dark:text-slate-500'}`} />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <span>{t('সব পণ্য দেখুন', 'Shop All Products')}</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
 
-                  {/* Right Section: Subcategories & 3rd-Tier Child Subcategories */}
-                  <div className="flex-1 p-5 overflow-y-auto max-h-[78vh] bg-white dark:bg-slate-900 scrollbar-thin">
-                    {activeHoveredCat ? (
-                      <div>
-                        {/* Active Category Header */}
-                        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3 mb-4">
-                          <div className="flex items-center gap-2">
-                            <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400">
-                              {getCategoryIcon(activeHoveredCat.slug, activeHoveredCat.name)}
-                            </div>
-                            <div>
-                              <h3 className="text-sm font-black text-slate-900 dark:text-white">{activeHoveredCat.name}</h3>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                                {normalizeSubs(activeHoveredCat.subcategories).length} subcategories available
-                              </p>
-                            </div>
-                          </div>
+                {displayedCategories.map((cat) => {
+                  const subs = normalizeSubs(cat.subcategories);
+                  const isExpanded = !!mobileExpandedCatIds[cat.id];
+                  return (
+                    <div key={cat.id} className="border-b border-[#EDE7DD]/70 last:border-0">
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectCategory(cat.name);
+                            onNavigate('shop');
+                            setIsMobileMenuOpen(false);
+                          }}
+                          className="flex-1 py-2.5 px-2 text-left text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer"
+                        >
+                          {cat.name}
+                        </button>
+                        {subs.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => {
-                              onSelectCategory(activeHoveredCat.name, 'All', 'All');
-                              onNavigate('shop');
-                              setIsCategoryMenuOpen(false);
-                            }}
-                            className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 hover:underline flex items-center gap-1 cursor-pointer"
+                            onClick={() =>
+                              setMobileExpandedCatIds((prev) => ({ ...prev, [cat.id]: !prev[cat.id] }))
+                            }
+                            className="p-2 text-[#5C5A57] cursor-pointer"
+                            aria-label="Toggle subcategories"
                           >
-                            <span>View All Products</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform ${isExpanded ? 'rotate-180 text-[#0E6B5C]' : ''}`}
+                            />
                           </button>
-                        </div>
+                        )}
+                      </div>
 
-                        {/* Subcategory Grid */}
-                        {normalizeSubs(activeHoveredCat.subcategories).length > 0 ? (
-                          <div className="grid grid-cols-2 gap-4">
-                            {normalizeSubs(activeHoveredCat.subcategories).map((sub) => (
-                              <div
-                                key={sub.id}
-                                className="bg-slate-50/70 dark:bg-slate-800/60 hover:bg-sky-50/40 dark:hover:bg-slate-800 p-3 rounded-xl border border-slate-100 dark:border-slate-700/70 transition-all hover:border-sky-200 dark:hover:border-sky-500/50"
-                              >
-                                {/* Subcategory Title */}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onSelectCategory(activeHoveredCat.name, sub.name, 'All');
-                                    onNavigate('shop');
-                                    setIsCategoryMenuOpen(false);
-                                  }}
-                                  className="w-full text-left font-bold text-xs text-slate-900 dark:text-white hover:text-sky-600 dark:hover:text-sky-400 flex items-center justify-between group cursor-pointer mb-2"
-                                >
-                                  <span className="group-hover:translate-x-0.5 transition-transform">
+                      {isExpanded && subs.length > 0 && (
+                        <div className="pl-3 pb-2 space-y-1">
+                          {subs.map((sub) => {
+                            const subKey = `${cat.id}:${sub.id}`;
+                            const subOpen = !!mobileExpandedSubKeys[subKey];
+                            return (
+                              <div key={sub.id}>
+                                <div className="flex items-center justify-between">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectCategory(cat.name, sub.name);
+                                      onNavigate('shop');
+                                      setIsMobileMenuOpen(false);
+                                    }}
+                                    className="flex-1 py-1.5 px-2 text-left text-xs text-[#5C5A57] hover:text-[#0E6B5C] cursor-pointer"
+                                  >
                                     {sub.name}
-                                  </span>
-                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 dark:group-hover:text-sky-400" />
-                                </button>
-
-                                {/* 3rd-Tier Child Subcategories (Sub-subcategories) */}
-                                {sub.subSubcategories && sub.subSubcategories.length > 0 ? (
-                                  <div className="flex flex-wrap gap-1.5 mt-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60">
-                                    {sub.subSubcategories.map((ssName, ssIdx) => (
+                                  </button>
+                                  {sub.subSubcategories && sub.subSubcategories.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setMobileExpandedSubKeys((prev) => ({
+                                          ...prev,
+                                          [subKey]: !prev[subKey],
+                                        }))
+                                      }
+                                      className="p-1.5 text-[#9A968F] cursor-pointer"
+                                    >
+                                      <ChevronDown
+                                        className={`w-3.5 h-3.5 transition-transform ${subOpen ? 'rotate-180' : ''}`}
+                                      />
+                                    </button>
+                                  )}
+                                </div>
+                                {subOpen && sub.subSubcategories && (
+                                  <div className="pl-3 space-y-1 border-l border-[#EDE7DD]">
+                                    {sub.subSubcategories.map((subSub) => (
                                       <button
-                                        key={ssIdx}
+                                        key={subSub}
                                         type="button"
                                         onClick={() => {
-                                          onSelectCategory(activeHoveredCat.name, sub.name, ssName);
+                                          onSelectCategory(cat.name, sub.name, subSub);
                                           onNavigate('shop');
-                                          setIsCategoryMenuOpen(false);
+                                          setIsMobileMenuOpen(false);
                                         }}
-                                        className="text-[11px] px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-sky-600 hover:text-white hover:border-sky-600 transition-colors cursor-pointer"
+                                        className="block w-full py-1 px-2 text-left text-[11px] text-[#9A968F] hover:text-[#0E6B5C] cursor-pointer"
                                       >
-                                        {ssName}
+                                        {subSub}
                                       </button>
                                     ))}
                                   </div>
-                                ) : (
-                                  <span className="text-[10px] text-slate-400">Direct collection</span>
                                 )}
                               </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="py-8 text-center text-xs text-slate-400">
-                            No subcategories listed for this category.
-                          </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
+            ) : (
+              <div className="space-y-1">
+                {/* Part 2 §9: Drawer renders from the EXACT same ordered navItems list with the EXACT same badges */}
+                {navItems.map((item) => {
+                  const isActive = isNavItemActive(item, currentView, selectedCategory);
+                  const badge = getNavItemBadgeDisplay(item);
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleNavClick(item.targetView)}
+                      className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#ECF5F3] text-[#0E6B5C] font-semibold'
+                          : 'text-[#1B1B1B] hover:bg-[#FAF6F0] hover:text-[#0E6B5C] font-medium'
+                      }`}
+                    >
+                      <span className="truncate">{getLocalizedNavLabel(item.label)}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {badge.type !== 'none' && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${
+                              badge.type === 'hot'
+                                ? 'bg-[#FDF5E4] text-[#9A6708]'
+                                : 'bg-[#ECF5F3] text-[#0E6B5C]'
+                            }`}
+                          >
+                            {getLocalizedBadgeText(badge)}
+                          </span>
                         )}
+                        {item.isHot && badge.type === 'none' && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#E9A426]" />
+                        )}
+                        <ChevronRight className="w-3.5 h-3.5 text-[#9A968F]" />
                       </div>
-                    ) : (
-                      <div className="py-8 text-center text-xs text-slate-400">
-                        Select a category to view subcategories
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-            {/* Navigation Links (Priority Configurable by Admin) */}
-            <nav className="flex items-center space-x-1 pl-4 text-xs font-semibold text-slate-700 dark:text-slate-300 overflow-x-auto no-scrollbar">
-              {navItems.map((item) => {
-                const isTag = item.targetView.startsWith('tag:');
-                const tagVal = isTag ? item.targetView.replace(/^tag:/, '') : '';
-                const isActive =
-                  currentView === item.targetView ||
-                  (isTag && (currentView === `tag:${tagVal}` || currentView === `tag-${tagVal}`));
-
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => onNavigate(item.targetView)}
-                    className={`px-3 py-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                      isActive
-                        ? 'text-sky-600 dark:text-sky-400 font-bold bg-sky-50/90 dark:bg-sky-950/60'
-                        : 'hover:text-sky-600 dark:hover:text-sky-400 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <span>{getLocalizedNavLabel(item.label)}</span>
-                    {item.isHot && (
-                      <span
-                        className={`${
-                          item.badgeColor || 'bg-red-500'
-                        } text-white text-[9px] font-extrabold px-1.5 py-0.2 rounded-full uppercase shadow-xs`}
-                      >
-                        {item.badgeText || 'HOT'}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
+          {/* Drawer Footer */}
+          <div className="p-4 bg-[#FAF6F0] border-t border-[#EDE7DD] space-y-2.5">
+            {allowDesktopDrawer && (
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EDE7DD]/80">
+                <button
+                  type="button"
+                  onClick={toggleLanguage}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#EDE7DD] bg-white text-xs font-semibold text-[#1B1B1B] cursor-pointer"
+                >
+                  {language === 'bn' ? 'English' : 'বাংলা'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    if (currentCustomer) onNavigate('customer-dashboard');
+                    else if (onOpenCustomerAuth) onOpenCustomerAuth('login');
+                    else onNavigate('login');
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] cursor-pointer"
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>{currentCustomer ? currentCustomer.name.split(' ')[0] : t('লগইন / অ্যাকাউন্ট', 'Sign In')}</span>
+                </button>
+              </div>
+            )}
+            <a
+              href={`tel:${contactInfo.phoneRaw}`}
+              className="flex items-center gap-2 text-xs font-semibold text-[#0E6B5C]"
+            >
+              <PhoneCall className="w-4 h-4 shrink-0" />
+              <span>{contactInfo.phone}</span>
+            </a>
+            <p className="text-[11px] text-[#9A968F]">
+              {t('সকাল ৯টা – রাত ১০টা (প্রতিদিন)', '9 AM – 10 PM, Every Day')}
+            </p>
           </div>
         </div>
       </div>
-    </header>
+    ) : null;
 
-      {/* Mobile Sub-Navigation Bar: Directly connected to Admin Store Settings -> Header Navigation & Priority */}
-      <div className="md:hidden bg-slate-50 dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800/80 px-3 py-2 overflow-x-auto no-scrollbar scroll-smooth">
-        <div className="flex items-center gap-2 w-max pr-2">
-          {navItems.map((item) => {
-            const isTag = item.targetView.startsWith('tag:');
-            const tagVal = isTag ? item.targetView.replace(/^tag:/, '').trim() : '';
-            const lowerTag = tagVal.toLowerCase();
-            const lowerLabel = item.label.toLowerCase();
-
-            // Determine active state
-            let isActive = false;
-            if (item.targetView === 'home') {
-              isActive = currentView === 'home';
-            } else if (item.targetView === 'shop') {
-              isActive = currentView === 'shop' && selectedCategory === 'All' && !searchQuery;
-            } else if (isTag) {
-              isActive =
-                currentView === item.targetView ||
-                currentView === `tag:${tagVal}` ||
-                currentView === `tag-${tagVal}` ||
-                (currentView === 'flash-sale' && lowerTag.includes('flash')) ||
-                (currentView === 'shop' && searchQuery.toLowerCase() === lowerTag);
-            } else if (item.targetView.startsWith('category:')) {
-              const catName = item.targetView.replace(/^category:/, '');
-              isActive = currentView === 'shop' && selectedCategory.toLowerCase() === catName.toLowerCase();
-            } else {
-              isActive = currentView === item.targetView;
-            }
-
-            // Click handler
-            const handleClick = () => {
-              if (item.targetView === 'home') {
-                onNavigate('home');
-              } else if (item.targetView === 'shop') {
-                setSearchQuery('');
-                onSelectCategory('All', 'All', 'All');
-                onNavigate('shop');
-              } else if (isTag) {
-                if (lowerTag === 'flash sale' || lowerTag === 'flash') {
-                  onNavigate('flash-sale');
-                } else {
-                  onNavigate(item.targetView);
-                }
-              } else {
-                onNavigate(item.targetView);
-              }
-              window.scrollTo({ top: 0, behavior: 'instant' });
-            };
-
-            // Dynamic Icon helper based on label or targetView
-            const renderIcon = () => {
-              if (lowerLabel.includes('flash') || lowerTag.includes('flash') || lowerLabel.includes('hot')) {
-                return <Flame className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('trend') || lowerTag.includes('trend')) {
-                return <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('bestseller') || lowerTag.includes('bestseller') || lowerLabel.includes('best seller')) {
-                return <Sparkles className="w-3.5 h-3.5 text-emerald-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('new') || lowerTag.includes('new') || lowerLabel.includes('arrival')) {
-                return <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('deal') || lowerTag.includes('deal') || lowerLabel.includes('offer')) {
-                return <Tag className="w-3.5 h-3.5 text-emerald-500 shrink-0" />;
-              }
-              if (
-                lowerLabel.includes('mobile') ||
-                lowerLabel.includes('smartphone') ||
-                lowerLabel.includes('phone') ||
-                lowerTag.includes('mobile') ||
-                lowerTag.includes('phone')
-              ) {
-                return <Smartphone className="w-3.5 h-3.5 text-blue-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('xiaomi') || lowerTag.includes('xiaomi')) {
-                return <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('redmi') || lowerTag.includes('redmi')) {
-                return <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('gadget') || lowerTag.includes('gadget')) {
-                return <Zap className="w-3.5 h-3.5 text-purple-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('all') || lowerLabel.includes('shop')) {
-                return <Grid className="w-3.5 h-3.5 text-indigo-500 shrink-0" />;
-              }
-              if (lowerLabel.includes('home')) {
-                return <Home className="w-3.5 h-3.5 text-slate-500 shrink-0" />;
-              }
-              return <Tag className="w-3.5 h-3.5 text-sky-500 shrink-0" />;
-            };
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={handleClick}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 border select-none active:scale-95 ${
-                  isActive
-                    ? 'bg-sky-600 text-white border-sky-500 shadow-md ring-1 ring-sky-400/50'
-                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-750 hover:border-sky-300 dark:hover:border-sky-500 hover:text-sky-600 dark:hover:text-sky-300'
-                }`}
-              >
-                {renderIcon()}
-                <span>{getLocalizedNavLabel(item.label)}</span>
-                {item.isHot && (
+  // =========================================================================
+  // STYLE 2 — FIMON-STYLE CLEAN TWO-ROW HEADER (same Store Profile & Nav data)
+  // =========================================================================
+  if (activeHeaderStyle === 'fimon') {
+    return (
+      <header
+        data-header-style="fimon"
+        className={`sticky top-0 z-40 bg-white border-b border-slate-200/90 transition-shadow duration-200 ${
+          isHeaderScrolled ? 'shadow-[0_2px_10px_rgba(15,23,42,0.06)]' : ''
+        }`}
+      >
+        {/* Optional Store Profile Announcement / Top Offer Bar (hidden completely when OFF) */}
+        {announcementEval.isEnabled && announcementEval.isVisible && (
+          <div
+            data-testid="storefront-announcement-bar"
+            className={`transition-colors ${
+              announcementEval.isLightBg ? 'text-[#1B1B1B]' : 'text-white'
+            }`}
+            style={{ backgroundColor: announcementEval.backgroundColorHex }}
+          >
+            <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-1.5 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center justify-center flex-1 min-w-0 gap-2 flex-wrap">
+                {announcementEval.style === 'urgent' && (
                   <span
-                    className={`${
-                      item.badgeColor || 'bg-red-500'
-                    } text-white text-[9px] font-extrabold px-1.5 py-0.2 rounded-full uppercase shadow-2xs ml-0.5`}
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0 ${
+                      announcementEval.isLightBg
+                        ? 'bg-black/10 text-[#1B1B1B]'
+                        : 'bg-white/20 text-white'
+                    }`}
                   >
-                    {item.badgeText || 'HOT'}
+                    {t('জরুরি ঘোষণা', 'Urgent')}
                   </span>
                 )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Mobile Drawer Overlay & All Categories Side Drawer */}
-      {isMobileMenuOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex">
-          {/* Dark Backdrop */}
-          <div
-            className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
-            onClick={() => setIsMobileMenuOpen(false)}
-          />
-
-          {/* Drawer Sidebar */}
-          <div
-            ref={mobileMenuRef}
-            className="relative w-[85%] max-w-sm bg-white dark:bg-slate-900 h-full shadow-2xl flex flex-col z-10 animate-in slide-in-from-left duration-250 ease-out"
-          >
-            {/* Drawer Top Header */}
-            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-gradient-to-r from-sky-600 to-blue-700 text-white">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center text-white">
-                  <Layers className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-black text-sm text-white tracking-wide">All Categories</h3>
-                  <p className="text-[10px] text-sky-100">Explore {displayedCategories.length} product categories</p>
-                </div>
+                <span className="font-semibold text-center">{announcementEval.text}</span>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Row 1: Balanced 3-zone grid — Left staggered hamburger | Centered Store Logo | Right Shopping Bag (+ Desktop Search & Account) */}
+        <div className="max-w-[1440px] mx-auto px-2.5 sm:px-6 lg:px-8">
+          <div
+            className={`grid grid-cols-[1fr_auto_1fr] items-center gap-2 transition-all duration-150 ${
+              isHeaderScrolled ? 'h-[50px] sm:h-[54px] lg:h-[58px]' : 'h-[54px] sm:h-[60px] lg:h-[66px]'
+            }`}
+          >
+            {/* Left Cluster: Staggered 3-line Hamburger (top line shorter) */}
+            <div className="justify-self-start flex items-center">
               <button
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors cursor-pointer"
-                aria-label="Close menu"
+                type="button"
+                data-testid="fimon-menu-btn"
+                onClick={() => {
+                  setMobileActiveTab('menu');
+                  setIsMobileMenuOpen(true);
+                }}
+                className="min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                aria-label={t('মেনু খুলুন', 'Open menu')}
               >
-                <X className="w-4 h-4" />
+                <svg width="22" height="16" viewBox="0 0 22 16" fill="none" aria-hidden="true">
+                  <line x1="1.5" y1="2" x2="13" y2="2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  <line x1="1.5" y1="8" x2="20.5" y2="8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  <line x1="1.5" y1="14" x2="20.5" y2="14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
               </button>
             </div>
 
-            {/* Tab Selector: Categories vs Quick Menu */}
-            <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-1.5 gap-1.5 text-xs font-bold">
+            {/* Center: Store Logo (max-height 28–32px, never stretched, never collides at 360px) */}
+            <div className="justify-self-center flex items-center justify-center min-w-0 px-1">
               <button
-                onClick={() => setMobileActiveTab('categories')}
-                className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  mobileActiveTab === 'categories'
-                    ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-400 shadow-xs border border-slate-200/80 dark:border-slate-700 font-black'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
+                type="button"
+                data-testid="fimon-brand-logo"
+                onClick={() => onNavigate('home')}
+                className="inline-flex items-center justify-center max-w-[170px] sm:max-w-[220px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0E6B5C] rounded-lg"
+                aria-label={`${canonicalBrandName} Home`}
               >
-                <Grid className="w-3.5 h-3.5" />
-                <span>Categories ({displayedCategories.length})</span>
-              </button>
-              <button
-                onClick={() => setMobileActiveTab('menu')}
-                className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  mobileActiveTab === 'menu'
-                    ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-400 shadow-xs border border-slate-200/80 dark:border-slate-700 font-black'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                <Menu className="w-3.5 h-3.5" />
-                <span>Navigation</span>
+                <KenaXLogo
+                  size="sm"
+                  theme="auto"
+                  customLogoUrl={effectiveLogoUrl}
+                  customDarkLogoUrl={siteSettings?.customDarkLogo}
+                  siteName={canonicalBrandName}
+                  className="[&_svg]:h-7 sm:[&_svg]:h-8 [&_svg]:max-h-[32px] [&_img]:h-7 sm:[&_img]:h-8 [&_img]:max-h-[32px]"
+                />
               </button>
             </div>
 
-            {/* Drawer Body */}
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
-              {mobileActiveTab === 'categories' ? (
-                /* 1. All Categories List */
-                <div className="space-y-1.5">
-                  {/* View All / All Products Option */}
-                  <button
-                    onClick={() => {
-                      onSelectCategory('All');
-                      onNavigate('shop');
-                      setIsMobileMenuOpen(false);
-                    }}
-                    className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between transition-all cursor-pointer ${
-                      selectedCategory === 'All'
-                        ? 'bg-sky-50/80 dark:bg-sky-950/60 border-sky-500 dark:border-sky-500 text-sky-900 dark:text-sky-300 font-bold shadow-2xs'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
+            {/* Right Cluster: Desktop Search & Account + Shopping Bag with Red Circular Count Badge */}
+            <div className="justify-self-end flex items-center gap-0.5 sm:gap-1.5">
+              {/* Desktop-only Search Button */}
+              <button
+                type="button"
+                data-testid="fimon-desktop-search-btn"
+                onClick={() => setIsStyle2SearchOpen((prev) => !prev)}
+                className={`hidden lg:inline-flex min-w-[40px] min-h-[40px] items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  isStyle2SearchOpen
+                    ? 'bg-slate-100 text-slate-950'
+                    : 'text-slate-800 hover:bg-slate-100 hover:text-slate-950'
+                }`}
+                aria-label={t('পণ্য খুঁজুন', 'Search products')}
+              >
+                {isStyle2SearchOpen ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" strokeWidth={1.9} />}
+              </button>
+
+              {/* Desktop-only Account Dropdown (exact same actions as Style 1) */}
+              <div
+                ref={accountDropdownRef}
+                className="relative hidden lg:block"
+                onMouseEnter={() => {
+                  if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
+                  setIsAccountDropdownOpen(true);
+                }}
+                onMouseLeave={() => {
+                  accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid="fimon-desktop-account-btn"
+                  onClick={() => setIsAccountDropdownOpen((prev) => !prev)}
+                  className="inline-flex min-w-[40px] min-h-[40px] items-center justify-center gap-1.5 px-2 rounded-xl text-slate-800 hover:bg-slate-100 hover:text-slate-950 transition-colors cursor-pointer"
+                  aria-label={t('অ্যাকাউন্ট', 'Account')}
+                >
+                  <User className="w-5 h-5" strokeWidth={1.9} />
+                  {(currentStaff || currentCustomer) && (
+                    <span className="text-xs font-semibold max-w-[84px] truncate">
+                      {currentStaff ? currentStaff.name.split(' ')[0] : currentCustomer?.name.split(' ')[0]}
+                    </span>
+                  )}
+                </button>
+                {isAccountDropdownOpen && renderAccountDropdownPanel()}
+              </div>
+
+              {/* Shopping Bag Icon + Red Circular Count Badge (always visible, shows ০/0 when empty) */}
+              <button
+                type="button"
+                data-testid="fimon-cart-btn"
+                onClick={onOpenCart}
+                className="relative min-w-[44px] min-h-[44px] -mr-1 flex items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer overflow-visible"
+                aria-label={t('কার্ট', 'Cart')}
+              >
+                <ShoppingBag className="w-[22px] h-[22px]" strokeWidth={1.85} />
+                <span
+                  data-testid="fimon-cart-badge"
+                  className="absolute top-1 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-white"
+                >
+                  {fimonCartBadgeText}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop expandable Smart Search Bar (opens on Search icon click, zero height when closed) */}
+        {isStyle2SearchOpen && (
+          <div className="hidden lg:block border-t border-slate-100 bg-white">
+            <div className="max-w-2xl mx-auto px-6 py-3">
+              <SmartSearchBar
+                products={products}
+                categories={categories}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                onOpenProductDetail={(p) => {
+                  setIsStyle2SearchOpen(false);
+                  onOpenProductDetail?.(p);
+                }}
+                onSelectCategory={(cat) => {
+                  onSelectCategory(cat);
+                  onNavigate('shop');
+                  setIsStyle2SearchOpen(false);
+                }}
+                onNavigate={(v) => {
+                  onNavigate(v);
+                  setIsStyle2SearchOpen(false);
+                }}
+                onAddToCart={onAddToCart}
+                onBuyNow={onBuyNow}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Row 2: Menu Bar — Mobile horizontal scroll (scrollbar hidden) | Desktop centered wrap */}
+        <div
+          className={`bg-white transition-all duration-150 ${
+            isHeaderScrolled ? 'py-1.5' : 'pt-0.5 pb-2.5 lg:py-2'
+          }`}
+        >
+          {/* Mobile Horizontally Scrollable Menu Row */}
+          <nav
+            data-testid="fimon-mobile-nav"
+            aria-label={t('প্রধান মেনু', 'Main navigation')}
+            className="lg:hidden flex items-center gap-1.5 overflow-x-auto scrollbar-none px-3 touch-pan-x"
+          >
+            {navItems.map((item) => {
+              const isActive = isNavItemActive(item, currentView, selectedCategory);
+              const badge = getNavItemBadgeDisplay(item);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-active={isActive ? 'true' : 'false'}
+                  onClick={() => handleNavClick(item.targetView)}
+                  className={`whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-full text-[12px] font-bold uppercase tracking-[0.04em] leading-none transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#EBEBEB] text-slate-950 px-3.5 py-2'
+                      : 'text-slate-800 hover:text-slate-950 hover:bg-slate-100/80 px-3 py-2'
+                  }`}
+                >
+                  <span>{getLocalizedNavLabel(item.label)}</span>
+                  {badge.type !== 'none' && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold normal-case tracking-normal leading-none ${
+                        badge.type === 'hot'
+                          ? 'bg-[#FDF5E4] text-[#9A6708]'
+                          : 'bg-[#ECF5F3] text-[#0E6B5C]'
+                      }`}
+                    >
+                      {getLocalizedBadgeText(badge)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Desktop Centered Menu Row (wraps centered if many items) */}
+          <nav
+            data-testid="fimon-desktop-nav"
+            aria-label={t('প্রধান মেনু', 'Main navigation')}
+            className="hidden lg:flex max-w-[1440px] mx-auto px-6 lg:px-8 items-center justify-center flex-wrap gap-x-2 gap-y-1.5"
+          >
+            {navItems.map((item) => {
+              const isActive = isNavItemActive(item, currentView, selectedCategory);
+              const badge = getNavItemBadgeDisplay(item);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-active={isActive ? 'true' : 'false'}
+                  onClick={() => handleNavClick(item.targetView)}
+                  className={`whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-full text-[12.5px] font-bold uppercase tracking-[0.05em] leading-none transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#EBEBEB] text-slate-950 px-4 py-2'
+                      : 'text-slate-800 hover:text-slate-950 hover:bg-slate-100/80 px-3.5 py-2'
+                  }`}
+                >
+                  <span>{getLocalizedNavLabel(item.label)}</span>
+                  {badge.type !== 'none' && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold normal-case tracking-normal leading-none ${
+                        badge.type === 'hot'
+                          ? 'bg-[#FDF5E4] text-[#9A6708]'
+                          : 'bg-[#ECF5F3] text-[#0E6B5C]'
+                      }`}
+                    >
+                      {getLocalizedBadgeText(badge)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Shared Slide-Out Drawer (opens from both Mobile & Desktop hamburger in Style 2) */}
+        {renderNavigationDrawer(true)}
+      </header>
+    );
+  }
+
+  // =========================================================================
+  // STYLE 1 — CURRENT HEADER (UNTOUCHED)
+  // =========================================================================
+  return (
+    <header data-header-style="classic" className="sticky top-0 z-40 bg-white border-b border-[#EDE7DD]">
+      {/* 1. Top Offer / Announcement Bar — completely hidden (zero strip/gap) when turned OFF by owner */}
+      {announcementEval.isEnabled && (
+        announcementEval.isVisible ? (
+          <div
+            data-testid="storefront-announcement-bar"
+            className={`transition-colors ${
+              announcementEval.isLightBg ? 'text-[#1B1B1B]' : 'text-white'
+            }`}
+            style={{ backgroundColor: announcementEval.backgroundColorHex }}
+          >
+            <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center justify-center flex-1 min-w-0 gap-2 flex-wrap">
+                {announcementEval.style === 'urgent' && (
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0 ${
+                      announcementEval.isLightBg
+                        ? 'bg-black/10 text-[#1B1B1B]'
+                        : 'bg-white/20 text-white'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-sky-100 dark:bg-sky-950/80 flex items-center justify-center shrink-0">
-                        <Grid className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                      </div>
-                      <div>
-                        <span className="text-xs font-black block text-slate-900 dark:text-white">All Products</span>
-                        <span className="text-[10px] text-slate-400">View entire catalog</span>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400" />
-                  </button>
-
-                  {/* Individual Categories with 3-Tier Drilldown */}
-                  {displayedCategories.map((cat) => {
-                    const isSelected = selectedCategory === cat.name;
-                    const isExpanded = !!mobileExpandedCatIds[cat.id];
-                    const subs = normalizeSubs(cat.subcategories);
-
-                    return (
-                      <div
-                        key={cat.id}
-                        className={`rounded-2xl border transition-all overflow-hidden ${
-                          isSelected
-                            ? 'bg-sky-50/50 dark:bg-sky-950/40 border-sky-400 dark:border-sky-500/70'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between p-2.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectCategory(cat.name, 'All', 'All');
-                              onNavigate('shop');
-                              setIsMobileMenuOpen(false);
-                            }}
-                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                          >
-                            <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
-                              {getCategoryIcon(cat.slug, cat.name)}
-                            </div>
-                            <div className="min-w-0">
-                              <span className="text-xs font-black text-slate-900 dark:text-white block truncate">
-                                {cat.name}
-                              </span>
-                              {cat.itemCount !== undefined && (
-                                <span className="text-[10px] text-slate-400 block">
-                                  {cat.itemCount}+ items
-                                </span>
-                              )}
-                            </div>
-                          </button>
-
-                          {subs.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setMobileExpandedCatIds((prev) => ({
-                                  ...prev,
-                                  [cat.id]: !prev[cat.id],
-                                }));
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors ml-1 cursor-pointer"
-                              aria-label="Toggle subcategories"
-                            >
-                              <ChevronDown
-                                className={`w-4 h-4 transition-transform duration-200 ${
-                                  isExpanded ? 'rotate-180 text-sky-600 dark:text-sky-400' : ''
-                                }`}
-                              />
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Nested Subcategories (Tier 2 & 3) */}
-                        {isExpanded && subs.length > 0 && (
-                          <div className="bg-slate-50/90 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800 p-2.5 space-y-2">
-                            {subs.map((sub) => {
-                              const subKey = `${cat.id}_${sub.id}`;
-                              const isSubExpanded = !!mobileExpandedSubKeys[subKey];
-                              const childSubs = sub.subSubcategories || [];
-
-                              return (
-                                <div
-                                  key={sub.id}
-                                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 p-2 shadow-2xs"
-                                >
-                                  <div className="flex items-center justify-between">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        onSelectCategory(cat.name, sub.name, 'All');
-                                        onNavigate('shop');
-                                        setIsMobileMenuOpen(false);
-                                      }}
-                                      className="text-xs font-black text-slate-900 dark:text-white hover:text-sky-600 dark:hover:text-sky-400 text-left flex-1 py-1 cursor-pointer"
-                                    >
-                                      {sub.name}
-                                    </button>
-
-                                    {childSubs.length > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setMobileExpandedSubKeys((prev) => ({
-                                            ...prev,
-                                            [subKey]: !prev[subKey],
-                                          }));
-                                        }}
-                                        className="text-[10px] text-sky-600 dark:text-sky-400 font-bold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 cursor-pointer"
-                                      >
-                                        {childSubs.length} sub-items {isSubExpanded ? '▲' : '▼'}
-                                      </button>
-                                    )}
-                                  </div>
-
-                                  {/* 3rd-Tier Child Subcategories (Tier 3) */}
-                                  {(isSubExpanded || childSubs.length <= 3) && childSubs.length > 0 && (
-                                    <div className="flex flex-wrap gap-1.5 mt-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                                      {childSubs.map((ssName, ssIdx) => (
-                                        <button
-                                          key={ssIdx}
-                                          type="button"
-                                          onClick={() => {
-                                            onSelectCategory(cat.name, sub.name, ssName);
-                                            onNavigate('shop');
-                                            setIsMobileMenuOpen(false);
-                                          }}
-                                          className="text-[10px] px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-sky-600 hover:text-white hover:border-sky-600 transition-colors cursor-pointer"
-                                        >
-                                          {ssName}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                /* 2. Navigation Menu Links */
-                <div className="space-y-1">
-                  {navItems.map((item) => {
-                    const isTag = item.targetView.startsWith('tag:');
-                    const tagVal = isTag ? item.targetView.replace(/^tag:/, '') : '';
-                    const isActive =
-                      currentView === item.targetView ||
-                      (isTag && (currentView === `tag:${tagVal}` || currentView === `tag-${tagVal}`));
-
-                    return (
-                      <button
-                        key={`mobile_${item.id}`}
-                        onClick={() => {
-                          onNavigate(item.targetView);
-                          setIsMobileMenuOpen(false);
-                        }}
-                        className={`w-full px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs font-bold text-left transition-colors cursor-pointer ${
-                          isActive
-                            ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-bold border border-sky-100 dark:border-sky-800'
-                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <Tag className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                          <span>{item.label}</span>
-                        </div>
-                        {item.isHot && (
-                          <span
-                            className={`${
-                              item.badgeColor || 'bg-red-500'
-                            } text-white text-[9px] font-black px-1.5 py-0.5 rounded-full uppercase`}
-                          >
-                            {item.badgeText || 'HOT'}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-
-                  <button
-                    onClick={() => {
-                      onNavigate('customer-dashboard');
-                      setIsMobileMenuOpen(false);
-                    }}
-                    className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-xs font-bold text-left transition-colors cursor-pointer ${
-                      currentView === 'customer-dashboard' ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    {t('জরুরি ঘোষণা', 'Urgent')}
+                  </span>
+                )}
+                <span className="font-semibold text-center">{announcementEval.text}</span>
+              </div>
+              {showHeaderOpenStatusPill && (
+                <span
+                  data-testid="header-open-status-pill"
+                  className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                    announcementEval.isLightBg
+                      ? 'bg-black/10 text-[#1B1B1B]'
+                      : 'bg-white/15 text-white'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      openStatusEval.isOpenNow ? 'bg-emerald-300' : 'bg-amber-300'
                     }`}
-                  >
-                    <User className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                    <span>Customer Account / Dashboard</span>
-                  </button>
-                </div>
+                  />
+                  <span>{language === 'bn' ? openStatusEval.badgeTextBn : (openStatusEval.isOpenNow ? 'Open Now' : 'Closed')}</span>
+                </span>
               )}
             </div>
-
-            {/* Bottom User Profile or Login CTA */}
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-              {currentCustomer ? (
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-full bg-sky-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                      {currentCustomer.name.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">{currentCustomer.name}</p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{currentCustomer.email}</p>
-                    </div>
-                  </div>
-                  {onCustomerLogout && (
+          </div>
+        ) : (
+          /* 1B. Auto Featured Discount Offer Strip when Bar is ON and custom text is left blank */
+          !announcementEval.isOutsideSchedule &&
+          !isOfferDismissed &&
+          featuredDiscountOffer && (
+            <div
+              data-testid="storefront-top-offer-bar"
+              className={`transition-colors ${
+                announcementEval.isLightBg ? 'text-[#1B1B1B]' : 'text-white'
+              }`}
+              style={{ backgroundColor: announcementEval.backgroundColorHex }}
+            >
+              <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center justify-center flex-1 min-w-0 gap-2 flex-wrap">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E9A426] text-[#1B1B1B] text-[11px] font-bold shrink-0">
+                    -{featuredDiscountOffer.discountPercent}%
+                  </span>
+                  <span className="truncate font-medium">
+                    {language === 'bn' && featuredDiscountOffer.product.banglaName
+                      ? featuredDiscountOffer.product.banglaName
+                      : featuredDiscountOffer.product.name}
+                    {' — '}
+                    <strong className="font-bold">
+                      ৳{(featuredDiscountOffer.product.price || 0).toLocaleString('en-BD')}
+                    </strong>
+                  </span>
+                  {onOpenProductDetail && (
                     <button
-                      onClick={() => {
-                        onCustomerLogout();
-                        setIsMobileMenuOpen(false);
-                      }}
-                      className="p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      title="Sign Out"
+                      type="button"
+                      onClick={() => onOpenProductDetail(featuredDiscountOffer.product)}
+                      className={`underline underline-offset-2 font-semibold transition-colors shrink-0 cursor-pointer ${
+                        announcementEval.isLightBg
+                          ? 'text-[#1B1B1B] hover:opacity-75'
+                          : 'text-white hover:text-[#FDF5E4]'
+                      }`}
                     >
-                      <LogOut className="w-4 h-4" />
+                      {t('এখনই দেখুন', 'Shop Offer')}
                     </button>
                   )}
                 </div>
-              ) : (
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      if (onOpenCustomerAuth) onOpenCustomerAuth('login');
-                    }}
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <LogIn className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                    <span>{t('লগইন করুন', 'Sign In')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      if (onOpenCustomerAuth) onOpenCustomerAuth('register');
-                    }}
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-                  >
-                    <UserPlus className="w-4 h-4 text-sky-100" />
-                    <span>{t('রেজিস্টার', 'Register')}</span>
-                  </button>
+                <button
+                  type="button"
+                  onClick={dismissOffer}
+                  className={`p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
+                    announcementEval.isLightBg
+                      ? 'text-[#1B1B1B]/75 hover:text-[#1B1B1B] hover:bg-black/10'
+                      : 'text-white/80 hover:text-white hover:bg-white/10'
+                  }`}
+                  aria-label={t('বন্ধ করুন', 'Dismiss offer')}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )
+        )
+      )}
+
+      {/* 2. Main Header Row */}
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
+        <div className="h-16 sm:h-[72px] flex items-center justify-between gap-3 sm:gap-5">
+          {/* Left: Mobile Menu Trigger + Brand Logo */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(true)}
+              className="lg:hidden p-2 -ml-1 rounded-xl text-[#1B1B1B] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="flex items-center gap-2 cursor-pointer focus:outline-none"
+              aria-label={`${canonicalBrandName} Home`}
+            >
+              <KenaXLogo
+                size="md"
+                theme="auto"
+                customLogoUrl={effectiveLogoUrl}
+                customDarkLogoUrl={siteSettings?.customDarkLogo}
+                siteName={canonicalBrandName}
+              />
+            </button>
+          </div>
+
+          {/* Center: Smart Search Bar (Desktop) */}
+          <div className="hidden md:block flex-1 max-w-2xl">
+            <SmartSearchBar
+              products={products}
+              categories={categories}
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              onOpenProductDetail={(p) => onOpenProductDetail?.(p)}
+              onSelectCategory={(cat) => {
+                onSelectCategory(cat);
+                onNavigate('shop');
+              }}
+              onNavigate={onNavigate}
+              onAddToCart={onAddToCart}
+              onBuyNow={onBuyNow}
+            />
+          </div>
+
+          {/* Right: Language Toggle, Track, Wishlist, Cart, Account */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {/* Language Toggle */}
+            <button
+              type="button"
+              onClick={toggleLanguage}
+              className="px-2.5 py-1.5 rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] hover:border-[#0E6B5C] text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer"
+              title={t('ভাষা পরিবর্তন করুন', 'Switch language')}
+            >
+              {language === 'bn' ? 'EN' : 'বাংলা'}
+            </button>
+
+            {/* Track Order (Desktop) */}
+            <button
+              type="button"
+              onClick={() => onNavigate('track')}
+              className={`hidden xl:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                currentView === 'track'
+                  ? 'bg-[#ECF5F3] text-[#0E6B5C]'
+                  : 'text-[#5C5A57] hover:text-[#0E6B5C] hover:bg-[#FAF6F0]'
+              }`}
+            >
+              <MapPin className="w-4 h-4 text-[#0E6B5C]" />
+              <span>{t('অর্ডার ট্র্যাক', 'Track Order')}</span>
+            </button>
+
+            {/* Wishlist */}
+            <button
+              type="button"
+              onClick={onOpenWishlist}
+              className="relative p-2 rounded-xl text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
+              aria-label={t('উইশলিস্ট', 'Wishlist')}
+            >
+              <Heart className="w-5 h-5" />
+              {wishlistCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[10px] font-bold flex items-center justify-center">
+                  {wishlistCount > 99 ? '99+' : wishlistCount}
+                </span>
+              )}
+            </button>
+
+            {/* Cart */}
+            <button
+              type="button"
+              onClick={onOpenCart}
+              className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer"
+              aria-label={t('কার্ট', 'Cart')}
+            >
+              <ShoppingCart className="w-4 h-4" />
+              <span className="hidden sm:inline">{t('কার্ট', 'Cart')}</span>
+              {cartCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[10px] font-bold flex items-center justify-center">
+                  {cartCount > 99 ? '99+' : cartCount}
+                </span>
+              )}
+            </button>
+
+            {/* Account Dropdown */}
+            <div
+              ref={accountDropdownRef}
+              className="relative"
+              onMouseEnter={() => {
+                if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
+                setIsAccountDropdownOpen(true);
+              }}
+              onMouseLeave={() => {
+                accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setIsAccountDropdownOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#1B1B1B] text-xs font-semibold transition-colors cursor-pointer"
+                aria-label={t('অ্যাকাউন্ট', 'Account')}
+              >
+                <User className="w-4 h-4 text-[#0E6B5C]" />
+                <span className="hidden sm:inline max-w-[92px] truncate">
+                  {currentStaff
+                    ? currentStaff.name.split(' ')[0]
+                    : currentCustomer
+                    ? currentCustomer.name.split(' ')[0]
+                    : t('লগইন', 'Sign In')}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#9A968F] hidden sm:block" />
+              </button>
+
+              {isAccountDropdownOpen && (
+                <div className="absolute right-0 mt-2 w-60 bg-white rounded-xl border border-[#EDE7DD] shadow-[0_12px_32px_-8px_rgba(27,27,27,0.12)] py-2 z-50">
+                  {currentCustomer ? (
+                    <>
+                      <div className="px-4 py-2.5 border-b border-[#EDE7DD]">
+                        <p className="text-xs font-bold text-[#1B1B1B] truncate">{currentCustomer.name}</p>
+                        <p className="text-[11px] text-[#9A968F] truncate">
+                          {currentCustomer.phone || currentCustomer.email}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAccountDropdownOpen(false);
+                          onNavigate('customer-dashboard');
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#1B1B1B] hover:bg-[#FAF6F0] hover:text-[#0E6B5C] flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <User className="w-4 h-4 text-[#0E6B5C]" />
+                        <span>{t('আমার অ্যাকাউন্ট', 'My Account')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAccountDropdownOpen(false);
+                          onNavigate('track');
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#1B1B1B] hover:bg-[#FAF6F0] hover:text-[#0E6B5C] flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <MapPin className="w-4 h-4 text-[#0E6B5C]" />
+                        <span>{t('অর্ডার ট্র্যাক করুন', 'Track Order')}</span>
+                      </button>
+                      <div className="my-1 border-t border-[#EDE7DD]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAccountDropdownOpen(false);
+                          onCustomerLogout?.();
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#5C5A57] hover:bg-[#FAF6F0] hover:text-[#1B1B1B] flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <LogOut className="w-4 h-4" />
+                        <span>{t('লগআউট', 'Sign Out')}</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="px-3.5 py-2 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsAccountDropdownOpen(false);
+                            if (onOpenCustomerAuth) onOpenCustomerAuth('login');
+                            else onNavigate('login');
+                          }}
+                          className="w-full py-2.5 px-3 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <LogIn className="w-4 h-4" />
+                          <span>{t('লগইন করুন', 'Sign In')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsAccountDropdownOpen(false);
+                            if (onOpenCustomerAuth) onOpenCustomerAuth('register');
+                            else onNavigate('register');
+                          }}
+                          className="w-full py-2 px-3 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <UserPlus className="w-4 h-4" />
+                          <span>{t('নতুন অ্যাকাউন্ট', 'Create Account')}</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {isStaffLoggedIn && (
+                    <>
+                      <div className="my-1 border-t border-[#EDE7DD]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAccountDropdownOpen(false);
+                          onNavigate('admin');
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#0E6B5C] hover:bg-[#ECF5F3] flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <LayoutDashboard className="w-4 h-4" />
+                        <span>{t('অ্যাডমিন ড্যাশবোর্ড', 'Admin Dashboard')}</span>
+                      </button>
+                      {onStaffLogout && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsAccountDropdownOpen(false);
+                            onStaffLogout();
+                          }}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-[#5C5A57] hover:bg-[#FAF6F0] flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <LogOut className="w-4 h-4" />
+                          <span>{t('স্টাফ লগআউট', 'Staff Logout')}</span>
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>
           </div>
         </div>
+
+        {/* Mobile Search Bar Row */}
+        <div className="md:hidden pb-3">
+          <SmartSearchBar
+            products={products}
+            categories={categories}
+            searchQuery={searchQuery}
+            setSearchQuery={setSearchQuery}
+            onOpenProductDetail={(p) => onOpenProductDetail?.(p)}
+            onSelectCategory={(cat) => {
+              onSelectCategory(cat);
+              onNavigate('shop');
+            }}
+            onNavigate={onNavigate}
+            onAddToCart={onAddToCart}
+            onBuyNow={onBuyNow}
+            variant="mobile-header"
+          />
+        </div>
+      </div>
+
+      {/* 3. Desktop Navigation Bar */}
+      <div className="hidden lg:block border-t border-[#EDE7DD] bg-white">
+        <div className="max-w-[1440px] mx-auto px-6 lg:px-8 h-12 flex items-center justify-between gap-6">
+          {/* Categories Dropdown Trigger */}
+          <div
+            ref={categoryMenuRef}
+            className="relative h-full flex items-center"
+            onMouseEnter={() => {
+              if (categoryHoverTimer.current) clearTimeout(categoryHoverTimer.current);
+              setIsCategoryMenuOpen(true);
+            }}
+            onMouseLeave={() => {
+              categoryHoverTimer.current = setTimeout(() => setIsCategoryMenuOpen(false), 180);
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setIsCategoryMenuOpen((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Layers className="w-4 h-4" />
+              <span>{t('সব ক্যাটাগরি', 'All Categories')}</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isCategoryMenuOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {/* Mega Menu Dropdown */}
+            {isCategoryMenuOpen && displayedCategories.length > 0 && (
+              <div className="absolute left-0 top-full mt-1 w-[680px] bg-white rounded-xl border border-[#EDE7DD] shadow-[0_16px_40px_-10px_rgba(27,27,27,0.14)] overflow-hidden flex z-50">
+                {/* Left Column: Primary Categories */}
+                <div className="w-60 bg-[#FAF6F0] border-r border-[#EDE7DD] py-2 max-h-[420px] overflow-y-auto">
+                  {displayedCategories.map((cat) => {
+                    const isHovered = activeHoveredCat?.id === cat.id;
+                    const count = countProductsForCategory(products, cat.name);
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onMouseEnter={() => setHoveredCatId(cat.id)}
+                        onClick={() => {
+                          onSelectCategory(cat.name);
+                          onNavigate('shop');
+                          setIsCategoryMenuOpen(false);
+                        }}
+                        className={`w-full px-4 py-2.5 text-left text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${
+                          isHovered
+                            ? 'bg-white text-[#0E6B5C]'
+                            : 'text-[#1B1B1B] hover:bg-white/70 hover:text-[#0E6B5C]'
+                        }`}
+                      >
+                        <span className="truncate">{cat.name}</span>
+                        <span className="flex items-center gap-1 text-[11px] text-[#9A968F] shrink-0">
+                          {count > 0 && <span>{count}</span>}
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Right Column: Subcategories */}
+                <div className="flex-1 p-5 bg-white max-h-[420px] overflow-y-auto">
+                  {activeHoveredCat && (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between border-b border-[#EDE7DD] pb-2.5">
+                        <h3 className="sf-serif text-base font-bold text-[#1B1B1B]">{activeHoveredCat.name}</h3>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectCategory(activeHoveredCat.name);
+                            onNavigate('shop');
+                            setIsCategoryMenuOpen(false);
+                          }}
+                          className="text-xs font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
+                        >
+                          {t('সব দেখুন', 'View All')}
+                        </button>
+                      </div>
+
+                      {normalizeSubs(activeHoveredCat.subcategories).length > 0 ? (
+                        <div className="grid grid-cols-2 gap-4">
+                          {normalizeSubs(activeHoveredCat.subcategories).map((sub) => (
+                            <div key={sub.id} className="space-y-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectCategory(activeHoveredCat.name, sub.name);
+                                  onNavigate('shop');
+                                  setIsCategoryMenuOpen(false);
+                                }}
+                                className="text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer text-left"
+                              >
+                                {sub.name}
+                              </button>
+                              {sub.subSubcategories && sub.subSubcategories.length > 0 && (
+                                <ul className="space-y-1 pl-2 border-l border-[#EDE7DD]">
+                                  {sub.subSubcategories.map((subSub) => (
+                                    <li key={subSub}>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onSelectCategory(activeHoveredCat.name, sub.name, subSub);
+                                          onNavigate('shop');
+                                          setIsCategoryMenuOpen(false);
+                                        }}
+                                        className="text-[11px] text-[#5C5A57] hover:text-[#0E6B5C] transition-colors cursor-pointer text-left"
+                                      >
+                                        {subSub}
+                                      </button>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-[#9A968F]">
+                          {t('এই ক্যাটাগরির সব পণ্য দেখতে ক্লিক করুন।', 'Click View All to explore products in this category.')}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Primary Navigation Links — Exact Saved Order & Badges (§9) */}
+          <nav className="flex items-center gap-1 overflow-x-auto scrollbar-none flex-1">
+            {navItems.map((item) => {
+              const isActive =
+                currentView === item.targetView ||
+                (item.targetView === 'shop' && currentView === 'shop' && selectedCategory === 'All') ||
+                (item.targetView.startsWith('category:') &&
+                  currentView === 'shop' &&
+                  selectedCategory.toLowerCase() ===
+                    item.targetView.replace('category:', '').trim().toLowerCase());
+              const badge = getNavItemBadgeDisplay(item);
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavClick(item.targetView)}
+                  className={`px-3 py-1.5 rounded-xl text-xs whitespace-nowrap inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#ECF5F3] text-[#0E6B5C] font-semibold'
+                      : 'text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] font-medium'
+                  }`}
+                >
+                  <span>{getLocalizedNavLabel(item.label)}</span>
+                  {badge.type !== 'none' && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${
+                        badge.type === 'hot'
+                          ? 'bg-[#FDF5E4] text-[#9A6708]'
+                          : 'bg-[#ECF5F3] text-[#0E6B5C]'
+                      }`}
+                    >
+                      {getLocalizedBadgeText(badge)}
+                    </span>
+                  )}
+                  {item.isHot && badge.type === 'none' && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#E9A426]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Quick Links */}
+          <div className="flex items-center gap-4 shrink-0 text-xs font-medium text-[#5C5A57]">
+            <button
+              type="button"
+              onClick={() => onNavigate('about')}
+              className={`hover:text-[#0E6B5C] transition-colors cursor-pointer ${
+                currentView === 'about' ? 'text-[#0E6B5C] font-semibold' : ''
+              }`}
+            >
+              {t('আমাদের সম্পর্কে', 'About')}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('contact')}
+              className={`hover:text-[#0E6B5C] transition-colors cursor-pointer ${
+                currentView === 'contact' ? 'text-[#0E6B5C] font-semibold' : ''
+              }`}
+            >
+              {t('যোগাযোগ', 'Contact')}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Thin Cash on Delivery Trust Strip directly under header — zero gap when hidden */}
+      {showHeaderTrustStrip && (
+        <div
+          data-testid="header-trust-strip"
+          className="bg-[#FAF6F0] border-t border-[#EDE7DD]"
+        >
+          <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-4 overflow-x-auto scrollbar-none text-[11px] sm:text-xs text-[#5C5A57]">
+            <div className="flex items-center gap-4 sm:gap-7 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Truck className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                <span>{t('সারাদেশে ক্যাশ অন ডেলিভারি', 'Cash on Delivery Nationwide')}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <RotateCcw className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                <span>{t('৭ দিনে সহজ রিটার্ন', '7-Day Easy Return')}</span>
+              </span>
+              <span className="hidden sm:inline-flex items-center gap-1.5 font-medium">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                <span>{t('১০০% অরিজিনাল কোয়ালিটি', '100% Genuine Quality')}</span>
+              </span>
+            </div>
+
+            <a
+              href={`tel:${contactInfo.phoneRaw}`}
+              className="inline-flex items-center gap-1.5 font-semibold text-[#0E6B5C] hover:underline whitespace-nowrap shrink-0"
+            >
+              <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+              <span>{contactInfo.phone}</span>
+            </a>
+          </div>
+        </div>
       )}
-    </>
+
+      {/* 5. Mobile Slide-Out Drawer (shared, lg:hidden preserved for Style 1) */}
+      {renderNavigationDrawer(false)}
+    </header>
   );
 };

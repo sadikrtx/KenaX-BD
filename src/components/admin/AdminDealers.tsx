@@ -1,38 +1,27 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Users,
-  Building2,
-  TrendingUp,
+  UserPlus,
   Plus,
-  CreditCard,
-  FileText,
   Wallet,
-  Receipt,
-  RotateCcw,
-  BarChart3,
-  Download,
-  Settings,
-  ShieldCheck,
+  LayoutDashboard,
+  BookOpen,
   Search,
   Filter,
-  Eye,
+  Copy,
+  Edit3,
   Trash2,
-  Printer,
-  CheckCircle2,
-  Clock,
-  ArrowUpRight,
-  ArrowDownRight,
-  Database,
-  RefreshCw,
+  X,
+  AlertTriangle,
+  Eye,
 } from 'lucide-react';
-import type {
+import {
   Dealer,
   DealerTransaction,
   DealerPayment,
   DealerDocument,
   DealerReturnAdjustment,
 } from '../../types/dealer';
-import type { Product, UserRole, StaffUser } from '../../types';
 import {
   getDealers,
   addDealer,
@@ -41,18 +30,31 @@ import {
   unarchiveDealer,
   getDealerTransactions,
   addDealerTransaction,
+  updateDealerTransaction,
+  deleteDealerTransaction,
   getDealerPayments,
   recordDealerPayment,
+  updateDealerPayment,
+  deleteDealerPayment,
   getDealerDocuments,
   addDealerDocument,
   getDealerReturns,
-  calculateDealerOverviewStats,
-  generateDealerStatementHtml,
+  printDealerStatementHtml,
   exportDealerTransactionsCsv,
-  reverseDealerPayment,
+  StatementPeriod,
+  filterRecordsByPeriod,
 } from '../../lib/dealerStorage';
-
-import { DealerDashboardView } from './dealers/DealerDashboardView';
+import {
+  computeUnifiedDealersData,
+  UnifiedLedgerEntry,
+  formatBanglaCount,
+  formatBanglaCurrency,
+  formatBanglaDate,
+} from './dealers/dealerAnalyticsEngine';
+import {
+  DealerDashboardView,
+  getLedgerTypeChipStyle,
+} from './dealers/DealerDashboardView';
 import { DealerDirectoryView } from './dealers/DealerDirectoryView';
 import { DealerProfileView } from './dealers/DealerProfileView';
 import { DealerModal } from './dealers/DealerModal';
@@ -60,60 +62,72 @@ import { DealerTransactionModal } from './dealers/DealerTransactionModal';
 import { DealerPaymentModal } from './dealers/DealerPaymentModal';
 import { DealerDocumentModal } from './dealers/DealerDocumentModal';
 import { DocumentPreviewModal } from './dealers/DocumentPreviewModal';
+import {
+  DealerIconActionButton,
+  CartPlusIcon,
+} from './dealers/DealerIconActionButton';
+import { Product, UserRole, StaffUser } from '../../types';
 
-import { useLanguage } from '../../context/LanguageContext';
-import { SaasBarChart, SaasDonutChart, CollapsibleAnalyticsPanel } from './charts/AdminCharts';
-
-export interface AdminDealersProps {
+interface AdminDealersProps {
+  onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
   products?: Product[];
   currentRole?: UserRole;
-  currentStaff?: StaffUser | null;
+  currentStaff?: StaffUser;
 }
 
 export const AdminDealers: React.FC<AdminDealersProps> = ({
+  onShowToast,
   products = [],
-  currentRole = 'admin',
-  currentStaff = null,
 }) => {
-  const { language } = useLanguage();
-  const isBn = language === 'bn';
+  // THREE VIEWS + A PROFILE — Section 1
+  const [activeView, setActiveView] = useState<'summary' | 'directory' | 'ledger' | 'profile'>('summary');
+  const [selectedDealerId, setSelectedDealerId] = useState<string | null>(null);
+  const [highlightedDealerId, setHighlightedDealerId] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'directory' | 'profile' | 'transactions' | 'payments' | 'documents' | 'reports' | 'settings'
-  >('dashboard');
-
+  // Core Data State
   const [dealers, setDealers] = useState<Dealer[]>([]);
   const [transactions, setTransactions] = useState<DealerTransaction[]>([]);
   const [payments, setPayments] = useState<DealerPayment[]>([]);
   const [documents, setDocuments] = useState<DealerDocument[]>([]);
   const [returns, setReturns] = useState<DealerReturnAdjustment[]>([]);
 
-  const [selectedDealerId, setSelectedDealerId] = useState<string | null>(null);
-
-  // Modals
+  // Modal States
   const [isDealerModalOpen, setIsDealerModalOpen] = useState(false);
   const [editingDealer, setEditingDealer] = useState<Dealer | null>(null);
 
-  const [isTxnModalOpen, setIsTxnModalOpen] = useState(false);
-  const [modalDealerIdForTxn, setModalDealerIdForTxn] = useState<string | undefined>(undefined);
+  const [isTxModalOpen, setIsTxModalOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<DealerTransaction | null>(null);
+  const [copyFromTx, setCopyFromTx] = useState<DealerTransaction | null>(null);
+  const [preselectedDealerId, setPreselectedDealerId] = useState<string | undefined>(undefined);
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
-  const [modalDealerIdForPayment, setModalDealerIdForPayment] = useState<string | undefined>(undefined);
-  const [modalTxnIdForPayment, setModalTxnIdForPayment] = useState<string | undefined>(undefined);
+  const [editingPayment, setEditingPayment] = useState<DealerPayment | null>(null);
+  const [copyFromPayment, setCopyFromPayment] = useState<DealerPayment | null>(null);
+  const [quickPayMode, setQuickPayMode] = useState(false);
 
   const [isDocModalOpen, setIsDocModalOpen] = useState(false);
-  const [modalDealerIdForDoc, setModalDealerIdForDoc] = useState<string | undefined>(undefined);
-  const [modalTxnIdForDoc, setModalTxnIdForDoc] = useState<string | undefined>(undefined);
-
   const [previewDoc, setPreviewDoc] = useState<DealerDocument | null>(null);
 
-  // Filters for All Transactions view
-  const [txnSearchQuery, setTxnSearchQuery] = useState('');
-  const [txnDealerFilter, setTxnDealerFilter] = useState('all');
-  const [txnTypeFilter, setTxnTypeFilter] = useState('all');
+  // Delete Confirmation Modal State — Section 4
+  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<{
+    kind: 'transaction' | 'payment';
+    id: string;
+    label: string;
+  } | null>(null);
 
-  // Load initial data
-  const loadData = () => {
+  // Merged Ledger View (c) Filters
+  const [ledgerDealerFilter, setLedgerDealerFilter] = useState<string>('all');
+  const [ledgerTypeFilter, setLedgerTypeFilter] = useState<
+    'all' | 'ক্রয়' | 'বিক্রি' | 'পেমেন্ট' | 'ফেরত' | 'সমন্বয়'
+  >('all');
+  const [ledgerPeriodFilter, setLedgerPeriodFilter] = useState<
+    'all' | 'this_month' | 'last_month' | 'custom'
+  >('all');
+  const [customStartDate, setCustomStartDate] = useState<string>('');
+  const [customEndDate, setCustomEndDate] = useState<string>('');
+  const [ledgerSearch, setLedgerSearch] = useState<string>('');
+
+  const loadAllData = () => {
     setDealers(getDealers());
     setTransactions(getDealerTransactions());
     setPayments(getDealerPayments());
@@ -122,864 +136,965 @@ export const AdminDealers: React.FC<AdminDealersProps> = ({
   };
 
   useEffect(() => {
-    loadData();
+    loadAllData();
   }, []);
 
-  const stats = useMemo(() => calculateDealerOverviewStats(), [dealers, transactions, payments]);
+  // SINGLE SOURCE OF TRUTH COMPUTATION — Section 3
+  const computation = useMemo(() => {
+    return computeUnifiedDealersData(
+      dealers,
+      transactions,
+      payments,
+      returns,
+      documents
+    );
+  }, [dealers, transactions, payments, returns, documents]);
 
-  const dealerAnalytics = useMemo(() => {
-    const activeDealers = dealers.filter((d) => d.status !== 'archived');
-    const totalPurchased = transactions.reduce((sum, t) => sum + (t.totalAmount || 0), 0);
-    const totalPaid = payments.filter((p) => !p.reversedAt).reduce((sum, p) => sum + (p.amount || 0), 0);
-    const totalDue = Math.max(0, totalPurchased - totalPaid);
+  const selectedDealer = useMemo(() => {
+    if (!selectedDealerId) return null;
+    return dealers.find((d) => d.id === selectedDealerId) || null;
+  }, [dealers, selectedDealerId]);
 
-    const ledgerSlices = [
-      { label: isBn ? 'পরিশোধিত (Paid)' : 'Paid Amount', value: totalPaid, color: '#059669' },
-      { label: isBn ? 'বকেয়া (Payable Due)' : 'Outstanding Due', value: totalDue, color: '#E11D48' },
-    ];
-
-    const dealerSpendMap = new Map<string, { name: string; purchased: number; paid: number }>();
-    activeDealers.forEach((d) => {
-      dealerSpendMap.set(d.id, { name: d.shopName || d.name, purchased: 0, paid: 0 });
-    });
-    transactions.forEach((t) => {
-      const entry = dealerSpendMap.get(t.dealerId) || { name: t.dealerName || t.dealerId, purchased: 0, paid: 0 };
-      entry.purchased += t.totalAmount || 0;
-      dealerSpendMap.set(t.dealerId, entry);
-    });
-    payments
-      .filter((p) => !p.reversedAt)
-      .forEach((p) => {
-        const entry = dealerSpendMap.get(p.dealerId);
-        if (entry) entry.paid += p.amount || 0;
-      });
-
-    const topDealerBars = Array.from(dealerSpendMap.entries())
-      .map(([id, d]) => ({
-        id,
-        label: d.name,
-        value: d.purchased,
-        secondaryValue: d.paid,
-      }))
-      .filter((d) => d.value > 0 || d.secondaryValue > 0)
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 8);
-
-    return { ledgerSlices, topDealerBars };
-  }, [dealers, transactions, payments, isBn]);
-
-  const selectedDealer = useMemo(
-    () => dealers.find((d) => d.id === selectedDealerId) || null,
-    [dealers, selectedDealerId]
-  );
-
-  // Handlers for Dealer Profile
-  const handleViewDealerProfile = (dealerId: string) => {
-    setSelectedDealerId(dealerId);
-    setActiveTab('profile');
+  const notify = (msg: string, type: 'success' | 'error' | 'info' = 'success') => {
+    if (onShowToast) onShowToast(msg, type);
   };
 
-  // Dealer Add / Edit / Archive
-  const handleSaveDealer = (dealerData: Omit<Dealer, 'id' | 'createdAt' | 'updatedAt'>) => {
+  // Handlers for Dealer CRUD
+  const handleOpenAddDealer = () => {
+    setEditingDealer(null);
+    setIsDealerModalOpen(true);
+  };
+
+  const handleOpenEditDealer = (dealer: Dealer) => {
+    setEditingDealer(dealer);
+    setIsDealerModalOpen(true);
+  };
+
+  const handleSaveDealer = (
+    dealerData: Omit<Dealer, 'id' | 'createdAt' | 'updatedAt'>
+  ) => {
     if (editingDealer) {
       updateDealer(editingDealer.id, dealerData);
+      loadAllData();
+      setHighlightedDealerId(editingDealer.id);
+      setTimeout(() => setHighlightedDealerId(null), 3500);
+      notify('ডিলারের তথ্য আপডেট হয়েছে');
     } else {
-      addDealer(dealerData);
+      const created = addDealer(dealerData);
+      loadAllData();
+      setHighlightedDealerId(created.id);
+      setTimeout(() => setHighlightedDealerId(null), 4000);
+      notify('নতুন ডিলার যুক্ত হয়েছে');
     }
-    setIsDealerModalOpen(false);
     setEditingDealer(null);
-    loadData();
+    setIsDealerModalOpen(false);
   };
 
-  const handleArchiveDealer = (dealerId: string) => {
-    archiveDealer(dealerId);
-    loadData();
-  };
-
-  const handleUnarchiveDealer = (dealerId: string) => {
-    unarchiveDealer(dealerId);
-    loadData();
-  };
-
-  // Transaction Save
-  const handleSaveTransaction = (txnData: Omit<DealerTransaction, 'id' | 'createdAt' | 'updatedAt'>) => {
-    addDealerTransaction(txnData);
-    setIsTxnModalOpen(false);
-    loadData();
-  };
-
-  // Payment Save
-  const handleSavePayment = (paymentData: Omit<DealerPayment, 'id' | 'createdAt'>) => {
-    recordDealerPayment(paymentData);
-    setIsPaymentModalOpen(false);
-    loadData();
-  };
-
-  const handleReversePayment = (paymentId: string) => {
-    if (confirm('Are you sure you want to reverse this payment entry? This will update the dealer due balance.')) {
-      reverseDealerPayment(paymentId, 'Manual Admin reversal', currentStaff?.name || 'Admin');
-      loadData();
+  const handleArchiveDealer = (id: string, isCurrentlyArchived: boolean) => {
+    if (isCurrentlyArchived) {
+      unarchiveDealer(id);
+      notify('ডিলার মূল তালিকায় পুনরুদ্ধার করা হয়েছে', 'info');
+    } else {
+      archiveDealer(id);
+      notify('ডিলার আর্কাইভে স্থানান্তরিত হয়েছে', 'info');
     }
+    loadAllData();
   };
 
-  // Document Save
+  const handleSavePrivateNote = (dealerId: string, privateNote: string) => {
+    updateDealer(dealerId, { privateNote });
+    loadAllData();
+    notify('মালিকের ব্যক্তিগত নোট সংরক্ষিত হয়েছে');
+  };
+
+  // Handlers for Transactions (Purchases)
+  const handleOpenAddTransaction = (dealerId?: string) => {
+    setEditingTx(null);
+    setCopyFromTx(null);
+    setPreselectedDealerId(dealerId);
+    setIsTxModalOpen(true);
+  };
+
+  const handleOpenEditTransaction = (tx: DealerTransaction) => {
+    setEditingTx(tx);
+    setCopyFromTx(null);
+    setPreselectedDealerId(tx.dealerId);
+    setIsTxModalOpen(true);
+  };
+
+  const handleOpenCopyTransaction = (tx: DealerTransaction) => {
+    setEditingTx(null);
+    setCopyFromTx(tx);
+    setPreselectedDealerId(tx.dealerId);
+    setIsTxModalOpen(true);
+  };
+
+  const handleSaveNewTransaction = (
+    txData: Omit<DealerTransaction, 'id' | 'createdAt' | 'updatedAt'>
+  ) => {
+    addDealerTransaction(txData);
+    notify('নতুন ক্রয় লেনদেন সংরক্ষিত হয়েছে');
+    loadAllData();
+    setIsTxModalOpen(false);
+    setEditingTx(null);
+    setCopyFromTx(null);
+  };
+
+  const handleUpdateTransaction = (
+    id: string,
+    updates: Partial<DealerTransaction>
+  ) => {
+    updateDealerTransaction(id, updates);
+    notify('লেনদেন সংশোধিত হয়েছে');
+    loadAllData();
+    setIsTxModalOpen(false);
+    setEditingTx(null);
+    setCopyFromTx(null);
+  };
+
+  // Handlers for Payments
+  const handleOpenAddPayment = (dealerId?: string, quickMode = false) => {
+    setEditingPayment(null);
+    setCopyFromPayment(null);
+    setPreselectedDealerId(dealerId);
+    setQuickPayMode(quickMode);
+    setIsPaymentModalOpen(true);
+  };
+
+  const handleOpenQuickPay = (dealer: Dealer) => {
+    handleOpenAddPayment(dealer.id, true);
+  };
+
+  const handleOpenEditPayment = (pay: DealerPayment) => {
+    setEditingPayment(pay);
+    setCopyFromPayment(null);
+    setPreselectedDealerId(pay.dealerId);
+    setQuickPayMode(false);
+    setIsPaymentModalOpen(true);
+  };
+
+  const handleOpenCopyPayment = (pay: DealerPayment) => {
+    setEditingPayment(null);
+    setCopyFromPayment(pay);
+    setPreselectedDealerId(pay.dealerId);
+    setQuickPayMode(false);
+    setIsPaymentModalOpen(true);
+  };
+
+  const handleSaveNewPayment = (
+    paymentData: Omit<DealerPayment, 'id' | 'createdAt'>
+  ) => {
+    recordDealerPayment(paymentData);
+    notify('পেমেন্ট সফলভাবে রেকর্ড হয়েছে');
+    loadAllData();
+    setIsPaymentModalOpen(false);
+    setEditingPayment(null);
+    setCopyFromPayment(null);
+  };
+
+  const handleUpdatePayment = (
+    id: string,
+    updates: Partial<DealerPayment>
+  ) => {
+    updateDealerPayment(id, updates);
+    notify('পেমেন্ট রেকর্ড সংশোধিত হয়েছে');
+    loadAllData();
+    setIsPaymentModalOpen(false);
+    setEditingPayment(null);
+    setCopyFromPayment(null);
+  };
+
+  // Delete Entry Confirmation Flow — Section 4
+  const requestDeleteTransaction = (txId: string) => {
+    const tx = transactions.find((t) => t.id === txId);
+    setPendingDeleteEntry({
+      kind: 'transaction',
+      id: txId,
+      label: tx
+        ? `${tx.id}${tx.referenceNumber ? ` (${tx.referenceNumber})` : ''} — ${formatBanglaCurrency(tx.totalAmount)}`
+        : txId,
+    });
+  };
+
+  const requestDeletePayment = (payId: string) => {
+    const pay = payments.find((p) => p.id === payId);
+    setPendingDeleteEntry({
+      kind: 'payment',
+      id: payId,
+      label: pay ? `${pay.id} (${formatBanglaCurrency(pay.amount)})` : payId,
+    });
+  };
+
+  const confirmDeleteEntry = () => {
+    if (!pendingDeleteEntry) return;
+    if (pendingDeleteEntry.kind === 'transaction') {
+      deleteDealerTransaction(pendingDeleteEntry.id);
+      notify('লেনদেন মুছে ফেলা হয়েছে', 'info');
+    } else {
+      deleteDealerPayment(pendingDeleteEntry.id);
+      notify('পেমেন্ট এন্ট্রি মুছে ফেলা হয়েছে', 'info');
+    }
+    setPendingDeleteEntry(null);
+    loadAllData();
+  };
+
+  // Document Handlers
+  const handleOpenAddDocument = (dealerId?: string) => {
+    setPreselectedDealerId(dealerId);
+    setIsDocModalOpen(true);
+  };
+
   const handleSaveDocument = (docData: Omit<DealerDocument, 'id' | 'uploadedAt'>) => {
     addDealerDocument(docData);
+    loadAllData();
     setIsDocModalOpen(false);
-    loadData();
+    notify('ইনভয়েস ফাইল সংরক্ষিত হয়েছে');
   };
 
-  // Filtered Transactions List for 'transactions' tab
-  const filteredAllTransactions = useMemo(() => {
-    return transactions.filter((t) => {
-      if (txnDealerFilter !== 'all' && t.dealerId !== txnDealerFilter) return false;
-      if (txnTypeFilter !== 'all' && t.transactionType !== txnTypeFilter) return false;
-      if (txnSearchQuery.trim()) {
-        const q = txnSearchQuery.toLowerCase();
-        const dealerName = t.dealerName?.toLowerCase() || '';
-        const ref = t.referenceNumber?.toLowerCase() || '';
-        const id = t.id.toLowerCase();
-        return id.includes(q) || dealerName.includes(q) || ref.includes(q);
+  // Print & Export Handlers
+  const handlePrintStatement = (dealer: Dealer, period: StatementPeriod = 'all') => {
+    printDealerStatementHtml(dealer, period);
+  };
+
+  const handleExportCsv = (dealerId?: string, period: StatementPeriod = 'all') => {
+    const rawTxns = dealerId
+      ? transactions.filter((t) => t.dealerId === dealerId)
+      : transactions;
+    const filtered = filterRecordsByPeriod(
+      rawTxns,
+      (t) => t.transactionDate,
+      period
+    );
+    exportDealerTransactionsCsv(dealerId, period);
+    if (filtered.length === 0) {
+      notify('নির্বাচিত সময়ে কোনো লেনদেন না থাকায় খালি হেডারসহ সিএসভি ডাউনলোড হয়েছে', 'info');
+    } else {
+      notify('সিএসভি (CSV) ফাইল ডাউনলোড হয়েছে');
+    }
+  };
+
+  const handleSelectDealerProfile = (dealer: Dealer) => {
+    setSelectedDealerId(dealer.id);
+    setActiveView('profile');
+  };
+
+  const handleSelectDealerProfileById = (dealerId: string) => {
+    setSelectedDealerId(dealerId);
+    setActiveView('profile');
+  };
+
+  // Filtered Merged Ledger for View (c) লেনদেন
+  const filteredMergedLedger = useMemo(() => {
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth();
+    const lastDate = new Date(curYear, curMonth - 1, 1);
+    const lastYear = lastDate.getFullYear();
+    const lastMonth = lastDate.getMonth();
+
+    return computation.unifiedLedger.filter((entry) => {
+      if (ledgerDealerFilter !== 'all' && entry.dealerId !== ledgerDealerFilter) {
+        return false;
       }
+      if (ledgerTypeFilter !== 'all' && entry.ledgerType !== ledgerTypeFilter) {
+        return false;
+      }
+
+      if (ledgerPeriodFilter !== 'all') {
+        const d = new Date(entry.date);
+        if (Number.isNaN(d.getTime())) return false;
+        if (ledgerPeriodFilter === 'this_month') {
+          if (d.getFullYear() !== curYear || d.getMonth() !== curMonth) return false;
+        } else if (ledgerPeriodFilter === 'last_month') {
+          if (d.getFullYear() !== lastYear || d.getMonth() !== lastMonth) return false;
+        } else if (ledgerPeriodFilter === 'custom') {
+          const entryDay = entry.date.slice(0, 10);
+          if (customStartDate && entryDay < customStartDate) return false;
+          if (customEndDate && entryDay > customEndDate) return false;
+        }
+      }
+
+      if (ledgerSearch.trim()) {
+        const q = ledgerSearch.trim().toLowerCase();
+        const matches =
+          entry.dealerShopName.toLowerCase().includes(q) ||
+          entry.dealerName.toLowerCase().includes(q) ||
+          entry.dealerId.toLowerCase().includes(q) ||
+          entry.id.toLowerCase().includes(q) ||
+          (entry.referenceNumber || '').toLowerCase().includes(q) ||
+          entry.productSummary.toLowerCase().includes(q) ||
+          (entry.notes || '').toLowerCase().includes(q);
+        if (!matches) return false;
+      }
+
       return true;
     });
-  }, [transactions, txnDealerFilter, txnTypeFilter, txnSearchQuery]);
+  }, [
+    computation.unifiedLedger,
+    ledgerDealerFilter,
+    ledgerTypeFilter,
+    ledgerPeriodFilter,
+    customStartDate,
+    customEndDate,
+    ledgerSearch,
+  ]);
+
+  const hasLedgerFilters =
+    ledgerDealerFilter !== 'all' ||
+    ledgerTypeFilter !== 'all' ||
+    ledgerPeriodFilter !== 'all' ||
+    ledgerSearch.trim() !== '';
+
+  const clearLedgerFilters = () => {
+    setLedgerDealerFilter('all');
+    setLedgerTypeFilter('all');
+    setLedgerPeriodFilter('all');
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setLedgerSearch('');
+  };
+
+  const handleLedgerRowEdit = (entry: UnifiedLedgerEntry) => {
+    if (entry.sourceKind === 'transaction' && entry.rawTransaction) {
+      handleOpenEditTransaction(entry.rawTransaction);
+    } else if (entry.sourceKind === 'payment' && entry.rawPayment) {
+      handleOpenEditPayment(entry.rawPayment);
+    }
+  };
+
+  const handleLedgerRowCopy = (entry: UnifiedLedgerEntry) => {
+    if (entry.sourceKind === 'transaction' && entry.rawTransaction) {
+      handleOpenCopyTransaction(entry.rawTransaction);
+    } else if (entry.sourceKind === 'payment' && entry.rawPayment) {
+      handleOpenCopyPayment(entry.rawPayment);
+    }
+  };
+
+  const handleLedgerRowDelete = (entry: UnifiedLedgerEntry) => {
+    if (entry.sourceKind === 'transaction') {
+      requestDeleteTransaction(entry.id);
+    } else if (entry.sourceKind === 'payment') {
+      requestDeletePayment(entry.id);
+    }
+  };
 
   return (
-    <div className="space-y-6">
-      {/* Module Title Header */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 p-6 rounded-3xl text-white shadow-xl relative overflow-hidden">
-        <div className="absolute right-0 top-0 bottom-0 opacity-10 pointer-events-none flex items-center pr-8">
-          <Building2 className="w-64 h-64 text-emerald-400" />
-        </div>
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2.5 mb-1.5">
-              <span className="px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-bold border border-emerald-500/30 tracking-wide uppercase">
-                {isBn ? 'অভ্যন্তরীণ ম্যানেজমেন্ট ওয়ার্কস্পেস' : 'Internal Management Workspace'}
-              </span>
-              <span className="text-slate-400 text-xs">{isBn ? 'কেনাক্স বিডি একাউন্টস' : 'KenaX BD Accounts'}</span>
+    <div className="min-h-screen bg-[#FFF9EC] -m-3 sm:-m-6 p-3 sm:p-6 space-y-5 overflow-x-hidden">
+      {/* Clean Page Header & Navigation */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs px-4 py-3.5 sm:px-5 sm:py-4">
+        <div className="flex items-center justify-between gap-3">
+          {/* Page Heading matching sidebar: "ডিলার ব্যবস্থাপনা" */}
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5" />
             </div>
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight flex items-center gap-3">
-              {isBn ? 'ডিলার ব্যবস্থাপনা ও লেজার' : 'Dealer Management & Ledger'}
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight truncate">
+              ডিলার ব্যবস্থাপনা
             </h1>
-            <p className="text-slate-300 text-xs sm:text-sm mt-1 max-w-2xl">
-              {isBn
-                ? 'কেনাক্স বিডি ডিলারদের অভ্যন্তরীণ হিসাববিজ্ঞান: পারচেজ, ইনভয়েস, পেমেন্ট এবং ট্রানজেকশন লেজার।'
-                : 'Internal bookkeeping for KenaX BD dealers: purchases, invoices, payments, payables, and transactions ledger.'}
-            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              onClick={() => {
-                setEditingDealer(null);
-                setIsDealerModalOpen(true);
-              }}
-              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-500/25 flex items-center gap-2 transition"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isBn ? 'নতুন ডিলার যোগ করুন' : 'Add Dealer'}</span>
-            </button>
-            <button
-              onClick={() => {
-                setModalDealerIdForTxn(selectedDealerId || undefined);
-                setIsTxnModalOpen(true);
-              }}
-              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs sm:text-sm border border-white/20 flex items-center gap-2 transition"
-            >
-              <Receipt className="w-4 h-4" />
-              <span>{isBn ? 'নতুন পারচেজ প্রবেশ' : 'New Purchase'}</span>
-            </button>
-            <button
-              onClick={() => {
-                setModalDealerIdForPayment(selectedDealerId || undefined);
-                setIsPaymentModalOpen(true);
-              }}
-              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs sm:text-sm border border-white/20 flex items-center gap-2 transition"
-            >
-              <Wallet className="w-4 h-4" />
-              <span>{isBn ? 'পেমেন্ট রেকর্ড করুন' : 'Record Payment'}</span>
-            </button>
+          {/* Primary Actions — Uniform Soft-Square Icon-Only Buttons with Bangla Tooltips */}
+          <div className="flex items-center gap-2 shrink-0">
+            <DealerIconActionButton
+              variant="primary"
+              label="নতুন ডিলার যোগ করুন"
+              icon={<UserPlus className="w-[18px] h-[18px]" />}
+              onClick={handleOpenAddDealer}
+            />
+
+            <DealerIconActionButton
+              variant="default"
+              label="নতুন ক্রয় যোগ করুন"
+              icon={<CartPlusIcon className="w-[18px] h-[18px]" />}
+              onClick={() =>
+                handleOpenAddTransaction(
+                  activeView === 'profile' && selectedDealer ? selectedDealer.id : undefined
+                )
+              }
+            />
+
+            <DealerIconActionButton
+              variant="default"
+              label="পেমেন্ট রেকর্ড করুন"
+              icon={<Wallet className="w-[18px] h-[18px]" />}
+              tooltipAlign="right"
+              onClick={() =>
+                handleOpenAddPayment(
+                  activeView === 'profile' && selectedDealer ? selectedDealer.id : undefined,
+                  false
+                )
+              }
+            />
           </div>
         </div>
 
-        {/* Inner Tabs Navigation */}
-        <div className="flex items-center gap-1 mt-6 pt-4 border-t border-white/10 overflow-x-auto pb-1 scrollbar-none">
+        {/* THREE VIEWS Navigation Bar: (a) সারাংশ, (b) সব ডিলার, (c) লেনদেন + (d) ডিলার প্রোফাইল */}
+        <div className="flex items-center gap-1.5 mt-3.5 pt-3 border-t border-slate-100 overflow-x-auto no-scrollbar">
           <button
-            onClick={() => setActiveTab('dashboard')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
-              activeTab === 'dashboard'
-                ? 'bg-white text-slate-900 shadow-md'
-                : 'text-slate-300 hover:bg-white/10'
+            type="button"
+            onClick={() => setActiveView('summary')}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              activeView === 'summary'
+                ? 'bg-[#0F766E] text-white'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/70'
             }`}
           >
-            <BarChart3 className="w-4 h-4" />
-            <span>{isBn ? 'ওভারভিউ ড্যাশবোর্ড' : 'Overview Dashboard'}</span>
+            <LayoutDashboard className="w-4 h-4" />
+            <span>সারাংশ</span>
           </button>
 
           <button
-            onClick={() => setActiveTab('directory')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
-              activeTab === 'directory'
-                ? 'bg-white text-slate-900 shadow-md'
-                : 'text-slate-300 hover:bg-white/10'
+            type="button"
+            onClick={() => setActiveView('directory')}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              activeView === 'directory'
+                ? 'bg-[#0F766E] text-white'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/70'
             }`}
           >
             <Users className="w-4 h-4" />
-            <span>{isBn ? `ডিলার ডিরেক্টরি (${dealers.length})` : `Dealer Directory (${dealers.length})`}</span>
+            <span>সব ডিলার ({formatBanglaCount(computation.nonArchivedDealerRows.length)})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveView('ledger')}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              activeView === 'ledger'
+                ? 'bg-[#0F766E] text-white'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/70'
+            }`}
+          >
+            <BookOpen className="w-4 h-4" />
+            <span>লেনদেন ({formatBanglaCount(computation.unifiedLedger.length)})</span>
           </button>
 
           {selectedDealer && (
             <button
-              onClick={() => setActiveTab('profile')}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
-                activeTab === 'profile'
-                  ? 'bg-white text-slate-900 shadow-md'
-                  : 'text-slate-300 hover:bg-white/10'
+              type="button"
+              onClick={() => setActiveView('profile')}
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                activeView === 'profile'
+                  ? 'bg-[#0F766E] text-white'
+                  : 'bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/25'
               }`}
             >
-              <Building2 className="w-4 h-4 text-emerald-500" />
-              <span>{isBn ? `প্রোফাইল: ${selectedDealer.shopName || selectedDealer.name}` : `Profile: ${selectedDealer.shopName || selectedDealer.name}`}</span>
+              <span>প্রোফাইল: {selectedDealer.shopName}</span>
             </button>
           )}
-
-          <button
-            onClick={() => setActiveTab('transactions')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
-              activeTab === 'transactions'
-                ? 'bg-white text-slate-900 shadow-md'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Receipt className="w-4 h-4" />
-            <span>{isBn ? `ট্রানজেকশন তালিকা (${transactions.length})` : `Transactions (${transactions.length})`}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('payments')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
-              activeTab === 'payments'
-                ? 'bg-white text-slate-900 shadow-md'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Wallet className="w-4 h-4" />
-            <span>{isBn ? `পেমেন্ট লেজার (${payments.length})` : `Payments Ledger (${payments.length})`}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('documents')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
-              activeTab === 'documents'
-                ? 'bg-white text-slate-900 shadow-md'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <FileText className="w-4 h-4" />
-            <span>{isBn ? `ইনভয়েস ও ফাইলসমূহ (${documents.length})` : `Invoices & Files (${documents.length})`}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('reports')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
-              activeTab === 'reports'
-                ? 'bg-white text-slate-900 shadow-md'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Printer className="w-4 h-4" />
-            <span>{isBn ? 'স্টেটমেন্ট ও এক্সপোর্ট' : 'Statements & Export'}</span>
-          </button>
         </div>
       </div>
 
-      {activeTab === 'dashboard' && (
-        <CollapsibleAnalyticsPanel
-          title={isBn ? 'ডিলার পেমেন্ট ও পারচেজ চার্ট' : 'Dealer Payables & Purchase Analytics'}
-          defaultOpen={true}
-        >
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <SaasDonutChart
-              title={isBn ? 'মোট পরিশোধ বনাম বকেয়া অনুপাত' : 'Paid vs Outstanding Payable Split'}
-              subtitle={isBn ? 'সর্বমোট ডিলার হিসাবের সারাংশ' : 'Aggregate dealer settlement progress'}
-              data={dealerAnalytics.ledgerSlices}
-              valueFormat="currency"
-              centerLabel={isBn ? 'মোট পারচেজ' : 'Total Billed'}
-              emptyText={isBn ? 'এখনও কোনো ডিলার লেনদেন নেই' : 'No dealer transactions recorded yet'}
-            />
-            <SaasBarChart
-              title={isBn ? 'শীর্ষ ডিলার পারচেজ বনাম পেমেন্ট' : 'Top Dealers: Purchases vs Paid'}
-              subtitle={isBn ? 'বারে ক্লিক করে ডিলার প্রোফাইল দেখুন' : 'Click a dealer bar to open ledger profile'}
-              data={dealerAnalytics.topDealerBars}
-              valueFormat="currency"
-              secondaryFormat="currency"
-              primaryLabel={isBn ? 'পারচেজ' : 'Purchased'}
-              secondaryLabel={isBn ? 'পরিশোধিত' : 'Paid'}
-              barColor="#0284C7"
-              secondaryColor="#059669"
-              emptyText={isBn ? 'চার্ট দেখানোর জন্য পারচেজ যুক্ত করুন' : 'Record dealer purchases to populate chart'}
-              onSelectBar={(item) => {
-                if (item.id) handleViewDealerProfile(item.id);
-              }}
-            />
-          </div>
-        </CollapsibleAnalyticsPanel>
-      )}
-
-      {/* Main Content Areas based on activeTab */}
-      {activeTab === 'dashboard' && (
+      {/* VIEW (a): সারাংশ */}
+      {activeView === 'summary' && (
         <DealerDashboardView
-          stats={stats}
-          dealers={dealers}
-          transactions={transactions}
-          payments={payments}
-          documents={documents}
-          onOpenNewTransaction={() => {
-            setModalDealerIdForTxn(undefined);
-            setIsTxnModalOpen(true);
-          }}
-          onOpenNewPayment={() => {
-            setModalDealerIdForPayment(undefined);
-            setIsPaymentModalOpen(true);
-          }}
-          onOpenNewDocument={() => {
-            setModalDealerIdForDoc(undefined);
-            setIsDocModalOpen(true);
-          }}
-          onViewDealerProfile={handleViewDealerProfile}
-          onViewTransaction={(txnId) => {
-            setActiveTab('transactions');
-            setTxnSearchQuery(txnId);
-          }}
-          onPreviewDocument={(doc) => setPreviewDoc(doc)}
+          computation={computation}
+          onOpenNewTransaction={(dealerId) => handleOpenAddTransaction(dealerId)}
+          onOpenQuickPayment={(dealerId) => handleOpenAddPayment(dealerId, true)}
+          onViewDealerProfile={handleSelectDealerProfileById}
+          onNavigateToLedger={() => setActiveView('ledger')}
         />
       )}
 
-      {activeTab === 'directory' && (
+      {/* VIEW (b): সব ডিলার */}
+      {activeView === 'directory' && (
         <DealerDirectoryView
-          dealers={dealers}
-          onOpenAddDealer={() => {
-            setEditingDealer(null);
-            setIsDealerModalOpen(true);
-          }}
-          onEditDealer={(dealer) => {
-            setEditingDealer(dealer);
-            setIsDealerModalOpen(true);
-          }}
-          onViewProfile={handleViewDealerProfile}
+          computation={computation}
+          onSelectDealer={handleSelectDealerProfile}
+          onEditDealer={handleOpenEditDealer}
+          onQuickPayDealer={handleOpenQuickPay}
           onArchiveDealer={handleArchiveDealer}
-          onUnarchiveDealer={handleUnarchiveDealer}
+          onAddDealer={handleOpenAddDealer}
+          onPrintStatement={(dealer) => handlePrintStatement(dealer, 'all')}
+          highlightedDealerId={highlightedDealerId}
         />
       )}
 
-      {activeTab === 'profile' && selectedDealer && (
-        <DealerProfileView
-          dealer={selectedDealer}
-          transactions={transactions.filter((t) => t.dealerId === selectedDealer.id)}
-          payments={payments.filter((p) => p.dealerId === selectedDealer.id)}
-          documents={documents.filter((d) => d.dealerId === selectedDealer.id)}
-          returns={returns.filter((r) => r.dealerId === selectedDealer.id)}
-          onBack={() => setActiveTab('directory')}
-          onOpenNewTransaction={(dlrId) => {
-            setModalDealerIdForTxn(dlrId);
-            setIsTxnModalOpen(true);
-          }}
-          onOpenNewPayment={(dlrId) => {
-            setModalDealerIdForPayment(dlrId);
-            setIsPaymentModalOpen(true);
-          }}
-          onOpenNewDocument={(dlrId) => {
-            setModalDealerIdForDoc(dlrId);
-            setIsDocModalOpen(true);
-          }}
-          onPreviewDocument={(doc) => setPreviewDoc(doc)}
-          onReversePayment={handleReversePayment}
-        />
-      )}
+      {/* VIEW (c): লেনদেন (Merged Transaction List & Payment Ledger) */}
+      {activeView === 'ledger' && (
+        <div className="space-y-4">
+          {/* Filter Bar: by dealer, by type, by date range, search */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {/* Search */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={ledgerSearch}
+                  onChange={(e) => setLedgerSearch(e.target.value)}
+                  placeholder="ইনভয়েস, ডিলার বা বিবরণ খুঁজুন..."
+                  className="w-full min-h-[44px] pl-10 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                />
+                {ledgerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLedgerSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
-      {activeTab === 'transactions' && (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Receipt className="w-5 h-5 text-emerald-500" />
-                Dealer Transactions Ledger
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                All recorded purchases, bills, returns, and debit/credit adjustments
-              </p>
-            </div>
-
-            <button
-              onClick={() => {
-                setModalDealerIdForTxn(undefined);
-                setIsTxnModalOpen(true);
-              }}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md flex items-center gap-2 self-start sm:self-auto"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Record New Transaction</span>
-            </button>
-          </div>
-
-          {/* Search & Filter Bar */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              <input
-                type="text"
-                placeholder="Search transaction ID, dealer, reference..."
-                value={txnSearchQuery}
-                onChange={(e) => setTxnSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm"
-              />
-            </div>
-
-            <select
-              value={txnDealerFilter}
-              onChange={(e) => setTxnDealerFilter(e.target.value)}
-              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium"
-            >
-              <option value="all">All Dealers</option>
-              {dealers.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.shopName || d.name}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={txnTypeFilter}
-              onChange={(e) => setTxnTypeFilter(e.target.value)}
-              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium"
-            >
-              <option value="all">All Transaction Types</option>
-              <option value="purchase">Purchase from Dealer</option>
-              <option value="sale_to_dealer">Sale to Dealer</option>
-              <option value="return_outward">Return Outward</option>
-              <option value="adjustment_credit">Credit Adjustment</option>
-              <option value="adjustment_debit">Debit Adjustment</option>
-            </select>
-          </div>
-
-          {/* Transactions Table */}
-          {filteredAllTransactions.length === 0 ? (
-            <div className="text-center py-12 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700">
-              <Receipt className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-              <h3 className="font-bold text-slate-700 dark:text-slate-300">No Transactions Found</h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Try adjusting your search filters or add a new dealer transaction entry.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold bg-slate-50 dark:bg-slate-800/50">
-                    <th className="p-3">Txn ID & Date</th>
-                    <th className="p-3">Dealer</th>
-                    <th className="p-3">Type</th>
-                    <th className="p-3">Ref / Invoice</th>
-                    <th className="p-3 text-right">Total (BDT)</th>
-                    <th className="p-3 text-right">Paid</th>
-                    <th className="p-3 text-right">Due Balance</th>
-                    <th className="p-3 text-center">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
-                  {filteredAllTransactions.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                      <td className="p-3">
-                        <span className="font-mono font-bold text-slate-900 dark:text-white block">
-                          {t.id}
-                        </span>
-                        <span className="text-xs text-slate-400">{t.transactionDate}</span>
-                      </td>
-                      <td className="p-3">
-                        <button
-                          onClick={() => handleViewDealerProfile(t.dealerId)}
-                          className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline text-left block"
-                        >
-                          {t.dealerName || 'Dealer'}
-                        </button>
-                      </td>
-                      <td className="p-3">
-                        <span className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 font-bold text-xs uppercase">
-                          {t.transactionType.replace('_', ' ')}
-                        </span>
-                      </td>
-                      <td className="p-3 font-mono text-slate-600 dark:text-slate-300">
-                        {t.referenceNumber || (t as any).purchaseBillNumber || 'N/A'}
-                      </td>
-                      <td className="p-3 text-right font-bold text-slate-900 dark:text-white">
-                        ৳{t.totalAmount.toLocaleString()}
-                      </td>
-                      <td className="p-3 text-right font-semibold text-emerald-600 dark:text-emerald-400">
-                        ৳{t.amountPaid.toLocaleString()}
-                      </td>
-                      <td className="p-3 text-right font-bold text-amber-600 dark:text-amber-400">
-                        ৳{t.remainingAmount.toLocaleString()}
-                      </td>
-                      <td className="p-3 text-center">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-xs font-bold uppercase ${
-                            t.status === 'completed'
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                              : t.status === 'partially_paid'
-                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
-                              : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
-                          }`}
-                        >
-                          {t.status.replace('_', ' ')}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'payments' && (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Wallet className="w-5 h-5 text-emerald-500" />
-                Payments & Disbursements Ledger
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Record of all payments made to dealers or received from dealers
-              </p>
-            </div>
-
-            <button
-              onClick={() => {
-                setModalDealerIdForPayment(undefined);
-                setIsPaymentModalOpen(true);
-              }}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md flex items-center gap-2 self-start sm:self-auto"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Record Payment</span>
-            </button>
-          </div>
-
-          {/* Payments Table */}
-          {payments.length === 0 ? (
-            <div className="text-center py-12 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700">
-              <Wallet className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-              <h3 className="font-bold text-slate-700 dark:text-slate-300">No Payment Records Yet</h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Record payment vouchers or bank transfer details to update dealer dues.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold bg-slate-50 dark:bg-slate-800/50">
-                    <th className="p-3">Payment ID & Date</th>
-                    <th className="p-3">Dealer</th>
-                    <th className="p-3">Direction</th>
-                    <th className="p-3">Method & Ref</th>
-                    <th className="p-3 text-right">Amount (BDT)</th>
-                    <th className="p-3 text-center">Status</th>
-                    <th className="p-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
-                  {payments.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                      <td className="p-3">
-                        <span className="font-mono font-bold text-slate-900 dark:text-white block">
-                          {p.id}
-                        </span>
-                        <span className="text-xs text-slate-400">{p.paymentDate}</span>
-                      </td>
-                      <td className="p-3">
-                        <button
-                          onClick={() => handleViewDealerProfile(p.dealerId)}
-                          className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline text-left block"
-                        >
-                          {p.dealerName || 'Dealer'}
-                        </button>
-                      </td>
-                      <td className="p-3">
-                        <span
-                          className={`px-2 py-1 rounded-md text-xs font-bold ${
-                            p.paymentDirection === 'paid_to_dealer'
-                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                          }`}
-                        >
-                          {p.paymentDirection === 'paid_to_dealer' ? 'Paid to Dealer' : 'Received'}
-                        </span>
-                      </td>
-                      <td className="p-3 font-mono">
-                        <span className="block font-bold text-slate-800 dark:text-slate-200">
-                          {p.paymentMethod}
-                        </span>
-                        <span className="text-xs text-slate-400">{p.transactionReference || 'N/A'}</span>
-                      </td>
-                      <td className="p-3 text-right font-black text-slate-900 dark:text-white text-base">
-                        ৳{p.amount.toLocaleString()}
-                      </td>
-                      <td className="p-3 text-center">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-xs font-bold uppercase ${
-                            p.verificationStatus === 'verified'
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                              : p.verificationStatus === 'reversed'
-                              ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
-                              : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
-                          }`}
-                        >
-                          {p.verificationStatus}
-                        </span>
-                      </td>
-                      <td className="p-3 text-right">
-                        {p.verificationStatus !== 'reversed' && (
-                          <button
-                            onClick={() => handleReversePayment(p.id)}
-                            className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-bold text-xs border border-red-200 transition"
-                            title="Reverse Payment"
-                          >
-                            Reverse
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'documents' && (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <FileText className="w-5 h-5 text-emerald-500" />
-                Invoices & Document Repository
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Uploaded dealer invoices, bills, receipts, delivery challans, and proof of payments
-              </p>
-            </div>
-
-            <button
-              onClick={() => {
-                setModalDealerIdForDoc(undefined);
-                setIsDocModalOpen(true);
-              }}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md flex items-center gap-2 self-start sm:self-auto"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Upload Document</span>
-            </button>
-          </div>
-
-          {documents.length === 0 ? (
-            <div className="text-center py-12 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700">
-              <FileText className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-              <h3 className="font-bold text-slate-700 dark:text-slate-300">No Uploaded Documents</h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Upload dealer PDF invoices or scanned bill photos to attach them securely to dealer records.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {documents.map((doc) => (
-                <div
-                  key={doc.id}
-                  className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 space-y-3 flex flex-col justify-between"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="px-2.5 py-0.5 rounded-md bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300 font-bold text-xs uppercase">
-                        {doc.documentType.replace('_', ' ')}
-                      </span>
-                      <span className="text-xs text-slate-400">{doc.uploadedAt.split('T')[0]}</span>
-                    </div>
-
-                    <h4 className="font-bold text-sm text-slate-900 dark:text-white line-clamp-1">
-                      {doc.title || doc.fileName}
-                    </h4>
-
-                    <p className="text-xs text-slate-500 line-clamp-1">
-                      Dealer: <strong>{doc.dealerName || 'Dealer'}</strong>
-                    </p>
-
-                    {doc.invoiceNumber && (
-                      <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
-                        Invoice #: <strong>{doc.invoiceNumber}</strong>
-                      </p>
-                    )}
-
-                    {doc.invoiceTotal ? (
-                      <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                        Amount: ৳{doc.invoiceTotal.toLocaleString()}
-                      </p>
-                    ) : null}
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center gap-2">
-                    <button
-                      onClick={() => setPreviewDoc(doc)}
-                      className="flex-1 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 hover:bg-slate-100 transition"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Preview</span>
-                    </button>
-                    <a
-                      href={doc.fileUrl}
-                      download={doc.fileName || 'invoice'}
-                      className="p-1.5 rounded-xl bg-emerald-50 text-emerald-600 hover:bg-emerald-100 border border-emerald-200 transition"
-                      title="Download File"
-                    >
-                      <Download className="w-4 h-4" />
-                    </a>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'reports' && (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-          <div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Printer className="w-5 h-5 text-emerald-500" />
-              Dealer Account Statements & Reports
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Generate printable PDF statements or export complete transaction ledgers
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Dealer Wise Statement Generator */}
-            <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 space-y-4">
-              <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                <FileText className="w-4 h-4 text-emerald-500" />
-                <span>Generate Individual Dealer Statement</span>
-              </h3>
-
-              <div className="space-y-3">
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
-                  Select Dealer:
-                </label>
+              {/* Dealer Filter */}
+              <div className="relative">
+                <Filter className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <select
-                  id="reportDealerSelect"
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold"
+                  value={ledgerDealerFilter}
+                  onChange={(e) => setLedgerDealerFilter(e.target.value)}
+                  aria-label="ডিলার ফিল্টার"
+                  className="w-full min-h-[44px] pl-8 pr-6 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:bg-white focus:outline-none focus:border-[#0F766E]"
                 >
-                  {dealers.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.shopName || d.name} ({d.id})
-                    </option>
-                  ))}
+                  <option value="all">সব ডিলার</option>
+                  {dealers
+                    .filter((d) => d.status !== 'archived')
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.shopName} ({d.id})
+                      </option>
+                    ))}
                 </select>
+              </div>
 
-                <button
-                  onClick={() => {
-                    const sel = (document.getElementById('reportDealerSelect') as HTMLSelectElement)?.value;
-                    const dlr = dealers.find((d) => d.id === sel);
-                    if (dlr) {
-                      const html = generateDealerStatementHtml(dlr);
-                      const win = window.open('', '_blank');
-                      if (win) {
-                        win.document.write(html);
-                        win.document.close();
-                      }
-                    }
-                  }}
-                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md flex items-center justify-center gap-2 transition"
+              {/* Entry Type Filter */}
+              <div>
+                <select
+                  value={ledgerTypeFilter}
+                  onChange={(e) =>
+                    setLedgerTypeFilter(
+                      e.target.value as
+                        | 'all'
+                        | 'ক্রয়'
+                        | 'বিক্রি'
+                        | 'পেমেন্ট'
+                        | 'ফেরত'
+                        | 'সমন্বয়'
+                    )
+                  }
+                  aria-label="লেনদেনের ধরন ফিল্টার"
+                  className="w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:bg-white focus:outline-none focus:border-[#0F766E]"
                 >
-                  <Printer className="w-4 h-4" />
-                  <span>Print Account Statement (PDF)</span>
-                </button>
+                  <option value="all">সব ধরন (ক্রয় / পেমেন্ট / ফেরত / সমন্বয়)</option>
+                  <option value="ক্রয়">ক্রয়</option>
+                  <option value="বিক্রি">বিক্রি</option>
+                  <option value="পেমেন্ট">পেমেন্ট</option>
+                  <option value="ফেরত">ফেরত</option>
+                  <option value="সমন্বয়">সমন্বয়</option>
+                </select>
+              </div>
+
+              {/* Date Range Filter */}
+              <div>
+                <select
+                  value={ledgerPeriodFilter}
+                  onChange={(e) =>
+                    setLedgerPeriodFilter(
+                      e.target.value as 'all' | 'this_month' | 'last_month' | 'custom'
+                    )
+                  }
+                  aria-label="তারিখ সীমা ফিল্টার"
+                  className="w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                >
+                  <option value="all">সব সময়</option>
+                  <option value="this_month">এই মাস</option>
+                  <option value="last_month">গত মাস</option>
+                  <option value="custom">নির্দিষ্ট তারিখ সীমা</option>
+                </select>
               </div>
             </div>
 
-            {/* CSV Export Tool */}
-            <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 space-y-4">
-              <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                <Download className="w-4 h-4 text-emerald-500" />
-                <span>Export Transaction Ledger (CSV)</span>
-              </h3>
+            {ledgerPeriodFilter === 'custom' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    শুরুর তারিখ
+                  </label>
+                  <input
+                    type="date"
+                    value={customStartDate}
+                    onChange={(e) => setCustomStartDate(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    শেষের তারিখ
+                  </label>
+                  <input
+                    type="date"
+                    value={customEndDate}
+                    onChange={(e) => setCustomEndDate(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800"
+                  />
+                </div>
+              </div>
+            )}
 
-              <p className="text-xs text-slate-500">
-                Download full Excel/CSV transaction data including item details, unit prices, sub-totals, discounts, delivery charges, and payments.
-              </p>
+            {/* Quick Type Chips + Filter Reset */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['all', 'ক্রয়', 'পেমেন্ট', 'ফেরত', 'সমন্বয়'] as const).map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => setLedgerTypeFilter(type)}
+                    className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold transition-colors ${
+                      ledgerTypeFilter === type
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    {type === 'all' ? 'সব এন্ট্রি' : type}
+                  </button>
+                ))}
+              </div>
 
-              <button
-                onClick={() => exportDealerTransactionsCsv()}
-                className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-slate-200 text-white dark:text-slate-900 font-bold text-xs sm:text-sm shadow-md flex items-center justify-center gap-2 transition"
-              >
-                <Download className="w-4 h-4" />
-                <span>Export All Transactions to CSV</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {hasLedgerFilters && (
+                  <button
+                    type="button"
+                    onClick={clearLedgerFilters}
+                    className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>ফিল্টার মুছুন</span>
+                  </button>
+                )}
+                <span className="text-xs font-bold text-slate-500">
+                  মোট এন্ট্রি: {formatBanglaCount(filteredMergedLedger.length)}
+                </span>
+              </div>
             </div>
           </div>
+
+          {/* Merged Ledger Entries */}
+          {computation.unifiedLedger.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center mx-auto mb-3">
+                <BookOpen className="w-6 h-6" />
+              </div>
+              <p className="text-sm font-bold text-slate-700 mb-3">
+                খাতায় এখনো কোনো ক্রয় বা পেমেন্ট রেকর্ড করা হয়নি
+              </p>
+              <button
+                type="button"
+                onClick={() => handleOpenAddTransaction(undefined)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-[#0F766E]/45 bg-[#0F766E]/5 text-[#0F766E] text-xs font-semibold hover:bg-[#0F766E]/10 transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ প্রথম লেনদেন যোগ করুন</span>
+              </button>
+            </div>
+          ) : filteredMergedLedger.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center">
+              <p className="text-sm font-bold text-slate-800 mb-3">
+                নির্বাচিত ফিল্টারে কোনো লেনদেন পাওয়া যায়নি
+              </p>
+              <button
+                type="button"
+                onClick={clearLedgerFilters}
+                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#0F766E] text-white text-xs font-bold hover:bg-[#0D655E] transition-colors"
+              >
+                <X className="w-4 h-4" />
+                <span>ফিল্টার মুছুন</span>
+              </button>
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+              <div className="divide-y divide-slate-100">
+                {filteredMergedLedger.map((entry) => {
+                  const chipStyle = getLedgerTypeChipStyle(entry.ledgerType);
+                  const canModify =
+                    entry.sourceKind === 'transaction' || entry.sourceKind === 'payment';
+                  const entryDealer = dealers.find((d) => d.id === entry.dealerId);
+
+                  return (
+                    <div
+                      key={entry.entryKey}
+                      className="p-4 hover:bg-[#FFF9EC]/50 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${chipStyle}`}
+                          >
+                            {entry.ledgerType}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              entryDealer && handleSelectDealerProfile(entryDealer)
+                            }
+                            className="font-bold text-slate-900 hover:text-[#0F766E] text-sm"
+                          >
+                            {entry.dealerShopName}
+                          </button>
+
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono font-bold">
+                            {entry.dealerId}
+                          </span>
+
+                          <span className="text-xs font-mono font-bold text-slate-600">
+                            {entry.id}
+                          </span>
+
+                          {entry.referenceNumber && (
+                            <span className="text-xs font-mono text-slate-500">
+                              (বিল: {entry.referenceNumber})
+                            </span>
+                          )}
+
+                          <span className="text-xs font-semibold text-slate-500">
+                            {formatBanglaDate(entry.date)}
+                          </span>
+
+                          {entry.isEdited && (
+                            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              সংশোধিত
+                            </span>
+                          )}
+                        </div>
+
+                        {entry.productSummary && (
+                          <p className="text-xs font-semibold text-slate-700">
+                            {entry.productSummary}
+                          </p>
+                        )}
+                        {entry.notes && (
+                          <p className="text-[11px] text-slate-500">{entry.notes}</p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                          {entry.paymentMethod && (
+                            <span>মাধ্যম: {entry.paymentMethod}</span>
+                          )}
+                          {entry.discountAmount > 0 && (
+                            <span className="text-emerald-700 font-bold">
+                              ডিসকাউন্ট: {formatBanglaCurrency(entry.discountAmount)}
+                            </span>
+                          )}
+                          {entry.paymentDueDate && (
+                            <span>
+                              পরিশোধের শেষ তারিখ: {formatBanglaDate(entry.paymentDueDate)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between lg:justify-end gap-3 shrink-0">
+                        <div className="flex items-center gap-3">
+                          <div className="text-right">
+                            <span className="text-[10px] font-bold text-slate-500 block">
+                              পরিমাণ
+                            </span>
+                            <span className="text-sm font-black text-slate-900">
+                              {formatBanglaCurrency(entry.amount)}
+                            </span>
+                          </div>
+
+                          <div className="px-3 py-1.5 rounded-xl bg-[#FFF9EC] border border-[#0F766E]/20 text-right">
+                            <span className="text-[10px] font-bold text-slate-500 block">
+                              ডিলার চলমান বকেয়া
+                            </span>
+                            <span className="text-xs font-black text-slate-900">
+                              {formatBanglaCurrency(entry.runningDueAfterEntry)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Labelled Tinted Row Action Chips — Section 2 & Section 4 */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {entryDealer && (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectDealerProfile(entryDealer)}
+                              className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 text-xs font-bold"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>দেখুন</span>
+                            </button>
+                          )}
+
+                          {canModify && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleLedgerRowCopy(entry)}
+                                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 text-xs font-bold"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>আগের মতো আরেকটা</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleLedgerRowEdit(entry)}
+                                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 text-xs font-bold"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>এডিট</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleLedgerRowDelete(entry)}
+                                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 text-xs font-bold"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>মুছুন</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Modals */}
+      {/* VIEW (d): DEALER PROFILE */}
+      {activeView === 'profile' && selectedDealer && (
+        <DealerProfileView
+          dealer={selectedDealer}
+          computation={computation}
+          transactions={transactions}
+          payments={payments}
+          documents={documents}
+          onBack={() => setActiveView('directory')}
+          onEditDealer={handleOpenEditDealer}
+          onAddTransaction={(dealerId) => handleOpenAddTransaction(dealerId)}
+          onEditTransaction={handleOpenEditTransaction}
+          onCopyTransaction={handleOpenCopyTransaction}
+          onDeleteTransaction={requestDeleteTransaction}
+          onAddPayment={(dealerId) => handleOpenAddPayment(dealerId, false)}
+          onEditPayment={handleOpenEditPayment}
+          onCopyPayment={handleOpenCopyPayment}
+          onDeletePayment={requestDeletePayment}
+          onAddDocument={(dealerId) => handleOpenAddDocument(dealerId)}
+          onPreviewDocument={(doc) => setPreviewDoc(doc)}
+          onPrintStatement={(dealer, period) => handlePrintStatement(dealer, period)}
+          onExportCsv={(dealerId, period) => handleExportCsv(dealerId, period)}
+          onSavePrivateNote={handleSavePrivateNote}
+        />
+      )}
+
+      {/* Add / Edit Dealer Modal — Section 10 */}
       {isDealerModalOpen && (
         <DealerModal
-          dealer={editingDealer}
-          existingDealers={dealers}
-          onSave={handleSaveDealer}
           onClose={() => {
             setIsDealerModalOpen(false);
             setEditingDealer(null);
           }}
+          onSave={handleSaveDealer}
+          dealer={editingDealer}
+          existingDealers={dealers}
         />
       )}
 
-      {isTxnModalOpen && (
+      {/* Add / Edit / Copy Transaction Modal — Section 4 & 6 */}
+      {isTxModalOpen && (
         <DealerTransactionModal
-          dealers={dealers}
+          onClose={() => {
+            setIsTxModalOpen(false);
+            setEditingTx(null);
+            setCopyFromTx(null);
+          }}
+          onSave={handleSaveNewTransaction}
+          onUpdate={handleUpdateTransaction}
+          dealers={dealers.filter((d) => d.status !== 'archived')}
+          selectedDealerId={preselectedDealerId}
+          editingTransaction={editingTx}
+          templateTransaction={copyFromTx}
           products={products}
-          selectedDealerId={modalDealerIdForTxn}
-          onSave={handleSaveTransaction}
-          onClose={() => setIsTxnModalOpen(false)}
         />
       )}
 
+      {/* Add / Quick-Pay / Edit / Copy Payment Modal — Section 4 */}
       {isPaymentModalOpen && (
         <DealerPaymentModal
-          dealers={dealers}
+          onClose={() => {
+            setIsPaymentModalOpen(false);
+            setEditingPayment(null);
+            setCopyFromPayment(null);
+            setQuickPayMode(false);
+          }}
+          onSave={handleSaveNewPayment}
+          onUpdate={handleUpdatePayment}
+          dealers={dealers.filter((d) => d.status !== 'archived')}
           transactions={transactions}
-          selectedDealerId={modalDealerIdForPayment}
-          selectedTransactionId={modalTxnIdForPayment}
-          onSave={handleSavePayment}
-          onClose={() => setIsPaymentModalOpen(false)}
+          selectedDealerId={preselectedDealerId}
+          editingPayment={editingPayment}
+          templatePayment={copyFromPayment}
+          quickMode={quickPayMode}
         />
       )}
 
+      {/* Document Upload Modal */}
       {isDocModalOpen && (
         <DealerDocumentModal
-          dealers={dealers}
-          transactions={transactions}
-          selectedDealerId={modalDealerIdForDoc}
-          selectedTransactionId={modalTxnIdForDoc}
-          onSave={handleSaveDocument}
           onClose={() => setIsDocModalOpen(false)}
+          onSave={handleSaveDocument}
+          dealers={dealers.filter((d) => d.status !== 'archived')}
+          transactions={transactions}
+          selectedDealerId={preselectedDealerId}
         />
       )}
 
+      {/* Document Preview Modal */}
       {previewDoc && (
-        <DocumentPreviewModal document={previewDoc} onClose={() => setPreviewDoc(null)} />
+        <DocumentPreviewModal
+          onClose={() => setPreviewDoc(null)}
+          document={previewDoc}
+        />
+      )}
+
+      {/* Delete Entry Confirmation Dialog — Section 4 */}
+      {pendingDeleteEntry && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">
+                  এন্ট্রি মুছে ফেলার নিশ্চিতকরণ
+                </h3>
+                <p className="text-xs font-semibold text-slate-600 mt-1">
+                  আপনি কি নিশ্চিতভাবে{' '}
+                  <span className="font-bold text-slate-900">
+                    {pendingDeleteEntry.label}
+                  </span>{' '}
+                  মুছে ফেলতে চান? এটি মুছে ফেললে ডিলারের বকেয়া হিসাব স্বয়ংক্রিয়ভাবে পুনরায় গণনা করা হবে।
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteEntry(null)}
+                className="min-h-[42px] px-4 py-2 rounded-full bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteEntry}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-rose-600 text-white text-xs font-bold hover:bg-rose-700"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>হ্যাঁ, মুছে ফেলুন</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

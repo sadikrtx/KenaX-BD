@@ -1,0 +1,462 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  X,
+  AlertTriangle,
+  Copy,
+  Check,
+  RefreshCw,
+  ExternalLink,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
+import {
+  CATALOGUE_BY_ID,
+  type IntegrationCatalogueItem,
+  type IntegrationPublicState,
+} from '../../../lib/integrationCatalogue.ts';
+import { connectIntegration } from '../../../lib/integrationsApiClient.ts';
+import { signInWithGoogleDrive } from '../../../lib/googleDriveService.ts';
+import { IntegrationLogo } from './IntegrationLogo.tsx';
+
+interface IntegrationSetupModalProps {
+  integrationId: string;
+  currentState?: IntegrationPublicState | null;
+  onClose: () => void;
+  onConnected?: () => void;
+  onOpenOwnerTab?: (tabId: string) => void;
+}
+
+function generateVerifyTokenValue(): string {
+  const bytes = new Uint8Array(12);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return `knx_wa_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function stripLetterPrefix(label: string): string {
+  return String(label || '').replace(/^\(?[কখগঘঙচছজঝ]\)?\s*[.)]?\s*/, '').trim();
+}
+
+export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
+  integrationId,
+  currentState,
+  onClose,
+  onConnected,
+}) => {
+  const item: IntegrationCatalogueItem | undefined = CATALOGUE_BY_ID[integrationId];
+
+  const [publicValues, setPublicValues] = useState<Record<string, any>>({});
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!item) return;
+    const savedPub = currentState?.publicConfig || {};
+    const initialPub: Record<string, any> = { ...savedPub };
+
+    if (item.modeSelector && !initialPub[item.modeSelector.field]) {
+      initialPub[item.modeSelector.field] = item.modeSelector.defaultValue;
+    }
+    if (item.supportsSandboxToggle && !initialPub.environment) {
+      initialPub.environment = 'sandbox';
+    }
+    if (item.autoVerifyTokenField && !initialPub[item.autoVerifyTokenField]) {
+      initialPub[item.autoVerifyTokenField] = generateVerifyTokenValue();
+    }
+    if (item.id === 'turnstile') {
+      if (initialPub.protectCheckout === undefined) initialPub.protectCheckout = true;
+      if (initialPub.protectLogin === undefined) initialPub.protectLogin = true;
+      if (initialPub.protectRegister === undefined) initialPub.protectRegister = true;
+    }
+
+    setPublicValues(initialPub);
+    setSecretValues({});
+    setRevealedSecrets({});
+    setErrorMsg(null);
+  }, [integrationId, item, currentState?.publicConfig]);
+
+  const activeModeValue = useMemo(() => {
+    if (!item?.modeSelector) return '';
+    return String(publicValues[item.modeSelector.field] || item.modeSelector.defaultValue);
+  }, [item, publicValues]);
+
+  const visibleFields = useMemo(() => {
+    if (!item) return [];
+    return item.fields.filter((f) => {
+      if (!f.whenMode) return true;
+      const currentVal = String(publicValues[f.whenMode.field] || item.modeSelector?.defaultValue || '');
+      return f.whenMode.values.includes(currentVal);
+    });
+  }, [item, publicValues]);
+
+  if (!item) return null;
+
+  const secretMeta = currentState?.secretMeta || {};
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://kenaxbd.com';
+
+  const webhookCopyUrl =
+    item.id === 'whatsapp'
+      ? `${origin}/api/webhooks/whatsapp`
+      : item.id === 'telegram'
+        ? `${origin}/api/telegram/webhook`
+        : item.id === 'steadfast'
+          ? `${origin}/api/courier/steadfast-webhook`
+          : null;
+
+  const handleCopy = (val: string, key: string) => {
+    if (!val) return;
+    navigator.clipboard.writeText(val).catch(() => {});
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1600);
+  };
+
+  const handleGoogleDriveOAuth = async () => {
+    setDriveLoading(true);
+    setErrorMsg(null);
+    try {
+      const authRes = await signInWithGoogleDrive();
+      if (!authRes?.accessToken) {
+        setErrorMsg('Google Drive অনুমোদন থেকে টোকেন পাওয়া যায়নি।');
+        return;
+      }
+      const nextPub = {
+        ...publicValues,
+        userEmail: authRes.user?.email || publicValues.userEmail || '',
+      };
+      setPublicValues(nextPub);
+      setSecretValues((prev) => ({ ...prev, token: authRes.accessToken }));
+
+      const res = await connectIntegration('google_drive', nextPub, {
+        token: authRes.accessToken,
+      });
+      if (res.ok && res.result?.ok) {
+        onConnected?.();
+        onClose();
+      } else {
+        setErrorMsg(
+          res.result?.messageBn || res.error || 'Google Drive সংযোগ ব্যর্থ হয়েছে। আবার চেষ্টা করুন।'
+        );
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Google Drive লগইন বাতিল বা ব্যর্থ হয়েছে।');
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    const cleanPublic: Record<string, any> = { ...publicValues };
+    const cleanSecrets: Record<string, string> = {};
+
+    for (const f of visibleFields) {
+      if (f.secret) {
+        const val = String(secretValues[f.key] || '').trim();
+        if (val) {
+          cleanSecrets[f.key] = val;
+        }
+      }
+    }
+
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await connectIntegration(item.id, cleanPublic, cleanSecrets);
+      const ok = Boolean(res.ok && res.result?.ok);
+      if (ok) {
+        onConnected?.();
+        onClose();
+      } else {
+        setErrorMsg(res.result?.messageBn || res.error || 'সংযোগ যাচাই ব্যর্থ হয়েছে।');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'সার্ভারে সংযোগ ব্যর্থ হয়েছে।');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={submitting ? undefined : onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={item.name}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-md max-h-[90vh] overflow-y-auto bg-[#FFF9EC] rounded-t-3xl sm:rounded-2xl border border-[#EAE0C8] shadow-2xl flex flex-col"
+      >
+        <div className="sm:hidden pt-2.5 flex justify-center bg-white rounded-t-3xl">
+          <span className="w-10 h-1.5 rounded-full bg-[#D9CCA8]" />
+        </div>
+
+        {/* Minimal Header: Official Logo + Name + Close */}
+        <div className="px-4 sm:px-5 pt-3.5 pb-3.5 border-b border-[#EAE0C8] bg-white sm:rounded-t-2xl flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <IntegrationLogo id={item.id} size="sm" />
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+              {item.name}
+            </h3>
+          </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onClose}
+            aria-label="বন্ধ করুন"
+            className="w-9 h-9 rounded-xl bg-[#FFF9EC] hover:bg-[#EAE0C8]/60 text-slate-700 flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
+          {/* Google Drive 1-Click OAuth */}
+          {item.id === 'google_drive' && (
+            <button
+              type="button"
+              disabled={driveLoading || submitting}
+              onClick={handleGoogleDriveOAuth}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {driveLoading ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <ExternalLink className="w-4 h-4" />
+              )}
+              <span>
+                {driveLoading ? 'সংযোগ হচ্ছে...' : 'Google অ্যাকাউন্ট দিয়ে সংযোগ'}
+              </span>
+            </button>
+          )}
+
+          {/* Optional Mode Selector (clean, no letter prefixes) */}
+          {item.modeSelector && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-extrabold text-slate-800">
+                {item.modeSelector.labelBn}
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {item.modeSelector.options.map((opt) => {
+                  const active = activeModeValue === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() =>
+                        setPublicValues((prev) => ({
+                          ...prev,
+                          [item.modeSelector!.field]: opt.value,
+                        }))
+                      }
+                      className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-bold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-teal-50 border-[#0F766E] text-[#0F766E]'
+                          : 'bg-white border-[#EAE0C8] text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {stripLetterPrefix(opt.labelBn)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Required Fields ONLY */}
+          <div className="rounded-2xl bg-white border border-[#EAE0C8] p-4 space-y-3.5">
+            {visibleFields.map((field) => {
+              if (field.type === 'checkbox') {
+                return (
+                  <label
+                    key={field.key}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer min-h-[44px]"
+                  >
+                    <span className="text-xs font-bold text-slate-800">{field.labelBn}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(publicValues[field.key])}
+                      onChange={(e) =>
+                        setPublicValues((prev) => ({
+                          ...prev,
+                          [field.key]: e.target.checked,
+                        }))
+                      }
+                      className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                    />
+                  </label>
+                );
+              }
+
+              if (field.type === 'select') {
+                return (
+                  <div key={field.key}>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      {field.labelBn}
+                      {field.required && <span className="text-rose-600 ml-0.5">*</span>}
+                    </label>
+                    <select
+                      value={String(publicValues[field.key] || field.options?.[0]?.value || '')}
+                      onChange={(e) =>
+                        setPublicValues((prev) => ({
+                          ...prev,
+                          [field.key]: e.target.value,
+                        }))
+                      }
+                      className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E] font-semibold"
+                    >
+                      {(field.options || []).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.labelBn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+
+              const isSecret = Boolean(field.secret);
+              const isRevealed = Boolean(revealedSecrets[field.key]);
+              const existingMeta = secretMeta[field.key];
+              const isStored = Boolean(isSecret && existingMeta?.configured);
+              const val = isSecret
+                ? secretValues[field.key] ?? ''
+                : String(publicValues[field.key] ?? '');
+
+              return (
+                <div key={field.key}>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="text-xs font-bold text-slate-800">
+                      {field.labelBn}
+                      {field.required && !isStored && <span className="text-rose-600 ml-0.5">*</span>}
+                    </label>
+                    {isStored && (
+                      <span className="text-[11px] font-mono font-bold text-[#0F766E] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
+                        set ••••{existingMeta.last4}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="relative flex items-center gap-2">
+                    <input
+                      type={isSecret ? (isRevealed ? 'text' : 'password') : field.type}
+                      value={val}
+                      autoComplete="off"
+                      required={Boolean(field.required && !isStored)}
+                      placeholder={isStored ? `set ••••${existingMeta.last4}` : field.placeholder || ''}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        if (isSecret) {
+                          setSecretValues((prev) => ({ ...prev, [field.key]: nextVal }));
+                        } else {
+                          setPublicValues((prev) => ({ ...prev, [field.key]: nextVal }));
+                        }
+                      }}
+                      className={`w-full min-h-[44px] px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E] ${
+                        isSecret ? 'pr-10' : ''
+                      }`}
+                    />
+                    {isSecret && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedSecrets((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
+                        }
+                        aria-label={isRevealed ? 'লুকান' : 'দেখুন'}
+                        className="absolute right-2.5 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {isRevealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    )}
+                    {item.autoVerifyTokenField === field.key && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(String(publicValues[field.key] || ''), 'verify_tok')}
+                        aria-label="কপি করুন"
+                        className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'verify_tok' ? (
+                          <Check className="w-4 h-4 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  {field.hintBn && (
+                    <p className="mt-1 text-[11px] text-slate-500 leading-snug">{field.hintBn}</p>
+                  )}
+                </div>
+              );
+            })}
+
+            {webhookCopyUrl && (
+              <div className="pt-1 border-t border-slate-100">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Webhook URL
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={webhookCopyUrl}
+                    className="flex-1 min-h-[40px] px-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl text-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(webhookCopyUrl, 'wh_url')}
+                    aria-label="Webhook URL কপি করুন"
+                    className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {copiedKey === 'wh_url' ? (
+                      <Check className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                    <span>কপি</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Inline Error (stays open on failure) */}
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-900 flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* ONE Primary Button */}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full min-h-[44px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            {submitting && <RefreshCw className="w-4 h-4 animate-spin" />}
+            <span>{submitting ? 'সংযোগ হচ্ছে...' : 'সংযোগ করুন'}</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};

@@ -181,7 +181,7 @@ function termMatches(target: string, query: string): boolean {
   if (normQuery.includes(normTarget) || normTarget.includes(normQuery)) return true;
 
   // Check synonym map
-  for (const [key, synonyms] of Object.entries(SYNONYM_MAP)) {
+  for (const synonyms of Object.values(SYNONYM_MAP)) {
     const keyMatchedInQuery = synonyms.some(s => normQuery.includes(s));
     const keyMatchedInTarget = synonyms.some(s => normTarget.includes(s));
     if (keyMatchedInQuery && keyMatchedInTarget) {
@@ -500,7 +500,7 @@ export function searchCatalogHierarchicalMatrix(
       }
 
       // Check synonyms against description & title
-      for (const [sKey, synList] of Object.entries(SYNONYM_MAP)) {
+      for (const synList of Object.values(SYNONYM_MAP)) {
         if (synList.some(s => s === w)) {
           // Check if any synonym is in title or description
           if (synList.some(s => pNameNorm.includes(s) || pBnNorm.includes(s))) {

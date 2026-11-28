@@ -1,33 +1,25 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Search,
   ChevronLeft,
   ChevronRight,
   CheckCircle,
   Clock,
-  Truck,
-  XCircle,
   CreditCard,
   AlertCircle,
-  ExternalLink,
   X,
   Plus,
   ShoppingBag,
   Trash2,
-  Check,
   UserCheck,
-  Copy,
   User,
   Phone,
   MapPin,
   ShieldAlert,
   ShieldX,
-  Link2,
-  Zap,
   Edit3,
   Package,
 } from 'lucide-react';
-import { SiWhatsapp } from 'react-icons/si';
 import { useLanguage } from '../../context/LanguageContext';
 import { hasPermission } from '../../lib/permissions';
 import type {
@@ -39,46 +31,59 @@ import type {
   OrderItem,
   SiteSettings,
   CourierFraudReport,
-  IpGeoLocation,
   ActivityLog,
+  BlockedIpEntry,
 } from '../../types/index.ts';
 import { getOptimizedImageUrl, handleImageError } from '../../utils/imageOptimizer';
 import {
   checkCourierFraud,
   formatAdvanceDeliveryMessage,
   normalizePhoneForCourier,
+  hasConfiguredCourierApi,
+  getCachedCourierFraud,
 } from '../../lib/courierFraudService';
-import { dispatchFakeOrderAlerts } from '../../lib/fakeOrderAlertService';
-import { AdminEditOrderModal } from './AdminEditOrderModal';
-import { AdminIpSecurityModal } from './AdminIpSecurityModal';
-import { OrderLocationMapModal } from './OrderLocationMapModal';
-import { getIpVersion } from '../../utils/ipUtils';
 import {
-  SUPPORTED_COURIERS,
-  resolveCourierTrackingUrl,
-  getCourierPortalUrl,
-} from '../../utils/courierUtils';
+  getStaffOrdersTableLayoutFromDB,
+  saveStaffOrdersTableLayoutToDB,
+} from '../../lib/firebase';
+import { dispatchFakeOrderAlerts } from '../../lib/fakeOrderAlertService';
+import { AdminIpSecurityModal } from './AdminIpSecurityModal';
+import {
+  resolveAreaToDeliveryZone,
+  computeCourierKhataSummary,
+} from '../../utils/deliveryZoneHelper';
 
 import {
   type OrderTabId,
   type OrderColumnId,
+  type OrderColumnLayout,
   type OrderFiltersState,
   ESSENTIAL_ORDER_COLUMNS,
-  DEFAULT_VISIBLE_ORDER_COLUMNS,
+  DEFAULT_ORDER_COLUMN_LAYOUT,
   INITIAL_ORDER_FILTERS,
-  sanitizeVisibleOrderColumns,
+  sanitizeOrderColumnLayout,
+  getOrderedVisibleColumns,
+  reorderColumnList,
   computeOrderStatusCounts,
   computeDuplicateMaps,
   applyOrderFilters,
   validateStatusTransition,
   exportOrdersToCsv,
   getOrderTabBucket,
+  mergeFraudReportMapIfChanged,
+  pruneOrderSelectionIfChanged,
 } from './orders/orderHelpers';
 import { OrderStatusTabs } from './orders/OrderStatusTabs';
 import { OrderFilterToolbar } from './orders/OrderFilterToolbar';
 import { OrderBulkActionBar } from './orders/OrderBulkActionBar';
 import { OrderTable } from './orders/OrderTable';
-import { OrderDetailsPage } from './orders/OrderDetailsPage';
+import { CourierCheckDetailsModal } from './orders/CourierCheckDonut';
+import { CourierSelectorModal } from './orders/CourierSelectorModal';
+import {
+  OrderDetailWorkspace,
+  type OrderStatusUpdateOptions,
+  type OrderWorkspaceMode,
+} from './orders/detail';
 import { BatchInvoiceModal } from './orders/BatchInvoiceModal';
 import {
   SaasDonutChart,
@@ -88,6 +93,19 @@ import {
 } from './charts/AdminCharts';
 import { searchOrdersInFirestore } from '../../lib/firestorePagination';
 import { adminDataCache } from '../../lib/adminCache';
+import { buildAdminUrlWithDestination } from '../../utils/adminRoutingGuard';
+import {
+  getCurrentNavId,
+  loadNavViewSnapshot,
+  saveNavViewSnapshot,
+  loadRouteStateFallback,
+  saveRouteStateFallback,
+  pushNavHistory,
+  replaceNavHistory,
+  navigateBackOrFallback,
+  useHistoryModal,
+  restoreNavScroll,
+} from '../../utils/navigationHistory';
 
 interface AdminOrdersProps {
   orders: Order[];
@@ -100,12 +118,13 @@ interface AdminOrdersProps {
     trackingNumber?: string,
     handledByStaff?: { id?: string; name?: string; role?: string },
     adminNotes?: string,
-    trackingUrl?: string
+    trackingUrl?: string,
+    options?: OrderStatusUpdateOptions
   ) => void;
   onUpdateOrder?: (orderId: string, updates: Partial<Order>) => void;
   onVerifyPayment: (orderId: string) => void;
   onPrintInvoice: (order: Order) => void;
-  onAddOrder?: (newOrder: Order) => void;
+  onAddOrder?: (newOrder: Order) => Promise<Order | void> | Order | void;
   currentRole: UserRole;
   currentStaff: StaffUser | null;
   initialScope?:
@@ -119,9 +138,24 @@ interface AdminOrdersProps {
     | 'fake_order'
     | 'my_orders';
   settings?: SiteSettings;
+  onUpdateSettings?: (settings: SiteSettings) => Promise<void> | void;
+  blockedIps?: BlockedIpEntry[];
+  onBlockIp?: (params: {
+    ip: string;
+    customerName?: string;
+    reason?: string;
+    sourceOrderId?: string;
+  }) => Promise<void>;
   isConfirmedOrdersTab?: boolean;
   initialSearchQuery?: string;
+  initialOpenOrderId?: string | null;
+  onClearInitialOpenOrderId?: () => void;
+  initialCreatePrefill?: Order | null;
+  onClearInitialCreatePrefill?: () => void;
   onNavigateToOrdersWithSearch?: (searchQuery: string) => void;
+  onNavigateToIntegration?: () => void;
+  onOpenProductPerformance?: (productId: string) => void;
+  onOpenCustomerPerformance?: (customerKey: string) => void;
   activityLogs?: ActivityLog[];
   onRecordAudit?: (
     action: string,
@@ -137,10 +171,14 @@ interface AdminOrdersProps {
       source?: string;
     }
   ) => void;
+  initialTabOverride?: OrderTabId | null;
+  onClearInitialTabOverride?: () => void;
+  initialOpenCreateModal?: boolean;
+  onClearInitialOpenCreateModal?: () => void;
   cacheScope?: string;
 }
 
-const COLUMNS_STORAGE_KEY = 'kenax_admin_order_columns_v2';
+const COLUMNS_LAYOUT_STORAGE_PREFIX = 'kenax_admin_order_columns_v3';
 
 export const AdminOrders: React.FC<AdminOrdersProps> = ({
   orders = [],
@@ -155,10 +193,24 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   currentStaff,
   initialScope,
   settings,
+  onUpdateSettings,
+  blockedIps = [],
+  onBlockIp,
   isConfirmedOrdersTab = false,
   initialSearchQuery = '',
+  initialOpenOrderId = null,
+  onClearInitialOpenOrderId,
+  initialCreatePrefill = null,
+  onClearInitialCreatePrefill,
   onNavigateToOrdersWithSearch,
+  onNavigateToIntegration,
+  onOpenProductPerformance,
+  onOpenCustomerPerformance,
   activityLogs = [],
+  initialTabOverride = null,
+  onClearInitialTabOverride,
+  initialOpenCreateModal = false,
+  onClearInitialOpenCreateModal,
   cacheScope,
 }) => {
   const effectiveCacheScope =
@@ -190,8 +242,17 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     currentStaff?.role === 'manager';
 
   // Core UI state
+  const ordersRouteFallbackKey = isConfirmedOrdersSection ? 'admin:confirmed-orders' : 'admin:orders';
+  const initialOrdersSnapshot = useMemo(() => {
+    const navSnap = loadNavViewSnapshot(getCurrentNavId())?.ordersState;
+    if (navSnap) return navSnap;
+    return loadRouteStateFallback<Record<string, any>>(ordersRouteFallbackKey);
+  }, []);
+
   const resolveInitialTab = (): OrderTabId => {
+    if (initialTabOverride) return initialTabOverride;
     if (initialSearchQuery) return 'all';
+    if (initialOrdersSnapshot?.activeTab) return initialOrdersSnapshot.activeTab as OrderTabId;
     if (isConfirmedOrdersSection) return 'confirmed';
     if (initialScope === 'processing') return 'processing';
     if (initialScope === 'delivered') return 'delivered';
@@ -201,47 +262,134 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   };
 
   const [activeTab, setActiveTab] = useState<OrderTabId>(resolveInitialTab);
-  const [searchQuery, setSearchQuery] = useState(initialSearchQuery || '');
-  const [filters, setFilters] = useState<OrderFiltersState>(INITIAL_ORDER_FILTERS);
-  const [ipFilterOverride, setIpFilterOverride] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<'createdAt' | 'totalAmount' | 'id'>('createdAt');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-  const [currentPage, setCurrentPage] = useState<number>(1);
-  const [rowsPerPage, setRowsPerPage] = useState<number>(10);
-
-  // Column visibility (persisted in localStorage, always preserving essential columns)
-  const [visibleColumns, setVisibleColumns] = useState<OrderColumnId[]>(() => {
-    try {
-      const saved = localStorage.getItem(COLUMNS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return sanitizeVisibleOrderColumns(parsed);
-        }
-      }
-    } catch {}
-    return DEFAULT_VISIBLE_ORDER_COLUMNS;
-  });
 
   useEffect(() => {
+    if (initialTabOverride) {
+      setActiveTab(initialTabOverride);
+      setCurrentPage(1);
+      onClearInitialTabOverride?.();
+    }
+  }, [initialTabOverride, onClearInitialTabOverride]);
+  const [searchQuery, setSearchQuery] = useState(
+    initialSearchQuery || (!initialTabOverride ? initialOrdersSnapshot?.searchQuery || '' : '')
+  );
+  const [filters, setFilters] = useState<OrderFiltersState>(
+    initialSearchQuery ? INITIAL_ORDER_FILTERS : initialOrdersSnapshot?.filters || INITIAL_ORDER_FILTERS
+  );
+  const [ipFilterOverride, setIpFilterOverride] = useState<string>(
+    initialSearchQuery ? 'all' : initialOrdersSnapshot?.ipFilterOverride || 'all'
+  );
+  const [sortBy, setSortBy] = useState<'createdAt' | 'totalAmount' | 'id'>(
+    initialOrdersSnapshot?.sortBy || 'createdAt'
+  );
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialOrdersSnapshot?.sortDir || 'desc');
+  const [currentPage, setCurrentPage] = useState<number>(
+    Number(initialOrdersSnapshot?.currentPage) > 0 ? Number(initialOrdersSnapshot?.currentPage) : 1
+  );
+  const [rowsPerPage, setRowsPerPage] = useState<number>(
+    Number(initialOrdersSnapshot?.rowsPerPage) > 0 ? Number(initialOrdersSnapshot?.rowsPerPage) : 10
+  );
+
+  // Per-staff column layout (order + visibility), persisted in localStorage + Firestore
+  const staffPrefKey = useMemo(() => {
+    const raw = currentStaff?.id || currentStaff?.email || currentRole || 'default';
+    return String(raw).replace(/[^a-zA-Z0-9._-]/g, '_');
+  }, [currentStaff?.id, currentStaff?.email, currentRole]);
+
+  const localLayoutStorageKey = `${COLUMNS_LAYOUT_STORAGE_PREFIX}:${staffPrefKey}`;
+
+  const readLocalColumnLayout = useCallback((storageKey: string): OrderColumnLayout => {
     try {
-      localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(visibleColumns));
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return sanitizeOrderColumnLayout(parsed);
+      }
     } catch {}
-  }, [visibleColumns]);
+    return DEFAULT_ORDER_COLUMN_LAYOUT;
+  }, []);
 
-  const handleToggleColumn = (colId: OrderColumnId) => {
-    if (ESSENTIAL_ORDER_COLUMNS.includes(colId)) return;
-    setVisibleColumns((prev) => {
-      const next = prev.includes(colId)
-        ? prev.filter((id) => id !== colId)
-        : [...prev, colId];
-      return sanitizeVisibleOrderColumns(next);
-    });
-  };
+  const [columnLayout, setColumnLayout] = useState<OrderColumnLayout>(() =>
+    readLocalColumnLayout(`${COLUMNS_LAYOUT_STORAGE_PREFIX}:${String(currentStaff?.id || currentStaff?.email || currentRole || 'default').replace(/[^a-zA-Z0-9._-]/g, '_')}`)
+  );
 
-  const handleResetColumns = () => {
-    setVisibleColumns(DEFAULT_VISIBLE_ORDER_COLUMNS);
-  };
+  // Sync per-staff saved layout from localStorage and Firestore when staff identity changes
+  useEffect(() => {
+    let cancelled = false;
+    setColumnLayout(readLocalColumnLayout(localLayoutStorageKey));
+
+    const remoteStaffId = currentStaff?.id || currentStaff?.email || '';
+    if (remoteStaffId) {
+      getStaffOrdersTableLayoutFromDB(remoteStaffId)
+        .then((remoteLayout) => {
+          if (cancelled || !remoteLayout) return;
+          const sanitized = sanitizeOrderColumnLayout(remoteLayout);
+          setColumnLayout(sanitized);
+          try {
+            localStorage.setItem(localLayoutStorageKey, JSON.stringify(sanitized));
+          } catch {}
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [localLayoutStorageKey, currentStaff?.id, currentStaff?.email, readLocalColumnLayout]);
+
+  const persistColumnLayout = useCallback(
+    (nextLayout: OrderColumnLayout) => {
+      const sanitized = sanitizeOrderColumnLayout(nextLayout);
+      try {
+        localStorage.setItem(localLayoutStorageKey, JSON.stringify(sanitized));
+      } catch {}
+      const remoteStaffId = currentStaff?.id || currentStaff?.email || '';
+      if (remoteStaffId) {
+        saveStaffOrdersTableLayoutToDB(remoteStaffId, sanitized).catch(() => {});
+      }
+    },
+    [localLayoutStorageKey, currentStaff?.id, currentStaff?.email]
+  );
+
+  const orderedVisibleColumns = useMemo(
+    () => getOrderedVisibleColumns(columnLayout),
+    [columnLayout]
+  );
+
+  const handleToggleColumn = useCallback(
+    (colId: OrderColumnId) => {
+      if (ESSENTIAL_ORDER_COLUMNS.includes(colId)) return;
+      setColumnLayout((prev) => {
+        const isHidden = prev.hidden.includes(colId);
+        const nextHidden = isHidden
+          ? prev.hidden.filter((id) => id !== colId)
+          : [...prev.hidden, colId];
+        const next = sanitizeOrderColumnLayout({ order: prev.order, hidden: nextHidden });
+        persistColumnLayout(next);
+        return next;
+      });
+    },
+    [persistColumnLayout]
+  );
+
+  const handleReorderColumns = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      setColumnLayout((prev) => {
+        const nextOrder = reorderColumnList(prev.order, fromIndex, toIndex);
+        if (nextOrder === prev.order) return prev;
+        const next = sanitizeOrderColumnLayout({ order: nextOrder, hidden: prev.hidden });
+        persistColumnLayout(next);
+        return next;
+      });
+    },
+    [persistColumnLayout]
+  );
+
+  const handleResetColumns = useCallback(() => {
+    const next = sanitizeOrderColumnLayout(DEFAULT_ORDER_COLUMN_LAYOUT);
+    setColumnLayout(next);
+    persistColumnLayout(next);
+  }, [persistColumnLayout]);
 
   useEffect(() => {
     if (initialSearchQuery) {
@@ -276,7 +424,19 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     };
   }, [searchQuery, effectiveCacheScope]);
 
-  // Scoped base orders (Reseller exclusion + Moderator isolation + targeted Firestore search merge)
+  const [showTestOrdersOnly, setShowTestOrdersOnly] = useState<boolean>(
+    Boolean(!initialSearchQuery && initialOrdersSnapshot?.showTestOrdersOnly)
+  );
+
+  const testOrdersCount = useMemo(
+    () =>
+      (orders || []).filter(
+        (o: any) => o && (o.isTest === true || o.isTestOrder === true || o.dataMode === 'test')
+      ).length,
+    [orders]
+  );
+
+  // Scoped base orders (Reseller exclusion + Test-data separation + Moderator isolation + targeted Firestore search merge)
   const scopedOrders = useMemo(() => {
     const mergedInput =
       remoteSearchedOrders.length > 0 && searchQuery.trim().length >= 4
@@ -294,6 +454,17 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
 
     return mergedInput.filter((order) => {
       if (!order) return false;
+      const isTestOrd = Boolean(
+        (order as any).isTest === true ||
+          (order as any).isTestOrder === true ||
+          (order as any).dataMode === 'test'
+      );
+      if (showTestOrdersOnly) {
+        if (!isTestOrd) return false;
+      } else {
+        if (isTestOrd) return false;
+      }
+
       const isResellerOrder = Boolean(
         (order as any).resellerId ||
           (order as any).resellerStoreName ||
@@ -314,15 +485,19 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
 
       return true;
     });
-  }, [orders, remoteSearchedOrders, searchQuery, isModeratorRole, currentStaff]);
+  }, [orders, remoteSearchedOrders, searchQuery, isModeratorRole, currentStaff, showTestOrdersOnly]);
 
-  // Courier fraud checks map
+  // Courier fraud checks map (by orderId and session-cached by phone)
   const [fraudReports, setFraudReports] = useState<Record<string, CourierFraudReport>>({});
+  const [fraudReportsByPhone, setFraudReportsByPhone] = useState<Record<string, CourierFraudReport>>({});
+  const [loadingCourierPhones, setLoadingCourierPhones] = useState<Set<string>>(() => new Set());
   const [checkingFraudFor, setCheckingFraudFor] = useState<string | null>(null);
   const [selectedFraudModalReport, setSelectedFraudModalReport] = useState<{
-    report: CourierFraudReport;
+    report: CourierFraudReport | null;
     order: Order;
   } | null>(null);
+
+  const courierApiConfigured = useMemo(() => hasConfiguredCourierApi(settings), [settings]);
 
   // Toast notifications
   const [toastMessage, setToastMessage] = useState<{ text: string; tone?: 'success' | 'error' } | null>(null);
@@ -470,32 +645,117 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     return filteredOrders.slice(start, start + rowsPerPage);
   }, [filteredOrders, safeCurrentPage, rowsPerPage]);
 
-  // Background check courier success rate for visible page orders
+  // Automatic background Courier Check per unique phone number when a courier API is configured
   useEffect(() => {
-    const pageSlice = paginatedOrders.slice(0, 15);
-    pageSlice.forEach((order) => {
-      const phone = order.customerMobile || order.deliveryMobile;
-      if (phone && !fraudReports[order.id] && !order.courierCheckSummary) {
-        checkCourierFraud(phone, {
-          apiKey: settings?.steadfastApiKey,
-          secretKey: settings?.steadfastSecretKey,
-        })
-          .then((rep) => {
-            setFraudReports((prev) => (prev[order.id] ? prev : { ...prev, [order.id]: rep }));
-          })
-          .catch(() => {});
+    if (!courierApiConfigured) return;
+
+    let cancelled = false;
+    const phoneToOrderIds = new Map<string, string[]>();
+
+    for (const order of paginatedOrders) {
+      const rawPhone = order.deliveryMobile || order.customerMobile || order.phone || '';
+      const normPhone = normalizePhoneForCourier(rawPhone);
+      if (!normPhone || normPhone.length < 10) continue;
+      const list = phoneToOrderIds.get(normPhone) || [];
+      list.push(order.id);
+      phoneToOrderIds.set(normPhone, list);
+    }
+
+    if (phoneToOrderIds.size === 0) return;
+
+    // 1. Hydrate immediately from session cache without network calls
+    const hydratedByPhone: Record<string, CourierFraudReport> = {};
+    const hydratedByOrder: Record<string, CourierFraudReport> = {};
+    const uncachedPhones: string[] = [];
+
+    for (const [normPhone, orderIds] of phoneToOrderIds.entries()) {
+      const cached = getCachedCourierFraud(normPhone);
+      if (cached) {
+        hydratedByPhone[normPhone] = cached;
+        for (const oid of orderIds) {
+          hydratedByOrder[oid] = cached;
+        }
+      } else {
+        uncachedPhones.push(normPhone);
       }
-    });
-  }, [paginatedOrders, settings?.steadfastApiKey, settings?.steadfastSecretKey]);
+    }
+
+    if (Object.keys(hydratedByPhone).length > 0) {
+      setFraudReportsByPhone((prev) => mergeFraudReportMapIfChanged(prev, hydratedByPhone));
+      setFraudReports((prev) => mergeFraudReportMapIfChanged(prev, hydratedByOrder));
+    }
+
+    if (uncachedPhones.length === 0) return;
+
+    // 2. Fetch uncached unique phones in small batches (5 concurrent)
+    const runBatches = async () => {
+      const BATCH_SIZE = 5;
+      for (let i = 0; i < uncachedPhones.length; i += BATCH_SIZE) {
+        if (cancelled) return;
+        const batch = uncachedPhones.slice(i, i + BATCH_SIZE);
+
+        setLoadingCourierPhones((prev) => {
+          if (batch.every((p) => prev.has(p))) return prev;
+          const next = new Set(prev);
+          batch.forEach((p) => next.add(p));
+          return next;
+        });
+
+        await Promise.all(
+          batch.map(async (normPhone) => {
+            try {
+              const rep = await checkCourierFraud(normPhone);
+              if (cancelled) return;
+              const orderIds = phoneToOrderIds.get(normPhone) || [];
+              setFraudReportsByPhone((prev) =>
+                mergeFraudReportMapIfChanged(prev, { [normPhone]: rep })
+              );
+              setFraudReports((prev) => {
+                if (orderIds.length === 0) return prev;
+                const patch: Record<string, CourierFraudReport> = {};
+                for (const oid of orderIds) {
+                  patch[oid] = rep;
+                }
+                return mergeFraudReportMapIfChanged(prev, patch);
+              });
+            } catch {
+              // Silent fallback: neutral grey ring remains intact
+            } finally {
+              if (!cancelled) {
+                setLoadingCourierPhones((prev) => {
+                  if (!prev.has(normPhone)) return prev;
+                  const next = new Set(prev);
+                  next.delete(normPhone);
+                  return next;
+                });
+              }
+            }
+          })
+        );
+      }
+    };
+
+    runBatches();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    paginatedOrders,
+    courierApiConfigured,
+  ]);
 
   // Row selection & Bulk operations
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [isBulkBusy, setIsBulkBusy] = useState(false);
   const [batchPrintOrders, setBatchPrintOrders] = useState<Order[]>([]);
+  const [batchPrintDocType, setBatchPrintDocType] = useState<import('../../types').OrderPrintDocumentType>('half_invoice');
+  const [bulkBookingOrders, setBulkBookingOrders] = useState<Order[]>([]);
 
   // Clear invalid selections when page/filter changes
   useEffect(() => {
-    setSelectedOrderIds((prev) => prev.filter((id) => scopedOrders.some((o) => o.id === id)));
+    const validIds = new Set(scopedOrders.map((o) => o.id));
+    setSelectedOrderIds((prev) => pruneOrderSelectionIfChanged(prev, validIds));
   }, [scopedOrders]);
 
   const handleToggleSelectAll = () => {
@@ -514,22 +774,209 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     );
   };
 
-  // Order Details Drawer State
-  const [drawerOrder, setDrawerOrder] = useState<Order | null>(null);
-  const [drawerFocus, setDrawerFocus] = useState<'overview' | 'notes' | 'timeline'>('overview');
+  // Rebuilt Order Details Workspace State (view | edit | create on the same page)
+  const targetOrdersTab = isConfirmedOrdersSection ? 'confirmed-orders' : 'orders';
+  const [drawerOrder, setDrawerOrder] = useState<Order | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlOrderId = params.get('orderId');
+      const targetId = initialOpenOrderId || urlOrderId;
+      if (targetId) {
+        return orders.find((o) => o.id === targetId) || null;
+      }
+    } catch {}
+    return null;
+  });
+  const [workspaceMode, setWorkspaceMode] = useState<OrderWorkspaceMode>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const mode = params.get('orderMode');
+      if (mode === 'edit' || mode === 'create') return mode;
+    } catch {}
+    return 'view';
+  });
+  const [isWorkspaceCreateOpen, setIsWorkspaceCreateOpen] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('orderMode') === 'create';
+    } catch {}
+    return false;
+  });
+  const [createPrefillOrder, setCreatePrefillOrder] = useState<Order | null>(null);
+
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
+  const ordersListStateRef = useRef<Record<string, any>>({});
+  ordersListStateRef.current = {
+    activeTab,
+    searchQuery,
+    filters,
+    ipFilterOverride,
+    sortBy,
+    sortDir,
+    currentPage,
+    rowsPerPage,
+    showTestOrdersOnly,
+  };
+
+  // Persist current list filters/pagination when sitting on the orders list
+  useEffect(() => {
+    const stateSnapshot = {
+      activeTab,
+      searchQuery,
+      filters,
+      ipFilterOverride,
+      sortBy,
+      sortDir,
+      currentPage,
+      rowsPerPage,
+      showTestOrdersOnly,
+    };
+    saveRouteStateFallback(ordersRouteFallbackKey, stateSnapshot);
+    if (!drawerOrder && !isWorkspaceCreateOpen) {
+      saveNavViewSnapshot(getCurrentNavId(), { ordersState: stateSnapshot });
+    }
+  }, [
+    activeTab,
+    searchQuery,
+    filters,
+    ipFilterOverride,
+    sortBy,
+    sortDir,
+    currentPage,
+    rowsPerPage,
+    showTestOrdersOnly,
+    drawerOrder,
+    isWorkspaceCreateOpen,
+    ordersRouteFallbackKey,
+  ]);
+
+  // Open prefilled create workspace when navigated from Incomplete Orders
+  useEffect(() => {
+    if (!initialCreatePrefill) return;
+    const nextUrl = buildAdminUrlWithDestination(window.location.href, {
+      tab: targetOrdersTab,
+      extraParams: { orderId: null, orderMode: 'create' },
+    });
+    pushNavHistory(nextUrl, {
+      routeKey: 'admin:order-create',
+      snapshotBeforeLeave: {
+        view: 'admin-dashboard',
+        tab: targetOrdersTab,
+        ordersState: ordersListStateRef.current,
+      },
+    });
+    setDrawerOrder(null);
+    setWorkspaceMode('create');
+    setCreatePrefillOrder(initialCreatePrefill);
+    setIsWorkspaceCreateOpen(true);
+    onClearInitialCreatePrefill?.();
+  }, [initialCreatePrefill, onClearInitialCreatePrefill, targetOrdersTab]);
+
+  // Open order directly when navigated from Customer Performance / Payments / Cart Activities / Refresh URL
+  useEffect(() => {
+    let targetId = initialOpenOrderId;
+    if (!targetId) {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const urlOrderId = params.get('orderId');
+        if (urlOrderId && !drawerOrder && !isWorkspaceCreateOpen) {
+          targetId = urlOrderId;
+        }
+      } catch {}
+    }
+    if (!targetId) return;
+    const match = orders.find((o) => o.id === targetId);
+    if (match) {
+      let nextMode: OrderWorkspaceMode = 'view';
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('orderMode') === 'edit') nextMode = 'edit';
+      } catch {}
+      setIsWorkspaceCreateOpen(false);
+      setCreatePrefillOrder(null);
+      setWorkspaceMode(nextMode);
+      setDrawerOrder(match);
+      if (initialOpenOrderId) {
+        onClearInitialOpenOrderId?.();
+      }
+    }
+  }, [initialOpenOrderId, orders, onClearInitialOpenOrderId, drawerOrder, isWorkspaceCreateOpen]);
+
+  // Sync browser Back/Forward inside Orders (order details <-> list, restoring filters & scroll, unmounting workspace to release lock)
+  useEffect(() => {
+    const onOrdersPopState = (event: PopStateEvent) => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const urlTab = params.get('tab');
+        if (urlTab && urlTab !== targetOrdersTab && urlTab !== 'orders' && urlTab !== 'confirmed-orders') {
+          return;
+        }
+        const urlOrderId = params.get('orderId');
+        const urlOrderMode = params.get('orderMode');
+        if (urlOrderMode === 'create') {
+          setDrawerOrder(null);
+          setWorkspaceMode('create');
+          setIsWorkspaceCreateOpen(true);
+        } else if (urlOrderId) {
+          const match = ordersRef.current.find((o) => o.id === urlOrderId) || null;
+          setIsWorkspaceCreateOpen(false);
+          setCreatePrefillOrder(null);
+          setWorkspaceMode(urlOrderMode === 'edit' ? 'edit' : 'view');
+          setDrawerOrder(match);
+        } else {
+          setDrawerOrder(null);
+          setIsWorkspaceCreateOpen(false);
+          setCreatePrefillOrder(null);
+          setWorkspaceMode('view');
+          const snap = loadNavViewSnapshot((event.state as any)?.__knxNavId || getCurrentNavId());
+          const restored = snap?.ordersState;
+          if (restored) {
+            if (restored.activeTab) setActiveTab(restored.activeTab as OrderTabId);
+            if (typeof restored.searchQuery === 'string') setSearchQuery(restored.searchQuery);
+            if (restored.filters) setFilters(restored.filters);
+            if (typeof restored.ipFilterOverride === 'string') setIpFilterOverride(restored.ipFilterOverride);
+            if (restored.sortBy) setSortBy(restored.sortBy);
+            if (restored.sortDir) setSortDir(restored.sortDir);
+            if (typeof restored.currentPage === 'number') setCurrentPage(restored.currentPage);
+            if (typeof restored.rowsPerPage === 'number') setRowsPerPage(restored.rowsPerPage);
+            if (typeof restored.showTestOrdersOnly === 'boolean') setShowTestOrdersOnly(restored.showTestOrdersOnly);
+          }
+          if (snap) {
+            restoreNavScroll(snap.scrollY ?? 0, snap.mainScrollTop ?? 0);
+          }
+        }
+      } catch {}
+    };
+    window.addEventListener('popstate', onOrdersPopState);
+    return () => window.removeEventListener('popstate', onOrdersPopState);
+  }, [targetOrdersTab]);
 
   // Keep drawerOrder synced when orders update
   useEffect(() => {
     if (!drawerOrder) return;
     const latest = orders.find((o) => o.id === drawerOrder.id);
-    if (latest) setDrawerOrder(latest);
-  }, [orders, drawerOrder?.id]);
+    if (latest && latest !== drawerOrder) setDrawerOrder(latest);
+  }, [orders, drawerOrder]);
 
   const handleOpenOrderDrawer = (
     order: Order,
-    focus: 'overview' | 'notes' | 'timeline' = 'overview'
+    _focus: 'overview' | 'notes' | 'timeline' = 'overview'
   ) => {
-    setDrawerFocus(focus);
+    const nextUrl = buildAdminUrlWithDestination(window.location.href, {
+      tab: targetOrdersTab,
+      extraParams: { orderId: order.id, orderMode: 'view' },
+    });
+    pushNavHistory(nextUrl, {
+      routeKey: 'admin:order-detail',
+      snapshotBeforeLeave: {
+        view: 'admin-dashboard',
+        tab: targetOrdersTab,
+        ordersState: ordersListStateRef.current,
+      },
+    });
+    setIsWorkspaceCreateOpen(false);
+    setWorkspaceMode('view');
     setDrawerOrder(order);
   };
 
@@ -599,7 +1046,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       return;
     }
 
-    const validation = validateStatusTransition(order, nextStatus, isSuperAdmin);
+    const validation = validateStatusTransition(order, nextStatus, isSuperAdmin, currentRole, isBn);
     if (!validation.allowed) {
       showSaveNotification(validation.reason || 'Status transition not allowed.', 'error');
       return;
@@ -629,39 +1076,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     });
     setRefreshTick((t) => t + 1);
     showSaveNotification(`Order #${order.id} fulfillment set to "${nextFulfillment}".`);
-  };
-
-  const handleAddInternalNote = async (order: Order, note: string) => {
-    const entry = {
-      id: `note-${Date.now()}`,
-      note,
-      authorName: currentStaff?.name || 'Admin',
-      authorRole: currentStaff?.role || currentRole || 'admin',
-      createdAt: new Date().toISOString(),
-    };
-    const nextList = [entry, ...(order.internalNotesList || [])];
-
-    if (onUpdateOrder) {
-      onUpdateOrder(order.id, {
-        internalNotesList: nextList,
-        adminNotes: note,
-      });
-    }
-
-    try {
-      await fetch(`/api/orders/${encodeURIComponent(order.id)}/notes`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          note,
-          authorName: entry.authorName,
-          authorRole: entry.authorRole,
-        }),
-      });
-      setRefreshTick((t) => t + 1);
-    } catch {}
-
-    showSaveNotification(`Internal note added to #${order.id}.`);
   };
 
   const handleUnfakeOrder = (order: Order) => {
@@ -798,32 +1212,73 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     showSaveNotification(`Exported ${selected.length} orders to CSV.`);
   };
 
-  const handleBulkPrintInvoices = () => {
+  const handleBulkPrint = (
+    docType: import('../../types').OrderPrintDocumentType = 'half_invoice'
+  ) => {
     const selected = scopedOrders.filter((o) => selectedOrderIds.includes(o.id));
-    if (selected.length === 1) {
-      onPrintInvoice(selected[0]);
-      return;
-    }
+    if (selected.length === 0) return;
+    setBatchPrintDocType(docType);
     setBatchPrintOrders(selected);
   };
 
-  // Courier Fraud & Check handler
-  const handleCheckFraud = async (order: Order, e?: React.MouseEvent) => {
+  const handleBulkPrintInvoices = () => {
+    handleBulkPrint('half_invoice');
+  };
+
+  // Open Courier Check details modal immediately on donut click
+  const handleOpenCourierDetails = (
+    order: Order,
+    existingReport: CourierFraudReport | null,
+    e?: React.MouseEvent
+  ) => {
     if (e) e.stopPropagation();
-    const phone = order.customerMobile || order.deliveryMobile;
-    if (!phone) {
-      showSaveNotification('Customer phone number missing for courier check.', 'error');
+    const rawPhone = order.deliveryMobile || order.customerMobile || order.phone || '';
+    const normPhone = normalizePhoneForCourier(rawPhone);
+    const resolvedReport =
+      existingReport ||
+      fraudReports[order.id] ||
+      (normPhone ? fraudReportsByPhone[normPhone] : null) ||
+      (normPhone ? getCachedCourierFraud(normPhone) : null) ||
+      null;
+
+    setSelectedFraudModalReport({ order, report: resolvedReport });
+
+    // If courier API is configured and we don't have a session report yet, fetch silently for the modal
+    if (courierApiConfigured && normPhone.length >= 10 && !resolvedReport) {
+      handleCheckFraud(order, undefined, false);
+    }
+  };
+
+  // Courier Fraud & Check handler (manual refresh or action menu trigger)
+  const handleCheckFraud = async (
+    order: Order,
+    e?: React.MouseEvent,
+    forceFresh: boolean = true
+  ) => {
+    if (e) e.stopPropagation();
+    const phone = order.deliveryMobile || order.customerMobile || order.phone || '';
+    const normPhone = normalizePhoneForCourier(phone);
+    if (!normPhone || normPhone.length < 10) {
+      setSelectedFraudModalReport({ order, report: null });
+      return;
+    }
+
+    if (!courierApiConfigured) {
+      setSelectedFraudModalReport({
+        order,
+        report: fraudReports[order.id] || fraudReportsByPhone[normPhone] || null,
+      });
       return;
     }
 
     setCheckingFraudFor(order.id);
     try {
-      const rep = await checkCourierFraud(phone, {
-        apiKey: settings?.steadfastApiKey,
-        secretKey: settings?.steadfastSecretKey,
+      const rep = await checkCourierFraud(normPhone, {
+        forceFresh,
       });
+      setFraudReportsByPhone((prev) => ({ ...prev, [normPhone]: rep }));
       setFraudReports((prev) => ({ ...prev, [order.id]: rep }));
-      if (onUpdateOrder) {
+      if (onUpdateOrder && rep.totalOrders > 0) {
         onUpdateOrder(order.id, {
           courierCheckStatus:
             rep.riskLevel === 'safe'
@@ -845,7 +1300,46 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       setSelectedFraudModalReport({ report: rep, order });
     } catch (err) {
       console.error('Fraud check error:', err);
-      showSaveNotification('Failed to fetch courier check data.', 'error');
+      setSelectedFraudModalReport((prev) => prev || { order, report: null });
+    } finally {
+      setCheckingFraudFor(null);
+    }
+  };
+
+  // A6: Inline Courier Fraud Check for Order Details (strictly inline — NEVER opens popup, NEVER writes timeline)
+  const handleRunInlineFraudCheck = async (order: Order, forceFresh: boolean = false) => {
+    const phone = order.deliveryMobile || order.customerMobile || order.phone || '';
+    const normPhone = normalizePhoneForCourier(phone);
+    if (!normPhone || normPhone.length < 10 || !courierApiConfigured) return;
+
+    setCheckingFraudFor(order.id);
+    try {
+      const rep = await checkCourierFraud(normPhone, {
+        forceFresh,
+      });
+      setFraudReportsByPhone((prev) => ({ ...prev, [normPhone]: rep }));
+      setFraudReports((prev) => ({ ...prev, [order.id]: rep }));
+      if (onUpdateOrder && rep.totalOrders > 0) {
+        onUpdateOrder(order.id, {
+          courierCheckStatus:
+            rep.riskLevel === 'safe'
+              ? 'verified'
+              : rep.riskLevel === 'high_risk'
+              ? 'risky'
+              : 'unverified',
+          courierCheckSummary: {
+            successRate: rep.successRate,
+            totalOrders: rep.totalOrders,
+            deliveredOrders: rep.deliveredOrders,
+            cancelledOrders: rep.cancelledOrders,
+            returnedOrders: rep.returnedOrders,
+            riskLevel: rep.riskLevel,
+            checkedAt: new Date().toISOString(),
+          },
+        });
+      }
+    } catch (err) {
+      console.error('Inline fraud check error:', err);
     } finally {
       setCheckingFraudFor(null);
     }
@@ -894,87 +1388,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   const [ipBlockModalTarget, setIpBlockModalTarget] = useState<string | null>(null);
   const [ipBlockReasonSelection, setIpBlockReasonSelection] = useState('Fake Orders / Fraud Investigation');
   const [ipCustomReasonText, setIpCustomReasonText] = useState('');
-  const [mapModalData, setMapModalData] = useState<{
-    isOpen: boolean;
-    ip: string;
-    orderId?: string;
-    customerName?: string;
-    deliveryAddress?: string;
-    geoData?: IpGeoLocation | null;
-  }>({ isOpen: false, ip: '' });
-
-  const handleOpenLocationMap = async (order: Order) => {
-    const effectiveIp = getOrderEffectiveIp(order);
-    const addr =
-      order.fullAddress ||
-      (typeof order.deliveryAddress === 'string' ? order.deliveryAddress : '') ||
-      `${order.district || ''}, ${order.division || ''}`;
-
-    if (order.ipGeoData || order.ipCity || (order.ipLatitude && order.ipLongitude)) {
-      setMapModalData({
-        isOpen: true,
-        ip: effectiveIp,
-        orderId: order.id,
-        customerName: order.deliveryName || order.customerName,
-        deliveryAddress: addr,
-        geoData: order.ipGeoData || {
-          ip: effectiveIp,
-          ipVersion: (order.ipVersion as any) || getIpVersion(effectiveIp),
-          country: order.ipCountry,
-          region: order.ipRegion,
-          city: order.ipCity,
-          latitude: order.ipLatitude,
-          longitude: order.ipLongitude,
-          isp: order.ipIsp,
-          connectionType: order.ipConnectionType,
-          accuracyStatus: order.ipLocationAccuracy || 'approximate',
-          detectionSource: order.ipCaptureSource,
-          isTrustedProxy: order.isTrustedProxy,
-          proxyType: order.ipProxyType,
-        },
-      });
-      return;
-    }
-
-    try {
-      const res = await fetch(`/api/admin/ip-lookup/${encodeURIComponent(effectiveIp)}`);
-      const data = await res.json();
-      const geo = data.geo || null;
-      if (geo && onUpdateOrder) {
-        onUpdateOrder(order.id, {
-          ipCountry: geo.country,
-          ipRegion: geo.region,
-          ipCity: geo.city,
-          ipLatitude: geo.latitude,
-          ipLongitude: geo.longitude,
-          ipIsp: geo.isp,
-          ipConnectionType: geo.connectionType,
-          ipLocationAccuracy: geo.accuracyStatus,
-          ipGeoData: geo,
-        });
-      }
-      setMapModalData({
-        isOpen: true,
-        ip: effectiveIp,
-        orderId: order.id,
-        customerName: order.deliveryName || order.customerName,
-        deliveryAddress: addr,
-        geoData: geo,
-      });
-    } catch {
-      setMapModalData({
-        isOpen: true,
-        ip: effectiveIp,
-        orderId: order.id,
-        customerName: order.deliveryName || order.customerName,
-        deliveryAddress: addr,
-        geoData: null,
-      });
-    }
-  };
-
-  // Edit Order Modal
-  const [editingOrderModal, setEditingOrderModal] = useState<Order | null>(null);
 
   // Quick Complete Incomplete Order Modal State
   const [quickCompleteOrder, setQuickCompleteOrder] = useState<Order | null>(null);
@@ -983,7 +1396,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   const [completeAddress, setCompleteAddress] = useState('');
   const [completeDistrict, setCompleteDistrict] = useState('');
   const [completeDivision, setCompleteDivision] = useState('Dhaka');
-  const [completeDeliveryCharge, setCompleteDeliveryCharge] = useState<number>(70);
+  const [completeDeliveryCharge, setCompleteDeliveryCharge] = useState<number>(() =>
+    resolveAreaToDeliveryZone({ district: 'Dhaka', division: 'Dhaka' }, settings).charge
+  );
   const [completeNotes, setCompleteNotes] = useState('');
 
   const handleOpenQuickComplete = (order: Order) => {
@@ -993,9 +1408,17 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     setCompleteAddress(order.fullAddress || order.deliveryAddress || order.address || '');
     setCompleteDistrict(order.district || '');
     setCompleteDivision(order.division || 'Dhaka');
-    setCompleteDeliveryCharge(
-      order.deliveryCharge || (order.district?.toLowerCase().includes('dhaka') ? 70 : 130)
+    const resolvedZone = resolveAreaToDeliveryZone(
+      {
+        district: order.district,
+        division: order.division,
+        upazila: order.upazila,
+        area: order.area,
+        fullAddress: order.fullAddress || order.deliveryAddress,
+      },
+      settings
     );
+    setCompleteDeliveryCharge(order.deliveryCharge || resolvedZone.charge);
     setCompleteNotes(order.deliveryInstructions || order.adminNotes || '');
   };
 
@@ -1048,71 +1471,20 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
 
   // 1-Click Courier Booking Modal State
   const [bookingModalOrder, setBookingModalOrder] = useState<Order | null>(null);
-  const [bookingTargetStatus, setBookingTargetStatus] = useState<OrderStatus>('In Transit');
-  const [bookingCourier, setBookingCourier] = useState('Steadfast Courier');
-  const [bookingTrackingId, setBookingTrackingId] = useState('');
-  const [bookingTrackingUrl, setBookingTrackingUrl] = useState('');
-  const [bookingCopiedField, setBookingCopiedField] = useState<string | null>(null);
 
-  const handleOpenBookingModal = (order: Order, targetStatus: OrderStatus = 'In Transit') => {
+  const handleOpenBookingModal = (order: Order) => {
     setBookingModalOrder(order);
-    setBookingTargetStatus(targetStatus);
-    const initialCourier = order.courierName || 'Steadfast Courier';
-    const initialTracking = order.trackingNumber || '';
-    setBookingCourier(initialCourier);
-    setBookingTrackingId(initialTracking);
-    setBookingTrackingUrl(
-      order.trackingUrl ||
-        (initialTracking ? resolveCourierTrackingUrl(initialCourier, initialTracking) : '')
-    );
-  };
-
-  const handleConfirmCourierBooking = (shouldAdvanceStatus: boolean = true) => {
-    if (!bookingModalOrder) return;
-    const finalTracking = bookingTrackingId.trim();
-    const finalUrl =
-      bookingTrackingUrl.trim() || resolveCourierTrackingUrl(bookingCourier, finalTracking);
-    const nextStatus: OrderStatus = shouldAdvanceStatus
-      ? bookingTargetStatus || 'In Transit'
-      : bookingModalOrder.orderStatus;
-    const activeStaff = currentStaff
-      ? { id: currentStaff.id, name: currentStaff.name, role: currentStaff.role }
-      : undefined;
-
-    onUpdateOrderStatus(
-      bookingModalOrder.id,
-      nextStatus,
-      bookingCourier,
-      finalTracking,
-      activeStaff,
-      `Courier booked via ${bookingCourier}. Tracking: ${finalTracking}`,
-      finalUrl
-    );
-
-    if (onUpdateOrder) {
-      onUpdateOrder(bookingModalOrder.id, {
-        fulfillmentStatus: shouldAdvanceStatus ? 'Shipped' : bookingModalOrder.fulfillmentStatus,
-      });
-    }
-
-    showSaveNotification(
-      shouldAdvanceStatus
-        ? `Order #${bookingModalOrder.id} booked with ${bookingCourier} & updated to ${nextStatus}.`
-        : `Courier info saved for #${bookingModalOrder.id}.`
-    );
-    setBookingModalOrder(null);
-  };
-
-  const handleCopyBookingInfo = (order: Order) => {
-    const text = `Recipient: ${order.deliveryName || order.customerName}\nPhone: ${order.deliveryMobile || order.customerMobile}\nAddress: ${order.fullAddress || ''}, ${order.upazila || ''}, ${order.district || ''}\nCOD Amount: ৳${order.totalAmount}\nInvoice: #${order.id}\nNote: ${order.deliveryInstructions || 'Standard Express Delivery'}`;
-    navigator.clipboard.writeText(text).catch(() => {});
-    setBookingCopiedField('all');
-    setTimeout(() => setBookingCopiedField(null), 2500);
-    showSaveNotification('Booking info copied to clipboard.');
   };
 
   // Manual Order Creation Modal State (preserved cleanly)
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(Boolean(initialOpenCreateModal));
+
+  useEffect(() => {
+    if (initialOpenCreateModal) {
+      setIsCreateModalOpen(true);
+      onClearInitialOpenCreateModal?.();
+    }
+  }, [initialOpenCreateModal, onClearInitialOpenCreateModal]);
   const [custName, setCustName] = useState('');
   const [custMobile, setCustMobile] = useState('');
   const [custAddress, setCustAddress] = useState('');
@@ -1123,10 +1495,25 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   const [senderMobileNumber, setSenderMobileNumber] = useState('');
   const [transactionId, setTransactionId] = useState('');
   const [copiedPaymentNumber, setCopiedPaymentNumber] = useState<string | null>(null);
-  const [delivCharge, setDelivCharge] = useState<number>(70);
+  const [delivCharge, setDelivCharge] = useState<number>(() =>
+    resolveAreaToDeliveryZone({ district: 'Dhaka', division: 'Dhaka' }, settings).charge
+  );
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [initialOrderStatus, setInitialOrderStatus] = useState<OrderStatus>('Confirmed');
   const [manualOrderError, setManualOrderError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const resolved = resolveAreaToDeliveryZone(
+      { district: custDistrict, division: custDivision, fullAddress: custAddress },
+      settings
+    );
+    setDelivCharge(resolved.charge);
+  }, [custDistrict, custDivision, custAddress, settings]);
+
+  const courierKhataSummary = useMemo(
+    () => computeCourierKhataSummary(orders, settings),
+    [orders, settings]
+  );
 
   const [productSearchQuery, setProductSearchQuery] = useState('');
   const [orderItems, setOrderItems] = useState<
@@ -1457,6 +1844,20 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     setCurrentPage(1);
   };
 
+  // LIFO browser-Back handling for all Orders modals & drawers
+  useHistoryModal(isCreateModalOpen, () => {
+    setIsCreateModalOpen(false);
+    setManualOrderError(null);
+  }, 'orders-manual-create-modal');
+  useHistoryModal(Boolean(selectedFraudModalReport), () => setSelectedFraudModalReport(null), 'orders-fraud-details-modal');
+  useHistoryModal(Boolean(bookingModalOrder), () => setBookingModalOrder(null), 'orders-single-booking-modal');
+  useHistoryModal(bulkBookingOrders.length > 0, () => setBulkBookingOrders([]), 'orders-bulk-booking-modal');
+  useHistoryModal(Boolean(quickCompleteOrder), () => setQuickCompleteOrder(null), 'orders-quick-complete-modal');
+  useHistoryModal(isIpModalOpen, () => setIsIpModalOpen(false), 'orders-ip-security-modal');
+  useHistoryModal(Boolean(ipBlockModalTarget), () => setIpBlockModalTarget(null), 'orders-ip-block-modal');
+  useHistoryModal(Boolean(confirmDialog), () => setConfirmDialog(null), 'orders-confirm-dialog');
+  useHistoryModal(batchPrintOrders.length > 0, () => setBatchPrintOrders([]), 'orders-batch-invoice-modal');
+
   return (
     <div className="space-y-3.5">
       {/* Toast Notification */}
@@ -1478,43 +1879,96 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         </div>
       )}
 
-      {drawerOrder ? (
-        <OrderDetailsPage
-          order={drawerOrder}
-          allOrders={scopedOrders}
-          activityLogs={activityLogs}
-          focusSection={drawerFocus}
-          staffList={staffList}
-          fraudReport={fraudReports[drawerOrder.id]}
-          checkingFraud={checkingFraudFor === drawerOrder.id}
+      {drawerOrder || isWorkspaceCreateOpen ? (
+        <OrderDetailWorkspace
+          initialMode={isWorkspaceCreateOpen ? 'create' : workspaceMode}
+          order={isWorkspaceCreateOpen ? null : drawerOrder}
+          prefillOrder={isWorkspaceCreateOpen ? createPrefillOrder : null}
+          allOrders={orders}
+          orderedListIds={filteredOrders.map((o) => o.id)}
+          products={products}
+          deliveryZones={(settings?.deliveryZones || []).map((z) => ({
+            id: z.id,
+            name: z.name,
+            division: z.name,
+            charge: z.charge,
+            estimatedTime: z.deliveryTime || '2-3 days',
+            isActive: true,
+          }))}
+          settings={settings}
+          currentRole={currentRole}
+          currentStaff={currentStaff}
+          fraudReport={
+            drawerOrder
+              ? fraudReports[drawerOrder.id] ||
+                fraudReportsByPhone[
+                  normalizePhoneForCourier(
+                    drawerOrder.deliveryMobile || drawerOrder.customerMobile || drawerOrder.phone || ''
+                  )
+                ] ||
+                undefined
+              : undefined
+          }
+          checkingFraud={Boolean(drawerOrder && checkingFraudFor === drawerOrder.id)}
+          courierApiConfigured={courierApiConfigured}
+          blockedIps={blockedIps}
           canEditOrder={canEditOrder}
           canChangeStatus={canChangeStatus}
           canCancelOrder={canCancelOrder}
-          canMarkSpam={canMarkSpam}
           canVerifyPayment={canVerifyPayment}
-          canViewIpIntelligence={canViewIpIntelligence}
           isSuperAdmin={isSuperAdmin}
           isBn={isBn}
-          onBack={() => setDrawerOrder(null)}
-          onEditOrder={(order) => setEditingOrderModal(order)}
-          onAssignStaff={handleAssignStaff}
-          onChangeStatus={handleChangeStatus}
-          onChangeFulfillment={handleChangeFulfillment}
-          onVerifyPayment={onVerifyPayment}
-          onCheckCourier={(order) => handleCheckFraud(order)}
-          onOpenCourierBooking={(order) => handleOpenBookingModal(order)}
-          onOpenLocationMap={handleOpenLocationMap}
-          onFilterByIp={handleFilterByIp}
-          onRequestBlockIp={(ip) => setIpBlockModalTarget(ip)}
-          onPrintInvoice={onPrintInvoice}
-          onUnfakeOrder={handleUnfakeOrder}
-          onAddInternalNote={handleAddInternalNote}
-          onFilterByCustomerPhone={(phone) => {
-            setSearchQuery(phone);
-            setActiveTab('all');
-            setCurrentPage(1);
-            setDrawerOrder(null);
+          onBack={() => {
+            navigateBackOrFallback(
+              (prev) =>
+                (prev.routeKey === `admin:${targetOrdersTab}` ||
+                  prev.routeKey === 'admin:orders' ||
+                  prev.routeKey === 'admin:confirmed-orders') &&
+                !prev.url.includes('orderId=') &&
+                !prev.url.includes('orderMode=create'),
+              () => {
+                setDrawerOrder(null);
+                setIsWorkspaceCreateOpen(false);
+                setCreatePrefillOrder(null);
+                setWorkspaceMode('view');
+                const listUrl = buildAdminUrlWithDestination(window.location.href, {
+                  tab: targetOrdersTab,
+                  extraParams: { orderId: null, orderMode: null },
+                });
+                replaceNavHistory(listUrl, { routeKey: `admin:${targetOrdersTab}` });
+              }
+            );
           }}
+          onSelectOrder={(nextOrd) => {
+            const nextUrl = buildAdminUrlWithDestination(window.location.href, {
+              tab: targetOrdersTab,
+              extraParams: { orderId: nextOrd.id, orderMode: 'view' },
+            });
+            pushNavHistory(nextUrl, { routeKey: 'admin:order-detail' });
+            setIsWorkspaceCreateOpen(false);
+            setWorkspaceMode('view');
+            setDrawerOrder(nextOrd);
+          }}
+          onUpdateOrder={async (orderId, updates) => {
+            if (onUpdateOrder) {
+              await onUpdateOrder(orderId, updates);
+            }
+            setRefreshTick((t) => t + 1);
+          }}
+          onUpdateOrderStatus={async (orderId, status, courier, tracking, staff, note, trackingUrl, options) => {
+            await onUpdateOrderStatus(orderId, status, courier, tracking, staff, note, trackingUrl, options);
+            setRefreshTick((t) => t + 1);
+          }}
+          onUpdateSettings={onUpdateSettings}
+          onBlockIp={onBlockIp}
+          onAddOrder={onAddOrder}
+          onCheckCourier={(ord) => handleRunInlineFraudCheck(ord, true)}
+          onRunInlineFraudCheck={handleRunInlineFraudCheck}
+          onOpenCourierBooking={(ord) => handleOpenBookingModal(ord)}
+          onNavigateToIntegration={onNavigateToIntegration}
+          onOpenProductPerformance={onOpenProductPerformance}
+          onOpenCustomerPerformance={onOpenCustomerPerformance}
+          onRefreshOrder={() => setRefreshTick((t) => t + 1)}
         />
       ) : (
         <>
@@ -1531,6 +1985,29 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             </h1>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowTestOrdersOnly((prev) => !prev)}
+                className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  showTestOrdersOnly
+                    ? 'bg-[#F2A007] border-[#D98B00] text-slate-950 shadow-xs'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>টেস্ট</span>
+                {testOrdersCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                      showTestOrdersOnly
+                        ? 'bg-slate-950/15 text-slate-950'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                    }`}
+                  >
+                    {testOrdersCount}
+                  </span>
+                )}
+              </button>
+
               {canViewIpIntelligence && (
                 <button
                   type="button"
@@ -1546,7 +2023,23 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
               {canCreateOrder && (
                 <button
                   type="button"
-                  onClick={() => setIsCreateModalOpen(true)}
+                  onClick={() => {
+                    const nextUrl = buildAdminUrlWithDestination(window.location.href, {
+                      tab: targetOrdersTab,
+                      extraParams: { orderId: null, orderMode: 'create' },
+                    });
+                    pushNavHistory(nextUrl, {
+                      routeKey: 'admin:order-create',
+                      snapshotBeforeLeave: {
+                        view: 'admin-dashboard',
+                        tab: targetOrdersTab,
+                        ordersState: ordersListStateRef.current,
+                      },
+                    });
+                    setDrawerOrder(null);
+                    setWorkspaceMode('create');
+                    setIsWorkspaceCreateOpen(true);
+                  }}
                   className="h-8 px-3.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -1645,8 +2138,10 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
               filters={filters}
               onFilterChange={handleFilterChange}
               onClearAllFilters={handleClearAllFilters}
-              visibleColumns={visibleColumns}
+              columnOrder={columnLayout.order}
+              hiddenColumns={columnLayout.hidden}
               onToggleColumn={handleToggleColumn}
+              onReorderColumns={handleReorderColumns}
               onResetColumns={handleResetColumns}
               isBn={isBn}
             />
@@ -1660,8 +2155,15 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
               onClearSelection={() => setSelectedOrderIds([])}
               onBulkAssignStaff={handleBulkAssignStaff}
               onBulkChangeStatus={handleBulkChangeStatus}
+              onBulkCourierBooking={() => {
+                const selected = scopedOrders.filter((o) => selectedOrderIds.includes(o.id));
+                if (selected.length > 0) {
+                  setBulkBookingOrders(selected);
+                }
+              }}
               onBulkExport={handleBulkExport}
               onBulkPrintInvoices={handleBulkPrintInvoices}
+              onBulkPrint={handleBulkPrint}
               onBulkMarkSpam={handleBulkMarkSpam}
             />
 
@@ -1695,8 +2197,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         ) : (
           <OrderTable
             orders={paginatedOrders}
+            settings={settings}
             duplicateMaps={duplicateMaps}
-            visibleColumns={visibleColumns}
+            visibleColumns={orderedVisibleColumns}
             selectedOrderIds={selectedOrderIds}
             onToggleSelectAll={handleToggleSelectAll}
             onToggleSelectRow={handleToggleSelectRow}
@@ -1705,6 +2208,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             onToggleSort={handleToggleSort}
             staffList={staffList}
             fraudReports={fraudReports}
+            fraudReportsByPhone={fraudReportsByPhone}
+            loadingCourierPhones={loadingCourierPhones}
+            courierApiConfigured={courierApiConfigured}
             checkingFraudFor={checkingFraudFor}
             canEditOrder={canEditOrder}
             canChangeStatus={canChangeStatus}
@@ -1714,12 +2220,29 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             isSuperAdmin={isSuperAdmin}
             isBn={isBn}
             onOpenOrderDrawer={handleOpenOrderDrawer}
-            onEditOrder={(order) => setEditingOrderModal(order)}
+            onEditOrder={(order) => {
+              const nextUrl = buildAdminUrlWithDestination(window.location.href, {
+                tab: targetOrdersTab,
+                extraParams: { orderId: order.id, orderMode: 'edit' },
+              });
+              pushNavHistory(nextUrl, {
+                routeKey: 'admin:order-detail',
+                snapshotBeforeLeave: {
+                  view: 'admin-dashboard',
+                  tab: targetOrdersTab,
+                  ordersState: ordersListStateRef.current,
+                },
+              });
+              setIsWorkspaceCreateOpen(false);
+              setWorkspaceMode('edit');
+              setDrawerOrder(order);
+            }}
             onAssignStaff={handleAssignStaff}
             onChangeStatus={handleChangeStatus}
             onChangeFulfillment={handleChangeFulfillment}
             onVerifyPayment={onVerifyPayment}
             onCheckCourier={handleCheckFraud}
+            onOpenCourierDetails={handleOpenCourierDetails}
             onOpenCourierBooking={(order) => handleOpenBookingModal(order)}
             onPrintInvoice={onPrintInvoice}
             onUnfakeOrder={handleUnfakeOrder}
@@ -1819,11 +2342,12 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         </div>
       )}
 
-      {/* Batch Invoice Modal */}
+      {/* Batch Print Modal (Half Invoices / Packing Slips / Shipping Labels) */}
       {batchPrintOrders.length > 0 && (
         <BatchInvoiceModal
           orders={batchPrintOrders}
           settings={settings}
+          initialDocumentType={batchPrintDocType}
           onClose={() => setBatchPrintOrders([])}
           onPrintSingle={(ord) => {
             setBatchPrintOrders([]);
@@ -2246,243 +2770,80 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         </div>
       )}
 
-      {/* Courier Fraud Check Report Modal */}
+      {/* Courier Check Details Modal */}
       {selectedFraudModalReport && (
-        <div className="fixed inset-0 z-[130] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 ${
-                    selectedFraudModalReport.report.riskLevel === 'safe'
-                      ? 'bg-emerald-500'
-                      : selectedFraudModalReport.report.riskLevel === 'moderate'
-                      ? 'bg-amber-500'
-                      : selectedFraudModalReport.report.riskLevel === 'high_risk'
-                      ? 'bg-rose-600'
-                      : 'bg-slate-500'
-                  }`}
-                >
-                  <ShieldAlert className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="text-base font-bold text-slate-900 dark:text-white">
-                    Courier Parcel History Report
-                  </h4>
-                  <p className="text-xs text-slate-500">
-                    {selectedFraudModalReport.order.customerName} ({selectedFraudModalReport.report.phone})
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedFraudModalReport(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-sm capitalize">
-                  {selectedFraudModalReport.report.riskLevel.replace('_', ' ')} Risk
-                </span>
-                <span className="text-lg font-bold font-mono">
-                  {selectedFraudModalReport.report.successRate}% Success
-                </span>
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300">
-                {selectedFraudModalReport.report.riskReason}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3 text-center">
-              <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
-                <div className="text-[10px] font-semibold text-slate-500 uppercase">Total Parcels</div>
-                <div className="text-lg font-bold font-mono">{selectedFraudModalReport.report.totalOrders}</div>
-              </div>
-              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                <div className="text-[10px] font-semibold text-emerald-800 uppercase">Delivered</div>
-                <div className="text-lg font-bold text-emerald-700 font-mono">
-                  {selectedFraudModalReport.report.deliveredOrders}
-                </div>
-              </div>
-              <div className="p-3 bg-rose-50 rounded-xl border border-rose-200">
-                <div className="text-[10px] font-semibold text-rose-800 uppercase">Returned/Cancelled</div>
-                <div className="text-lg font-bold text-rose-700 font-mono">
-                  {selectedFraudModalReport.report.cancelledOrders || selectedFraudModalReport.report.returnedOrders || 0}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-2">
-              <button
-                type="button"
-                onClick={(e) => handleSendAdvanceFeeWhatsApp(selectedFraudModalReport.order, e)}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center gap-2 cursor-pointer"
-              >
-                <SiWhatsapp className="w-4 h-4" />
-                <span>Request Advance Fee via WhatsApp</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedFraudModalReport(null)}
-                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 font-semibold text-xs hover:bg-slate-50 cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+        <CourierCheckDetailsModal
+          order={selectedFraudModalReport.order}
+          report={selectedFraudModalReport.report}
+          isConfigured={courierApiConfigured}
+          isRefreshing={checkingFraudFor === selectedFraudModalReport.order.id}
+          onRefresh={() => handleCheckFraud(selectedFraudModalReport.order, undefined, true)}
+          onSendAdvanceFeeWhatsApp={handleSendAdvanceFeeWhatsApp}
+          onClose={() => setSelectedFraudModalReport(null)}
+        />
       )}
 
-      {/* 1-Click Courier Booking Modal */}
+      {/* Single Order Courier Booking Modal */}
       {bookingModalOrder && (
-        <div className="fixed inset-0 z-[125] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-          <div className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-auto max-h-[90vh] flex flex-col">
-            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-amber-400" />
-                  <span>Courier Booking & Tracking — #{bookingModalOrder.id}</span>
-                </h3>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  {bookingModalOrder.deliveryName || bookingModalOrder.customerName} · COD ৳
-                  {(bookingModalOrder.totalAmount || 0).toLocaleString()}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBookingModalOrder(null)}
-                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+        <CourierSelectorModal
+          mode="single"
+          order={bookingModalOrder}
+          settings={settings}
+          courierKhataSummary={courierKhataSummary}
+          actor={
+            currentStaff
+              ? { id: currentStaff.id, staffId: currentStaff.id, staffName: currentStaff.name, staffRole: currentStaff.role } as any
+              : { staffName: isSuperAdmin ? 'Super Admin' : 'Admin', staffRole: currentRole }
+          }
+          onClose={() => setBookingModalOrder(null)}
+          onNavigateToIntegration={onNavigateToIntegration}
+          onBookingOrderUpdate={async (orderId, updates) => {
+            if (onUpdateOrder) {
+              await onUpdateOrder(orderId, updates);
+            }
+            setRefreshTick((t) => t + 1);
+            if (updates.trackingNumber) {
+              showSaveNotification(
+                `#${orderId} বুকিং সম্পন্ন · ট্র্যাকিং: ${updates.trackingNumber}`
+              );
+            } else if (updates.courierBookingError) {
+              showSaveNotification(updates.courierBookingError, 'error');
+            }
+          }}
+        />
+      )}
 
-            <div className="p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              <div className="bg-slate-50 dark:bg-slate-800 rounded-xl p-4 space-y-2.5 border border-slate-200 dark:border-slate-700">
-                <p className="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5" />
-                  Recipient Info
-                </p>
-                <p><strong>Name:</strong> {bookingModalOrder.deliveryName || bookingModalOrder.customerName}</p>
-                <p><strong>Phone:</strong> {bookingModalOrder.deliveryMobile || bookingModalOrder.customerMobile}</p>
-                <p>
-                  <strong>Address:</strong> {bookingModalOrder.fullAddress || bookingModalOrder.deliveryAddress}{' '}
-                  {bookingModalOrder.district}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleCopyBookingInfo(bookingModalOrder)}
-                  className="w-full py-2 rounded-lg bg-slate-900 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {bookingCopiedField === 'all' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{bookingCopiedField === 'all' ? 'Copied All Info' : 'Copy All Parcel Details'}</span>
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Courier Partner
-                  </label>
-                  <select
-                    value={bookingCourier}
-                    onChange={(e) => {
-                      const c = e.target.value;
-                      setBookingCourier(c);
-                      if (bookingTrackingId) {
-                        setBookingTrackingUrl(resolveCourierTrackingUrl(c, bookingTrackingId));
-                      }
-                    }}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium"
-                  >
-                    {SUPPORTED_COURIERS.map((c) => (
-                      <option key={c.name} value={c.name}>{c.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <a
-                  href={getCourierPortalUrl(bookingCourier)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-between font-semibold text-slate-700"
-                >
-                  <span className="flex items-center gap-2">
-                    <Truck className="w-4 h-4 text-[#EA580C]" />
-                    Open {bookingCourier} Merchant Portal
-                  </span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Consignment / Tracking ID
-                  </label>
-                  <input
-                    type="text"
-                    value={bookingTrackingId}
-                    onChange={(e) => {
-                      const id = e.target.value.trim();
-                      setBookingTrackingId(id);
-                      if (id) setBookingTrackingUrl(resolveCourierTrackingUrl(bookingCourier, id));
-                    }}
-                    placeholder="e.g. STF-89123"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Tracking URL
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <Link2 className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="text"
-                        value={bookingTrackingUrl}
-                        onChange={(e) => setBookingTrackingUrl(e.target.value)}
-                        placeholder="https://..."
-                        className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleConfirmCourierBooking(true)}
-                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Save & Mark {bookingTargetStatus}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleConfirmCourierBooking(false)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold text-xs cursor-pointer"
-                >
-                  Save Info Only
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBookingModalOrder(null)}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 font-semibold text-xs cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Bulk Orders Courier Booking Modal */}
+      {bulkBookingOrders.length > 0 && (
+        <CourierSelectorModal
+          mode="bulk"
+          orders={bulkBookingOrders}
+          settings={settings}
+          courierKhataSummary={courierKhataSummary}
+          actor={
+            currentStaff
+              ? { staffId: currentStaff.id, staffName: currentStaff.name, staffRole: currentStaff.role }
+              : { staffName: isSuperAdmin ? 'Super Admin' : 'Admin', staffRole: currentRole }
+          }
+          onClose={() => setBulkBookingOrders([])}
+          onNavigateToIntegration={onNavigateToIntegration}
+          onBookingOrderUpdate={async (orderId, updates) => {
+            if (onUpdateOrder) {
+              await onUpdateOrder(orderId, updates);
+            }
+            setRefreshTick((t) => t + 1);
+          }}
+          onBulkComplete={(results) => {
+            const okCount = results.filter((r) => r.success).length;
+            const failCount = results.length - okCount;
+            setSelectedOrderIds([]);
+            showSaveNotification(
+              failCount === 0
+                ? `${okCount}টি অর্ডার কুরিয়ারে বুকিং সম্পন্ন হয়েছে`
+                : `${okCount}টি বুকিং সম্পন্ন, ${failCount}টি ব্যর্থ`
+            );
+          }}
+        />
       )}
 
       {/* Quick Complete Incomplete Order Modal */}
@@ -2598,25 +2959,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         </div>
       )}
 
-      {/* Admin Edit Order Modal */}
-      {editingOrderModal && (
-        <AdminEditOrderModal
-          order={editingOrderModal}
-          products={products}
-          currentStaff={currentStaff}
-          settings={settings}
-          onClose={() => setEditingOrderModal(null)}
-          onSave={async (orderId, updates) => {
-            if (onUpdateOrder) {
-              await onUpdateOrder(orderId, updates);
-            }
-            setEditingOrderModal(null);
-            setRefreshTick((t) => t + 1);
-            showSaveNotification(`Order #${orderId} updated successfully.`);
-          }}
-        />
-      )}
-
       {/* IP Security & Tracking Modal */}
       <AdminIpSecurityModal
         isOpen={isIpModalOpen}
@@ -2715,40 +3057,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           </div>
         </div>
       )}
-
-      {/* Interactive Order Location Map Modal */}
-      <OrderLocationMapModal
-        isOpen={mapModalData.isOpen}
-        onClose={() => setMapModalData((prev) => ({ ...prev, isOpen: false }))}
-        ip={mapModalData.ip}
-        orderId={mapModalData.orderId}
-        customerName={mapModalData.customerName}
-        deliveryAddress={mapModalData.deliveryAddress}
-        geoData={mapModalData.geoData}
-        onRefreshGeo={async () => {
-          if (!mapModalData.ip) return;
-          try {
-            const res = await fetch(`/api/admin/ip-lookup/${encodeURIComponent(mapModalData.ip)}`);
-            const data = await res.json();
-            if (data.geo) {
-              setMapModalData((prev) => ({ ...prev, geoData: data.geo }));
-              if (mapModalData.orderId && onUpdateOrder) {
-                onUpdateOrder(mapModalData.orderId, {
-                  ipCountry: data.geo.country,
-                  ipRegion: data.geo.region,
-                  ipCity: data.geo.city,
-                  ipLatitude: data.geo.latitude,
-                  ipLongitude: data.geo.longitude,
-                  ipIsp: data.geo.isp,
-                  ipConnectionType: data.geo.connectionType,
-                  ipLocationAccuracy: data.geo.accuracyStatus,
-                  ipGeoData: data.geo,
-                });
-              }
-            }
-          } catch {}
-        }}
-      />
     </div>
   );
 };

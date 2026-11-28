@@ -4,6 +4,7 @@ import path from 'path';
 import type { Order } from '../types/index.ts';
 import { updateOrderInStore } from '../db/orders.ts';
 import { writeOrderToFirestore } from '../db/firestoreSync.ts';
+import { integrationsStore } from '../db/integrationsStore.ts';
 
 export interface GoogleUserData {
   email?: string;
@@ -139,7 +140,7 @@ export function normalizeGooglePhone(phone?: string): string | undefined {
 }
 
 /**
- * Load Google Ads configuration from server settings or environment
+ * Load Google Ads configuration from unified integration store, server settings, or environment
  */
 export function getGoogleServerConfig(): {
   enabled: boolean;
@@ -153,14 +154,19 @@ export function getGoogleServerConfig(): {
   leadLabel?: string;
   enableEnhancedConversions: boolean;
 } {
-  let gtmContainerId = process.env.PUBLIC_GTM_CONTAINER_ID || process.env.GTM_CONTAINER_ID;
-  let ga4MeasurementId = process.env.PUBLIC_GA4_MEASUREMENT_ID || process.env.GA4_MEASUREMENT_ID;
-  let conversionId = process.env.PUBLIC_GOOGLE_ADS_CONVERSION_ID || process.env.GOOGLE_ADS_CONVERSION_ID;
-  let purchaseLabel = process.env.GOOGLE_ADS_PURCHASE_LABEL;
-  let beginCheckoutLabel = process.env.GOOGLE_ADS_BEGIN_CHECKOUT_LABEL;
-  let addToCartLabel = process.env.GOOGLE_ADS_ADD_TO_CART_LABEL;
-  let signUpLabel = process.env.GOOGLE_ADS_SIGN_UP_LABEL;
-  let leadLabel = process.env.GOOGLE_ADS_LEAD_LABEL;
+  if (integrationsStore.isDisconnected('google_ads')) {
+    return { enabled: false, enableEnhancedConversions: false };
+  }
+
+  const storePub = integrationsStore.getRecord('google_ads')?.publicConfig || {};
+  let gtmContainerId = storePub.gtmContainerId || process.env.PUBLIC_GTM_CONTAINER_ID || process.env.GTM_CONTAINER_ID;
+  let ga4MeasurementId = storePub.ga4MeasurementId || process.env.PUBLIC_GA4_MEASUREMENT_ID || process.env.GA4_MEASUREMENT_ID;
+  let conversionId = storePub.googleAdsConversionId || process.env.PUBLIC_GOOGLE_ADS_CONVERSION_ID || process.env.GOOGLE_ADS_CONVERSION_ID;
+  let purchaseLabel = storePub.googleAdsPurchaseLabel || process.env.GOOGLE_ADS_PURCHASE_LABEL;
+  let beginCheckoutLabel = storePub.googleAdsBeginCheckoutLabel || process.env.GOOGLE_ADS_BEGIN_CHECKOUT_LABEL;
+  let addToCartLabel = storePub.googleAdsAddToCartLabel || process.env.GOOGLE_ADS_ADD_TO_CART_LABEL;
+  let signUpLabel = storePub.googleAdsSignUpLabel || process.env.GOOGLE_ADS_SIGN_UP_LABEL;
+  let leadLabel = storePub.googleAdsLeadLabel || process.env.GOOGLE_ADS_LEAD_LABEL;
   let enabled = true;
   let enableEnhancedConversions = true;
 
@@ -172,14 +178,14 @@ export function getGoogleServerConfig(): {
       const googleSettings = parsed?.advertiserSettings?.google;
       if (googleSettings) {
         if (typeof googleSettings.enabled === 'boolean') enabled = googleSettings.enabled;
-        if (googleSettings.gtmContainerId) gtmContainerId = googleSettings.gtmContainerId;
-        if (googleSettings.ga4MeasurementId) ga4MeasurementId = googleSettings.ga4MeasurementId;
-        if (googleSettings.googleAdsConversionId) conversionId = googleSettings.googleAdsConversionId;
-        if (googleSettings.googleAdsPurchaseLabel) purchaseLabel = googleSettings.googleAdsPurchaseLabel;
-        if (googleSettings.googleAdsBeginCheckoutLabel) beginCheckoutLabel = googleSettings.googleAdsBeginCheckoutLabel;
-        if (googleSettings.googleAdsAddToCartLabel) addToCartLabel = googleSettings.googleAdsAddToCartLabel;
-        if (googleSettings.googleAdsSignUpLabel) signUpLabel = googleSettings.googleAdsSignUpLabel;
-        if (googleSettings.googleAdsLeadLabel) leadLabel = googleSettings.googleAdsLeadLabel;
+        if (!gtmContainerId && googleSettings.gtmContainerId) gtmContainerId = googleSettings.gtmContainerId;
+        if (!ga4MeasurementId && googleSettings.ga4MeasurementId) ga4MeasurementId = googleSettings.ga4MeasurementId;
+        if (!conversionId && googleSettings.googleAdsConversionId) conversionId = googleSettings.googleAdsConversionId;
+        if (!purchaseLabel && googleSettings.googleAdsPurchaseLabel) purchaseLabel = googleSettings.googleAdsPurchaseLabel;
+        if (!beginCheckoutLabel && googleSettings.googleAdsBeginCheckoutLabel) beginCheckoutLabel = googleSettings.googleAdsBeginCheckoutLabel;
+        if (!addToCartLabel && googleSettings.googleAdsAddToCartLabel) addToCartLabel = googleSettings.googleAdsAddToCartLabel;
+        if (!signUpLabel && googleSettings.googleAdsSignUpLabel) signUpLabel = googleSettings.googleAdsSignUpLabel;
+        if (!leadLabel && googleSettings.googleAdsLeadLabel) leadLabel = googleSettings.googleAdsLeadLabel;
         if (typeof googleSettings.enableEnhancedConversions === 'boolean') {
           enableEnhancedConversions = googleSettings.enableEnhancedConversions;
         }

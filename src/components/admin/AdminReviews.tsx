@@ -1,2392 +1,2039 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Star,
-  CheckCircle,
-  EyeOff,
-  Trash2,
-  Search,
+  AlertTriangle,
+  BadgeCheck,
   Check,
-  X,
-  MessageSquare,
-  Edit3,
-  Image as ImageIcon,
-  Save,
-  Shield,
-  Upload,
-  Cloud,
-  FolderUp,
-  Film,
-  Loader2,
-  Sparkles,
-  RefreshCw,
-  AlertCircle,
-  CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Download,
+  Edit3,
   ExternalLink,
-  Copy,
-  Folder,
-  FolderSearch,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  MessageSquare,
   Plus,
-  Layers,
-  Link2,
-  Key,
+  Reply,
+  RotateCcw,
+  Save,
+  Search,
+  Sparkles,
+  Star,
+  Trash2,
+  User as UserIcon,
+  X,
+  XCircle,
   ZoomIn,
-  Settings,
-  Filter,
 } from 'lucide-react';
-import { Review, UserRole, StaffUser, Product } from '../../types';
+import type { ActivityLog, CustomerRecord, Order, Product, Review, StaffUser, UserRole } from '../../types';
+import { useLanguage } from '../../context/LanguageContext';
+import { getDriveDirectImageUrl, handleImageErrorFallback } from '../../lib/googleDriveService';
+import { ReviewsAnalytics } from './reviews/ReviewsAnalytics';
 import {
-  signInWithGoogleDrive,
-  uploadFileToGoogleDrive,
-  uploadCustomerReviewPhoto,
-  getGoogleAccessToken,
-  getGoogleUser,
-  initGoogleDriveAuth,
-  resolveGoogleDriveUrl,
-  extractDriveFileId,
-  getDrivePermanentUrl,
-  getDriveDirectImageUrl,
-  handleImageErrorFallback,
-  saveGoogleDrivePermanentKey,
-  listReviewFolderFiles,
-} from '../../lib/googleDriveService';
-import type { User } from 'firebase/auth';
-import { SaasBarChart, SaasDonutChart, CollapsibleAnalyticsPanel } from './charts/AdminCharts';
+  buildReviewsCsv,
+  computePendingAgeDays,
+  computeReviewAnalytics,
+  detectSuspiciousReviewSignals,
+  formatBnNumber,
+  formatReviewDateTime,
+  formatShortDate,
+  getReliableReviewerKey,
+  getReviewStatusMeta,
+  normalizeReviewStatus,
+  resolveReviewModerationHistory,
+  resolveReviewReferences,
+  type ReviewFilterKey,
+  type ReviewSortKey,
+  type ReviewStatus,
+} from './reviews/reviewUtils';
+import { useHistoryModal } from '../../utils/navigationHistory';
 
-interface AdminReviewsProps {
+export interface AdminReviewsProps {
   reviews: Review[];
   products?: Product[];
-  onApproveReview: (reviewId: string) => void;
-  onHideReview: (reviewId: string) => void;
-  onDeleteReview: (reviewId: string) => void;
+  orders?: Order[];
+  customers?: CustomerRecord[];
+  activityLogs?: ActivityLog[];
+  onApproveReview: (reviewId: string) => void | Promise<void>;
+  onHideReview: (reviewId: string, hideReason?: string) => void | Promise<void>;
+  onRejectReview?: (reviewId: string) => void | Promise<void>;
+  onBulkModerateReviews?: (
+    reviewIds: string[],
+    targetStatus: 'approved' | 'hidden',
+    hideReason?: string
+  ) => void | Promise<void>;
+  onDeleteReview: (reviewId: string) => void | Promise<void>;
   onUpdateReview: (updatedReview: Review) => void | Promise<void>;
-  onAddDemoReview?: (newReview: Review) => void;
+  onAddDemoReview?: (newReview: Review) => void | Promise<void>;
+  onOpenOrder?: (orderId: string) => void;
+  onOpenCustomer?: (customerKey: string) => void;
+  onOpenProduct?: (product: Product) => void;
   currentRole: UserRole;
   currentStaff: StaffUser | null;
 }
 
+const ITEMS_PER_PAGE = 20;
+
 export const AdminReviews: React.FC<AdminReviewsProps> = ({
   reviews,
   products = [],
+  orders = [],
+  customers = [],
+  activityLogs = [],
   onApproveReview,
   onHideReview,
+  onRejectReview,
+  onBulkModerateReviews,
   onDeleteReview,
   onUpdateReview,
   onAddDemoReview,
-  currentRole,
+  onOpenOrder,
+  onOpenCustomer,
+  onOpenProduct,
   currentStaff,
 }) => {
-  const [statusFilter, setStatusFilter] = useState('all');
+  const { language } = useLanguage();
+  const isBn = language === 'bn';
+  const actorName = currentStaff?.name || 'Admin';
+
+  // Filters, search, sort & pagination
+  const [activeFilter, setActiveFilter] = useState<ReviewFilterKey>('all');
+  const [productFilter, setProductFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<ReviewSortKey>('newest');
   const [searchQuery, setSearchQuery] = useState('');
-  
-  // Collapsible Control Drawers (Keeps main dashboard compact & clutter-free)
-  const [isDriveSettingsOpen, setIsDriveSettingsOpen] = useState(false);
-  const [isMediaGalleryOpen, setIsMediaGalleryOpen] = useState(false);
-  const [activeSettingsTab, setActiveSettingsTab] = useState<'script' | 'key' | 'auth'>('script');
+  const [currentPage, setCurrentPage] = useState(1);
 
-  // Add Demo Review Modal state
-  const [isAddDemoOpen, setIsAddDemoOpen] = useState(false);
-  const [demoProductId, setDemoProductId] = useState(products[0]?.id || '');
-  const [demoCustomerName, setDemoCustomerName] = useState('');
-  const [demoRating, setDemoRating] = useState(5);
-  const [demoComment, setDemoComment] = useState('');
-  const [demoPhotos, setDemoPhotos] = useState<string[]>([]);
-  const [demoPhotoInput, setDemoPhotoInput] = useState('');
-  const [demoVerified, setDemoVerified] = useState(true);
+  // Bulk selection (R1)
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkConfirmModal, setBulkConfirmModal] = useState<{
+    action: 'approved' | 'hidden';
+    ids: string[];
+  } | null>(null);
+  const [bulkHideReason, setBulkHideReason] = useState('');
+  const [isApplyingBulk, setIsApplyingBulk] = useState(false);
 
-  // Searchable Product Select state
-  const [productSearchTerm, setProductSearchTerm] = useState('');
-  const [isProductDropdownOpen, setIsProductDropdownOpen] = useState(false);
-  const productDropdownRef = useRef<HTMLDivElement>(null);
+  // Single-card Hide Reason modal (R11)
+  const [hideModalReviewId, setHideModalReviewId] = useState<string | null>(null);
+  const [hideReasonInput, setHideReasonInput] = useState('');
+  const [isSubmittingHide, setIsSubmittingHide] = useState(false);
 
-  // Google Drive integration states
-  const [googleUser, setGoogleUser] = useState<User | null>(() => getGoogleUser());
-  const [googleToken, setGoogleToken] = useState<string | null>(null);
-  const [isConnectingDrive, setIsConnectingDrive] = useState(false);
-  const [isUploadingDrive, setIsUploadingDrive] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [driveStatusMsg, setDriveStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const editFileInputRef = useRef<HTMLInputElement>(null);
-  const directDriveUploadRef = useRef<HTMLInputElement>(null);
+  // Single-card Delete confirmation modal (Fix 6)
+  const [deleteTargetReview, setDeleteTargetReview] = useState<Review | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
-  // Google Drive Folder Live Media Explorer
-  const [folderFiles, setFolderFiles] = useState<Array<{
-    id: string;
-    name: string;
-    mimeType: string;
-    createdTime?: string;
-    size?: string;
-    url: string;
-    thumbnailUrl?: string;
-  }>>([]);
-  const [isLoadingFolderFiles, setIsLoadingFolderFiles] = useState(false);
-  const [folderUrl, setFolderUrl] = useState<string | null>(null);
+  // Inline Seller Reply composer (R3)
+  const [replyingReviewId, setReplyingReviewId] = useState<string | null>(null);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [isSavingReply, setIsSavingReply] = useState(false);
 
-  // Recently uploaded photos in admin session / storage
-  const [recentUploadedPhotos, setRecentUploadedPhotos] = useState<Array<{
-    id: string;
-    name: string;
-    url: string;
-    mimeType?: string;
-    createdTime?: string;
-  }>>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('kenax_admin_uploaded_photos');
-        if (saved) return JSON.parse(saved);
-      } catch {}
-    }
-    return [];
-  });
+  // Expandable "Reviewer's other reviews" drawer per card (R14)
+  const [expandedOtherReviewsIds, setExpandedOtherReviewsIds] = useState<Record<string, boolean>>({});
 
-  // Tab filter for media gallery: 'all' | 'customer' | 'drive'
-  const [galleryTab, setGalleryTab] = useState<'all' | 'customer' | 'drive'>('all');
-  const [previewModalUrl, setPreviewModalUrl] = useState<string | null>(null);
+  // Photo Lightbox Zoom
+  const [zoomPhotoUrl, setZoomPhotoUrl] = useState<string | null>(null);
 
-  // Google Apps Script Webhook State & Test Manager
-  const [gasWebhookUrl, setGasWebhookUrl] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('kenax_google_drive_webhook');
-      if (saved) return saved;
-      const gmailSettings = localStorage.getItem('kenax_gmail_alert_settings');
-      if (gmailSettings) {
-        try {
-          const parsed = JSON.parse(gmailSettings);
-          if (parsed.webhookUrl) return parsed.webhookUrl;
-        } catch {}
-      }
-    }
-    return 'https://script.google.com/macros/s/AKfycbz-561X29AU3IfkMxvjh__Wi6F9U0NteYNFIg7B2RpD8V5pbAvNoSVFP2Nu35NdP5HjXA/exec';
-  });
-  const [isSavingGasWebhook, setIsSavingGasWebhook] = useState(false);
-  const [isTestingGasWebhook, setIsTestingGasWebhook] = useState(false);
-  const [gasTestResult, setGasTestResult] = useState<{ success: boolean; message: string; url?: string; folderUrl?: string } | null>(null);
-  const [isScriptCodeCopied, setIsScriptCodeCopied] = useState(false);
-
-  // Permanent Key (Google App Password / API Key style) state
-  const [permanentKeyInput, setPermanentKeyInput] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('kenax_google_drive_permanent_key') || '';
-    }
-    return '';
-  });
-  const [isSavingPermanentKey, setIsSavingPermanentKey] = useState(false);
-
-  // URL Converter & Live Link Resolver State
-  const [converterInput, setConverterInput] = useState('');
-  const [resolvedConverterUrl, setResolvedConverterUrl] = useState('');
-
-  // Dedicated Review Edit Modal State
+  // Edit Review Modal
   const [editingReview, setEditingReview] = useState<Review | null>(null);
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editProductId, setEditProductId] = useState('');
-  const [editProductName, setEditProductName] = useState('');
-  const [editComment, setEditComment] = useState('');
   const [editRating, setEditRating] = useState(5);
-  const [editStatus, setEditStatus] = useState<'approved' | 'pending' | 'hidden'>('approved');
-  const [editVerified, setEditVerified] = useState(true);
+  const [editStatus, setEditStatus] = useState<ReviewStatus>('approved');
+  const [editComment, setEditComment] = useState('');
   const [editPhotos, setEditPhotos] = useState<string[]>([]);
-  const [editPhotoInput, setEditPhotoInput] = useState('');
-  const [isEditMediaExplorerOpen, setIsEditMediaExplorerOpen] = useState(false);
-  const [editExplorerSearch, setEditExplorerSearch] = useState('');
-  const [isUploadingEditPhoto, setIsUploadingEditPhoto] = useState(false);
+  const [editPhotoUrlInput, setEditPhotoUrlInput] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
-  const [editSaveSuccess, setEditSaveSuccess] = useState(false);
-  const editReviewPhotoUploadRef = useRef<HTMLInputElement>(null);
+  const editFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Review Save Success Popup & Toast State
-  const [reviewSaveToast, setReviewSaveToast] = useState<{
-    show: boolean;
-    title: string;
-    customerName: string;
-    productName: string;
-    photoCount: number;
-    reviewId: string;
-  } | null>(null);
+  // Add Manual Review Modal (Part 6)
+  const [isAddReviewOpen, setIsAddReviewOpen] = useState(false);
+  const [addProductId, setAddProductId] = useState('');
+  const [addCustomerName, setAddCustomerName] = useState('');
+  const [addRating, setAddRating] = useState(5);
+  const [addComment, setAddComment] = useState('');
+  const [addDate, setAddDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [isAddingReview, setIsAddingReview] = useState(false);
 
+  // Register overlays with LIFO history stack so Back closes top modal only
+  useHistoryModal(
+    Boolean(bulkConfirmModal),
+    () => {
+      if (!isApplyingBulk) setBulkConfirmModal(null);
+    },
+    'admin-reviews-bulk-confirm'
+  );
+  useHistoryModal(
+    Boolean(hideModalReviewId),
+    () => {
+      if (!isSubmittingHide) setHideModalReviewId(null);
+    },
+    'admin-reviews-hide-modal'
+  );
+  useHistoryModal(
+    Boolean(deleteTargetReview),
+    () => {
+      if (!isDeleting) setDeleteTargetReview(null);
+    },
+    'admin-reviews-delete-confirm'
+  );
+  useHistoryModal(
+    Boolean(zoomPhotoUrl),
+    () => setZoomPhotoUrl(null),
+    'admin-reviews-photo-zoom'
+  );
+  useHistoryModal(
+    Boolean(editingReview),
+    () => {
+      if (!isSavingEdit) setEditingReview(null);
+    },
+    'admin-reviews-edit'
+  );
+  useHistoryModal(
+    isAddReviewOpen,
+    () => {
+      if (!isAddingReview) setIsAddReviewOpen(false);
+    },
+    'admin-reviews-add'
+  );
+
+  // Subtle transient feedback banner
+  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   useEffect(() => {
-    if (reviewSaveToast?.show) {
-      const timer = setTimeout(() => {
-        setReviewSaveToast(null);
-      }, 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [reviewSaveToast]);
+    if (!feedbackBanner) return;
+    const tId = window.setTimeout(() => setFeedbackBanner(null), 4000);
+    return () => window.clearTimeout(tId);
+  }, [feedbackBanner]);
 
-  const APPS_SCRIPT_CODE = `function doGet(e) {
-  return handleListFiles();
-}
+  // Analytics summary (Fix 1, C1, C2, C3, R13)
+  const analytics = useMemo(
+    () => computeReviewAnalytics(reviews, products, orders, isBn),
+    [reviews, products, orders, isBn]
+  );
 
-function doPost(e) {
-  try {
-    var data = JSON.parse(e.postData.contents);
-    
-    // ১. কাস্টমার রিভিউ ফোল্ডারের ফাইল তালিকা (List all files in Customer Reviews folder)
-    if (data.action === 'listReviewFiles' || data.action === 'getReviewPhotos') {
-      return handleListFiles();
-    }
-    
-    // ২. কাস্টমার রিভিউ ফটো সরাসরি Google Drive ফোল্ডারে সেভ ও শেয়ার লিংক তৈরি
-    var folderName = "Customer Reviews";
-    var folders = DriveApp.getFoldersByName(folderName);
-    var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
-    folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    
-    var fileName = data.filename || ("review_" + new Date().getTime() + ".jpg");
-    var mimeType = data.mimeType || "image/jpeg";
-    var decoded = Utilities.base64Decode(data.base64Data);
-    var blob = Utilities.newBlob(decoded, mimeType, fileName);
-    
-    var file = folder.createFile(blob);
-    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    
-    var fileId = file.getId();
-    var directUrl = "https://lh3.googleusercontent.com/d/" + fileId;
-    var driveLink = "https://drive.google.com/uc?export=view&id=" + fileId;
-    var folderUrl = folder.getUrl();
-    
-    return ContentService.createTextOutput(JSON.stringify({
-      success: true,
-      fileId: fileId,
-      url: directUrl,
-      driveLink: driveLink,
-      folderUrl: folderUrl
-    })).setMimeType(ContentService.MimeType.JSON);
-    
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({
-      success: false,
-      error: err.toString()
-    })).setMimeType(ContentService.MimeType.JSON);
-  }
-}
+  // Per-review enriched metadata lookup
+  const enrichedMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        status: ReviewStatus;
+        refs: ReturnType<typeof resolveReviewReferences>;
+        suspicious: ReturnType<typeof detectSuspiciousReviewSignals>;
+        pendingDays: number | null;
+        modHistory: ReturnType<typeof resolveReviewModerationHistory>;
+        reviewerKey: string | null;
+        resolvedProduct: Product | null;
+      }
+    >();
 
-function handleListFiles() {
-  try {
-    var folderName = "Customer Reviews";
-    var folders = DriveApp.getFoldersByName(folderName);
-    if (!folders.hasNext()) {
-      return ContentService.createTextOutput(JSON.stringify({
-        success: true,
-        files: [],
-        folderUrl: ""
-      })).setMimeType(ContentService.MimeType.JSON);
-    }
-    
-    var folder = folders.next();
-    var fileIterator = folder.getFiles();
-    var fileList = [];
-    
-    while (fileIterator.hasNext()) {
-      var f = fileIterator.next();
-      var fId = f.getId();
-      var fName = f.getName();
-      var fMime = f.getMimeType();
-      var fCreated = f.getDateCreated() ? f.getDateCreated().toISOString() : "";
-      var fSize = f.getSize();
-      
-      try {
-        f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-      } catch(e) {}
-      
-      fileList.push({
-        id: fId,
-        name: fName,
-        url: "https://lh3.googleusercontent.com/d/" + fId,
-        driveLink: "https://drive.google.com/uc?export=view&id=" + fId,
-        mimeType: fMime,
-        createdTime: fCreated,
-        size: fSize
+    const nowMs = Date.now();
+    for (const r of reviews) {
+      const status = normalizeReviewStatus(r.status);
+      const refs = resolveReviewReferences(r, orders, customers);
+      const suspicious = detectSuspiciousReviewSignals(r.comment);
+      const pendingDays = status === 'pending' ? computePendingAgeDays(r.createdAt, nowMs) : null;
+      const modHistory = resolveReviewModerationHistory(r, activityLogs);
+      const reviewerKey = getReliableReviewerKey(r, orders, customers);
+      const resolvedProduct =
+        products.find((p) => p.id === r.productId) ||
+        products.find(
+          (p) => r.productName && p.name.trim().toLowerCase() === r.productName.trim().toLowerCase()
+        ) ||
+        null;
+
+      map.set(r.id, {
+        status,
+        refs,
+        suspicious,
+        pendingDays,
+        modHistory,
+        reviewerKey,
+        resolvedProduct,
       });
     }
-    
-    return ContentService.createTextOutput(JSON.stringify({
-      success: true,
-      files: fileList,
-      folderUrl: folder.getUrl()
-    })).setMimeType(ContentService.MimeType.JSON);
-  } catch(err) {
-    return ContentService.createTextOutput(JSON.stringify({
-      success: false,
-      error: err.toString(),
-      files: []
-    })).setMimeType(ContentService.MimeType.JSON);
-  }
-}`;
+    return map;
+  }, [reviews, orders, customers, activityLogs, products]);
 
-  // Initialize Drive Auth & Load Files on Mount
-  useEffect(() => {
-    initGoogleDriveAuth((user) => {
-      setGoogleUser(user);
-    });
-
-    const checkTokenAndFetch = async () => {
-      const token = await getGoogleAccessToken();
-      if (token) {
-        setGoogleToken(token);
-      }
-      fetchDriveFolderFiles(token || permanentKeyInput.trim() || undefined);
-    };
-    checkTokenAndFetch();
-  }, [permanentKeyInput, gasWebhookUrl]);
-
-  // Click outside to close product select dropdown
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (productDropdownRef.current && !productDropdownRef.current.contains(event.target as Node)) {
-        setIsProductDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  // Filtered products for select dropdown
-  const filteredProductsForSelect = useMemo(() => {
-    if (!productSearchTerm.trim()) return products;
-    const term = productSearchTerm.toLowerCase();
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(term) ||
-        (p.category && p.category.toLowerCase().includes(term)) ||
-        (p.sku && p.sku.toLowerCase().includes(term))
-    );
-  }, [products, productSearchTerm]);
-
-  const selectedProductObj = useMemo(() => {
-    return products.find((p) => p.id === demoProductId) || products[0];
-  }, [products, demoProductId]);
-
-  // Collect all customer-uploaded review photos from existing reviews
-  const customerUploadedPhotos = useMemo(() => {
-    const list: Array<{
-      id: string;
-      name: string;
-      url: string;
-      createdTime?: string;
-      customerName: string;
-      productName: string;
-      reviewId: string;
-      rating?: number;
-    }> = [];
-    (reviews || []).forEach((r) => {
-      (r.photos || []).forEach((pUrl, idx) => {
-        if (pUrl && typeof pUrl === 'string' && pUrl.trim()) {
-          const directUrl = resolveGoogleDriveUrl(pUrl.trim());
-          list.push({
-            id: `cust-rev-${r.id}-${idx}`,
-            name: `${r.customerName || (r as any).userName || 'Customer'} (${r.productName || 'Review'})`,
-            url: directUrl,
-            createdTime: r.createdAt,
-            customerName: r.customerName || (r as any).userName || 'Customer',
-            productName: r.productName || 'Product',
-            reviewId: r.id,
-            rating: r.rating,
-          });
-        }
-      });
-    });
-    return list;
-  }, [reviews]);
-
-  // Merge Drive files & recent uploaded photos
-  const driveAndUploadedMedia = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; url: string; createdTime?: string; isCustomer?: boolean; customerName?: string; productName?: string }>();
-    recentUploadedPhotos.forEach((p) => {
-      if (p.url) map.set(p.url, { ...p, isCustomer: false });
-    });
-    folderFiles.forEach((f) => {
-      if (f.url && !map.has(f.url)) {
-        map.set(f.url, { id: f.id, name: f.name, url: f.url, createdTime: f.createdTime, isCustomer: false });
-      }
-    });
-    return Array.from(map.values());
-  }, [recentUploadedPhotos, folderFiles]);
-
-  const displayedMediaList = useMemo(() => {
-    if (galleryTab === 'customer') {
-      return customerUploadedPhotos.map((c) => ({ ...c, isCustomer: true }));
+  // R14: Reliable reviewer index (only reviews that carry a reliable customerId/customerKey/orderId)
+  const reviewsByReliableKey = useMemo(() => {
+    const buckets = new Map<string, Review[]>();
+    for (const r of reviews) {
+      const key = enrichedMap.get(r.id)?.reviewerKey;
+      if (!key) continue;
+      const arr = buckets.get(key) || [];
+      arr.push(r);
+      buckets.set(key, arr);
     }
-    if (galleryTab === 'drive') {
-      return driveAndUploadedMedia;
-    }
-    const map = new Map<string, { id: string; name: string; url: string; createdTime?: string; isCustomer?: boolean; customerName?: string; productName?: string }>();
-    customerUploadedPhotos.forEach((c) => {
-      map.set(c.url, { ...c, isCustomer: true });
-    });
-    driveAndUploadedMedia.forEach((d) => {
-      if (!map.has(d.url)) {
-        map.set(d.url, d);
-      }
-    });
-    return Array.from(map.values());
-  }, [galleryTab, customerUploadedPhotos, driveAndUploadedMedia]);
+    return buckets;
+  }, [reviews, enrichedMap]);
 
-  // Category / Status Counts for Badges
-  const counts = useMemo(() => {
+  // Derived product dropdown options (products that actually have reviews + selected product from chart)
+  const productFilterOptions = useMemo(() => {
+    const counts = new Map<string, { id: string; name: string; count: number }>();
+    for (const r of reviews) {
+      const meta = enrichedMap.get(r.id);
+      const pid = meta?.resolvedProduct?.id || r.productId || r.productName || 'unknown';
+      const pName = meta?.resolvedProduct?.name || r.productName || r.productId || (isBn ? 'অজানা পণ্য' : 'Unknown');
+      const existing = counts.get(pid);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(pid, { id: pid, name: pName, count: 1 });
+      }
+    }
+    if (productFilter !== 'all' && !counts.has(productFilter)) {
+      const catProd = products.find((p) => p.id === productFilter);
+      if (catProd) {
+        counts.set(catProd.id, { id: catProd.id, name: catProd.name, count: 0 });
+      }
+    }
+    return Array.from(counts.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [reviews, enrichedMap, productFilter, products, isBn]);
+
+  // Filter counts for chips
+  const filterCounts = useMemo(() => {
     let pending = 0;
     let approved = 0;
     let hidden = 0;
-    let photos = 0;
-    let demo = 0;
-    (reviews || []).forEach((r) => {
-      if (r.status === 'pending') {
-        pending++;
-      } else if (r.status === 'hidden' || (r as any).status === 'rejected') {
-        hidden++;
-      } else {
-        approved++;
-      }
+    let rejected = 0;
+    let withPhotos = 0;
+    let lowRating = 0;
+    let unreplied = 0;
+    let featured = 0;
 
-      if (Array.isArray(r.photos) && r.photos.length > 0) {
-        photos++;
-      }
-      if (r.isDemo) {
-        demo++;
-      }
-    });
+    for (const r of reviews) {
+      const status = normalizeReviewStatus(r.status);
+      if (status === 'pending') pending += 1;
+      else if (status === 'approved') approved += 1;
+      else if (status === 'hidden') hidden += 1;
+      else if (status === 'rejected') rejected += 1;
+
+      const hasPhotos = Array.isArray(r.photos) && r.photos.some((p) => typeof p === 'string' && p.trim() !== '');
+      if (hasPhotos) withPhotos += 1;
+      if ((Number(r.rating) || 0) <= 2) lowRating += 1;
+      if (status === 'approved' && !(r.sellerReply && r.sellerReply.trim())) unreplied += 1;
+      if (r.isFeatured) featured += 1;
+    }
+
     return {
-      all: (reviews || []).length,
+      all: reviews.length,
       pending,
       approved,
       hidden,
-      photos,
-      demo,
+      rejected,
+      with_photos: withPhotos,
+      low_rating: lowRating,
+      unreplied,
+      featured,
     };
   }, [reviews]);
 
-  const reviewAnalytics = useMemo(() => {
-    const statusSlices = [
-      { id: 'approved', label: 'অনুমোদিত (Approved)', value: counts.approved, color: '#059669' },
-      { id: 'pending', label: 'পেন্ডিং (Pending)', value: counts.pending, color: '#D97706' },
-      { id: 'hidden', label: 'হাইড (Hidden)', value: counts.hidden, color: '#64748B' },
-    ];
-
-    const starBuckets = [5, 4, 3, 2, 1].map((star) => ({
-      label: `${star} ★`,
-      value: (reviews || []).filter((r) => Math.round(r.rating || 5) === star).length,
-      color: star >= 4 ? '#059669' : star === 3 ? '#D97706' : '#E11D48',
-    }));
-
-    return { statusSlices, starBuckets };
-  }, [reviews, counts]);
-
+  // Filtered + sorted reviews
   const filteredReviews = useMemo(() => {
-    return (reviews || []).filter((r) => {
-      const cName = r.customerName || (r as any).userName || '';
-      const matchesSearch =
-        cName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (r.comment && r.comment.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (r.productName && r.productName.toLowerCase().includes(searchQuery.toLowerCase()));
+    const q = searchQuery.trim().toLowerCase();
 
-      let matchesStatus = true;
-      if (statusFilter === 'pending') {
-        matchesStatus = r.status === 'pending';
-      } else if (statusFilter === 'approved') {
-        matchesStatus = r.status === 'approved' || (!r.status && !r.isDemo);
-      } else if (statusFilter === 'hidden') {
-        matchesStatus = r.status === 'hidden' || (r as any).status === 'rejected';
-      } else if (statusFilter === 'photos') {
-        matchesStatus = Array.isArray(r.photos) && r.photos.length > 0;
-      } else if (statusFilter === 'demo') {
-        matchesStatus = Boolean(r.isDemo);
+    const filtered = reviews.filter((r) => {
+      const meta = enrichedMap.get(r.id);
+      const status = meta?.status || normalizeReviewStatus(r.status);
+
+      if (activeFilter === 'pending' && status !== 'pending') return false;
+      if (activeFilter === 'approved' && status !== 'approved') return false;
+      if (activeFilter === 'hidden' && status !== 'hidden') return false;
+      if (activeFilter === 'rejected' && status !== 'rejected') return false;
+      if (activeFilter === 'with_photos') {
+        const hasPhotos = Array.isArray(r.photos) && r.photos.some((p) => typeof p === 'string' && p.trim() !== '');
+        if (!hasPhotos) return false;
+      }
+      if (activeFilter === 'low_rating' && (Number(r.rating) || 0) > 2) return false;
+      if (activeFilter === 'unreplied' && (status !== 'approved' || Boolean(r.sellerReply?.trim()))) return false;
+      if (activeFilter === 'featured' && !r.isFeatured) return false;
+
+      if (productFilter !== 'all') {
+        const pid = meta?.resolvedProduct?.id || r.productId || r.productName || 'unknown';
+        if (pid !== productFilter) return false;
       }
 
-      return matchesSearch && matchesStatus;
+      if (q) {
+        const haystack = [
+          r.productName || '',
+          meta?.resolvedProduct?.name || '',
+          r.customerName || '',
+          r.userName || '',
+          r.comment || '',
+          r.orderId || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
+      return true;
     });
-  }, [reviews, searchQuery, statusFilter]);
 
-  // Load Google Drive Customer Reviews Folder Files
-  const fetchDriveFolderFiles = async (token?: string) => {
-    setIsLoadingFolderFiles(true);
-    try {
-      const activeToken = token || googleToken || (await getGoogleAccessToken()) || permanentKeyInput.trim() || '';
-      if (!activeToken) return;
-      const files = await listReviewFolderFiles(activeToken);
-      if (Array.isArray(files)) {
-        setFolderFiles(files);
+    filtered.sort((a, b) => {
+      const tA = new Date(a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.createdAt || 0).getTime() || 0;
+      const rA = Number(a.rating) || 0;
+      const rB = Number(b.rating) || 0;
+
+      if (sortBy === 'oldest') return tA - tB;
+      if (sortBy === 'highest_rating') return rB - rA || tB - tA;
+      if (sortBy === 'lowest_rating') return rA - rB || tB - tA;
+      if (sortBy === 'oldest_pending') {
+        const pA = normalizeReviewStatus(a.status) === 'pending' ? 0 : 1;
+        const pB = normalizeReviewStatus(b.status) === 'pending' ? 0 : 1;
+        if (pA !== pB) return pA - pB;
+        if (pA === 0) return tA - tB; // oldest pending first
+        return tB - tA;
       }
-    } catch (err: any) {
-      console.warn('[Fetch Drive Media Folder Notice]:', err?.message);
-    } finally {
-      setIsLoadingFolderFiles(false);
-    }
-  };
+      return tB - tA; // newest
+    });
 
-  const handleCopyLink = (url: string) => {
-    navigator.clipboard.writeText(url);
-    setCopiedUrl(url);
-    setTimeout(() => setCopiedUrl(null), 2500);
-  };
+    return filtered;
+  }, [reviews, enrichedMap, activeFilter, productFilter, searchQuery, sortBy]);
 
-  const handleCopyAppsScript = () => {
-    navigator.clipboard.writeText(APPS_SCRIPT_CODE);
-    setIsScriptCodeCopied(true);
-    setTimeout(() => setIsScriptCodeCopied(false), 3000);
-  };
+  // Reset page when filter inputs change
+  useEffect(() => {
+    setCurrentPage(1);
+    setSelectedIds([]);
+  }, [activeFilter, productFilter, searchQuery, sortBy]);
 
-  const handleSaveGasWebhook = () => {
-    setIsSavingGasWebhook(true);
-    try {
-      localStorage.setItem('kenax_google_drive_webhook', gasWebhookUrl.trim());
-      const rawGmail = localStorage.getItem('kenax_gmail_alert_settings');
-      if (rawGmail) {
-        try {
-          const parsed = JSON.parse(rawGmail);
-          parsed.webhookUrl = gasWebhookUrl.trim();
-          localStorage.setItem('kenax_gmail_alert_settings', JSON.stringify(parsed));
-        } catch {}
-      }
-      setDriveStatusMsg({
-        type: 'success',
-        text: '✅ Google Apps Script Webhook URL সফলভাবে সংরক্ষিত হয়েছে!',
-      });
-    } catch (e: any) {
-      setDriveStatusMsg({ type: 'error', text: `সংরক্ষণে সমস্যা: ${e?.message}` });
-    } finally {
-      setIsSavingGasWebhook(false);
-    }
-  };
+  const totalPages = Math.max(1, Math.ceil(filteredReviews.length / ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedReviews = useMemo(() => {
+    const start = (safePage - 1) * ITEMS_PER_PAGE;
+    return filteredReviews.slice(start, start + ITEMS_PER_PAGE);
+  }, [filteredReviews, safePage]);
 
-  const handleTestGasWebhook = async () => {
-    if (!gasWebhookUrl.trim()) return;
-    setIsTestingGasWebhook(true);
-    setGasTestResult(null);
-    try {
-      const testBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-      const res = await fetch(gasWebhookUrl.trim(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'uploadReviewPhoto',
-          filename: 'test_review_ping.jpg',
-          mimeType: 'image/jpeg',
-          base64Data: testBase64,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data && data.success) {
-          if (data.folderUrl) setFolderUrl(data.folderUrl);
-          setGasTestResult({
-            success: true,
-            message: '🎉 অভিনন্দন! Google Drive Webhook সফলভাবে কানেক্ট হয়েছে এবং আপনার ড্রাইভে "Customer Reviews" ফোল্ডার তৈরি হয়েছে!',
-            url: data.url,
-            folderUrl: data.folderUrl,
-          });
-          fetchDriveFolderFiles();
-        } else {
-          setGasTestResult({
-            success: false,
-            message: `⚠️ গুগল ড্রাইভ স্ক্রিপ্ট ত্রুটি: ${data?.error || 'Unknown response'}`,
-          });
-        }
-      } else {
-        setGasTestResult({
-          success: false,
-          message: `⚠️ কানেকশন ব্যর্থ হয়েছে (HTTP Status: ${res.status})। নিশ্চিত করুন Web App Deployment Access "Anyone" দেওয়া আছে।`,
-        });
-      }
-    } catch (err: any) {
-      setGasTestResult({
-        success: false,
-        message: `সমস্যা: ${err?.message || 'Error communicating with Google Apps Script'}`,
-      });
-    } finally {
-      setIsTestingGasWebhook(false);
-    }
-  };
+  const allInViewSelected =
+    paginatedReviews.length > 0 && paginatedReviews.every((r) => selectedIds.includes(r.id));
 
-  const handleSavePermanentKey = async () => {
-    if (!permanentKeyInput.trim()) return;
-    setIsSavingPermanentKey(true);
-    try {
-      await saveGoogleDrivePermanentKey(permanentKeyInput.trim(), currentStaff?.email || 'sadikrtx3060@gmail.com');
-      setGoogleToken(permanentKeyInput.trim());
-      setDriveStatusMsg({
-        type: 'success',
-        text: '✅ গুগল ড্রাইভ পার্মানেন্ট কি সংরক্ষিত হয়েছে!',
-      });
-      fetchDriveFolderFiles(permanentKeyInput.trim());
-    } catch (err: any) {
-      setDriveStatusMsg({
-        type: 'error',
-        text: `পার্মানেন্ট কি সংরক্ষণে সমস্যা: ${err?.message || 'Error'}`,
-      });
-    } finally {
-      setIsSavingPermanentKey(false);
-    }
-  };
-
-  const handleConnectGoogleDrive = async () => {
-    setIsConnectingDrive(true);
-    setDriveStatusMsg(null);
-    try {
-      const res = await signInWithGoogleDrive();
-      setGoogleUser(res.user);
-      setGoogleToken(res.accessToken);
-      setDriveStatusMsg({
-        type: 'success',
-        text: `🎉 সফলভাবে Google Drive কানেক্ট হয়েছে! (${res.user.email})`,
-      });
-      fetchDriveFolderFiles(res.accessToken);
-    } catch (err: any) {
-      setDriveStatusMsg({
-        type: 'error',
-        text: `Google Drive কানেকশন ব্যর্থ: ${err.message || 'Error occurred'}`,
-      });
-    } finally {
-      setIsConnectingDrive(false);
-    }
-  };
-
-  const handleUploadFileToGoogleDrive = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    target: 'demo' | 'edit' | 'gallery' = 'demo'
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setIsUploadingDrive(true);
-    setUploadProgress(10);
-    setDriveStatusMsg(null);
-
-    try {
-      let token = googleToken || (await getGoogleAccessToken()) || permanentKeyInput.trim() || undefined;
-      let res: { url: string; fileId?: string; inDrive?: boolean; name?: string } | null = null;
-
-      if (token) {
-        try {
-          const driveRes = await uploadFileToGoogleDrive(file, token, (percent) => {
-            setUploadProgress(percent);
-          });
-          res = {
-            url: driveRes.url,
-            fileId: driveRes.fileId,
-            inDrive: true,
-            name: driveRes.name || file.name,
-          };
-        } catch (tokenErr) {
-          console.warn('[Direct Drive Token Upload Error, trying Relay]:', tokenErr);
-        }
-      }
-
-      if (!res) {
-        const fileBuffer = await file.arrayBuffer();
-        const fileBytes = new Uint8Array(fileBuffer);
-        let binary = '';
-        const len = fileBytes.byteLength;
-        for (let i = 0; i < len; i++) {
-          binary += String.fromCharCode(fileBytes[i]);
-        }
-        const base64Data = btoa(binary);
-
-        setUploadProgress(60);
-
-        if (gasWebhookUrl && gasWebhookUrl.includes('script.google.com')) {
-          const gasRes = await fetch(gasWebhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'uploadReviewPhoto',
-              filename: file.name,
-              mimeType: file.type || 'image/jpeg',
-              base64Data,
-            }),
-          }).catch(() => null);
-
-          if (gasRes && gasRes.ok) {
-            const data = await gasRes.json().catch(() => null);
-            if (data && data.url) {
-              res = {
-                url: data.url,
-                fileId: data.fileId,
-                inDrive: true,
-                name: file.name,
-              };
-            }
-          }
-        }
-      }
-
-      if (!res) {
-        const reader = new FileReader();
-        const localDataUrl: string = await new Promise((resolve) => {
-          reader.onload = () => resolve(reader.result as string);
-          reader.readAsDataURL(file);
-        });
-        res = {
-          url: localDataUrl,
-          inDrive: false,
-          name: file.name,
-        };
-      }
-
-      if (target === 'edit') {
-        setEditPhotos((prev) => [...prev, res!.url]);
-      } else if (target === 'demo') {
-        setDemoPhotos((prev) => [...prev, res!.url]);
-      }
-
-      const newMediaItem = {
-        id: res.fileId || `photo-${Date.now()}`,
-        name: res.name || file.name,
-        url: res.url,
-        mimeType: file.type,
-        createdTime: new Date().toISOString(),
-      };
-
-      setRecentUploadedPhotos((prev) => {
-        const updated = [newMediaItem, ...prev.filter((p) => p.url !== res!.url)];
-        try {
-          localStorage.setItem('kenax_admin_uploaded_photos', JSON.stringify(updated.slice(0, 50)));
-        } catch {}
-        return updated;
-      });
-
-      setFolderFiles((prev) => [newMediaItem, ...prev.filter((p) => p.url !== res!.url)]);
-
-      setDriveStatusMsg({
-        type: 'success',
-        text: `ফটো সফলভাবে আপলোড হয়েছে!`,
-      });
-
-      if (token) {
-        fetchDriveFolderFiles(token);
-      }
-    } catch (err: any) {
-      setDriveStatusMsg({
-        type: 'error',
-        text: `ছবি প্রসেসিংয়ে সমস্যা: ${err.message || 'Error'}`,
-      });
-    } finally {
-      setIsUploadingDrive(false);
-      setUploadProgress(0);
-      if (e.target) e.target.value = '';
-    }
-  };
-
-  const handleCreateDemoReview = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!demoProductId || !demoCustomerName.trim() || !demoComment.trim()) return;
-
-    const selectedProd = products.find((p) => p.id === demoProductId);
-    const newDemoRev: Review = {
-      id: `rev-demo-${Date.now()}`,
-      productId: demoProductId,
-      productName: selectedProd?.name || 'Product',
-      customerName: demoCustomerName.trim(),
-      userName: demoCustomerName.trim(),
-      rating: demoRating,
-      comment: demoComment.trim(),
-      photos: demoPhotos.filter((p) => p.trim() !== ''),
-      status: 'approved',
-      verifiedPurchase: demoVerified,
-      isDemo: true,
-      createdAt: new Date().toISOString(),
-    };
-
-    if (onAddDemoReview) {
-      onAddDemoReview(newDemoRev);
+  const toggleSelectAllInView = () => {
+    if (allInViewSelected) {
+      const pageSet = new Set(paginatedReviews.map((r) => r.id));
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
     } else {
-      onUpdateReview(newDemoRev);
-    }
-
-    setReviewSaveToast({
-      show: true,
-      title: 'নতুন রিভিউ সফলভাবে যোগ হয়েছে!',
-      customerName: newDemoRev.customerName || 'Customer',
-      productName: newDemoRev.productName,
-      photoCount: (newDemoRev.photos || []).length,
-      reviewId: newDemoRev.id,
-    });
-
-    setDemoCustomerName('');
-    setDemoComment('');
-    setDemoPhotos([]);
-    setDemoPhotoInput('');
-    setIsAddDemoOpen(false);
-  };
-
-  const handleStartEdit = (r: Review) => {
-    setEditingReview(r);
-    setEditCustomerName(r.customerName || (r as any).userName || 'Valued Customer');
-    setEditProductId(r.productId || '');
-    setEditProductName(r.productName || '');
-    setEditComment(r.comment || '');
-    setEditRating(r.rating || 5);
-    setEditStatus(r.status === 'rejected' ? 'hidden' : (r.status || 'approved'));
-    setEditVerified(Boolean(r.verifiedPurchase));
-    setEditPhotos(Array.isArray(r.photos) ? [...r.photos] : []);
-    setEditPhotoInput('');
-    setIsEditMediaExplorerOpen(false);
-  };
-
-  const handleCloseEdit = () => {
-    setEditingReview(null);
-    setEditPhotoInput('');
-    setIsEditMediaExplorerOpen(false);
-  };
-
-  const handleAddEditPhotoUrl = () => {
-    if (!editPhotoInput.trim()) return;
-    const resolved = resolveGoogleDriveUrl(editPhotoInput.trim());
-    if (!editPhotos.includes(resolved)) {
-      setEditPhotos((prev) => [...prev, resolved]);
-    }
-    setEditPhotoInput('');
-  };
-
-  const handleAttachDrivePhotoToEdit = (url: string) => {
-    const resolved = resolveGoogleDriveUrl(url);
-    if (!editPhotos.includes(resolved)) {
-      setEditPhotos((prev) => [...prev, resolved]);
+      const merged = new Set(selectedIds);
+      paginatedReviews.forEach((r) => merged.add(r.id));
+      setSelectedIds(Array.from(merged));
     }
   };
 
-  const handleRemoveEditPhoto = (index: number) => {
-    setEditPhotos((prev) => prev.filter((_, idx) => idx !== index));
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleUploadPhotoForEdit = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  // R6: Export filtered CSV (zero reviewer PII)
+  const handleExportCsv = () => {
+    const csvContent = buildReviewsCsv(filteredReviews, isBn);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kenax-reviews-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setFeedbackBanner(
+      isBn
+        ? `${formatBnNumber(filteredReviews.length)}টি রিভিউয়ের CSV ডাউনলোড হয়েছে`
+        : `Exported ${filteredReviews.length} reviews to CSV`
+    );
+  };
 
-    setIsUploadingEditPhoto(true);
+  // Bulk confirm execution (R1)
+  const handleConfirmBulkAction = async () => {
+    if (!bulkConfirmModal || bulkConfirmModal.ids.length === 0) return;
+    setIsApplyingBulk(true);
     try {
-      const activeProd = products.find((p) => p.id === editProductId);
-      const prodName = activeProd?.name || editProductName || 'Product';
-      const custName = editCustomerName.trim() || 'Customer';
-
-      const res = await uploadCustomerReviewPhoto(file, {
-        productTitle: prodName,
-        customerName: custName,
-        onProgress: () => {},
-      });
-
-      if (res && res.url) {
-        const directUrl = resolveGoogleDriveUrl(res.url);
-        setEditPhotos((prev) => [...prev, directUrl]);
-        setRecentUploadedPhotos((prev) => [
-          {
-            id: res.fileId || `photo-${Date.now()}`,
-            name: res.name || file.name,
-            url: directUrl,
-            createdTime: new Date().toISOString(),
-          },
-          ...prev,
-        ]);
-        fetchDriveFolderFiles();
-      }
-    } catch (err: any) {
-      console.warn('[Edit Photo Upload Error]:', err);
-    } finally {
-      setIsUploadingEditPhoto(false);
-      if (e.target) e.target.value = '';
-    }
-  };
-
-  const handleSaveEdit = async () => {
-    if (!editingReview) return;
-    setIsSavingEdit(true);
-    setEditSaveSuccess(false);
-
-    try {
-      const activeProd = products.find((p) => p.id === editProductId);
-      const resolvedProductName = activeProd?.name || editProductName || editingReview.productName || 'Product';
-
-      // Automatically include any pending photo link typed/pasted in editPhotoInput so it is NEVER lost
-      const allPhotos = [...editPhotos];
-      if (editPhotoInput.trim()) {
-        const resolvedInput = resolveGoogleDriveUrl(editPhotoInput.trim());
-        if (resolvedInput && !allPhotos.includes(resolvedInput)) {
-          allPhotos.push(resolvedInput);
+      const { action, ids } = bulkConfirmModal;
+      const reasonTrimmed = bulkHideReason.trim();
+      if (onBulkModerateReviews) {
+        await onBulkModerateReviews(ids, action, action === 'hidden' ? reasonTrimmed : undefined);
+      } else {
+        for (const id of ids) {
+          if (action === 'approved') await onApproveReview(id);
+          else await onHideReview(id, reasonTrimmed || undefined);
         }
       }
+      setFeedbackBanner(
+        action === 'approved'
+          ? isBn
+            ? `${formatBnNumber(ids.length)}টি রিভিউ অনুমোদন করা হয়েছে`
+            : `Approved ${ids.length} reviews`
+          : isBn
+          ? `${formatBnNumber(ids.length)}টি রিভিউ লুকানো হয়েছে`
+          : `Hidden ${ids.length} reviews`
+      );
+      setSelectedIds([]);
+      setBulkConfirmModal(null);
+      setBulkHideReason('');
+    } finally {
+      setIsApplyingBulk(false);
+    }
+  };
 
+  // Single Hide submit (R11)
+  const handleConfirmHide = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hideModalReviewId) return;
+    setIsSubmittingHide(true);
+    try {
+      await onHideReview(hideModalReviewId, hideReasonInput.trim() || undefined);
+      setHideModalReviewId(null);
+      setHideReasonInput('');
+      setFeedbackBanner(isBn ? 'রিভিউটি লুকানো হয়েছে' : 'Review hidden');
+    } finally {
+      setIsSubmittingHide(false);
+    }
+  };
+
+  // Single Delete confirm (Fix 6)
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetReview) return;
+    setIsDeleting(true);
+    try {
+      await onDeleteReview(deleteTargetReview.id);
+      setSelectedIds((prev) => prev.filter((id) => id !== deleteTargetReview.id));
+      setDeleteTargetReview(null);
+      setFeedbackBanner(isBn ? 'রিভিউটি স্থায়ীভাবে মুছে ফেলা হয়েছে' : 'Review permanently deleted');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  // Seller Reply save (R3)
+  const handleSaveSellerReply = async (review: Review) => {
+    const trimmed = replyDraft.trim();
+    if (!trimmed) return;
+    setIsSavingReply(true);
+    try {
+      await onUpdateReview({
+        ...review,
+        sellerReply: trimmed,
+        sellerReplyAt: new Date().toISOString(),
+        sellerReplyBy: actorName,
+      });
+      setReplyingReviewId(null);
+      setReplyDraft('');
+      setFeedbackBanner(isBn ? 'বিক্রেতার উত্তর সংরক্ষণ করা হয়েছে' : 'Seller reply saved');
+    } finally {
+      setIsSavingReply(false);
+    }
+  };
+
+  // Featured toggle (R12)
+  const handleToggleFeatured = async (review: Review) => {
+    const nextFeatured = !review.isFeatured;
+    await onUpdateReview({
+      ...review,
+      isFeatured: nextFeatured,
+    });
+    setFeedbackBanner(
+      nextFeatured
+        ? isBn
+          ? 'রিভিউটি ফিচার্ড হিসেবে চিহ্নিত হয়েছে'
+          : 'Review marked as featured'
+        : isBn
+        ? 'ফিচার্ড চিহ্ন সরানো হয়েছে'
+        : 'Removed featured mark'
+    );
+  };
+
+  // Open Edit Modal
+  const openEditModal = (review: Review) => {
+    setEditingReview(review);
+    setEditCustomerName(review.customerName || review.userName || '');
+    setEditProductId(review.productId || '');
+    setEditRating(Math.max(1, Math.min(5, Math.round(Number(review.rating) || 5))));
+    setEditStatus(normalizeReviewStatus(review.status));
+    setEditComment(review.comment || '');
+    setEditPhotos(Array.isArray(review.photos) ? review.photos.filter(Boolean) : []);
+    setEditPhotoUrlInput('');
+  };
+
+  const handleEditImageFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result.startsWith('data:image')) {
+        setEditPhotos((prev) => [...prev, reader.result as string]);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleSaveEditModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingReview || !editComment.trim()) return;
+    setIsSavingEdit(true);
+    try {
+      const chosenProduct = products.find((p) => p.id === editProductId);
       const updated: Review = {
         ...editingReview,
-        customerName: editCustomerName.trim() || editingReview.customerName || 'Valued Customer',
+        customerName: editCustomerName.trim() || editingReview.customerName,
+        userName: editCustomerName.trim() || editingReview.userName,
         productId: editProductId || editingReview.productId,
-        productName: resolvedProductName,
-        comment: editComment.trim() || editingReview.comment,
+        productName: chosenProduct?.name || editingReview.productName,
         rating: editRating,
         status: editStatus,
-        verifiedPurchase: editVerified,
-        photos: allPhotos.map((p) => resolveGoogleDriveUrl(p)),
+        comment: editComment.trim(),
+        photos: editPhotos.filter((p) => typeof p === 'string' && p.trim() !== ''),
+        moderatedBy: actorName,
+        moderatedByRole: currentStaff?.role || 'staff',
+        moderatedAt: new Date().toISOString(),
+        moderatedAction: 'edited',
       };
-
-      // Perform update with safe timeout race so it NEVER hangs or gets stuck
-      try {
-        await Promise.race([
-          Promise.resolve(onUpdateReview(updated)),
-          new Promise((resolve) => setTimeout(resolve, 600)),
-        ]);
-      } catch (err) {
-        console.warn('[Edit Review Update Notice]:', err);
-      }
-
-      setEditSaveSuccess(true);
-      setIsSavingEdit(false);
-
-      // Trigger the dedicated confirmation popup notification
-      setReviewSaveToast({
-        show: true,
-        title: 'রিভিউ সফলভাবে সংরক্ষিত হয়েছে!',
-        customerName: updated.customerName,
-        productName: updated.productName,
-        photoCount: (updated.photos || []).length,
-        reviewId: updated.id,
-      });
-
-      // Smoothly close edit modal
-      setTimeout(() => {
-        setEditingReview(null);
-        setEditPhotoInput('');
-        setEditSaveSuccess(false);
-      }, 300);
-    } catch (err) {
-      console.warn('[Edit Review Save Error]:', err);
-      setIsSavingEdit(false);
+      await onUpdateReview(updated);
+      setEditingReview(null);
+      setFeedbackBanner(isBn ? 'রিভিউ আপডেট হয়েছে' : 'Review updated');
     } finally {
       setIsSavingEdit(false);
     }
   };
 
+  const openAddReviewModal = () => {
+    setAddProductId(products[0]?.id || '');
+    setAddCustomerName('');
+    setAddRating(5);
+    setAddComment('');
+    setAddDate(new Date().toISOString().slice(0, 10));
+    setIsAddReviewOpen(true);
+  };
+
+  const handleCreateAdminReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddDemoReview) return;
+    const cleanName = addCustomerName.trim();
+    const cleanComment = addComment.trim();
+    const targetPid = addProductId || products[0]?.id || '';
+    if (!cleanName || !cleanComment || !targetPid) return;
+
+    setIsAddingReview(true);
+    try {
+      const chosenProduct = products.find((p) => p.id === targetPid);
+      let createdIso = new Date().toISOString();
+      if (addDate) {
+        const parsed = new Date(`${addDate}T12:00:00`);
+        if (!Number.isNaN(parsed.getTime())) {
+          createdIso = parsed.toISOString();
+        }
+      }
+
+      const newReview: Review = {
+        id: `rev_admin_${Date.now()}`,
+        productId: targetPid,
+        productName: chosenProduct?.banglaName || chosenProduct?.name || targetPid,
+        customerName: cleanName,
+        userName: cleanName,
+        rating: Math.max(1, Math.min(5, Math.round(addRating))),
+        comment: cleanComment,
+        photos: [],
+        verifiedPurchase: false,
+        status: 'approved',
+        createdAt: createdIso,
+        isDemo: true,
+        isAdminAdded: true,
+        source: 'admin_manual',
+      };
+
+      await onAddDemoReview(newReview);
+      setIsAddReviewOpen(false);
+      setFeedbackBanner(isBn ? 'রিভিউ যোগ করা হয়েছে' : 'Review added');
+    } finally {
+      setIsAddingReview(false);
+    }
+  };
+
+  const resetAllFilters = () => {
+    setActiveFilter('all');
+    setProductFilter('all');
+    setSearchQuery('');
+    setSortBy('newest');
+  };
+
+  const filterChipDefs: Array<{ key: ReviewFilterKey; label: string; count: number }> = [
+    { key: 'all', label: isBn ? 'সকল' : 'All', count: filterCounts.all },
+    { key: 'pending', label: isBn ? 'পেন্ডিং' : 'Pending', count: filterCounts.pending },
+    { key: 'approved', label: isBn ? 'অনুমোদিত' : 'Approved', count: filterCounts.approved },
+    { key: 'hidden', label: isBn ? 'হাইড' : 'Hidden', count: filterCounts.hidden },
+    { key: 'rejected', label: isBn ? 'বাতিল' : 'Rejected', count: filterCounts.rejected },
+    { key: 'with_photos', label: isBn ? 'ছবিসহ' : 'With Photos', count: filterCounts.with_photos },
+    { key: 'low_rating', label: isBn ? 'কম রেটিং' : 'Low Rating', count: filterCounts.low_rating },
+    { key: 'unreplied', label: isBn ? 'উত্তর হয়নি' : 'Unreplied', count: filterCounts.unreplied },
+    { key: 'featured', label: isBn ? 'ফিচার্ড' : 'Featured', count: filterCounts.featured },
+  ];
+
+  // Calm Bangla empty state copy per filter (Fix 10)
+  const getEmptyStateCopy = (): { title: string; showReset: boolean } => {
+    if (reviews.length === 0 && !searchQuery.trim() && activeFilter === 'all' && productFilter === 'all') {
+      return {
+        title: isBn ? 'এখনো কোনো কাস্টমার রিভিউ জমা পড়েনি' : 'No customer reviews have been submitted yet',
+        showReset: false,
+      };
+    }
+    if (searchQuery.trim()) {
+      return {
+        title: isBn
+          ? `"${searchQuery.trim()}" অনুসন্ধানের সাথে কোনো রিভিউ মেলেনি`
+          : `No reviews match "${searchQuery.trim()}"`,
+        showReset: true,
+      };
+    }
+    if (activeFilter === 'pending') {
+      return {
+        title: isBn ? 'মডারেশনের অপেক্ষায় কোনো রিভিউ নেই' : 'No reviews waiting for moderation',
+        showReset: false,
+      };
+    }
+    if (activeFilter === 'approved') {
+      return {
+        title: isBn ? 'কোনো অনুমোদিত রিভিউ নেই' : 'No approved reviews found',
+        showReset: false,
+      };
+    }
+    if (activeFilter === 'hidden') {
+      return {
+        title: isBn ? 'লুকানো অবস্থায় কোনো রিভিউ নেই' : 'No hidden reviews',
+        showReset: false,
+      };
+    }
+    if (activeFilter === 'rejected') {
+      return {
+        title: isBn ? 'বাতিলকৃত কোনো রিভিউ নেই' : 'No rejected reviews',
+        showReset: false,
+      };
+    }
+    if (activeFilter === 'low_rating') {
+      return {
+        title: isBn ? '১★ বা ২★ রেটিংয়ের কোনো রিভিউ নেই' : 'No low-rating (1★ or 2★) reviews',
+        showReset: false,
+      };
+    }
+    if (activeFilter === 'unreplied') {
+      return {
+        title: isBn ? 'উত্তর বাকি আছে এমন কোনো অনুমোদিত রিভিউ নেই' : 'All approved reviews have been replied to',
+        showReset: false,
+      };
+    }
+    if (activeFilter === 'featured') {
+      return {
+        title: isBn ? 'এখনো কোনো রিভিউ ফিচার্ড করা হয়নি' : 'No featured reviews yet',
+        showReset: false,
+      };
+    }
+    return {
+      title: isBn ? 'নির্বাচিত ফিল্টারে কোনো রিভিউ পাওয়া যায়নি' : 'No reviews match the selected filters',
+      showReset: true,
+    };
+  };
+
+  const emptyState = getEmptyStateCopy();
+
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
-      {/* 1. TOP HEADER & QUICK TOOLBAR (Compact & SaaS-Grade) */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center text-white shadow-xs shrink-0 font-bold">
-            <MessageSquare className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
-                কাস্টমার রিভিউ মডারেশন
-              </h2>
-              <span className="px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 font-extrabold text-[11px]">
-                {reviews.length}টি রিভিউ
-              </span>
-              {counts.pending > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[11px] animate-pulse flex items-center gap-1">
-                  <span>⏳ {counts.pending}টি পেন্ডিং</span>
+    <div className="bg-[#FFF9EC] rounded-2xl p-3 sm:p-5 space-y-4 min-w-0 max-w-full overflow-x-hidden">
+      {/* Header & Breadcrumb (Fix 7, E — ZERO subtitles) */}
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <nav className="text-xs font-medium text-slate-500 mb-1 flex items-center gap-1.5">
+            <span>{isBn ? 'অ্যাডমিন' : 'Admin'}</span>
+            <span>/</span>
+            <span className="text-[#0F766E] font-semibold">
+              {isBn ? 'রিভিউ মডারেশন' : 'Reviews Moderation'}
+            </span>
+          </nav>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
+            {isBn ? 'রিভিউ মডারেশন' : 'Reviews Moderation'}
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {onAddDemoReview && (
+            <button
+              type="button"
+              onClick={openAddReviewModal}
+              className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D5F58] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer shadow-xs"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>{isBn ? '+ রিভিউ যোগ করুন' : '+ Add Review'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredReviews.length === 0}
+            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-[#0F766E]/30 bg-white hover:bg-[#0F766E]/5 disabled:opacity-50 disabled:cursor-not-allowed text-[#0F766E] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <Download className="w-4 h-4 shrink-0" />
+            <span>{isBn ? 'CSV এক্সপোর্ট' : 'Export CSV'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Subtle Feedback Toast */}
+      {feedbackBanner && (
+        <div
+          role="status"
+          className="px-4 py-2.5 rounded-xl bg-white border border-[#0F766E]/30 text-slate-800 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 shadow-xs"
+        >
+          <span className="flex items-center gap-2">
+            <BadgeCheck className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span>{feedbackBanner}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+            aria-label={isBn ? 'বন্ধ করুন' : 'Dismiss'}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Analytics Panel (Fix 1, C1, C2, C3, R13 — ZERO subtitles) */}
+      <ReviewsAnalytics
+        analytics={analytics}
+        activeStatusFilter={activeFilter}
+        onSelectStatusFilter={(st) => setActiveFilter(st)}
+        onSelectProductFilter={(pid) => setProductFilter((prev) => (prev === pid ? 'all' : pid))}
+        onOpenProduct={onOpenProduct}
+        isBn={isBn}
+      />
+
+      {/* Filter Bar + Search + Product Dropdown + Sort (Fix 5, 8, 9, R2, R3, R9, R12) */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3.5 shadow-xs">
+        {/* Filter Chips */}
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {filterChipDefs.map((chip) => {
+            const isActive = activeFilter === chip.key;
+            return (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => setActiveFilter(chip.key)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <span>{chip.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-bold tabular-nums ${
+                    isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {formatBnNumber(chip.count)}
                 </span>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              কাস্টমারদের মতামত যাচাই, অনুমোদন এবং Google Drive সরাসরি ইমেজ সিঙ্ক
-            </p>
-          </div>
+              </button>
+            );
+          })}
         </div>
 
-        {/* Quick Toolbar Action Buttons */}
-        <div className="flex items-center gap-2 flex-wrap shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setIsDriveSettingsOpen((prev) => !prev);
-              setIsMediaGalleryOpen(false);
-            }}
-            className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer border ${
-              isDriveSettingsOpen
-                ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
-                : 'bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-            }`}
-          >
-            <Cloud className="w-3.5 h-3.5 text-purple-500" />
-            <span>Google Drive সিঙ্ক</span>
-            <ChevronDown className={`w-3 h-3 transition-transform ${isDriveSettingsOpen ? 'rotate-180' : ''}`} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setIsMediaGalleryOpen((prev) => !prev);
-              setIsDriveSettingsOpen(false);
-            }}
-            className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer border ${
-              isMediaGalleryOpen
-                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                : 'bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-            }`}
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-indigo-500" />
-            <span>ফটো গ্যালারি ({customerUploadedPhotos.length + driveAndUploadedMedia.length})</span>
-            <ChevronDown className={`w-3 h-3 transition-transform ${isMediaGalleryOpen ? 'rotate-180' : ''}`} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsAddDemoOpen(true)}
-            className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-black text-xs flex items-center gap-1 shadow-xs transition-colors cursor-pointer"
-          >
-            <span>+ ডেমো রিভিউ</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 2. COLLAPSIBLE GOOGLE DRIVE & APPS SCRIPT SETTINGS DRAWER */}
-      {isDriveSettingsOpen && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-purple-50/80 via-white to-slate-50 dark:from-purple-950/30 dark:via-slate-900 dark:to-slate-900 border border-purple-200 dark:border-purple-800/80 shadow-sm space-y-4 animate-in fade-in duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-purple-100 dark:border-purple-800/60 pb-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-              <h3 className="font-black text-xs sm:text-sm text-slate-900 dark:text-white">
-                Google Drive ও Apps Script ক্লাউড কনফিগারেশন
-              </h3>
-            </div>
-
-            <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-[11px] font-bold">
-              <button
-                type="button"
-                onClick={() => setActiveSettingsTab('script')}
-                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                  activeSettingsTab === 'script'
-                    ? 'bg-white dark:bg-slate-900 text-purple-600 dark:text-purple-400 shadow-2xs font-black'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Apps Script Webhook
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveSettingsTab('key')}
-                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                  activeSettingsTab === 'key'
-                    ? 'bg-white dark:bg-slate-900 text-amber-600 dark:text-amber-400 shadow-2xs font-black'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Drive API Key
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveSettingsTab('auth')}
-                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                  activeSettingsTab === 'auth'
-                    ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-2xs font-black'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                OAuth Sign-In
-              </button>
-            </div>
-          </div>
-
-          {/* Tab 1: Google Apps Script Webhook (Recommended) */}
-          {activeSettingsTab === 'script' && (
-            <div className="space-y-3">
-              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                💡 কাস্টমাররা রিভিউ ছবি আপলোড করলে এই স্ক্রিপ্ট স্বয়ংক্রিয়ভাবে আপনার Google Drive-এর <b>"Customer Reviews"</b> ফোল্ডারে ছবিটি সেভ করবে এবং পার্মানেন্ট লিংক দেবে।
-              </p>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <input
-                  type="url"
-                  value={gasWebhookUrl}
-                  onChange={(e) => setGasWebhookUrl(e.target.value)}
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                  className="flex-1 px-3 py-2 rounded-xl border border-purple-200 dark:border-purple-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white font-mono focus:border-purple-500 focus:outline-hidden"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveGasWebhook}
-                  disabled={isSavingGasWebhook || !gasWebhookUrl.trim()}
-                  className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>সেভ</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTestGasWebhook}
-                  disabled={isTestingGasWebhook || !gasWebhookUrl.trim()}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
-                >
-                  {isTestingGasWebhook ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                  <span>টেস্ট ড্রাইভ ফোল্ডার</span>
-                </button>
-              </div>
-
-              {gasTestResult && (
-                <div
-                  className={`p-2.5 rounded-xl text-[11px] font-bold flex items-center gap-2 ${
-                    gasTestResult.success
-                      ? 'bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 text-emerald-800 dark:text-emerald-200'
-                      : 'bg-rose-50 dark:bg-rose-950/70 border border-rose-200 text-rose-800 dark:text-rose-200'
-                  }`}
-                >
-                  {gasTestResult.success ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />}
-                  <span className="flex-1">{gasTestResult.message}</span>
-                  <button type="button" onClick={() => setGasTestResult(null)} className="text-slate-400 px-1 cursor-pointer">✕</button>
-                </div>
-              )}
-
-              {/* Code Snippet Box */}
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-white space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-slate-300">Google Apps Script Code (Reviews + Drive + Gmail)</span>
-                  <button
-                    type="button"
-                    onClick={handleCopyAppsScript}
-                    className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
-                  >
-                    {isScriptCodeCopied ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
-                    <span>{isScriptCodeCopied ? 'কপি হয়েছে!' : '১-ক্লিকে কোড কপি'}</span>
-                  </button>
-                </div>
-                <pre className="p-2 bg-slate-900 rounded-lg font-mono text-[10px] text-emerald-400 overflow-x-auto max-h-32 scrollbar-thin">
-                  {APPS_SCRIPT_CODE}
-                </pre>
-              </div>
-            </div>
-          )}
-
-          {/* Tab 2: Permanent Key */}
-          {activeSettingsTab === 'key' && (
-            <div className="space-y-2 text-xs">
-              <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                Google Cloud Console থেকে পাওয়া <b>Google Drive API Key</b> এখানে সেভ করতে পারেন:
-              </p>
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <input
-                  type="password"
-                  value={permanentKeyInput}
-                  onChange={(e) => setPermanentKeyInput(e.target.value)}
-                  placeholder="AIzaSy..."
-                  className="flex-1 px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-700 bg-white dark:bg-slate-800 text-xs font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={handleSavePermanentKey}
-                  disabled={isSavingPermanentKey || !permanentKeyInput.trim()}
-                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer"
-                >
-                  সেভ কি
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Tab 3: OAuth Sign-In */}
-          {activeSettingsTab === 'auth' && (
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-              <div>
-                <span className="font-bold text-slate-900 dark:text-white">স্ট্যাটাস: </span>
-                {googleUser ? (
-                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">কানেক্টেড ({googleUser.email})</span>
-                ) : (
-                  <span className="text-slate-500 font-medium">কানেক্টেড নয়</span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => handleConnectGoogleDrive()}
-                disabled={isConnectingDrive}
-                className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-              >
-                {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-                <span>{googleUser ? 'অ্যাকাউন্ট পরিবর্তন' : 'Google Sign-In'}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 3. COLLAPSIBLE MEDIA GALLERY DRAWER */}
-      {isMediaGalleryOpen && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/80 shadow-sm space-y-3 animate-in fade-in duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
-            <div className="flex items-center gap-2">
-              <ImageIcon className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <h3 className="font-black text-xs sm:text-sm text-slate-900 dark:text-white">
-                মিডিয়া ও কাস্টমার ফটো এক্সপ্লোরার
-              </h3>
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => setGalleryTab('all')}
-                  className={`px-2 py-0.5 rounded-lg transition-colors cursor-pointer ${
-                    galleryTab === 'all' ? 'bg-white dark:bg-slate-900 text-indigo-600 font-black shadow-2xs' : 'text-slate-500'
-                  }`}
-                >
-                  সকল ({customerUploadedPhotos.length + driveAndUploadedMedia.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGalleryTab('customer')}
-                  className={`px-2 py-0.5 rounded-lg transition-colors cursor-pointer ${
-                    galleryTab === 'customer' ? 'bg-white dark:bg-slate-900 text-emerald-600 font-black shadow-2xs' : 'text-slate-500'
-                  }`}
-                >
-                  কাস্টমার ({customerUploadedPhotos.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGalleryTab('drive')}
-                  className={`px-2 py-0.5 rounded-lg transition-colors cursor-pointer ${
-                    galleryTab === 'drive' ? 'bg-white dark:bg-slate-900 text-purple-600 font-black shadow-2xs' : 'text-slate-500'
-                  }`}
-                >
-                  ড্রাইভ ({driveAndUploadedMedia.length})
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => fetchDriveFolderFiles()}
-                disabled={isLoadingFolderFiles}
-                className="px-2.5 py-1 rounded-xl bg-purple-100 hover:bg-purple-200 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                title="Google Drive ফোল্ডারের ফাইলগুলো রিফ্রেশ করুন"
-              >
-                <RefreshCw className={`w-3 h-3 ${isLoadingFolderFiles ? 'animate-spin' : ''}`} />
-                <span>{isLoadingFolderFiles ? 'লোড হচ্ছে...' : 'ড্রাইভ রিফ্রেশ'}</span>
-              </button>
-
-              {folderUrl && (
-                <a
-                  href={folderUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Folder className="w-3 h-3 text-purple-600" />
-                  <span>ফোল্ডার</span>
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </a>
-              )}
-            </div>
-          </div>
-
-          {/* Media Grid */}
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5 max-h-56 overflow-y-auto p-1">
-            {displayedMediaList.map((item, idx) => (
-              <div
-                key={idx}
-                className="relative group aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
-              >
-                <img
-                  src={getDriveDirectImageUrl(item.url)}
-                  alt={item.name}
-                  className="w-full h-full object-cover"
-                  onError={(e) => handleImageErrorFallback(e, item.url)}
-                />
-                <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1 p-1">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewModalUrl(item.url)}
-                    className="p-1 rounded-md bg-white/30 hover:bg-white/50 text-white text-[10px]"
-                    title="Zoom"
-                  >
-                    <ZoomIn className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyLink(item.url)}
-                    className="p-1 rounded-md bg-purple-600 text-white text-[10px]"
-                    title="Copy Link"
-                  >
-                    <Copy className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <CollapsibleAnalyticsPanel title="রিভিউ মডারেশন ও রেটিং বিশ্লেষণ" defaultOpen={true}>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SaasDonutChart
-            title="রিভিউ মডারেশন স্ট্যাটাস"
-            subtitle="স্লাইসে ক্লিক করে ফিল্টার করুন"
-            data={reviewAnalytics.statusSlices}
-            centerLabel="মোট রিভিউ"
-            onSelectSlice={(item) => {
-              if (item.id === 'approved' || item.id === 'pending' || item.id === 'hidden') {
-                setStatusFilter((prev) => (prev === item.id ? 'all' : item.id!));
+        {/* Search + Result Count + Product Filter + Sort */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+          <div className="md:col-span-5 relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={
+                isBn
+                  ? 'রিভিউ, পণ্য, অর্ডার বা কাস্টমার দিয়ে খুঁজুন...'
+                  : 'Search comment, product, order, or customer...'
               }
-            }}
-          />
-          <SaasBarChart
-            title="স্টার রেটিং ডিস্ট্রিবিউশন (১★ – ৫★)"
-            subtitle="সকল কাস্টমার রিভিউয়ের রেটিং বিন্যাস"
-            data={reviewAnalytics.starBuckets}
-            barColor="#9333EA"
-          />
-        </div>
-      </CollapsibleAnalyticsPanel>
-
-      {/* 4. COMPACT SEGMENTED FILTER BAR & SEARCH (Responsive on Mobile & Desktop) */}
-      <div className="p-3 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
-        {/* Horizontal Scrollable Tabs on Mobile, Flex on Desktop */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none sm:flex-wrap">
-          <button
-            type="button"
-            onClick={() => setStatusFilter('all')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              statusFilter === 'all'
-                ? 'bg-purple-600 text-white shadow-xs'
-                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            <span>🌟 সকল</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              statusFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-            }`}>
-              {counts.all}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStatusFilter('pending')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              statusFilter === 'pending'
-                ? 'bg-amber-500 text-slate-950 shadow-xs'
-                : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60'
-            }`}
-          >
-            <span className="flex items-center gap-1">
-              {counts.pending > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-ping inline-block" />}
-              <span>⏳ পেন্ডিং</span>
-            </span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              statusFilter === 'pending' ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-200'
-            }`}>
-              {counts.pending}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStatusFilter('approved')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              statusFilter === 'approved'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
-            }`}
-          >
-            <span>✅ অনুমোদিত</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              statusFilter === 'approved' ? 'bg-white/20 text-white' : 'bg-emerald-200 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-200'
-            }`}>
-              {counts.approved}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStatusFilter('hidden')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              statusFilter === 'hidden'
-                ? 'bg-slate-700 text-white shadow-xs'
-                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            <span>👁️‍🗨️ হাইড</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              statusFilter === 'hidden' ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-            }`}>
-              {counts.hidden}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStatusFilter('photos')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              statusFilter === 'photos'
-                ? 'bg-sky-600 text-white shadow-xs'
-                : 'bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60'
-            }`}
-          >
-            <span>📷 ছবিসহ</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              statusFilter === 'photos' ? 'bg-white/20 text-white' : 'bg-sky-200 dark:bg-sky-900 text-sky-900 dark:text-sky-200'
-            }`}>
-              {counts.photos}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStatusFilter('demo')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              statusFilter === 'demo'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60'
-            }`}
-          >
-            <span>✨ ডেমো</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              statusFilter === 'demo' ? 'bg-white/20 text-white' : 'bg-indigo-200 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-200'
-            }`}>
-              {counts.demo}
-            </span>
-          </button>
-        </div>
-
-        {/* Search input */}
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="কাস্টমারের নাম, প্রোডাক্ট বা মন্তব্য লিখে খুঁজুন..."
-            className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white dark:bg-slate-800 placeholder:text-slate-400 focus:outline-hidden focus:border-purple-500"
-          />
-        </div>
-      </div>
-
-      {/* 5. ADD DEMO REVIEW MODAL */}
-      {isAddDemoOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full space-y-3.5 shadow-2xl border border-slate-100 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto text-xs">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
-              <h3 className="font-black text-slate-900 dark:text-white text-sm flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-purple-600" />
-                <span>নতুন ডেমো রিভিউ তৈরি</span>
-              </h3>
+              className="w-full h-10 pl-9 pr-9 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+            />
+            {searchQuery && (
               <button
                 type="button"
-                onClick={() => setIsAddDemoOpen(false)}
-                className="p-1 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                aria-label={isBn ? 'অনুসন্ধান মুছুন' : 'Clear search'}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="md:col-span-3">
+            <select
+              value={productFilter}
+              onChange={(e) => setProductFilter(e.target.value)}
+              className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+              aria-label={isBn ? 'পণ্য অনুযায়ী ফিল্টার' : 'Filter by product'}
+            >
+              <option value="all">
+                {isBn
+                  ? `সব পণ্য (${formatBnNumber(reviews.length)})`
+                  : `All Products (${reviews.length})`}
+              </option>
+              {productFilterOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.name} ({isBn ? formatBnNumber(opt.count) : opt.count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-3">
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as ReviewSortKey)}
+              className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+              aria-label={isBn ? 'ক্রম সাজান' : 'Sort reviews'}
+            >
+              <option value="newest">{isBn ? 'নতুন আগে' : 'Newest First'}</option>
+              <option value="oldest">{isBn ? 'পুরনো আগে' : 'Oldest First'}</option>
+              <option value="oldest_pending">
+                {isBn ? 'সবচেয়ে পুরনো পেন্ডিং আগে' : 'Oldest Pending First'}
+              </option>
+              <option value="highest_rating">{isBn ? 'সর্বোচ্চ রেটিং' : 'Highest Rating'}</option>
+              <option value="lowest_rating">{isBn ? 'সর্বনিম্ন রেটিং' : 'Lowest Rating'}</option>
+            </select>
+          </div>
+
+          {/* Search & filter match feedback (Fix 8) */}
+          <div className="md:col-span-1 text-left md:text-right">
+            <span className="inline-block text-xs font-bold text-slate-700 tabular-nums whitespace-nowrap">
+              {isBn
+                ? `${formatBnNumber(filteredReviews.length)}টি পাওয়া গেছে`
+                : `${filteredReviews.length} found`}
+            </span>
+          </div>
+        </div>
+
+        {/* R1: Select-all-in-view & Bulk Actions Toolbar (NO bulk delete) */}
+        {paginatedReviews.length > 0 && (
+          <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={allInViewSelected}
+                onChange={toggleSelectAllInView}
+                className="w-4 h-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+              />
+              <span>
+                {isBn
+                  ? `এই পৃষ্ঠার সব নির্বাচন করুন (${formatBnNumber(paginatedReviews.length)}টি)`
+                  : `Select all in view (${paginatedReviews.length})`}
+              </span>
+            </label>
+
+            {selectedIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-[#0F766E] tabular-nums">
+                  {isBn
+                    ? `${formatBnNumber(selectedIds.length)}টি নির্বাচিত`
+                    : `${selectedIds.length} selected`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBulkConfirmModal({ action: 'approved', ids: selectedIds })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D5F58] text-white text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'নির্বাচিত অনুমোদন করুন' : 'Approve Selected'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkHideReason('');
+                    setBulkConfirmModal({ action: 'hidden', ids: selectedIds });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'নির্বাচিত লুকান' : 'Hide Selected'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  {isBn ? 'বাতিল' : 'Clear'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Reviews Feed / Empty State */}
+      {filteredReviews.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 px-6 py-14 text-center space-y-3 shadow-xs">
+          <div className="w-12 h-12 rounded-2xl bg-[#FFF9EC] border border-slate-200 text-[#0F766E] mx-auto flex items-center justify-center">
+            <MessageSquare className="w-6 h-6" />
+          </div>
+          <p className="text-sm sm:text-base font-bold text-slate-800">{emptyState.title}</p>
+          {emptyState.showReset && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F766E] cursor-pointer transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{isBn ? 'সব ফিল্টার রিসেট করুন' : 'Reset All Filters'}</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {paginatedReviews.map((review) => {
+            const meta = enrichedMap.get(review.id);
+            const status = meta?.status || normalizeReviewStatus(review.status);
+            const statusMeta = getReviewStatusMeta(status, isBn);
+            const isSelected = selectedIds.includes(review.id);
+            const validPhotos = (review.photos || []).filter(
+              (p) => typeof p === 'string' && p.trim() !== ''
+            );
+            const reviewerDisplayName = review.customerName || review.userName || (isBn ? 'কাস্টমার' : 'Customer');
+            const isLowRating = (Number(review.rating) || 0) <= 2;
+
+            // R14: same reviewer's other reviews when a reliable key exists
+            const otherReviewsBySame =
+              meta?.reviewerKey && reviewsByReliableKey.has(meta.reviewerKey)
+                ? (reviewsByReliableKey.get(meta.reviewerKey) || []).filter((other) => other.id !== review.id)
+                : [];
+            const isOthersExpanded = Boolean(expandedOtherReviewsIds[review.id]);
+
+            return (
+              <article
+                key={review.id}
+                className={`bg-white rounded-2xl border p-4 sm:p-5 space-y-3.5 transition-colors shadow-xs ${
+                  isSelected ? 'border-[#0F766E] ring-2 ring-[#0F766E]/15' : 'border-slate-200'
+                }`}
+              >
+                {/* Card Top Header */}
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectOne(review.id)}
+                      aria-label={isBn ? 'রিভিউ নির্বাচন করুন' : 'Select review'}
+                      className="mt-1 w-4 h-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] shrink-0 cursor-pointer"
+                    />
+                    <div className="w-9 h-9 rounded-full bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center font-bold text-sm shrink-0">
+                      {reviewerDisplayName.charAt(0).toUpperCase()}
+                    </div>
+
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-bold text-slate-900 break-words">
+                          {reviewerDisplayName}
+                        </span>
+
+                        {/* Fix 4: SINGLE status badge per card */}
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${statusMeta.badgeClass}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+
+                        {/* Fix 3 & Part 6 Honesty: Never mark admin-added reviews as Verified Buyer */}
+                        {Boolean(review.isAdminAdded || review.source === 'admin_manual') ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            {isBn ? 'অ্যাডমিন যোগ করেছেন' : 'Added by Admin'}
+                          </span>
+                        ) : meta?.refs.hasOrderLink ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            <BadgeCheck className="w-3 h-3 shrink-0" />
+                            <span>{isBn ? 'ভেরিফাইড ক্রেতা' : 'Verified Buyer'}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                            {isBn ? 'অর্ডার যাচাই হয়নি' : 'Order Unverified'}
+                          </span>
+                        )}
+
+                        {/* R2: Low-Rating Alert */}
+                        {isLowRating && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{isBn ? 'কম রেটিং' : 'Low Rating'}</span>
+                          </span>
+                        )}
+
+                        {/* R4: Suspicious Content Marker */}
+                        {meta?.suspicious.isSuspicious && (
+                          <span
+                            title={meta.suspicious.reasons.join(', ')}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200"
+                          >
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{isBn ? 'সন্দেহজনক' : 'Suspicious'}</span>
+                          </span>
+                        )}
+
+                        {/* R12: Featured Chip (Marigold Accent) */}
+                        {review.isFeatured && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#F2A007]/15 text-[#926104] border border-[#F2A007]/40">
+                            <Sparkles className="w-3 h-3 text-[#F2A007] shrink-0" />
+                            <span>{isBn ? 'ফিচার্ড' : 'Featured'}</span>
+                          </span>
+                        )}
+
+                        {/* R9: Pending Age Marker */}
+                        {status === 'pending' && meta?.pendingDays !== null && meta?.pendingDays !== undefined && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 tabular-nums">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>
+                              {isBn
+                                ? `${formatBnNumber(meta.pendingDays)} দিন ধরে অপেক্ষায়`
+                                : `Waiting ${meta.pendingDays}d`}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Product, Linked Order & Customer Links (Fix 3, R5) */}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                        <span className="inline-flex items-center gap-1 min-w-0">
+                          <span className="text-slate-500">{isBn ? 'পণ্য:' : 'Product:'}</span>
+                          {meta?.resolvedProduct && onOpenProduct ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenProduct(meta.resolvedProduct!)}
+                              className="font-semibold text-[#0F766E] hover:underline truncate cursor-pointer"
+                            >
+                              {meta.resolvedProduct.name}
+                            </button>
+                          ) : (
+                            <span className="font-semibold text-slate-800">
+                              {review.productName || review.productId}
+                            </span>
+                          )}
+                        </span>
+
+                        {meta?.refs.orderId && (
+                          <span className="inline-flex items-center gap-1">
+                            <span className="text-slate-500">{isBn ? 'অর্ডার:' : 'Order:'}</span>
+                            {onOpenOrder && meta.refs.matchedOrder ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenOrder(meta.refs.matchedOrder!.id)}
+                                className="font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <span>#{meta.refs.matchedOrder.orderNumber || meta.refs.matchedOrder.id}</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </button>
+                            ) : (
+                              <span className="font-semibold text-slate-700">#{meta.refs.orderId}</span>
+                            )}
+                          </span>
+                        )}
+
+                        {meta?.refs.customerKey && onOpenCustomer && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCustomer(meta.refs.customerKey!)}
+                            className="inline-flex items-center gap-1 font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            <UserIcon className="w-3 h-3" />
+                            <span>{isBn ? 'কাস্টমার প্রোফাইল' : 'Customer Profile'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right column: Full Date + Time (Fix 2) & Rating Stars */}
+                  <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 pl-6 sm:pl-0 shrink-0">
+                    <div className="flex items-center gap-0.5" aria-label={`${review.rating} out of 5`}>
+                      {[1, 2, 3, 4, 5].map((starIdx) => (
+                        <Star
+                          key={starIdx}
+                          className={`w-4 h-4 ${
+                            starIdx <= Math.round(Number(review.rating) || 0)
+                              ? 'text-[#F2A007] fill-[#F2A007]'
+                              : 'text-slate-200'
+                          }`}
+                        />
+                      ))}
+                      <span className="ml-1 text-xs font-bold text-slate-700 tabular-nums">
+                        {formatBnNumber(review.rating)}/{formatBnNumber(5)}
+                      </span>
+                    </div>
+                    <time className="text-[11px] font-medium text-slate-500 tabular-nums">
+                      {formatReviewDateTime(review.createdAt, isBn)}
+                    </time>
+                  </div>
+                </div>
+
+                {/* Review Text */}
+                <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words bg-[#FFF9EC]/60 border border-slate-100 rounded-xl px-3.5 py-2.5">
+                  {review.comment}
+                </p>
+
+                {/* Hide Reason Display when hidden (R11) */}
+                {status === 'hidden' && review.hideReason && (
+                  <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                    <span className="font-bold text-slate-900">
+                      {isBn ? 'লুকানোর কারণ:' : 'Hide reason:'}{' '}
+                    </span>
+                    <span className="break-words">{review.hideReason}</span>
+                  </div>
+                )}
+
+                {/* Attached Photos / Videos with Zoom (R8) */}
+                {validPhotos.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {validPhotos.map((pUrl, idx) => {
+                      const isVideo =
+                        pUrl.toLowerCase().includes('.mp4') ||
+                        pUrl.toLowerCase().includes('.webm') ||
+                        pUrl.toLowerCase().includes('video');
+                      if (isVideo) {
+                        return (
+                          <div
+                            key={idx}
+                            className="w-28 h-20 rounded-xl border border-slate-200 overflow-hidden bg-slate-900"
+                          >
+                            <video src={pUrl} controls className="w-full h-full object-cover" />
+                          </div>
+                        );
+                      }
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setZoomPhotoUrl(pUrl)}
+                          className="group relative w-16 h-16 sm:w-20 sm:h-20 rounded-xl border border-slate-200 overflow-hidden bg-slate-50 cursor-pointer"
+                          title={isBn ? 'বড় করে দেখুন' : 'Zoom photo'}
+                        >
+                          <img
+                            src={getDriveDirectImageUrl(pUrl)}
+                            alt={isBn ? 'রিভিউ ছবি' : 'Review attachment'}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            onError={(e) => handleImageErrorFallback(e, pUrl)}
+                          />
+                          <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/20 flex items-center justify-center transition-colors">
+                            <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Seller Reply Display & Inline Composer (R3) */}
+                {review.sellerReply && replyingReviewId !== review.id && (
+                  <div className="rounded-xl bg-[#0F766E]/5 border border-[#0F766E]/20 px-3.5 py-2.5 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-[#0F766E] inline-flex items-center gap-1.5">
+                        <Reply className="w-3.5 h-3.5" />
+                        <span>{isBn ? 'বিক্রেতার উত্তর' : 'Seller Reply'}</span>
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        {review.sellerReplyAt && (
+                          <span>{formatReviewDateTime(review.sellerReplyAt, isBn)}</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyingReviewId(review.id);
+                            setReplyDraft(review.sellerReply || '');
+                          }}
+                          className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                        >
+                          {isBn ? 'সম্পাদনা' : 'Edit'}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-800 whitespace-pre-wrap break-words">
+                      {review.sellerReply}
+                    </p>
+                  </div>
+                )}
+
+                {replyingReviewId === review.id && (
+                  <div className="rounded-xl border border-[#0F766E]/30 bg-white p-3 space-y-2">
+                    <label className="block text-xs font-bold text-slate-800">
+                      {isBn ? 'বিক্রেতার উত্তর লিখুন' : 'Write Seller Reply'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={replyDraft}
+                      onChange={(e) => setReplyDraft(e.target.value)}
+                      placeholder={isBn ? 'কাস্টমারের রিভিউয়ের উত্তর লিখুন...' : 'Write your official store reply...'}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyingReviewId(null);
+                          setReplyDraft('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {isBn ? 'বাতিল' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingReply || !replyDraft.trim()}
+                        onClick={() => handleSaveSellerReply(review)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D5F58] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{isSavingReply ? (isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...') : (isBn ? 'উত্তর সেভ করুন' : 'Save Reply')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* R10: Recorded Moderation History (actor + timestamp, never fabricated) */}
+                {meta?.modHistory && (
+                  <p className="text-[11px] text-slate-500 font-medium">
+                    {meta.modHistory.actionLabel}: <span className="text-slate-700 font-semibold">{meta.modHistory.actorName}</span> ·{' '}
+                    {formatShortDate(meta.modHistory.timestamp, isBn)}
+                  </p>
+                )}
+
+                {/* R14: Reviewer's Other Reviews (only when reliable key exists and >= 1 other review exists) */}
+                {otherReviewsBySame.length > 0 && (
+                  <div className="border-t border-slate-100 pt-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedOtherReviewsIds((prev) => ({ ...prev, [review.id]: !prev[review.id] }))
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      <span>
+                        {isBn
+                          ? `এই ক্রেতার আরও ${formatBnNumber(otherReviewsBySame.length)}টি রিভিউ`
+                          : `${otherReviewsBySame.length} other review(s) by this buyer`}
+                      </span>
+                      {isOthersExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+
+                    {isOthersExpanded && (
+                      <div className="mt-2 space-y-1.5 pl-3 border-l-2 border-[#0F766E]/30">
+                        {otherReviewsBySame.map((other) => {
+                          const oMeta = getReviewStatusMeta(normalizeReviewStatus(other.status), isBn);
+                          return (
+                            <div
+                              key={other.id}
+                              className="p-2 rounded-lg bg-slate-50 border border-slate-100 text-xs space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold text-slate-800">
+                                  {other.productName || other.productId}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-slate-700 tabular-nums">
+                                    {formatBnNumber(other.rating)} <span className="text-[#F2A007]">★</span>
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${oMeta.badgeClass}`}>
+                                    {oMeta.label}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500">
+                                    {formatShortDate(other.createdAt, isBn)}
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="text-slate-600 line-clamp-2">{other.comment}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Card Footer Actions */}
+                <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {status !== 'approved' && (
+                      <button
+                        type="button"
+                        onClick={() => onApproveReview(review.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D5F58] text-white text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        {status === 'hidden' ? <Eye className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
+                        <span>
+                          {status === 'hidden'
+                            ? isBn
+                              ? 'প্রকাশ করুন'
+                              : 'Publish'
+                            : isBn
+                            ? 'অনুমোদন করুন'
+                            : 'Approve'}
+                        </span>
+                      </button>
+                    )}
+
+                    {status !== 'hidden' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHideModalReviewId(review.id);
+                          setHideReasonInput(review.hideReason || '');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>{isBn ? 'লুকান' : 'Hide'}</span>
+                      </button>
+                    )}
+
+                    {status !== 'rejected' && onRejectReview && (
+                      <button
+                        type="button"
+                        onClick={() => onRejectReview(review.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{isBn ? 'বাতিল করুন' : 'Reject'}</span>
+                      </button>
+                    )}
+
+                    {!review.sellerReply && replyingReviewId !== review.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyingReviewId(review.id);
+                          setReplyDraft('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0F766E]/30 bg-white hover:bg-[#0F766E]/5 text-[#0F766E] text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        <Reply className="w-3.5 h-3.5" />
+                        <span>{isBn ? 'উত্তর লিখুন' : 'Reply'}</span>
+                      </button>
+                    )}
+
+                    {status === 'approved' && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleFeatured(review)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                          review.isFeatured
+                            ? 'border-[#F2A007] bg-[#F2A007]/15 text-[#926104]'
+                            : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${review.isFeatured ? 'text-[#F2A007]' : 'text-slate-400'}`} />
+                        <span>
+                          {review.isFeatured
+                            ? isBn
+                              ? 'ফিচার্ড সরান'
+                              : 'Unfeature'
+                            : isBn
+                            ? 'ফিচার্ড করুন'
+                            : 'Feature'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(review)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'সম্পাদনা' : 'Edit'}</span>
+                    </button>
+
+                    {/* Fix 6: Visible text label ("মুছুন") + Bangla confirmation dialog */}
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTargetReview(review)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'মুছুন' : 'Delete'}</span>
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Pagination (Fix 9) */}
+      {totalPages > 1 && (
+        <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-medium text-slate-600 tabular-nums">
+            {isBn
+              ? `পৃষ্ঠা ${formatBnNumber(safePage)} / ${formatBnNumber(totalPages)}`
+              : `Page ${safePage} of ${totalPages}`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>{isBn ? 'আগের' : 'Prev'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <span>{isBn ? 'পরের' : 'Next'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Fix 6: Single Delete Bangla Confirmation Dialog */}
+      {deleteTargetReview && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-5 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-base font-bold text-slate-900">
+                  {isBn ? 'রিভিউ মুছে ফেলুন' : 'Delete Review'}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  {isBn
+                    ? `আপনি কি নিশ্চিত যে "${deleteTargetReview.productName || deleteTargetReview.productId}" পণ্যের এই রিভিউটি স্থায়ীভাবে মুছে ফেলতে চান?`
+                    : `Are you sure you want to permanently delete this review for "${deleteTargetReview.productName || deleteTargetReview.productId}"?`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTargetReview(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer"
+              >
+                {isBn ? 'না, ফিরে যান' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+              >
+                {isDeleting ? (isBn ? 'মুছছে...' : 'Deleting...') : (isBn ? 'হ্যাঁ, মুছুন' : 'Yes, Delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* R11: Optional Hide Reason Modal */}
+      {hideModalReviewId && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleConfirmHide}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">
+                {isBn ? 'রিভিউ লুকান' : 'Hide Review'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setHideModalReviewId(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateDemoReview} className="space-y-3">
-              {/* Product Selector */}
-              <div className="relative" ref={productDropdownRef}>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  সিলেক্ট প্রোডাক্ট *
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                {isBn ? 'লুকানোর কারণ (ঐচ্ছিক)' : 'Reason for hiding (optional)'}
+              </label>
+              <input
+                type="text"
+                value={hideReasonInput}
+                onChange={(e) => setHideReasonInput(e.target.value)}
+                maxLength={240}
+                placeholder={isBn ? 'যেমন: অপ্রাসঙ্গিক লেখা বা স্প্যাম' : 'e.g., Off-topic or spam'}
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setHideModalReviewId(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmittingHide}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+              >
+                {isSubmittingHide ? (isBn ? 'সেভ হচ্ছে...' : 'Saving...') : (isBn ? 'রিভিউ লুকান' : 'Hide Review')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* R1: Bulk Moderation Confirmation Modal (NO bulk delete) */}
+      {bulkConfirmModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-5 space-y-4 shadow-xl">
+            <h2 className="text-base font-bold text-slate-900">
+              {bulkConfirmModal.action === 'approved'
+                ? isBn
+                  ? `${formatBnNumber(bulkConfirmModal.ids.length)}টি রিভিউ অনুমোদন করবেন?`
+                  : `Approve ${bulkConfirmModal.ids.length} selected reviews?`
+                : isBn
+                ? `${formatBnNumber(bulkConfirmModal.ids.length)}টি রিভিউ লুকাবেন?`
+                : `Hide ${bulkConfirmModal.ids.length} selected reviews?`}
+            </h2>
+
+            {bulkConfirmModal.action === 'hidden' && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? 'লুকানোর কারণ (ঐচ্ছিক)' : 'Hide reason (optional)'}
                 </label>
-                {selectedProductObj && (
-                  <div className="mb-1.5 p-2 rounded-xl bg-purple-50/70 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 flex items-center justify-between gap-2">
-                    <span className="font-bold text-slate-900 dark:text-white truncate">{selectedProductObj.name}</span>
-                    <span className="font-black text-purple-600 shrink-0">৳{selectedProductObj.price}</span>
-                  </div>
-                )}
                 <input
                   type="text"
-                  value={productSearchTerm}
-                  onChange={(e) => {
-                    setProductSearchTerm(e.target.value);
-                    setIsProductDropdownOpen(true);
-                  }}
-                  onFocus={() => setIsProductDropdownOpen(true)}
-                  placeholder="প্রোডাক্ট খুঁজুন..."
-                  className="w-full px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                />
-                {isProductDropdownOpen && (
-                  <div className="absolute z-30 left-0 right-0 mt-1 max-h-40 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredProductsForSelect.slice(0, 15).map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          setDemoProductId(p.id);
-                          setIsProductDropdownOpen(false);
-                        }}
-                        className="w-full p-2 text-left hover:bg-purple-50 dark:hover:bg-slate-800 flex items-center justify-between text-xs"
-                      >
-                        <span className="truncate">{p.name}</span>
-                        <span className="font-bold text-purple-600">৳{p.price}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Reviewer Name */}
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">ক্রেতার নাম *</label>
-                <input
-                  type="text"
-                  value={demoCustomerName}
-                  onChange={(e) => setDemoCustomerName(e.target.value)}
-                  placeholder="e.g. তানভীর আহমেদ"
-                  className="w-full px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  required
+                  value={bulkHideReason}
+                  onChange={(e) => setBulkHideReason(e.target.value)}
+                  placeholder={isBn ? 'সকল নির্বাচিত রিভিউতে প্রযোজ্য কারণ' : 'Reason applied to selected reviews'}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                 />
               </div>
+            )}
 
-              {/* Rating */}
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">রেটিং (১ - ৫ স্টার)</label>
-                <div className="flex items-center gap-1 text-amber-400">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      key={star}
-                      type="button"
-                      onClick={() => setDemoRating(star)}
-                      className="p-1 cursor-pointer"
-                    >
-                      <Star className={`w-5 h-5 ${star <= demoRating ? 'fill-amber-400' : 'text-slate-300'}`} />
-                    </button>
-                  ))}
-                  <span className="ml-2 font-bold text-slate-700 dark:text-slate-300">{demoRating} Stars</span>
-                </div>
-              </div>
-
-              {/* Comment */}
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">রিভিউ মন্তব্য *</label>
-                <textarea
-                  rows={2}
-                  value={demoComment}
-                  onChange={(e) => setDemoComment(e.target.value)}
-                  placeholder="প্রোডাক্টের কোয়ালিটি খুবই ভালো..."
-                  className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  required
-                />
-              </div>
-
-              {/* Photo Attachment */}
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">ছবি সংযুক্ত করুন (অপশনাল)</label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="url"
-                    value={demoPhotoInput}
-                    onChange={(e) => setDemoPhotoInput(e.target.value)}
-                    placeholder="গুগল ড্রাইভ বা ইমেজ লিংক..."
-                    className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (demoPhotoInput.trim()) {
-                        setDemoPhotos((prev) => [...prev, resolveGoogleDriveUrl(demoPhotoInput.trim())]);
-                        setDemoPhotoInput('');
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-purple-600 text-white font-bold cursor-pointer"
-                  >
-                    + যোগ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-3 py-1.5 rounded-xl bg-slate-800 text-white font-bold cursor-pointer"
-                  >
-                    আপলোড
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => handleUploadFileToGoogleDrive(e, 'demo')}
-                    className="hidden"
-                  />
-                </div>
-
-                {demoPhotos.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {demoPhotos.map((p, idx) => (
-                      <div key={idx} className="relative w-12 h-12 rounded-lg overflow-hidden border border-slate-200">
-                        <img src={getDriveDirectImageUrl(p)} alt="Thumb" className="w-full h-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => setDemoPhotos(demoPhotos.filter((_, i) => i !== idx))}
-                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] flex items-center justify-center cursor-pointer"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setIsAddDemoOpen(false)}
-                  className="px-3.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 font-bold"
-                >
-                  বাতিল
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-black shadow-xs"
-                >
-                  সংরক্ষণ করুন
-                </button>
-              </div>
-            </form>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isApplyingBulk}
+                onClick={() => setBulkConfirmModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={isApplyingBulk}
+                onClick={handleConfirmBulkAction}
+                className={`px-4 py-2 rounded-xl text-white text-xs sm:text-sm font-semibold cursor-pointer ${
+                  bulkConfirmModal.action === 'approved'
+                    ? 'bg-[#0F766E] hover:bg-[#0D5F58]'
+                    : 'bg-slate-800 hover:bg-slate-900'
+                }`}
+              >
+                {isApplyingBulk
+                  ? isBn
+                    ? 'প্রক্রিয়া চলছে...'
+                    : 'Applying...'
+                  : bulkConfirmModal.action === 'approved'
+                  ? isBn
+                    ? 'অনুমোদন করুন'
+                    : 'Confirm Approve'
+                  : isBn
+                  ? 'লুকান'
+                  : 'Confirm Hide'}
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* 6. REVIEWS LIST (Ultra-Clean, Compact Grid on Mobile & Desktop) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-        {filteredReviews.map((r) => {
-          const customerName = r.customerName || (r as any).userName || 'Valued Customer';
-          const isApproved = r.status === 'approved' || (!r.status && !r.isDemo);
-          const isPending = r.status === 'pending';
-          const isHidden = r.status === 'hidden' || (r as any).status === 'rejected';
-
-          return (
-            <div
-              key={r.id}
-              className={`p-4 rounded-2xl bg-white dark:bg-slate-900 border transition-all flex flex-col justify-between space-y-3 ${
-                isPending
-                  ? 'border-amber-300 dark:border-amber-800/80 shadow-xs ring-1 ring-amber-400/20'
-                  : 'border-slate-200/80 dark:border-slate-800 shadow-2xs hover:border-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              <div className="space-y-2">
-                {/* Header info */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-full bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 font-black text-xs flex items-center justify-center shrink-0">
-                      {customerName.charAt(0).toUpperCase()}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-slate-900 dark:text-white text-xs truncate max-w-[130px]">
-                          {customerName}
-                        </span>
-                        {r.verifiedPurchase && (
-                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold" title="Verified Buyer">
-                            ✓
-                          </span>
-                        )}
-                        {r.isDemo && (
-                          <span className="px-1.5 py-0.2 rounded-md bg-purple-100 dark:bg-purple-900 text-purple-700 dark:text-purple-300 text-[9px] font-bold">
-                            ডেমো
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1 text-amber-400 mt-0.5">
-                        {[1, 2, 3, 4, 5].map((s) => (
-                          <Star
-                            key={s}
-                            className={`w-3 h-3 ${s <= (r.rating || 5) ? 'fill-amber-400' : 'text-slate-200 dark:text-slate-700'}`}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Status Badge */}
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${
-                      isPending
-                        ? 'bg-amber-100 dark:bg-amber-950/90 text-amber-900 dark:text-amber-200 border border-amber-300'
-                        : isApproved
-                        ? 'bg-emerald-100 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border border-emerald-300'
-                        : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300'
-                    }`}
-                  >
-                    {isPending ? '⏳ পেন্ডিং' : isApproved ? '✅ লাইভ' : '👁️‍🗨️ হাইড'}
-                  </span>
-                </div>
-
-                {/* Product & Date tag */}
-                <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <span className="font-semibold text-purple-700 dark:text-purple-400 truncate max-w-[170px]">
-                    {r.productName || 'Product'}
-                  </span>
-                  <span>
-                    {new Date(r.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
-                  </span>
-                </div>
-
-                {/* Body */}
-                <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800/80 italic">
-                  "{r.comment}"
-                </p>
-
-                {/* Customer Photos */}
-                {r.photos && r.photos.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {r.photos.map((photo, pIdx) => (
-                      <button
-                        key={pIdx}
-                        type="button"
-                        onClick={() => setPreviewModalUrl(photo)}
-                        className="w-12 h-12 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:scale-105 transition-transform block bg-slate-100 shrink-0 cursor-pointer shadow-2xs"
-                        title="বড় করে দেখতে ক্লিক করুন"
-                      >
-                        <img
-                          src={getDriveDirectImageUrl(photo)}
-                          alt="Review attachment"
-                          className="w-full h-full object-cover"
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          onError={(e) => handleImageErrorFallback(e, photo)}
-                        />
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Action Buttons Footer */}
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5 text-xs">
-                <div className="flex items-center gap-1.5">
-                  {isPending ? (
-                    <button
-                      type="button"
-                      onClick={() => onApproveReview(r.id)}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 shadow-2xs cursor-pointer"
-                      title="অনুমোদন করুন (Approve)"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>অনুমোদন</span>
-                    </button>
-                  ) : isApproved ? (
-                    <button
-                      type="button"
-                      onClick={() => onHideReview(r.id)}
-                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs flex items-center gap-1 cursor-pointer"
-                      title="হাইড করুন (Hide)"
-                    >
-                      <EyeOff className="w-3.5 h-3.5" />
-                      <span>হাইড</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onApproveReview(r.id)}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 cursor-pointer"
-                      title="পুনরায় সক্রিয় করুন"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>লাইভ করুন</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => handleStartEdit(r)}
-                    className="p-1.5 rounded-xl text-slate-500 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-slate-800 cursor-pointer flex items-center gap-1 font-bold text-[11px] px-2"
-                    title="সম্পাদনা ও ড্রাইভ ফটো যুক্ত করুন (Edit & Manage Photos)"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>এডিট</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onDeleteReview(r.id)}
-                  className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-slate-800 cursor-pointer"
-                  title="স্থায়ীভাবে মুছুন (Delete)"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-
-        {filteredReviews.length === 0 && (
-          <div className="col-span-full py-10 text-center text-slate-400 text-xs italic bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
-            এই ফিল্টারে কোনো কাস্টমার রিভিউ পাওয়া যায়নি।
-          </div>
-        )}
-      </div>
-
-      {/* 7. DEDICATED REVIEW EDIT & GOOGLE DRIVE MEDIA MANAGER MODAL */}
+      {/* Edit Review Modal (Clean Form — Media Explorer removed per R8) */}
       {editingReview && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-          onClick={handleCloseEdit}
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
         >
-          <div
-            className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl max-w-3xl w-full my-auto overflow-hidden flex flex-col max-h-[92vh]"
-            onClick={(e) => e.stopPropagation()}
+          <form
+            onSubmit={handleSaveEditModal}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg p-5 space-y-4 shadow-xl my-auto"
           >
-            {/* Modal Header */}
-            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-gradient-to-r from-purple-500/10 via-indigo-500/10 to-transparent">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-purple-600 text-white flex items-center justify-center font-bold shadow-xs">
-                  <Edit3 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-black text-slate-900 dark:text-white">
-                    রিভিউ সম্পাদনা ও গুগল ড্রাইভ ফটো ম্যানেজার
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    কাস্টমার তথ্য, প্রোডাক্ট লিংক এবং ড্রাইভ থেকে ছবি যুক্ত ও কপি করুন
-                  </p>
-                </div>
-              </div>
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <h2 className="text-base font-bold text-slate-900">
+                {isBn ? 'রিভিউ সম্পাদনা' : 'Edit Review'}
+              </h2>
               <button
                 type="button"
-                onClick={handleCloseEdit}
-                className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                onClick={() => setEditingReview(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Modal Body */}
-            <div className="p-4 sm:p-6 overflow-y-auto space-y-5 text-xs">
-              {/* Product & Customer Details Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* Product Selection */}
-                <div className="space-y-1.5">
-                  <label className="font-bold text-slate-700 dark:text-slate-300">
-                    প্রোডাক্ট নির্বাচন (Product)
-                  </label>
-                  <select
-                    value={editProductId}
-                    onChange={(e) => {
-                      const selId = e.target.value;
-                      setEditProductId(selId);
-                      const matched = products?.find((p) => p.id === selId);
-                      if (matched) setEditProductName(matched.name);
-                    }}
-                    className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium"
-                  >
-                    <option value="">-- প্রোডাক্ট নির্বাচন করুন --</option>
-                    {(products || []).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? 'কাস্টমারের নাম' : 'Customer Name'}
+                </label>
+                <input
+                  type="text"
+                  value={editCustomerName}
+                  onChange={(e) => setEditCustomerName(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                />
+              </div>
 
-                {/* Customer Name */}
-                <div className="space-y-1.5">
-                  <label className="font-bold text-slate-700 dark:text-slate-300">
-                    কাস্টমারের নাম (Customer Name)
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? 'পণ্য' : 'Product'}
+                </label>
+                <select
+                  value={editProductId}
+                  onChange={(e) => setEditProductId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                  {!products.some((p) => p.id === editProductId) && editProductId && (
+                    <option value={editProductId}>{editingReview.productName || editProductId}</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? 'রেটিং' : 'Rating'}
+                </label>
+                <div className="h-10 px-3 rounded-xl border border-slate-200 flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((starVal) => (
+                    <button
+                      key={starVal}
+                      type="button"
+                      onClick={() => setEditRating(starVal)}
+                      className="p-0.5 cursor-pointer"
+                    >
+                      <Star
+                        className={`w-5 h-5 ${
+                          starVal <= editRating ? 'text-[#F2A007] fill-[#F2A007]' : 'text-slate-200'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? 'স্ট্যাটাস' : 'Status'}
+                </label>
+                <select
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as ReviewStatus)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                >
+                  <option value="approved">{isBn ? 'অনুমোদিত' : 'Approved'}</option>
+                  <option value="pending">{isBn ? 'পেন্ডিং' : 'Pending'}</option>
+                  <option value="hidden">{isBn ? 'হাইড' : 'Hidden'}</option>
+                  <option value="rejected">{isBn ? 'বাতিল' : 'Rejected'}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-semibold text-slate-700">
+                {isBn ? 'রিভিউ লেখা' : 'Review Comment'}
+              </label>
+              <textarea
+                rows={3}
+                value={editComment}
+                onChange={(e) => setEditComment(e.target.value)}
+                required
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-700">
+                  {isBn ? 'ছবি / মিডিয়া' : 'Photos / Media'}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => editFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'ফাইল যোগ করুন' : 'Upload File'}</span>
+                </button>
+                <input
+                  ref={editFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleEditImageFileSelect}
+                  className="hidden"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={editPhotoUrlInput}
+                  onChange={(e) => setEditPhotoUrlInput(e.target.value)}
+                  placeholder={isBn ? 'ইমেজ URL পেস্ট করুন...' : 'Paste image URL...'}
+                  className="flex-1 h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editPhotoUrlInput.trim()) {
+                      setEditPhotos((prev) => [...prev, editPhotoUrlInput.trim()]);
+                      setEditPhotoUrlInput('');
+                    }
+                  }}
+                  className="px-3 h-9 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'যোগ' : 'Add'}</span>
+                </button>
+              </div>
+
+              {editPhotos.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {editPhotos.map((pUrl, idx) => (
+                    <div
+                      key={idx}
+                      className="relative w-14 h-14 rounded-lg border border-slate-200 overflow-hidden bg-slate-50"
+                    >
+                      <img
+                        src={getDriveDirectImageUrl(pUrl)}
+                        alt=""
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setEditPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                        className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                        aria-label={isBn ? 'ছবি সরান' : 'Remove photo'}
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingReview(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingEdit}
+                className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D5F58] text-white text-xs sm:text-sm font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isSavingEdit ? (isBn ? 'সেভ হচ্ছে...' : 'Saving...') : (isBn ? 'সেভ করুন' : 'Save Changes')}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add Review Modal (Bottom sheet on mobile, Popup on desktop) */}
+      {isAddReviewOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleCreateAdminReview}
+            className="bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 w-full sm:max-w-lg p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <h2 className="text-base font-bold text-slate-900">
+                {isBn ? 'নতুন রিভিউ যোগ করুন' : 'Add Review'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsAddReviewOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isBn ? 'পণ্য *' : 'Product *'}
+                </label>
+                <select
+                  required
+                  value={addProductId}
+                  onChange={(e) => setAddProductId(e.target.value)}
+                  className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                >
+                  {products.length === 0 ? (
+                    <option value="">{isBn ? 'কোনো পণ্য নেই' : 'No products'}</option>
+                  ) : (
+                    products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.banglaName ? `${p.banglaName} (${p.name})` : p.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {isBn ? 'কাস্টমারের নাম *' : 'Customer Name *'}
                   </label>
                   <input
                     type="text"
-                    value={editCustomerName}
-                    onChange={(e) => setEditCustomerName(e.target.value)}
-                    placeholder="কাস্টমারের নাম লিখুন..."
-                    className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium"
+                    required
+                    value={addCustomerName}
+                    onChange={(e) => setAddCustomerName(e.target.value)}
+                    placeholder={isBn ? 'যেমন: মোঃ তানভীর আহমেদ' : 'Customer name'}
+                    className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {isBn ? 'তারিখ' : 'Date'}
+                  </label>
+                  <input
+                    type="date"
+                    value={addDate}
+                    onChange={(e) => setAddDate(e.target.value)}
+                    className="w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                   />
                 </div>
               </div>
 
-              {/* Rating, Status & Verified Buyer Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center bg-slate-50 dark:bg-slate-800/40 p-3 rounded-2xl border border-slate-200/80 dark:border-slate-800">
-                {/* Rating */}
-                <div className="space-y-1">
-                  <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                    রেটিং (Rating)
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isBn ? 'রেটিং' : 'Rating'}
+                </label>
+                <div className="min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border border-slate-200 flex items-center gap-2">
+                  {[1, 2, 3, 4, 5].map((starVal) => (
+                    <button
+                      key={starVal}
+                      type="button"
+                      onClick={() => setAddRating(starVal)}
+                      className="p-1.5 cursor-pointer"
+                      aria-label={`${starVal} stars`}
+                    >
+                      <Star
+                        className={`w-6 h-6 ${
+                          starVal <= addRating ? 'text-[#F2A007] fill-[#F2A007]' : 'text-slate-200'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  <span className="ml-auto text-xs font-bold text-slate-600 tabular-nums">
+                    {formatBnNumber(addRating)}/৫
                   </span>
-                  <div className="flex items-center gap-1.5">
-                    {[1, 2, 3, 4, 5].map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => setEditRating(s)}
-                        className="p-1 cursor-pointer hover:scale-110 transition-transform"
-                      >
-                        <Star
-                          className={`w-5 h-5 ${
-                            s <= editRating ? 'text-amber-400 fill-amber-400' : 'text-slate-300 dark:text-slate-600'
-                          }`}
-                        />
-                      </button>
-                    ))}
-                    <span className="font-black text-amber-500 ml-1">({editRating}/5)</span>
-                  </div>
-                </div>
-
-                {/* Status */}
-                <div className="space-y-1">
-                  <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                    মডারেশন স্ট্যাটাস (Status)
-                  </span>
-                  <select
-                    value={editStatus}
-                    onChange={(e) => setEditStatus(e.target.value as any)}
-                    className="w-full p-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold"
-                  >
-                    <option value="approved">✅ অনুমোদিত (লাইভ)</option>
-                    <option value="pending">⏳ পেন্ডিং (অপেক্ষমাণ)</option>
-                    <option value="hidden">👁️‍🗨️ লুকানো (হাইড)</option>
-                  </select>
-                </div>
-
-                {/* Verified Purchase Checkbox */}
-                <div className="flex items-center pt-2 sm:pt-4">
-                  <label className="flex items-center gap-2 cursor-pointer select-none font-bold text-slate-700 dark:text-slate-300 text-[11px]">
-                    <input
-                      type="checkbox"
-                      checked={editVerified}
-                      onChange={(e) => setEditVerified(e.target.checked)}
-                      className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
-                    />
-                    <span>ভেরিফাইড ক্রেতা ব্যাজ</span>
-                  </label>
                 </div>
               </div>
 
-              {/* Customer Comment */}
-              <div className="space-y-1.5">
-                <label className="font-bold text-slate-700 dark:text-slate-300">
-                  কাস্টমারের মন্তব্য (Review Comment)
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isBn ? 'রিভিউ লেখা *' : 'Comment *'}
                 </label>
                 <textarea
                   rows={3}
-                  value={editComment}
-                  onChange={(e) => setEditComment(e.target.value)}
-                  placeholder="রিভিউয়ের বিস্তারিত মন্তব্য..."
-                  className="w-full p-3 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs leading-relaxed"
+                  required
+                  value={addComment}
+                  onChange={(e) => setAddComment(e.target.value)}
+                  placeholder={isBn ? 'কাস্টমারের অভিজ্ঞতা লিখুন...' : 'Write review comment...'}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                 />
               </div>
-
-              {/* GOOGLE DRIVE PHOTO ATTACHMENT SECTION */}
-              <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 flex items-center justify-center font-black">
-                      📸
-                    </div>
-                    <span className="font-black text-slate-900 dark:text-white text-sm">
-                      সংযুক্ত গুগল ড্রাইভ ফটো ({editPhotos.length})
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {/* Upload Directly to Drive */}
-                    <input
-                      ref={editReviewPhotoUploadRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleUploadPhotoForEdit}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      disabled={isUploadingEditPhoto}
-                      onClick={() => editReviewPhotoUploadRef.current?.click()}
-                      className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{isUploadingEditPhoto ? 'আপলোড হচ্ছে...' : 'ড্রাইভে আপলোড ও যুক্ত করুন'}</span>
-                    </button>
-
-                    {/* Toggle Media Explorer */}
-                    <button
-                      type="button"
-                      onClick={() => setIsEditMediaExplorerOpen(!isEditMediaExplorerOpen)}
-                      className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <FolderSearch className="w-3.5 h-3.5" />
-                      <span>{isEditMediaExplorerOpen ? 'এক্সপ্লোরার লুকান' : 'ড্রাইভ এক্সপ্লোরার খুলুন'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Paste Direct Drive Link Input */}
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <input
-                      type="url"
-                      value={editPhotoInput}
-                      onChange={(e) => setEditPhotoInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddEditPhotoUrl();
-                        }
-                      }}
-                      placeholder="গুগল ড্রাইভ লিংক বা ইমেজ URL পেস্ট করুন (যেমন: https://drive.google.com/file/d/...)..."
-                      className="w-full pl-3 pr-20 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono placeholder:font-sans"
-                    />
-                    {editPhotoInput && (
-                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-emerald-600 font-bold bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded">
-                        CDN অটো-কনভার্ট
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddEditPhotoUrl}
-                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0 cursor-pointer shadow-xs"
-                  >
-                    + যুক্ত করুন
-                  </button>
-                </div>
-
-                {/* Attached Photos Thumbnail Cards with 1-Click Copy and Remove */}
-                {editPhotos.length > 0 ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
-                    {editPhotos.map((photoUrl, pIdx) => {
-                      const directDriveUrl = resolveGoogleDriveUrl(photoUrl);
-                      const isCopied = copiedUrl === directDriveUrl;
-                      return (
-                        <div
-                          key={pIdx}
-                          className="group relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xs flex flex-col"
-                        >
-                          <div className="h-24 w-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
-                            <img
-                              src={getDriveDirectImageUrl(photoUrl)}
-                              alt={`Attached photo ${pIdx + 1}`}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                              referrerPolicy="no-referrer"
-                              loading="lazy"
-                              onError={(e) => handleImageErrorFallback(e, photoUrl)}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setPreviewModalUrl(photoUrl)}
-                              className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity font-bold text-[10px] cursor-pointer"
-                            >
-                              🔍 বড় করে দেখুন
-                            </button>
-                          </div>
-
-                          <div className="p-1.5 flex items-center justify-between gap-1 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(directDriveUrl);
-                                setCopiedUrl(directDriveUrl);
-                                setTimeout(() => setCopiedUrl(null), 2500);
-                              }}
-                              className={`flex-1 px-1.5 py-1 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                                isCopied
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 hover:bg-purple-100'
-                              }`}
-                              title="গুগল ড্রাইভ লিংক কপি করুন"
-                            >
-                              <Copy className="w-2.5 h-2.5" />
-                              <span>{isCopied ? 'কপি হয়েছে!' : 'ড্রাইভ লিংক কপি'}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveEditPhoto(pIdx)}
-                              className="p-1 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors shrink-0 cursor-pointer"
-                              title="ছবিটি বাদ দিন"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-slate-400 italic py-2">
-                    এখনও কোনো ছবি সংযুক্ত করা হয়নি। ওপরের ইনপুটে ড্রাইভ লিংক দিন অথবা নিচের ড্রাইভ এক্সপ্লোরার থেকে ছবি বেছে নিন।
-                  </p>
-                )}
-
-                {/* EMBEDDED GOOGLE DRIVE MEDIA EXPLORER (With 1-Click Copy and Attach) */}
-                {isEditMediaExplorerOpen && (
-                  <div className="p-4 rounded-2xl bg-indigo-50/50 dark:bg-slate-800/80 border-2 border-dashed border-indigo-300 dark:border-indigo-800 space-y-3 mt-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Folder className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                        <span className="font-bold text-slate-900 dark:text-white text-xs">
-                          গুগল ড্রাইভ Customer Reviews ফোল্ডার ও সাম্প্রতিক আপলোড
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={editExplorerSearch}
-                          onChange={(e) => setEditExplorerSearch(e.target.value)}
-                          placeholder="ফাইল বা প্রোডাক্ট নাম দিয়ে খুঁজুন..."
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] w-48"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => fetchDriveFolderFiles()}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${isLoadingFolderFiles ? 'animate-spin' : ''}`} />
-                          <span>রিফ্রেশ</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Drive Media Files Grid */}
-                    {isLoadingFolderFiles ? (
-                      <div className="py-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
-                        <div className="w-4 h-4 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-                        <span>গুগল ড্রাইভ থেকে ফটো লোড হচ্ছে...</span>
-                      </div>
-                    ) : (() => {
-                      const allAvailablePhotos = [
-                        ...folderFiles.map((f) => ({ id: f.id, name: f.name, url: f.url })),
-                        ...recentUploadedPhotos.map((p) => ({ id: p.id, name: p.name, url: p.url })),
-                      ].filter((photo, idx, arr) => arr.findIndex((x) => x.url === photo.url) === idx);
-
-                      const filteredDrivePhotos = allAvailablePhotos.filter((p) =>
-                        p.name.toLowerCase().includes(editExplorerSearch.toLowerCase()) ||
-                        p.url.toLowerCase().includes(editExplorerSearch.toLowerCase())
-                      );
-
-                      if (filteredDrivePhotos.length === 0) {
-                        return (
-                          <div className="p-6 text-center text-slate-400 text-xs bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700">
-                            কোনো ফটো পাওয়া যায়নি। "ড্রাইভে আপলোড ও যুক্ত করুন" বাটনে ক্লিক করে নতুন ছবি আপলোড করতে পারেন।
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-64 overflow-y-auto p-1">
-                          {filteredDrivePhotos.map((item) => {
-                            const directUrl = resolveGoogleDriveUrl(item.url);
-                            const isAlreadyAttached = editPhotos.includes(directUrl);
-                            const isCopied = copiedUrl === directUrl;
-
-                            return (
-                              <div
-                                key={item.id}
-                                className={`rounded-xl overflow-hidden border bg-white dark:bg-slate-900 shadow-2xs flex flex-col justify-between transition-all ${
-                                  isAlreadyAttached
-                                    ? 'border-emerald-500 ring-2 ring-emerald-500/30'
-                                    : 'border-slate-200 dark:border-slate-700 hover:border-indigo-400'
-                                }`}
-                              >
-                                <div className="h-20 w-full bg-slate-100 dark:bg-slate-800 relative">
-                                  <img
-                                    src={getDriveDirectImageUrl(item.url)}
-                                    alt={item.name}
-                                    className="w-full h-full object-cover"
-                                    referrerPolicy="no-referrer"
-                                    loading="lazy"
-                                    onError={(e) => handleImageErrorFallback(e, item.url)}
-                                  />
-                                  {isAlreadyAttached && (
-                                    <span className="absolute top-1 right-1 bg-emerald-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded-md shadow-xs">
-                                      ✓ যুক্ত
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="p-1.5 space-y-1 bg-white dark:bg-slate-900">
-                                  <p className="text-[10px] font-bold text-slate-700 dark:text-slate-300 truncate" title={item.name}>
-                                    {item.name}
-                                  </p>
-                                  <div className="flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        navigator.clipboard.writeText(directUrl);
-                                        setCopiedUrl(directUrl);
-                                        setTimeout(() => setCopiedUrl(null), 2500);
-                                      }}
-                                      className={`px-1.5 py-1 rounded text-[9px] font-bold flex items-center justify-center gap-0.5 shrink-0 cursor-pointer ${
-                                        isCopied
-                                          ? 'bg-emerald-600 text-white'
-                                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
-                                      }`}
-                                      title="লিংক কপি করুন"
-                                    >
-                                      <Copy className="w-2.5 h-2.5" />
-                                      <span>{isCopied ? 'কপি!' : 'কপি'}</span>
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAttachDrivePhotoToEdit(directUrl)}
-                                      disabled={isAlreadyAttached}
-                                      className={`flex-1 px-1.5 py-1 rounded text-[9px] font-black flex items-center justify-center gap-0.5 ${
-                                        isAlreadyAttached
-                                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
-                                          : 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
-                                      }`}
-                                    >
-                                      <Plus className="w-2.5 h-2.5" />
-                                      <span>{isAlreadyAttached ? 'যুক্ত' : 'যুক্ত করুন'}</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                )}
-              </div>
             </div>
 
-            {/* Modal Footer */}
-            <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-50 dark:bg-slate-900/60">
-              <div className="text-xs">
-                {editSaveSuccess ? (
-                  <span className="text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5 animate-in fade-in">
-                    <Check className="w-4 h-4" />
-                    <span>সফলভাবে ক্লাউড ও সিস্টেমে পার্মানেন্ট সেভ হয়েছে!</span>
-                  </span>
-                ) : isSavingEdit ? (
-                  <span className="text-purple-600 dark:text-purple-400 font-bold flex items-center gap-1.5">
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>ক্লাউড ও লোকাল স্টোরেজে সংরক্ষণ হচ্ছে...</span>
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                    <span>🔒 পার্মানেন্ট ক্লাউড ও ড্রাইভ সিঙ্ক সক্রিয়</span>
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                <button
-                  type="button"
-                  onClick={handleCloseEdit}
-                  disabled={isSavingEdit}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  বাতিল
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveEdit}
-                  disabled={isSavingEdit}
-                  className="px-6 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-black shadow-xs flex items-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  {isSavingEdit ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>সংরক্ষণ হচ্ছে...</span>
-                    </>
-                  ) : editSaveSuccess ? (
-                    <>
-                      <Check className="w-4 h-4" />
-                      <span>সংরক্ষিত!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Save className="w-4 h-4" />
-                      <span>রিভিউ সংরক্ষণ করুন</span>
-                    </>
-                  )}
-                </button>
-              </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsAddReviewOpen(false)}
+                className="min-h-[44px] sm:min-h-[38px] px-4 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={isAddingReview || !addProductId || !addCustomerName.trim() || !addComment.trim()}
+                className="min-h-[44px] sm:min-h-[38px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D5F58] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isAddingReview ? (isBn ? 'যোগ হচ্ছে...' : 'Saving...') : (isBn ? 'রিভিউ যোগ করুন' : 'Save Review')}</span>
+              </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 
-      {/* 7. FULL RESOLUTION IMAGE PREVIEW MODAL */}
-      {previewModalUrl && (
+      {/* Photo Lightbox Zoom Modal */}
+      {zoomPhotoUrl && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3"
-          onClick={() => setPreviewModalUrl(null)}
+          className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-4"
+          onClick={() => setZoomPhotoUrl(null)}
+          role="dialog"
+          aria-modal="true"
         >
           <div
-            className="relative max-w-2xl max-h-[85vh] bg-white dark:bg-slate-900 rounded-3xl overflow-hidden shadow-2xl p-2 flex flex-col"
+            className="relative max-w-3xl max-h-[85vh] rounded-2xl overflow-hidden bg-white p-2 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between p-2.5 border-b border-slate-100 dark:border-slate-800">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                ছবি প্রিভিউ (Full Resolution Preview)
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleCopyLink(previewModalUrl)}
-                  className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Copy className="w-3 h-3" />
-                  <span>লিংক কপি</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewModalUrl(null)}
-                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="p-2 flex items-center justify-center overflow-auto max-h-[70vh]">
-              <img
-                src={getDriveDirectImageUrl(previewModalUrl)}
-                alt="Full resolution preview"
-                className="max-w-full max-h-[65vh] object-contain rounded-xl"
-                referrerPolicy="no-referrer"
-                onError={(e) => handleImageErrorFallback(e, previewModalUrl)}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 8. REVIEW SAVE SUCCESS POPUP MODAL & NOTIFICATION */}
-      {reviewSaveToast?.show && (
-        <div 
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
-          onClick={() => setReviewSaveToast(null)}
-        >
-          <div 
-            className="bg-white dark:bg-slate-900 border-2 border-emerald-500/50 rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-4 text-center animate-in zoom-in-95 duration-200 relative overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Top Emerald Gradient Glow Accent */}
-            <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-600" />
-            
-            {/* Animated Large Success Icon */}
-            <div className="w-16 h-16 rounded-2xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto shadow-inner ring-8 ring-emerald-50 dark:ring-emerald-950/50 animate-bounce">
-              <CheckCircle2 className="w-9 h-9 stroke-[2.5]" />
-            </div>
-
-            <div className="space-y-1.5">
-              <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-                {reviewSaveToast.title || 'রিভিউ সফলভাবে সংরক্ষিত হয়েছে!'}
-              </h3>
-              <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed font-medium">
-                গ্রাহক <b className="text-slate-900 dark:text-white">"{reviewSaveToast.customerName}"</b>-এর রিভিউ, রেটিং ও ফটো সফলভাবে সেভ হয়েছে।
-              </p>
-            </div>
-
-            {/* Saved Details Info Card */}
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-800/70 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 text-xs text-left space-y-2">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                <span>পণ্য (Product):</span>
-                <span className="font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
-                  {reviewSaveToast.productName}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                <span>সংযুক্ত ছবি:</span>
-                <span className="font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5" />
-                  {reviewSaveToast.photoCount > 0 ? `${reviewSaveToast.photoCount}টি ছবি সংরক্ষিত` : 'কোনো ছবি সংযুক্ত নেই'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                <span>ক্লাউড স্টোরেজ:</span>
-                <span className="inline-flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-400">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  সফলভাবে পার্মানেন্ট সংরক্ষিত
-                </span>
-              </div>
-            </div>
-
-            {/* Dismiss CTA Button */}
             <button
               type="button"
-              onClick={() => setReviewSaveToast(null)}
-              className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-sm transition-all shadow-lg shadow-emerald-600/20 cursor-pointer flex items-center justify-center gap-2"
+              onClick={() => setZoomPhotoUrl(null)}
+              className="absolute top-3 right-3 w-8 h-8 rounded-full bg-slate-900/75 text-white flex items-center justify-center hover:bg-slate-900 cursor-pointer z-10"
+              aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
             >
-              <Check className="w-4 h-4 stroke-[3]" />
-              <span>ঠিক আছে (সম্পন্ন)</span>
+              <X className="w-4 h-4" />
             </button>
+            <img
+              src={getDriveDirectImageUrl(zoomPhotoUrl)}
+              alt={isBn ? 'রিভিউ ছবি' : 'Review photo'}
+              className="max-w-full max-h-[80vh] object-contain rounded-xl"
+              referrerPolicy="no-referrer"
+              onError={(e) => handleImageErrorFallback(e, zoomPhotoUrl)}
+            />
           </div>
         </div>
       )}

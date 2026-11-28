@@ -59,6 +59,48 @@
         }
       },
       {
+        "source": "/api/meta/catalog.xml",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/meta/catalog.json",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/tiktok/catalog.xml",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/tiktok/catalog.json",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/google/merchant.xml",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/google/merchant.json",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

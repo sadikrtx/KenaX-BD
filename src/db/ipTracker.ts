@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { normalizeIp, isValidIp } from '../utils/ipUtils.ts';
+import { normalizeIp } from '../utils/ipUtils.ts';
 import { getAllOrdersFromStore } from './orders.ts';
 
 const SERVER_STORE_DIR = path.join(process.cwd(), 'data');

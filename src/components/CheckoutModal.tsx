@@ -4,34 +4,24 @@ import {
   ShieldCheck,
   CheckCircle,
   Truck,
-  MapPin,
   CreditCard,
-  Phone,
-  Mail,
-  Lock,
   Eye,
   EyeOff,
   Home,
   Briefcase,
   AlertCircle,
   ArrowRight,
-  Sparkles,
-  Zap,
   Trash2,
   Copy,
   Check,
   Smartphone,
   Building,
-  User,
-  Palette,
   ShoppingCart,
   Plus,
-  ShoppingBag,
   Banknote,
   Wallet,
-  RotateCcw,
-  Award,
   FileText,
+  Loader2,
 } from 'lucide-react';
 import {
   Order,
@@ -43,24 +33,81 @@ import {
   SiteSettings,
   PaymentGatewayConfig,
   Product,
-  ColorVariation,
+  VariantLibraryType,
+  ProductVariantAxis,
+  IncompleteOrderRecord,
 } from '../types';
 import { BANGLADESH_LOCATIONS } from '../data/bangladeshData';
-import { auth, saveCustomerToDB, getCustomersFromDB, generateNextOrderId } from '../lib/firebase';
+import {
+  auth,
+  saveCustomerToDB,
+  getCustomersFromDB,
+  checkIpBlockedForCheckout,
+  upsertIncompleteOrderInDB,
+} from '../lib/firebase';
+import { detectCustomerPublicIp, CHECKOUT_IP_BLOCKED_MESSAGE_BN } from '../utils/ipBlockSystem';
 import {
   cleanBDPhoneNumber,
   isValidBDMobileNumber,
   getBDPhoneValidationError,
+  normalizeBDPhoneNumber,
 } from '../utils/phoneUtils';
-import { isValidEmailFormat, getEmailValidationError } from '../utils/emailValidator';
-import { isTelegramWebApp, getTelegramUser, triggerHaptic } from '../lib/telegramWebApp';
+import { classifyIncompleteProgressStage } from '../lib/landingPageHelpers';
+import {
+  OrderProtectionModal,
+  type AdvanceConfirmationPayload,
+} from './OrderProtectionModal';
+import {
+  evaluateOrderProtectionOnServer,
+  getOrCreateOrderProtectionDeviceId,
+  recordInvalidCheckoutAttemptOnServer,
+} from '../lib/orderProtectionClient';
+import {
+  isGibberishOrTooShortAddress,
+  type OrderProtectionAction,
+  type OrderProtectionEvaluation,
+} from '../utils/orderProtectionEngine';
+import { useHistoryModal } from '../utils/navigationHistory';
+import { getEmailValidationError } from '../utils/emailValidator';
 import { trackPixelInitiateCheckout } from '../utils/pixelTracker';
 import { getAttributionForOrder } from '../utils/attribution';
 import { CartItemImage } from './CartItemImage';
 import { isSameCartItem, sanitizeCart } from '../utils/cartUtils';
-import { getOptimizedImageUrl, handleImageError } from '../utils/imageOptimizer';
 import { useLanguage } from '../context/LanguageContext';
 import { OrderRestrictionModal, RestrictionReason } from './OrderRestrictionModal';
+import { TurnstileWidget, verifyTurnstileToken } from './TurnstileWidget';
+import {
+  DEFAULT_VARIANT_TYPES,
+  findMatchingProductVariant,
+  formatOrderItemVariantLabel,
+  formatVariantValueDisplay,
+  isColorAxis,
+  isSizeAxis,
+  isVariantChoiceOutOfStock,
+  resolveProductVariantSchema,
+  resolveVariantColorHex,
+} from '../utils/variantSystem';
+import {
+  getConfiguredDeliveryZones,
+} from '../utils/deliveryZoneHelper';
+import {
+  evaluateMaintenanceRuntime,
+  migrateMaintenanceSettings,
+} from '../utils/maintenanceEngine';
+import {
+  createPayVerifyCheckoutSession,
+  usePayVerifyPublicNumbers,
+  type PayVerifyCheckoutSessionResponse,
+} from '../lib/integrationsApiClient';
+import {
+  getCheckoutEligibleGateways,
+  matchPayVerifyMethodKey,
+  resolveEffectivePaymentGateways,
+  type EffectivePaymentGatewayConfig,
+} from '../utils/payverifySyncHelper';
+import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
+import { PayVerifyCheckoutModal } from './PayVerifyCheckoutModal';
+import { resolveSurfacePaymentOptions } from '../utils/paymentOptionsMaster';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -75,9 +122,10 @@ interface CheckoutModalProps {
   defaultOutsideCityFee?: number;
   currentCustomer?: CustomerRecord | null;
   onCustomerCreated?: (customer: CustomerRecord) => void;
-  onRemoveItem?: (productId: string) => void;
-  onUpdateCartItem?: (productId: string, updates: Partial<OrderItem>) => void;
+  onRemoveItem?: (productId: string, targetVariant?: string) => void;
+  onUpdateCartItem?: (productId: string, updates: Partial<OrderItem>, targetVariant?: string) => void;
   products?: Product[];
+  variantTypes?: VariantLibraryType[];
   siteSettings?: SiteSettings;
   orderSource?: 'chatbot' | 'manual' | string;
   mode?: 'modal' | 'page';
@@ -129,19 +177,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   couponCode,
   onOrderPlaced,
   savedAddresses = [],
-  defaultInsideCityFee = 70,
-  defaultOutsideCityFee = 130,
+  defaultInsideCityFee = 60,
+  defaultOutsideCityFee = 120,
   currentCustomer,
   onCustomerCreated,
   onRemoveItem,
   onUpdateCartItem,
   products = [],
+  variantTypes = DEFAULT_VARIANT_TYPES,
   siteSettings,
   orderSource = 'manual',
   mode = 'modal',
   onBackToShopping,
 }) => {
-  const { t, language } = useLanguage();
+  const { t } = useLanguage();
+  const { payverifyState } = usePayVerifyPublicNumbers();
+
+  // Mid-checkout snapshot immutability (Part C.3)
+  const lockedGatewayNumbersRef = useRef<Record<string, string>>({});
+  const lockedPayverifySyncedAtRef = useRef<string | undefined>(undefined);
 
   // Customer Details
   const [customerName, setCustomerName] = useState('');
@@ -151,114 +205,133 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [shouldCreateAccount, setShouldCreateAccount] = useState(false);
 
-  // Internal sync for cart items with variation selection
-  const [itemsList, setItemsList] = useState<OrderItem[]>(() => {
-    return cartItems.map((item) => {
-      const prod = (products || []).find((p) => p.id === item.productId);
-      let selectedColor = item.selectedColor;
-      let selectedColorImage = item.selectedColorImage;
-      let productImage = item.productImage && item.productImage.trim() !== '' && !item.productImage.startsWith('media://')
-        ? item.productImage 
-        : (prod?.images?.[0] || prod?.colors?.[0]?.imageUrl || '');
-      let selectedSize = item.selectedSize;
+  const enrichOrderItem = (item: OrderItem): OrderItem => {
+    const prod = (products || []).find((p) => p.id === item.productId);
+    const schema = resolveProductVariantSchema(prod, variantTypes);
 
-      if (prod?.colors && prod.colors.length > 0) {
-        const colorName = selectedColor || (item.variant ? item.variant.split('/')[0].trim() : '');
-        const matched = colorName ? prod.colors.find((c) => (c.name || '').trim().toLowerCase() === colorName.toLowerCase()) : undefined;
-        if (matched) {
-          selectedColor = matched.name;
-          if (matched.imageUrl && matched.imageUrl.trim() !== '') {
-            selectedColorImage = matched.imageUrl;
-            productImage = matched.imageUrl;
-          }
-        } else if (!selectedColor) {
-          selectedColor = prod.colors[0].name;
-          if (prod.colors[0].imageUrl && (!productImage || productImage.trim() === '')) {
-            selectedColorImage = prod.colors[0].imageUrl;
-            productImage = prod.colors[0].imageUrl;
-          }
+    let productImage =
+      item.productImage && item.productImage.trim() !== '' && !item.productImage.startsWith('media://')
+        ? item.productImage
+        : (prod?.images?.[0] || prod?.colors?.[0]?.imageUrl || '');
+
+    const attrs: Record<string, string> = { ...(item.variantAttributes || {}) };
+
+    // Backfill attributes from legacy fields / variant string when structured attributes aren't present
+    if (schema.axes.length > 0 && Object.keys(attrs).length === 0) {
+      const tokens = String(item.variant || '')
+        .split(/\s*[·\/|]\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      schema.axes.forEach((ax) => {
+        if (isColorAxis(ax) && item.selectedColor) {
+          attrs[ax.typeName] = item.selectedColor;
+        } else if (isSizeAxis(ax) && item.selectedSize) {
+          attrs[ax.typeName] = item.selectedSize;
+        } else if (tokens.length > 0) {
+          const matchedToken = tokens.find((tok) =>
+            ax.values.some(
+              (v) =>
+                formatVariantValueDisplay(v, ax.unit, ax.kind).toLowerCase() === tok.toLowerCase() ||
+                v.label.toLowerCase() === tok.toLowerCase()
+            )
+          );
+          if (matchedToken) attrs[ax.typeName] = matchedToken;
+        }
+
+        // Only auto-pick first available option if item has no explicit variant/color/size at all
+        if (!attrs[ax.typeName] && !item.variant && !item.selectedColor && !item.selectedSize && ax.values.length > 0) {
+          const firstInStock = ax.values.find(
+            (v) =>
+              !isVariantChoiceOutOfStock(
+                prod,
+                ax.typeName,
+                formatVariantValueDisplay(v, ax.unit, ax.kind),
+                attrs,
+                variantTypes
+              )
+          );
+          const pick = firstInStock || ax.values[0];
+          attrs[ax.typeName] = formatVariantValueDisplay(pick, ax.unit, ax.kind);
+        }
+      });
+    }
+
+    const colorAxis = schema.axes.find((ax) => isColorAxis(ax));
+    const sizeAxis = schema.axes.find((ax) => isSizeAxis(ax));
+
+    const resolvedColor =
+      (colorAxis ? attrs[colorAxis.typeName] : undefined) || item.selectedColor;
+    const resolvedSize =
+      (sizeAxis ? attrs[sizeAxis.typeName] : undefined) || item.selectedSize;
+
+    let selectedColorImage = item.selectedColorImage;
+    if (colorAxis && resolvedColor) {
+      const matchedVal = colorAxis.values.find(
+        (v) =>
+          formatVariantValueDisplay(v, colorAxis.unit, colorAxis.kind).toLowerCase() === resolvedColor.toLowerCase() ||
+          v.label.toLowerCase() === resolvedColor.toLowerCase()
+      );
+      if (matchedVal?.imageUrl && matchedVal.imageUrl.trim() !== '') {
+        selectedColorImage = matchedVal.imageUrl;
+        if (!item.productImage || item.productImage.trim() === '' || item.productImage.startsWith('media://')) {
+          productImage = matchedVal.imageUrl;
         }
       }
+    }
 
-      if (prod?.sizes && prod.sizes.length > 0 && !selectedSize) {
-        selectedSize = prod.sizes[0];
-      }
+    const variantEval =
+      prod && Object.keys(attrs).length > 0
+        ? findMatchingProductVariant(prod, attrs, variantTypes)
+        : null;
 
-      const variantStr = [selectedColor, selectedSize].filter(Boolean).join(' / ');
+    const resolvedVariantLabel =
+      item.variant?.trim() ||
+      (schema.axes.length > 0
+        ? schema.axes.map((ax) => attrs[ax.typeName]).filter(Boolean).join(' · ')
+        : [resolvedColor, resolvedSize].filter(Boolean).join(' · '));
 
-      return {
-        ...item,
-        costPrice: item.costPrice ?? prod?.costPrice,
-        supplierName: item.supplierName || prod?.supplierName,
-        supplierUrl: item.supplierUrl || prod?.supplierUrl,
-        supplierId: item.supplierId || prod?.supplierId,
-        selectedColor: selectedColor || item.selectedColor,
-        selectedColorImage: selectedColorImage || item.selectedColorImage,
-        productImage: productImage,
-        selectedSize: selectedSize || item.selectedSize,
-        variant: variantStr || item.variant,
-        total: item.price * item.quantity,
-      };
-    });
-  });
+    const resolvedPrice =
+      item.price && item.price > 0
+        ? item.price
+        : variantEval?.effectivePrice || prod?.price || 0;
+
+    return {
+      ...item,
+      ...(resolvedColor ? { selectedColor: resolvedColor } : {}),
+      ...(selectedColorImage ? { selectedColorImage } : {}),
+      productImage,
+      ...(resolvedSize ? { selectedSize: resolvedSize } : {}),
+      ...(resolvedVariantLabel ? { variant: resolvedVariantLabel } : {}),
+      ...(item.variantId || variantEval?.matchedVariant?.id
+        ? { variantId: item.variantId || variantEval?.matchedVariant?.id }
+        : {}),
+      ...(Object.keys(attrs).length > 0 ? { variantAttributes: attrs } : {}),
+      price: resolvedPrice,
+      total: resolvedPrice * (item.quantity || 1),
+    };
+  };
+
+  // Internal sync for cart items with variation selection
+  const [itemsList, setItemsList] = useState<OrderItem[]>(() => cartItems.map(enrichOrderItem));
 
   const prevIsOpenRef = useRef(false);
 
   // Initialize itemsList ONLY when the checkout modal transitions from closed to open
   useEffect(() => {
     if (isOpen && !prevIsOpenRef.current) {
-      const initial = cartItems.map((item) => {
-        const prod = (products || []).find((p) => p.id === item.productId);
-        let selectedColor = item.selectedColor;
-        let selectedColorImage = item.selectedColorImage;
-        let productImage = item.productImage && item.productImage.trim() !== '' && !item.productImage.startsWith('media://')
-          ? item.productImage
-          : (prod?.images?.[0] || prod?.colors?.[0]?.imageUrl || '');
-        let selectedSize = item.selectedSize;
+      lockedGatewayNumbersRef.current = {};
+      lockedPayverifySyncedAtRef.current = undefined;
+      setPayverifyVerifiedResult(null);
+      setPayverifyCheckoutOpen(false);
+      setPayverifyCheckoutSession(null);
 
-        if (prod?.colors && prod.colors.length > 0) {
-          const colorName = selectedColor || (item.variant ? item.variant.split('/')[0].trim() : '');
-          const matched = colorName ? prod.colors.find((c) => (c.name || '').trim().toLowerCase() === colorName.toLowerCase()) : undefined;
-          if (matched) {
-            selectedColor = matched.name;
-            if (matched.imageUrl && matched.imageUrl.trim() !== '') {
-              selectedColorImage = matched.imageUrl;
-              productImage = matched.imageUrl;
-            }
-          } else if (!selectedColor) {
-            selectedColor = prod.colors[0].name;
-            if (prod.colors[0].imageUrl && (!productImage || productImage.trim() === '')) {
-              selectedColorImage = prod.colors[0].imageUrl;
-              productImage = prod.colors[0].imageUrl;
-            }
-          }
-        }
-
-        if (prod?.sizes && prod.sizes.length > 0 && !selectedSize) {
-          selectedSize = prod.sizes[0];
-        }
-
-        const variantStr = [selectedColor, selectedSize].filter(Boolean).join(' / ');
-
-        return {
-          ...item,
-          costPrice: item.costPrice ?? prod?.costPrice,
-          supplierName: item.supplierName || prod?.supplierName,
-          supplierUrl: item.supplierUrl || prod?.supplierUrl,
-          supplierId: item.supplierId || prod?.supplierId,
-          selectedColor: selectedColor || item.selectedColor,
-          selectedColorImage: selectedColorImage || item.selectedColorImage,
-          productImage: productImage,
-          selectedSize: selectedSize || item.selectedSize,
-          variant: variantStr || item.variant,
-          total: item.price * item.quantity,
-        };
-      });
+      const initial = cartItems.map(enrichOrderItem);
       setItemsList(initial);
 
       // Track Meta / Google / TikTok InitiateCheckout on checkout opening
       try {
-        const checkoutTotal = initial.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+        const checkoutTotal = initial.reduce((sum, item) => sum + item.price * item.quantity, 0);
         trackPixelInitiateCheckout(
           initial.map((i) => ({
             id: i.productId,
@@ -317,7 +390,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const otherCartItems = useMemo(() => {
     if (!fullCart || fullCart.length === 0) return [];
     const filtered = fullCart.filter(
-      (cItem) => !itemsList.some((lItem) => lItem.productId === cItem.productId || isSameCartItem(lItem, cItem))
+      (cItem) => !itemsList.some((lItem) => isSameCartItem(lItem, cItem))
     );
     return sanitizeCart(filtered);
   }, [fullCart, itemsList]);
@@ -331,9 +404,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setItemsList((prev) => {
       const combined = [...prev];
       for (const cItem of otherCartItems) {
-        const idx = combined.findIndex(
-          (ci) => ci.productId === cItem.productId && (ci.variant || '') === (cItem.variant || '')
-        );
+        const idx = combined.findIndex((ci) => isSameCartItem(ci, cItem));
         if (idx >= 0) {
           combined[idx] = {
             ...combined[idx],
@@ -341,35 +412,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             total: (combined[idx].quantity + cItem.quantity) * combined[idx].price,
           };
         } else {
-          const prod = (products || []).find((p) => p.id === cItem.productId);
-          let selectedColor = cItem.selectedColor;
-          let selectedColorImage = cItem.selectedColorImage;
-          let selectedSize = cItem.selectedSize;
-          let itemImg = cItem.productImage && cItem.productImage.trim() !== '' && !cItem.productImage.startsWith('media://')
-            ? cItem.productImage
-            : (prod?.images?.[0] || prod?.colors?.[0]?.imageUrl || '');
-
-          if (prod?.colors && prod.colors.length > 0 && !selectedColor) {
-            selectedColor = prod.colors[0].name;
-            if (prod.colors[0].imageUrl && (!itemImg || itemImg.trim() === '')) {
-              selectedColorImage = prod.colors[0].imageUrl;
-              itemImg = prod.colors[0].imageUrl;
-            }
-          }
-          if (prod?.sizes && prod.sizes.length > 0 && !selectedSize) {
-            selectedSize = prod.sizes[0];
-          }
-          const variantStr = [selectedColor, selectedSize].filter(Boolean).join(' / ');
-
-          combined.push({
-            ...cItem,
-            selectedColor: selectedColor || cItem.selectedColor,
-            selectedColorImage: selectedColorImage || cItem.selectedColorImage,
-            selectedSize: selectedSize || cItem.selectedSize,
-            variant: variantStr || cItem.variant,
-            productImage: itemImg,
-            total: cItem.price * cItem.quantity,
-          });
+          combined.push(enrichOrderItem(cItem));
         }
       }
       return combined;
@@ -378,9 +421,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handleAddSingleCartItemToCheckout = (cItem: OrderItem) => {
     setItemsList((prev) => {
-      const idx = prev.findIndex(
-        (ci) => ci.productId === cItem.productId && (ci.variant || '') === (cItem.variant || '')
-      );
+      const idx = prev.findIndex((ci) => isSameCartItem(ci, cItem));
       if (idx >= 0) {
         return prev.map((item, i) =>
           i === idx
@@ -392,135 +433,118 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             : item
         );
       }
-      const prod = (products || []).find((p) => p.id === cItem.productId);
-      let selectedColor = cItem.selectedColor;
-      let selectedColorImage = cItem.selectedColorImage;
-      let selectedSize = cItem.selectedSize;
-      let itemImg = cItem.productImage && cItem.productImage.trim() !== '' && !cItem.productImage.startsWith('media://')
-        ? cItem.productImage
-        : (prod?.images?.[0] || prod?.colors?.[0]?.imageUrl || '');
-
-      if (prod?.colors && prod.colors.length > 0 && !selectedColor) {
-        selectedColor = prod.colors[0].name;
-        if (prod.colors[0].imageUrl && (!itemImg || itemImg.trim() === '')) {
-          selectedColorImage = prod.colors[0].imageUrl;
-          itemImg = prod.colors[0].imageUrl;
-        }
-      }
-      if (prod?.sizes && prod.sizes.length > 0 && !selectedSize) {
-        selectedSize = prod.sizes[0];
-      }
-      const variantStr = [selectedColor, selectedSize].filter(Boolean).join(' / ');
-
-      return [
-        ...prev,
-        {
-          ...cItem,
-          selectedColor: selectedColor || cItem.selectedColor,
-          selectedColorImage: selectedColorImage || cItem.selectedColorImage,
-          selectedSize: selectedSize || cItem.selectedSize,
-          variant: variantStr || cItem.variant,
-          productImage: itemImg,
-          total: cItem.price * cItem.quantity,
-        },
-      ];
+      return [...prev, enrichOrderItem(cItem)];
     });
   };
 
-  const handleSelectColorForProduct = (productId: string, color: ColorVariation, itemIndex?: number) => {
-    const prod = (products || []).find((p) => p.id === productId);
-    let targetProductId = productId;
-    let targetUpdates: Partial<OrderItem> | null = null;
+  const handleSelectAxisValueForProduct = (
+    itemIndex: number,
+    axis: ProductVariantAxis,
+    valueDisplay: string
+  ) => {
+    const existingItem = itemsList[itemIndex];
+    if (!existingItem) return;
 
-    setItemsList((prev) =>
-      prev.map((item, idx) => {
-        if (itemIndex !== undefined ? idx === itemIndex : item.productId === productId) {
-          const defaultImage = prod?.images?.[0] || item.productImage || '';
-          const newImage = color.imageUrl || defaultImage;
-          const variantStr = [color.name, item.selectedSize].filter(Boolean).join(' / ');
-          const updates: OrderItem = {
-            ...item,
-            selectedColor: color.name,
-            selectedColorImage: color.imageUrl,
-            productImage: newImage,
-            variant: variantStr || item.variant,
-          };
-          targetProductId = item.productId;
-          targetUpdates = updates;
-          return updates;
-        }
-        return item;
-      })
-    );
+    const prod = (products || []).find((p) => p.id === existingItem.productId);
+    const schema = resolveProductVariantSchema(prod, variantTypes);
+    const prevVariant = existingItem.variant;
 
-    if (onUpdateCartItem && targetUpdates) {
-      onUpdateCartItem(targetProductId, targetUpdates);
+    const nextAttrs: Record<string, string> = {
+      ...(existingItem.variantAttributes || {}),
+      [axis.typeName]: valueDisplay,
+    };
+
+    const variantEval = findMatchingProductVariant(prod, nextAttrs, variantTypes);
+    const nextVariantLabel = schema.axes
+      .map((ax) => nextAttrs[ax.typeName])
+      .filter(Boolean)
+      .join(' · ');
+
+    const colorAxis = schema.axes.find((ax) => isColorAxis(ax));
+    const sizeAxis = schema.axes.find((ax) => isSizeAxis(ax));
+    const nextColor = colorAxis ? nextAttrs[colorAxis.typeName] : existingItem.selectedColor;
+    const nextSize = sizeAxis ? nextAttrs[sizeAxis.typeName] : existingItem.selectedSize;
+
+    let nextColorImage = existingItem.selectedColorImage;
+    let nextProductImage = existingItem.productImage;
+    if (isColorAxis(axis)) {
+      const valObj = axis.values.find(
+        (v) =>
+          formatVariantValueDisplay(v, axis.unit, axis.kind).toLowerCase() === valueDisplay.toLowerCase() ||
+          v.label.toLowerCase() === valueDisplay.toLowerCase()
+      );
+      if (valObj?.imageUrl) {
+        nextColorImage = valObj.imageUrl;
+        nextProductImage = valObj.imageUrl;
+      } else if (prod?.images?.[0]) {
+        nextProductImage = prod.images[0];
+      }
     }
-  };
 
-  const handleSelectSizeForProduct = (productId: string, size: string, itemIndex?: number) => {
-    let targetProductId = productId;
-    let targetUpdates: Partial<OrderItem> | null = null;
+    const nextPrice = variantEval.effectivePrice || existingItem.price;
+    const updates: OrderItem = {
+      ...existingItem,
+      variantAttributes: nextAttrs,
+      variant: nextVariantLabel || valueDisplay,
+      selectedVariation: nextVariantLabel || valueDisplay,
+      ...(variantEval.matchedVariant?.id ? { variantId: variantEval.matchedVariant.id } : {}),
+      ...(nextColor ? { selectedColor: nextColor } : {}),
+      ...(nextColorImage ? { selectedColorImage: nextColorImage } : {}),
+      ...(nextSize ? { selectedSize: nextSize } : {}),
+      productImage: nextProductImage,
+      price: nextPrice,
+      total: nextPrice * existingItem.quantity,
+    };
 
-    setItemsList((prev) =>
-      prev.map((item, idx) => {
-        if (itemIndex !== undefined ? idx === itemIndex : item.productId === productId) {
-          const variantStr = [item.selectedColor, size].filter(Boolean).join(' / ');
-          const updates: OrderItem = {
-            ...item,
-            selectedSize: size,
-            variant: variantStr || item.variant,
-          };
-          targetProductId = item.productId;
-          targetUpdates = updates;
-          return updates;
-        }
-        return item;
-      })
-    );
-
-    if (onUpdateCartItem && targetUpdates) {
-      onUpdateCartItem(targetProductId, targetUpdates);
+    setItemsList((prev) => prev.map((it, idx) => (idx === itemIndex ? updates : it)));
+    if (onUpdateCartItem) {
+      onUpdateCartItem(existingItem.productId, updates, prevVariant);
     }
   };
 
   const handleUpdateItemQuantity = (productId: string, newQty: number, itemIndex?: number) => {
     if (newQty < 1) return;
-    let targetProductId = productId;
-    let targetUpdates: Partial<OrderItem> | null = null;
+    const existingItem =
+      itemIndex !== undefined
+        ? itemsList[itemIndex]
+        : itemsList.find((item) => item.productId === productId);
+    if (!existingItem) return;
+
+    const updates: OrderItem = {
+      ...existingItem,
+      quantity: newQty,
+      total: existingItem.price * newQty,
+    };
 
     setItemsList((prev) =>
-      prev.map((item, idx) => {
-        if (itemIndex !== undefined ? idx === itemIndex : item.productId === productId) {
-          const newTotal = item.price * newQty;
-          const updates: OrderItem = {
-            ...item,
-            quantity: newQty,
-            total: newTotal,
-          };
-          targetProductId = item.productId;
-          targetUpdates = updates;
-          return updates;
-        }
-        return item;
-      })
+      prev.map((item, idx) =>
+        (itemIndex !== undefined ? idx === itemIndex : item.productId === productId)
+          ? updates
+          : item
+      )
     );
 
-    if (onUpdateCartItem && targetUpdates) {
-      onUpdateCartItem(targetProductId, targetUpdates);
+    if (onUpdateCartItem) {
+      onUpdateCartItem(existingItem.productId, updates, existingItem.variant);
     }
   };
 
   const handleRemoveProductItem = (productId: string, itemIndex?: number) => {
     if (itemsList.length <= 1) return;
-    let removedId = productId;
-    setItemsList((prev) => {
-      const targetItem = itemIndex !== undefined ? prev[itemIndex] : prev.find((item) => item.productId === productId);
-      if (targetItem) removedId = targetItem.productId;
-      return prev.filter((item, idx) => (itemIndex !== undefined ? idx !== itemIndex : item.productId !== productId));
-    });
+    const targetItem =
+      itemIndex !== undefined
+        ? itemsList[itemIndex]
+        : itemsList.find((item) => item.productId === productId);
+    const removedId = targetItem?.productId || productId;
+    const removedVariant = targetItem?.variant;
+
+    setItemsList((prev) =>
+      prev.filter((_, idx) =>
+        itemIndex !== undefined ? idx !== itemIndex : prev[idx].productId !== productId
+      )
+    );
     if (onRemoveItem) {
-      onRemoveItem(removedId);
+      onRemoveItem(removedId, removedVariant);
     }
   };
 
@@ -538,7 +562,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [showOrderNote, setShowOrderNote] = useState(false);
 
   // Delivery method
-  const [selectedDeliveryMethod, setSelectedDeliveryMethod] = useState<'inside' | 'outside' | 'express'>('inside');
+  const [selectedDeliveryMethod, setSelectedDeliveryMethod] = useState<'inside' | 'sub_dhaka' | 'outside' | 'express'>(() => {
+    try {
+      const saved = localStorage.getItem('kenax_cart_delivery_area');
+      if (saved === 'outside') return 'outside';
+      if (saved === 'inside') return 'inside';
+    } catch {}
+    return 'inside';
+  });
 
   // Payment Options & Gateways
   const [paymentOptionType, setPaymentOptionType] = useState<PaymentOptionType>('cod');
@@ -546,16 +577,36 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [senderMobile, setSenderMobile] = useState('');
   const [transactionId, setTransactionId] = useState('');
   const [copiedNumber, setCopiedNumber] = useState(false);
+  const [payverifyCheckoutOpen, setPayverifyCheckoutOpen] = useState(false);
+  const [payverifyCheckoutSession, setPayverifyCheckoutSession] =
+    useState<PayVerifyCheckoutSessionResponse | null>(null);
+  const [payverifySessionLoading, setPayverifySessionLoading] = useState(false);
+  const [payverifyVerifiedResult, setPayverifyVerifiedResult] = useState<{
+    sessionId: string;
+    receivingNumber: string;
+    syncedAt?: string;
+    verified: boolean;
+    messageBn?: string;
+  } | null>(null);
 
-  // Dynamic payment option permissions from Admin Payment Gateways settings
-  const isCodAllowed = siteSettings?.enableCod !== false;
-  const isFullAllowed = siteSettings?.enableFullPayment === true || (siteSettings?.enableFullPayment !== false && siteSettings?.enableFullPayment !== undefined);
-  const isDeliveryAllowed = siteSettings?.enableDeliveryOnlyPayment === true || (siteSettings?.enableDeliveryOnlyPayment !== false && siteSettings?.enableDeliveryOnlyPayment !== undefined);
+  // Active Order Protection enforcement state (only populated when a rule matches this customer)
+  const [protectionRestrictedAction, setProtectionRestrictedAction] =
+    useState<OrderProtectionAction | null>(null);
+  const [protectionModal, setProtectionModal] = useState<{
+    isOpen: boolean;
+    evaluation: OrderProtectionEvaluation | null;
+  }>({
+    isOpen: false,
+    evaluation: null,
+  });
 
-  // Safety fallback if all are unticked
-  const effectiveCodAllowed = isCodAllowed || (!isFullAllowed && !isDeliveryAllowed);
-  const effectiveFullAllowed = isFullAllowed;
-  const effectiveDeliveryAllowed = isDeliveryAllowed;
+  // Unified master payment options (shared across Checkout & Landing Pages)
+  const surfacePaymentOptions = resolveSurfacePaymentOptions(siteSettings, {
+    protectionRestrictedAction,
+  });
+  const effectiveCodAllowed = surfacePaymentOptions.codAllowed;
+  const effectiveFullAllowed = surfacePaymentOptions.fullAllowed;
+  const effectiveDeliveryAllowed = surfacePaymentOptions.deliveryOnlyAllowed;
 
   const allowedOptionsCount =
     (effectiveCodAllowed ? 1 : 0) +
@@ -563,11 +614,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     (effectiveDeliveryAllowed ? 1 : 0);
 
   const paymentGridCols =
-    allowedOptionsCount === 1
+    allowedOptionsCount <= 1
       ? 'grid-cols-1'
       : allowedOptionsCount === 2
-      ? 'grid-cols-2'
-      : 'grid-cols-3';
+      ? 'grid-cols-1 sm:grid-cols-2'
+      : 'grid-cols-1 sm:grid-cols-3';
 
   // Automatically switch paymentOptionType if currently selected option is unticked/disabled in admin settings
   useEffect(() => {
@@ -586,6 +637,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   // Validation state
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileRequired, setTurnstileRequired] = useState(false);
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   // Restriction Contact Modal State (for Blocked IP, Duplicate Orders, Low Success Rate)
   const [restrictionModal, setRestrictionModal] = useState<{
@@ -598,9 +652,36 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     reason: 'blocked_ip',
   });
 
+  useHistoryModal(
+    restrictionModal.isOpen,
+    () => setRestrictionModal((prev) => ({ ...prev, isOpen: false })),
+    'checkout-order-restriction'
+  );
+
   // Address presets
   const [selectedAddressPreset, setSelectedAddressPreset] = useState<string>('custom');
-  const [showOptionalMobileEmail, setShowOptionalMobileEmail] = useState(false);
+
+  // Quiet Incomplete Order Lead Capture Session (Store Checkout -> /incompleteOrders)
+  const createSessionState = () => {
+    const sk = `inc_store_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    return {
+      id: sk,
+      sessionKey: sk,
+      createdAt: new Date().toISOString(),
+      completed: false,
+      hasCaptured: false,
+    };
+  };
+  const incompleteSessionRef = useRef(createSessionState());
+  const cachedCheckoutIpRef = useRef<string>('');
+  const userTouchedCheckoutFormRef = useRef(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      incompleteSessionRef.current = createSessionState();
+      userTouchedCheckoutFormRef.current = false;
+    }
+  }, [isOpen]);
 
   // Pre-fill from logged-in customer or Telegram WebApp if available
   useEffect(() => {
@@ -619,23 +700,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setArea(defaultAddr.area || '');
         setFullAddress(defaultAddr.fullAddress || '');
       }
-    } else if (isOpen && isTelegramWebApp()) {
-      const tgUser = getTelegramUser();
-      if (tgUser) {
-        const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ');
-        if (fullName) {
-          setCustomerName((prev) => prev || fullName);
-          setDeliveryName((prev) => prev || fullName);
-        } else if (tgUser.username) {
-          setCustomerName((prev) => prev || tgUser.username || '');
-          setDeliveryName((prev) => prev || tgUser.username || '');
-        }
-      }
     }
   }, [currentCustomer, isOpen]);
 
+  const initialDistrictSyncSkippedRef = useRef(false);
   // Auto-calculate delivery fee based on division/district
   useEffect(() => {
+    if (!initialDistrictSyncSkippedRef.current) {
+      initialDistrictSyncSkippedRef.current = true;
+      try {
+        const saved = localStorage.getItem('kenax_cart_delivery_area');
+        if (saved === 'outside' || saved === 'inside') {
+          setSelectedDeliveryMethod(saved);
+          return;
+        }
+      } catch {}
+    }
     if (district.toLowerCase().includes('dhaka')) {
       setSelectedDeliveryMethod('inside');
     } else {
@@ -676,23 +756,207 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (addr.postalCode) setPostalCode(addr.postalCode);
   };
 
-  if (!isOpen) return null;
-
   const subtotal = itemsList.reduce((acc, item) => acc + item.price * item.quantity, 0);
 
-  let deliveryCharge =
-    selectedDeliveryMethod === 'inside'
-      ? (siteSettings?.insideDhakaDeliveryFee ?? defaultInsideCityFee)
-      : selectedDeliveryMethod === 'express'
-      ? 160
-      : (siteSettings?.outsideDhakaDeliveryFee ?? defaultOutsideCityFee);
+  const configuredZones = getConfiguredDeliveryZones(siteSettings);
+  const insideZoneConfig =
+    configuredZones.find((z) => z.id === 'inside_dhaka' || z.name.toLowerCase().includes('inside dhaka')) ||
+    { id: 'inside_dhaka', name: 'Inside Dhaka', charge: siteSettings?.deliveryInsideDhaka ?? siteSettings?.insideDhakaDeliveryFee ?? defaultInsideCityFee, deliveryTime: '24-48 Hours' };
+  const subDhakaZoneConfig =
+    configuredZones.find((z) => z.id === 'sub_dhaka' || z.name.toLowerCase().includes('sub-dhaka') || z.name.toLowerCase().includes('adjacent'));
+  const outsideZoneConfig =
+    configuredZones.find((z) => z.id === 'outside_dhaka' || z.name.toLowerCase().includes('outside dhaka')) ||
+    { id: 'outside_dhaka', name: 'Outside Dhaka', charge: siteSettings?.deliveryOutsideDhaka ?? siteSettings?.outsideDhakaDeliveryFee ?? defaultOutsideCityFee, deliveryTime: '2-3 Days' };
 
-  // Free delivery threshold: over ৳5000 inside Dhaka
-  if (subtotal >= 5000 && selectedDeliveryMethod === 'inside') {
+  const activeZoneConfig =
+    selectedDeliveryMethod === 'inside'
+      ? insideZoneConfig
+      : selectedDeliveryMethod === 'sub_dhaka' && subDhakaZoneConfig
+      ? subDhakaZoneConfig
+      : outsideZoneConfig;
+
+  let deliveryCharge = Number(activeZoneConfig.charge);
+
+  // Free delivery threshold or per-product Free Delivery override
+  const freeDeliveryThreshold = siteSettings?.freeDeliveryThreshold ?? 5000;
+  const allItemsFreeDelivery =
+    itemsList.length > 0 &&
+    itemsList.every((item) => {
+      const prod = products.find((p) => p.id === item.productId);
+      return Boolean(prod?.freeDelivery);
+    });
+
+  if (
+    allItemsFreeDelivery ||
+    (freeDeliveryThreshold > 0 && subtotal >= freeDeliveryThreshold && selectedDeliveryMethod === 'inside')
+  ) {
     deliveryCharge = 0;
   }
 
   const finalTotal = Math.max(0, subtotal - discountAmount + deliveryCharge);
+
+  // Quietly capture abandoned/partial Store Checkout leads (debounced ~1.1s)
+  useEffect(() => {
+    if (!isOpen || isSubmitting || incompleteSessionRef.current.completed) return;
+    if (itemsList.length === 0) return;
+    const rawName = (deliveryName || customerName || '').trim();
+    const rawMobile = (deliveryMobile || customerMobile || '').trim();
+    const rawAddr = (fullAddress || '').trim();
+    if (rawName.length < 2 && rawMobile.replace(/[^0-9]/g, '').length < 4 && rawAddr.length < 4) return;
+
+    const timer = window.setTimeout(async () => {
+      if (incompleteSessionRef.current.completed) return;
+      let ip = cachedCheckoutIpRef.current;
+      if (!ip) {
+        try {
+          ip = await detectCustomerPublicIp();
+          cachedCheckoutIpRef.current = ip;
+        } catch {}
+      }
+
+      const firstItem = itemsList[0];
+      const totalQty = itemsList.reduce((sum, it) => sum + (it.quantity || 1), 0);
+      const variantSummary = itemsList
+        .map((it) => it.variant || [it.selectedColor, it.selectedSize].filter(Boolean).join(' · '))
+        .filter(Boolean)
+        .join(', ');
+
+      const leadPayload: IncompleteOrderRecord = {
+        id: incompleteSessionRef.current.id,
+        sessionKey: incompleteSessionRef.current.sessionKey,
+        customerName: rawName,
+        customerMobile: rawMobile,
+        fullAddress: rawAddr,
+        division,
+        district,
+        upazila,
+        zoneId: activeZoneConfig.id,
+        sourceType: 'store',
+        landingPageName: 'স্টোর',
+        productId: firstItem?.productId,
+        productName:
+          itemsList.length > 1
+            ? `${firstItem?.productName || 'পণ্য'} (+${itemsList.length - 1})`
+            : firstItem?.productName,
+        variantSummary: variantSummary || undefined,
+        quantity: totalQty,
+        estimatedTotal: finalTotal,
+        items: itemsList,
+        ...(ip ? { customerIp: ip } : {}),
+        progressStage: classifyIncompleteProgressStage({
+          customerName: rawName,
+          customerMobile: rawMobile,
+          fullAddress: rawAddr,
+        }),
+        status: 'abandoned',
+        createdAt: incompleteSessionRef.current.createdAt,
+        updatedAt: new Date().toISOString(),
+      };
+
+      incompleteSessionRef.current.hasCaptured = true;
+      upsertIncompleteOrderInDB(leadPayload).catch(() => {});
+    }, 1100);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    isOpen,
+    isSubmitting,
+    deliveryName,
+    customerName,
+    deliveryMobile,
+    customerMobile,
+    fullAddress,
+    division,
+    district,
+    upazila,
+    activeZoneConfig.id,
+    itemsList,
+    finalTotal,
+  ]);
+
+  // Gateways lookup dynamically merged with PayVerify (single source of truth when connected) and locked for open checkout session
+  const { activeGateways, currentGateway } = useMemo(() => {
+    const rawGateways =
+      siteSettings?.paymentGateways && siteSettings.paymentGateways.length > 0
+        ? siteSettings.paymentGateways
+        : payverifyState?.connected
+        ? []
+        : DEFAULT_GATEWAYS;
+
+    const manualBaseGateways: PaymentGatewayConfig[] = rawGateways.map((g) => {
+      let accNum = g.accountNumber;
+      let accType = g.accountType;
+      const txType = g.txType;
+      if (!payverifyState?.connected) {
+        if (g.id === 'bkash' || g.name.toLowerCase().includes('bkash')) {
+          accNum = g.accountNumber || siteSettings?.bkashNumber || accNum;
+          accType = g.accountType || (siteSettings?.bkashType as any) || accType;
+        } else if (g.id === 'nagad' || g.name.toLowerCase().includes('nagad')) {
+          accNum = g.accountNumber || siteSettings?.nagadNumber || accNum;
+          accType = g.accountType || (siteSettings?.nagadType as any) || accType;
+        } else if (g.id === 'rocket' || g.name.toLowerCase().includes('rocket')) {
+          accNum = g.accountNumber || siteSettings?.rocketNumber || accNum;
+        }
+      }
+      return {
+        ...g,
+        accountNumber: accNum,
+        accountType: accType,
+        txType,
+        isEnabled: g.isEnabled !== false,
+      };
+    });
+
+    const effective = resolveEffectivePaymentGateways(manualBaseGateways, payverifyState);
+
+    // Snapshot lock for open checkout session (Part C.3)
+    const snapshotted: EffectivePaymentGatewayConfig[] = effective.map((gw) => {
+      if (isOpen) {
+        if (lockedGatewayNumbersRef.current[gw.id]) {
+          return {
+            ...gw,
+            accountNumber: lockedGatewayNumbersRef.current[gw.id],
+            isEnabled: true,
+            payverifyHasNumber: true,
+          };
+        }
+        if (gw.accountNumber && gw.isEnabled !== false) {
+          lockedGatewayNumbersRef.current[gw.id] = gw.accountNumber;
+        }
+      }
+      return gw;
+    });
+
+    if (isOpen && !lockedPayverifySyncedAtRef.current && payverifyState?.lastSyncedAt) {
+      lockedPayverifySyncedAtRef.current = payverifyState.lastSyncedAt;
+    }
+
+    const eligibleAll = getCheckoutEligibleGateways(snapshotted);
+    const matching = eligibleAll.filter((g) => {
+      if (!g.assignedTo || g.assignedTo === 'all') return true;
+      return g.assignedTo === paymentOptionType;
+    });
+    const activeList = matching.length > 0 ? matching : eligibleAll;
+    const current =
+      activeList.find((g) => g.id === selectedGatewayId) || activeList[0] || eligibleAll[0];
+
+    return {
+      activeGateways: activeList,
+      currentGateway: current,
+    };
+  }, [siteSettings, payverifyState, isOpen, paymentOptionType, selectedGatewayId]);
+
+  useEffect(() => {
+    if (
+      isOpen &&
+      activeGateways.length > 0 &&
+      !activeGateways.some((g) => g.id === selectedGatewayId)
+    ) {
+      setSelectedGatewayId(activeGateways[0].id);
+    }
+  }, [isOpen, activeGateways, selectedGatewayId]);
+
+  if (!isOpen) return null;
 
   // Amount payable right now
   const advanceAmountPayable =
@@ -710,58 +974,48 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       ? Math.max(0, finalTotal - deliveryCharge)
       : 0;
 
-  // Gateways lookup dynamically merged with siteSettings numbers and filtered by active payment option
-  const rawGateways =
-    siteSettings?.paymentGateways && siteSettings.paymentGateways.length > 0
-      ? siteSettings.paymentGateways
-      : DEFAULT_GATEWAYS;
-
-  const allConfiguredGateways = rawGateways.map((g) => {
-    let accNum = g.accountNumber;
-    let accType = g.accountType;
-    let txType = g.txType;
-    if (g.id === 'bkash' || g.name.toLowerCase().includes('bkash')) {
-      accNum = g.accountNumber || siteSettings?.bkashNumber || accNum;
-      accType = g.accountType || (siteSettings?.bkashType as any) || accType;
-    } else if (g.id === 'nagad' || g.name.toLowerCase().includes('nagad')) {
-      accNum = g.accountNumber || siteSettings?.nagadNumber || accNum;
-      accType = g.accountType || (siteSettings?.nagadType as any) || accType;
-    } else if (g.id === 'rocket' || g.name.toLowerCase().includes('rocket')) {
-      accNum = g.accountNumber || siteSettings?.rocketNumber || accNum;
-    }
-    return {
-      ...g,
-      accountNumber: accNum,
-      accountType: accType,
-      txType,
-      isEnabled: g.isEnabled !== false,
-    };
-  });
-
-  const matchingGateways = allConfiguredGateways.filter((g) => {
-    if (!g.isEnabled) return false;
-    if (!g.assignedTo || g.assignedTo === 'all') return true;
-    return g.assignedTo === paymentOptionType;
-  });
-
-  const activeGateways =
-    matchingGateways.length > 0
-      ? matchingGateways
-      : allConfiguredGateways.filter((g) => g.isEnabled);
-
-  const currentGateway =
-    activeGateways.find((g) => g.id === selectedGatewayId) ||
-    activeGateways[0] ||
-    allConfiguredGateways[0];
-
   const handleCopyNumber = (num: string) => {
     navigator.clipboard.writeText(num);
     setCopiedNumber(true);
     setTimeout(() => setCopiedNumber(false), 2000);
   };
 
+  const handleOpenPayVerifyCheckout = async () => {
+    if (!currentGateway || !currentGateway.payverifyMethodKey) return;
+    setErrors((prev) => {
+      const next = { ...prev };
+      delete next.general;
+      return next;
+    });
+    setPayverifySessionLoading(true);
+    try {
+      const session = await createPayVerifyCheckoutSession({
+        method: currentGateway.payverifyMethodKey,
+        methodName: currentGateway.name,
+        amount: advanceAmountPayable,
+        accountType: currentGateway.accountType,
+        txType: currentGateway.txType,
+        snapshotReceivingNumber: currentGateway.accountNumber,
+      });
+      setPayverifyCheckoutSession(session);
+      setPayverifyCheckoutOpen(true);
+    } catch (err: any) {
+      setErrors((prev) => ({
+        ...prev,
+        general:
+          err?.message ||
+          t(
+            'PayVerify পেমেন্ট পেজ চালু করা যায়নি।',
+            'Unable to open PayVerify payment page.'
+          ),
+      }));
+    } finally {
+      setPayverifySessionLoading(false);
+    }
+  };
+
   // Validate fields per instructions
-  const validateForm = () => {
+  const validateForm = (forcedAdvanceOverride?: AdvanceConfirmationPayload) => {
     const errs: Record<string, string> = {};
 
     const nameToValidate = (deliveryName || customerName).trim();
@@ -781,8 +1035,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     // Ensure division/district/upazila defaults for mobile single-address flow
     const effectiveDivision = division || 'Dhaka';
-    const effectiveDistrict = district || (selectedDeliveryMethod === 'inside' ? 'Dhaka' : 'Outside Dhaka');
-    const effectiveUpazila = upazila || (selectedDeliveryMethod === 'inside' ? 'Dhaka City' : 'General');
+    const effectiveDistrict =
+      district ||
+      (selectedDeliveryMethod === 'inside'
+        ? 'Dhaka'
+        : selectedDeliveryMethod === 'sub_dhaka'
+        ? 'Sub-Dhaka'
+        : 'Outside Dhaka');
+    const effectiveUpazila =
+      upazila ||
+      (selectedDeliveryMethod === 'inside'
+        ? 'Dhaka City'
+        : selectedDeliveryMethod === 'sub_dhaka'
+        ? 'Sub-Dhaka'
+        : 'General');
     if (!division) setDivision(effectiveDivision);
     if (!district) setDistrict(effectiveDistrict);
     if (!upazila) setUpazila(effectiveUpazila);
@@ -832,7 +1098,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (lastPlacedTime) {
         const elapsedMinutes = (Date.now() - parseInt(lastPlacedTime, 10)) / (1000 * 60);
         if (elapsedMinutes < blockMinutes) {
-          const remaining = Math.ceil(blockMinutes - elapsedMinutes);
           setRestrictionModal({
             isOpen: true,
             reason: 'duplicate_order',
@@ -859,10 +1124,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       errs.phone = t('ডেলিভারি সাকসেস রেট ভেরিফিকেশনের জন্য সরাসরি যোগাযোগ করুন', 'Delivery success verification needed. Please contact support.');
     }
 
-    if (paymentOptionType !== 'cod') {
+    if (allowedOptionsCount === 0) {
+      errs.general = t(
+        'বর্তমানে কোনো পেমেন্ট অপশন চালু নেই। অনুগ্রহ করে পরে চেষ্টা করুন বা স্টোরের সাথে যোগাযোগ করুন।',
+        'No payment options are currently enabled. Please try again later or contact support.'
+      );
+    }
+
+    if (allowedOptionsCount > 0 && paymentOptionType !== 'cod' && !forcedAdvanceOverride) {
+      if (!currentGateway || !currentGateway.accountNumber) {
+        errs.general = t(
+          'বর্তমানে কোনো পেমেন্ট নম্বর সক্রিয় নেই — ক্যাশ অন ডেলিভারি বেছে নিন অথবা পরে চেষ্টা করুন।',
+          'No receiving payment number is currently active. Please choose Cash on Delivery or try again later.'
+        );
+      }
       const cleanSender = cleanBDPhoneNumber(senderMobile);
+      const gwLabel = currentGateway?.name || 'Mobile Banking';
       if (!cleanSender) {
-        errs.senderMobile = t(`যে নম্বর থেকে টাকা পাঠিয়েছেন সেই ১১ ডিজিটের ${currentGateway.name} নম্বর লিখুন`, `Enter the 11-digit ${currentGateway.name} number you paid from`);
+        errs.senderMobile = t(`যে নম্বর থেকে টাকা পাঠিয়েছেন সেই ১১ ডিজিটের ${gwLabel} নম্বর লিখুন`, `Enter the 11-digit ${gwLabel} number you paid from`);
       } else if (!isValidBDMobileNumber(cleanSender)) {
         errs.senderMobile = t('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩ থেকে ০১৯ দিয়ে শুরু)', 'Enter a valid 11-digit mobile number starting with 013 to 019');
       }
@@ -875,65 +1154,108 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     return Object.keys(errs).length === 0;
   };
 
-  const handlePlaceOrder = async () => {
-    if (!validateForm()) {
-      // Capture Incomplete Order lead so admin can follow up and recover the sale
+  const maintenanceRuntime = evaluateMaintenanceRuntime(siteSettings?.maintenanceMode);
+  const maintenanceConfig = migrateMaintenanceSettings(siteSettings?.maintenanceMode).after;
+  const isCheckoutBlockedByMaintenance = maintenanceRuntime.isActive;
+
+  const handlePlaceOrder = async (
+    overrideOrEvent?:
+      | React.MouseEvent
+      | {
+          skipWarningConfirmation?: boolean;
+          forcedAdvance?: AdvanceConfirmationPayload;
+        }
+  ) => {
+    const overrideOptions =
+      overrideOrEvent &&
+      typeof overrideOrEvent === 'object' &&
+      ('skipWarningConfirmation' in overrideOrEvent || 'forcedAdvance' in overrideOrEvent)
+        ? overrideOrEvent
+        : undefined;
+
+    if (isCheckoutBlockedByMaintenance) {
+      setErrors((prev) => ({
+        ...prev,
+        general:
+          maintenanceConfig.message ||
+          maintenanceConfig.title ||
+          'মেইনটেনেন্সের কারণে সাময়িকভাবে অর্ডার গ্রহণ বন্ধ আছে।',
+      }));
+      return;
+    }
+
+    const forcedAdvanceOverride = overrideOptions?.forcedAdvance;
+    if (!validateForm(forcedAdvanceOverride)) {
+      // Record invalid phone / gibberish address attempts for Order Protection rules
+      const rawPhoneInput = (deliveryMobile || customerMobile || '').trim();
+      const cleanedPhoneInput = cleanBDPhoneNumber(rawPhoneInput);
+      const invalidPhoneDetected =
+        Boolean(rawPhoneInput) && !isValidBDMobileNumber(cleanedPhoneInput);
+      const invalidAddressDetected = isGibberishOrTooShortAddress(fullAddress);
+      if (invalidPhoneDetected || invalidAddressDetected) {
+        recordInvalidCheckoutAttemptOnServer({
+          phone: cleanedPhoneInput,
+          rawPhone: rawPhoneInput,
+          reason:
+            invalidPhoneDetected && invalidAddressDetected
+              ? 'both'
+              : invalidPhoneDetected
+              ? 'invalid_phone'
+              : 'invalid_address',
+        }).catch(() => {});
+      }
+      // Quietly flush partial lead to dedicated /incompleteOrders collection (never pollutes /orders)
       const rawMobile = (deliveryMobile || customerMobile || '').trim();
       const rawName = (deliveryName || customerName || '').trim();
       const rawAddress = (fullAddress || '').trim();
-      
-      // If customer entered at least partial info or attempted order with items in cart
+
       if (itemsList.length > 0 && (rawMobile || rawName || rawAddress)) {
         try {
-          const incompleteOrderId = await generateNextOrderId('INC');
-          const nowISO = new Date().toISOString();
-          const missingFieldsList: string[] = [];
-          if (!rawName) missingFieldsList.push('Customer Name');
-          if (!rawMobile || rawMobile.replace(/[^0-9]/g, '').length < 10) missingFieldsList.push('Mobile Number');
-          if (!rawAddress || rawAddress.length < 5) missingFieldsList.push('Full Address');
+          let ip = cachedCheckoutIpRef.current;
+          if (!ip) {
+            ip = await detectCustomerPublicIp().catch(() => '');
+            if (ip) cachedCheckoutIpRef.current = ip;
+          }
+          const firstItem = itemsList[0];
+          const totalQty = itemsList.reduce((sum, it) => sum + (it.quantity || 1), 0);
+          const variantSummary = itemsList
+            .map((it) => it.variant || [it.selectedColor, it.selectedSize].filter(Boolean).join(' · '))
+            .filter(Boolean)
+            .join(', ');
 
-          const incompleteOrder: Order = {
-            id: incompleteOrderId,
-            customerId: currentCustomer?.id || 'cust-incomplete',
-            customerName: rawName || 'অসম্পূর্ণ কাস্টমার (Incomplete)',
-            customerEmail: (customerEmail || '').trim() || 'incomplete@customer.com',
-            customerMobile: rawMobile || 'মোবাইল দেওয়া হয়নি',
-            customerPhone: rawMobile || 'মোবাইল দেওয়া হয়নি',
-            deliveryName: rawName || 'অসম্পূর্ণ কাস্টমার',
-            deliveryMobile: rawMobile || 'মোবাইল দেওয়া হয়নি',
-            division: division || 'ঢাকা',
-            district: district || 'অসম্পূর্ণ জেলা',
-            upazila: upazila || '',
-            area: area || '',
-            houseRoad: houseRoad || '',
-            fullAddress: rawAddress || 'অসম্পূর্ণ ডেলিভারি ঠিকানা',
-            shippingAddress: rawAddress || 'অসম্পূর্ণ ডেলিভারি ঠিকানা',
+          incompleteSessionRef.current.hasCaptured = true;
+          upsertIncompleteOrderInDB({
+            id: incompleteSessionRef.current.id,
+            sessionKey: incompleteSessionRef.current.sessionKey,
+            customerName: rawName,
+            customerMobile: rawMobile,
+            fullAddress: rawAddress,
+            division,
+            district,
+            upazila,
+            zoneId: activeZoneConfig.id,
+            sourceType: 'store',
+            landingPageName: 'স্টোর',
+            productId: firstItem?.productId,
+            productName:
+              itemsList.length > 1
+                ? `${firstItem?.productName || 'পণ্য'} (+${itemsList.length - 1})`
+                : firstItem?.productName,
+            variantSummary: variantSummary || undefined,
+            quantity: totalQty,
+            estimatedTotal: finalTotal,
             items: itemsList,
-            subtotal,
-            deliveryCharge,
-            discount: discountAmount,
-            couponCode: couponCode || '',
-            totalAmount: finalTotal,
-            paymentMethod: 'Cash on Delivery',
-            paymentStatus: 'Pending',
-            orderStatus: 'Incomplete',
-            isIncompleteOrder: true,
-            incompleteReason: `অসম্পূর্ণ তথ্য: ${missingFieldsList.join(', ')}`,
-            missingFields: missingFieldsList,
-            timeline: [
-              {
-                status: 'Incomplete',
-                timestamp: nowISO,
-                note: `Customer attempted checkout with incomplete fields: ${missingFieldsList.join(', ')}`,
-              },
-            ],
-            createdAt: nowISO,
-            updatedAt: nowISO,
-          };
-          onOrderPlaced(incompleteOrder);
-        } catch (e) {
-          console.warn('Failed to capture incomplete order lead:', e);
-        }
+            ...(ip ? { customerIp: ip } : {}),
+            progressStage: classifyIncompleteProgressStage({
+              customerName: rawName,
+              customerMobile: rawMobile,
+              fullAddress: rawAddress,
+            }),
+            status: 'abandoned',
+            createdAt: incompleteSessionRef.current.createdAt,
+            updatedAt: new Date().toISOString(),
+          }).catch(() => {});
+        } catch {}
       }
       return;
     }
@@ -943,35 +1265,123 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       return;
     }
 
-    setIsSubmitting(true);
+    if (turnstileRequired) {
+      if (!turnstileToken) {
+        setErrors({ general: t('অর্ডার নিশ্চিত করার আগে নিরাপত্তা যাচাই সম্পূর্ণ করুন।', 'Please complete the security check before placing your order.') });
+        return;
+      }
+      setIsSubmitting(true);
+      const tv = await verifyTurnstileToken(turnstileToken);
+      if (!tv.ok) {
+        setIsSubmitting(false);
+        setTurnstileReset((r) => r + 1);
+        setErrors({ general: tv.error || t('নিরাপত্তা যাচাই ব্যর্থ হয়েছে — আবার চেষ্টা করুন।', 'Security verification failed. Please try again.') });
+        return;
+      }
+    } else {
+      setIsSubmitting(true);
+    }
 
-    // Check IP restriction before placing order
+    // Part B1 & B3: Lightweight public IP capture + single store block list check (silent fallback never breaks checkout)
+    let capturedCustomerIp = '';
     try {
-      const ipCheckRes = await fetch('/api/ip-management/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      capturedCustomerIp = await detectCustomerPublicIp();
+      const ipBlockCheck = await checkIpBlockedForCheckout(capturedCustomerIp);
+      if (ipBlockCheck.ip) {
+        capturedCustomerIp = ipBlockCheck.ip;
+      }
+      if (ipBlockCheck.isBlocked) {
+        setIsSubmitting(false);
+        setRestrictionModal({
+          isOpen: true,
+          reason: 'blocked_ip',
+          customMessage: ipBlockCheck.message || CHECKOUT_IP_BLOCKED_MESSAGE_BN,
+        });
+        return;
+      }
+    } catch {
+      // Never block or break checkout if IP lookup fails
+    }
+
+    // Server-backed Order Protection evaluation (unrestricted customers proceed untouched)
+    const effectivePhoneForProtection = cleanBDPhoneNumber(deliveryMobile || customerMobile);
+    const effectivePaymentOption: PaymentOptionType =
+      forcedAdvanceOverride?.paymentOptionType || paymentOptionType;
+    const effectiveSenderMobile =
+      forcedAdvanceOverride?.senderMobile || senderMobile.trim();
+    const effectiveTrxId =
+      forcedAdvanceOverride?.transactionId || transactionId.trim();
+    let appliedProtectionAction: OrderProtectionAction | undefined;
+    let appliedProtectionRuleName: string | undefined;
+
+    try {
+      const opEval = await evaluateOrderProtectionOnServer({
+        phone: effectivePhoneForProtection,
+        fullAddress: fullAddress.trim(),
+        isTestOrder: false,
       });
-      if (ipCheckRes.ok) {
-        const ipCheckData = await ipCheckRes.json();
-        if (ipCheckData?.isBlocked) {
+
+      if (opEval && opEval.restricted && opEval.action) {
+        appliedProtectionAction = opEval.action;
+        appliedProtectionRuleName = opEval.ruleName;
+
+        if (opEval.action === 'block_order') {
           setIsSubmitting(false);
-          setRestrictionModal({
-            isOpen: true,
-            reason: 'blocked_ip',
-            customMessage: 'আপনার আইপি অ্যাড্রেস থেকে অটোমেটিক অর্ডার করার চেষ্টা সাময়িকভাবে স্থগিত রাখা হয়েছে। অনুগ্রহ করে মেসেঞ্জারে, হোয়াটসঅ্যাপে বা টেলিগ্রামে আমাদের সাথে সরাসরি কথা বলুন।',
-          });
+          setProtectionModal({ isOpen: true, evaluation: opEval });
           return;
         }
+
+        if (opEval.action === 'warning_popup' && !overrideOptions?.skipWarningConfirmation) {
+          setIsSubmitting(false);
+          setProtectionModal({ isOpen: true, evaluation: opEval });
+          return;
+        }
+
+        if (opEval.action === 'advance_delivery' || opEval.action === 'advance_full') {
+          setProtectionRestrictedAction(opEval.action);
+          const requiredType: PaymentOptionType =
+            opEval.action === 'advance_full' ? 'full' : 'delivery_only';
+          const alreadySatisfies =
+            effectivePaymentOption !== 'cod' &&
+            Boolean(effectiveTrxId) &&
+            (opEval.action === 'advance_delivery' || effectivePaymentOption === 'full');
+
+          if (!alreadySatisfies) {
+            setPaymentOptionType(requiredType);
+            setIsSubmitting(false);
+            setProtectionModal({ isOpen: true, evaluation: opEval });
+            return;
+          }
+        }
+      } else {
+        setProtectionRestrictedAction(null);
       }
-    } catch (e) {}
+    } catch {
+      // Fail-open on network glitch; server POST /api/orders still enforces hard rules
+    }
 
     const nowISO = new Date().toISOString();
 
     // Map payment method name
     let methodTitle: PaymentMethod = 'Cash on Delivery';
-    if (paymentOptionType !== 'cod') {
-      methodTitle = currentGateway ? currentGateway.name : selectedGatewayId;
+    if (effectivePaymentOption !== 'cod') {
+      methodTitle =
+        (forcedAdvanceOverride?.gatewayName as PaymentMethod) ||
+        (currentGateway ? currentGateway.name : selectedGatewayId);
     }
+
+    const finalAdvancePayable =
+      effectivePaymentOption === 'cod'
+        ? 0
+        : effectivePaymentOption === 'delivery_only'
+        ? deliveryCharge
+        : finalTotal;
+    const finalDueOnDelivery =
+      effectivePaymentOption === 'cod'
+        ? finalTotal
+        : effectivePaymentOption === 'delivery_only'
+        ? Math.max(0, finalTotal - deliveryCharge)
+        : 0;
 
     // If guest, search existing customer records directly in Cloud Firestore by Email or Mobile to prevent duplicates
     let finalCustomerId = currentCustomer?.id;
@@ -1049,6 +1459,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       }
     }
 
+    const effectiveReceivingNumber =
+      effectivePaymentOption === 'cod'
+        ? undefined
+        : forcedAdvanceOverride?.receivingNumber ||
+          payverifyVerifiedResult?.receivingNumber ||
+          currentGateway?.accountNumber ||
+          undefined;
+    const effectivePayVerifyPaymentId =
+      effectivePaymentOption === 'cod'
+        ? undefined
+        : forcedAdvanceOverride?.payverifyPaymentId ||
+          payverifyVerifiedResult?.sessionId ||
+          undefined;
+    const effectivePayVerifySyncedAt =
+      effectivePaymentOption === 'cod'
+        ? undefined
+        : forcedAdvanceOverride?.payverifySyncedAt ||
+          payverifyVerifiedResult?.syncedAt ||
+          lockedPayverifySyncedAtRef.current ||
+          payverifyState?.lastSyncedAt ||
+          undefined;
+    const isPayVerifyVerified =
+      effectivePaymentOption !== 'cod' &&
+      Boolean(forcedAdvanceOverride?.advancePaidVerified || payverifyVerifiedResult?.verified);
+
     const orderData: Order = {
       id: 'KB-PENDING',
       customerId: finalCustomerId || 'cust-guest',
@@ -1058,6 +1493,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       customerPhone: customerMobile.trim() || deliveryMobile.trim(),
       phone: customerMobile.trim() || deliveryMobile.trim(),
       mobile: customerMobile.trim() || deliveryMobile.trim(),
+      ...(capturedCustomerIp
+        ? { customerIp: capturedCustomerIp, ipCapturedAt: nowISO }
+        : {}),
 
       // Immutable Delivery Snapshot
       deliveryName: deliveryName.trim() || customerName.trim(),
@@ -1084,15 +1522,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       // Payment Details
       paymentMethod: methodTitle,
-      paymentOptionType,
+      paymentOptionType: effectivePaymentOption,
       paymentStatus:
-        paymentOptionType === 'cod'
+        effectivePaymentOption === 'cod'
           ? 'unpaid'
+          : isPayVerifyVerified
+          ? 'Verified'
           : 'Pending Verification',
-      senderMobileNumber: paymentOptionType !== 'cod' ? senderMobile.trim() : undefined,
-      transactionId: paymentOptionType !== 'cod' ? transactionId.trim() : undefined,
-      paidAmount: advanceAmountPayable,
-      dueAmount: dueOnDelivery,
+      senderMobileNumber: effectivePaymentOption !== 'cod' ? effectiveSenderMobile : undefined,
+      transactionId: effectivePaymentOption !== 'cod' ? effectiveTrxId : undefined,
+      ...(effectiveReceivingNumber ? { receivingNumber: effectiveReceivingNumber } : {}),
+      ...(effectivePayVerifyPaymentId ? { payverifyPaymentId: effectivePayVerifyPaymentId } : {}),
+      ...(effectivePayVerifySyncedAt ? { payverifySyncedAt: effectivePayVerifySyncedAt } : {}),
+      advancePaidVerified: isPayVerifyVerified,
+      paidAmount: finalAdvancePayable,
+      dueAmount: finalDueOnDelivery,
+      ...(appliedProtectionAction ? { orderProtectionAction: appliedProtectionAction } : {}),
+      ...(appliedProtectionRuleName ? { orderProtectionRuleName: appliedProtectionRuleName } : {}),
+      ...({ deviceId: getOrCreateOrderProtectionDeviceId() } as any),
 
       orderStatus: 'Pending',
       status: 'pending' as any,
@@ -1102,29 +1549,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       courierName: undefined,
       trackingNumber: null as any,
       trackingUrl: undefined,
-      estimatedDelivery:
-        selectedDeliveryMethod === 'inside'
-          ? '24-48 Hours (Inside Dhaka)'
-          : '3-5 Days (Outside Dhaka)',
+      deliveryZone: activeZoneConfig.id,
+      estimatedDelivery: `${activeZoneConfig.deliveryTime} (${activeZoneConfig.name})`,
 
       timeline: [
         {
           status: 'Pending',
           timestamp: nowISO,
           note: `Order received via ${methodTitle} (${
-            paymentOptionType === 'cod'
+            effectivePaymentOption === 'cod'
               ? 'Cash on Delivery'
-              : paymentOptionType === 'full'
+              : effectivePaymentOption === 'full'
               ? 'Full Advance'
               : 'Delivery Charge Advance'
           }). Total: ৳${finalTotal}. Awaiting processing.`,
         },
-        ...(paymentOptionType !== 'cod' && transactionId
+        ...(effectivePaymentOption !== 'cod' && effectiveTrxId
           ? [
               {
                 status: 'Payment Verification' as const,
                 timestamp: nowISO,
-                note: `Payment TrxID ${transactionId} submitted. Paid: ৳${advanceAmountPayable}`,
+                note: `Payment TrxID ${effectiveTrxId} submitted. Paid: ৳${finalAdvancePayable}`,
               },
             ]
           : []),
@@ -1145,10 +1590,36 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         delete next.general;
         return next;
       });
-      await Promise.resolve(onOrderPlaced(orderData));
+      const saved = await Promise.resolve(onOrderPlaced(orderData));
+      const confirmed = (saved && typeof saved === 'object' ? saved : orderData) as Order;
 
-      if (isTelegramWebApp()) {
-        triggerHaptic('success');
+      incompleteSessionRef.current.completed = true;
+      if (incompleteSessionRef.current.hasCaptured) {
+        const cleanMob = cleanBDPhoneNumber(orderData.customerMobile || orderData.deliveryMobile);
+        upsertIncompleteOrderInDB({
+          id: incompleteSessionRef.current.id,
+          sessionKey: incompleteSessionRef.current.sessionKey,
+          customerName: orderData.deliveryName || orderData.customerName,
+          customerMobile: cleanMob || orderData.deliveryMobile || '',
+          normalizedPhone: normalizeBDPhoneNumber(cleanMob || orderData.deliveryMobile || ''),
+          fullAddress: orderData.fullAddress || '',
+          division,
+          district,
+          upazila,
+          zoneId: activeZoneConfig.id,
+          sourceType: 'store',
+          landingPageName: 'স্টোর',
+          quantity: itemsList.reduce((sum, it) => sum + (it.quantity || 1), 0),
+          estimatedTotal: finalTotal,
+          items: itemsList,
+          ...(capturedCustomerIp ? { customerIp: capturedCustomerIp } : {}),
+          progressStage: 'address_reached',
+          status: 'converted_later',
+          convertedOrderId: confirmed.id,
+          convertedAt: new Date().toISOString(),
+          createdAt: incompleteSessionRef.current.createdAt,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
       }
 
       const cleanPhoneForRecord = cleanBDPhoneNumber(orderData.customerMobile || orderData.deliveryMobile);
@@ -1185,30 +1656,30 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       className={
         isPageView
           ? 'w-full relative pb-24 lg:pb-0'
-          : 'fixed inset-0 z-50 overflow-y-auto bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 md:p-6 pb-24 lg:pb-6 overscroll-contain'
+          : 'fixed inset-0 z-50 overflow-y-auto bg-[#1B1B1B]/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 md:p-6 pb-24 lg:pb-6 overscroll-contain'
       }
     >
       <div
         className={
           isPageView
-            ? 'relative bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl max-w-5xl w-full shadow-lg overflow-hidden border border-slate-200/90 dark:border-slate-800 animate-in fade-in duration-150 mx-auto text-slate-900 dark:text-slate-100'
-            : 'relative bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl max-w-4xl w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150 my-auto text-slate-900 dark:text-slate-100'
+            ? 'relative bg-white rounded-xl max-w-5xl w-full shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden border border-[#EDE7DD] animate-in fade-in duration-150 mx-auto text-[#1B1B1B]'
+            : 'relative bg-white rounded-xl max-w-4xl w-full shadow-[0_12px_40px_-8px_rgba(27,27,27,0.18)] overflow-hidden border border-[#EDE7DD] animate-in fade-in zoom-in-95 duration-150 my-auto text-[#1B1B1B]'
         }
       >
         {/* Header - Shown in Modal mode */}
         {!isPageView && (
-          <div className="px-4 sm:px-6 py-3.5 bg-slate-900 dark:bg-slate-950 text-white flex items-center justify-between border-b border-slate-800 dark:border-slate-800/80">
+          <div className="px-4 sm:px-6 py-4 bg-[#FAF6F0] text-[#1B1B1B] flex items-center justify-between border-b border-[#EDE7DD]">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center border border-sky-500/30">
+              <div className="w-8 h-8 rounded-lg bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center">
                 <Truck className="w-4 h-4" />
               </div>
-              <h2 className="text-base sm:text-lg font-black tracking-tight text-white">
-                {t('চেকআউট ও ডেলিভারি তথ্য', 'Checkout & Delivery Information')}
+              <h2 className="sf-serif text-base sm:text-lg font-bold text-[#1B1B1B]">
+                {t('চেকআউট ও ডেলিভারি তথ্য', 'Checkout & Delivery')}
               </h2>
             </div>
             <button
               onClick={onBackToShopping || onClose}
-              className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-1.5 rounded-xl text-[#5C5A57] hover:text-[#1B1B1B] hover:bg-white transition-colors cursor-pointer"
               aria-label="Close"
               title={t('বন্ধ করুন', 'Close')}
             >
@@ -1219,36 +1690,47 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         <div className={`grid grid-cols-1 lg:grid-cols-12 ${isPageView ? 'overflow-visible' : 'max-h-[84vh] overflow-y-auto'}`}>
           {/* Left / Main Column: Customer & Delivery Form */}
-          <div className="lg:col-span-7 p-3.5 sm:p-5 md:p-6 space-y-4 pb-8 lg:pb-6">
+          <div className="lg:col-span-7 p-4 sm:p-6 space-y-5 pb-8 lg:pb-6 bg-white">
+            {isCheckoutBlockedByMaintenance && (
+              <div
+                data-testid="checkout-maintenance-blocked-notice"
+                role="alert"
+                className="p-4 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/45 text-[#1B1B1B] space-y-1"
+              >
+                <div className="flex items-center gap-2 text-sm font-bold text-[#9A3412]">
+                  <AlertCircle className="w-4 h-4 text-[#D97706] shrink-0" />
+                  <span>{maintenanceConfig.title || 'অর্ডার গ্রহণ সাময়িকভাবে বন্ধ আছে'}</span>
+                </div>
+                <p className="text-xs text-[#4B5563] leading-relaxed pl-6">
+                  {maintenanceConfig.message}
+                </p>
+              </div>
+            )}
+
             {/* Quick Address Presets from real customer saved addresses */}
             {savedAddresses && savedAddresses.length > 0 && (
               <div>
-                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                <label className="text-xs font-semibold text-[#5C5A57] block mb-1.5">
                   {t('সংরক্ষিত ঠিকানা:', 'Saved Address:')}
                 </label>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-2">
                   {savedAddresses.map((addr) => (
                     <button
                       key={addr.id}
                       type="button"
                       onClick={() => applyPresetAddress(addr)}
-                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border-[1.5px] transition-colors cursor-pointer ${
                         selectedAddressPreset === addr.id
-                          ? 'bg-sky-50 dark:bg-sky-950/60 border-sky-600 dark:border-sky-500 text-sky-700 dark:text-sky-300 shadow-2xs ring-1 ring-sky-500/30'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                          ? 'bg-[#0E6B5C] border-[#0E6B5C] text-white'
+                          : 'bg-white border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3]'
                       }`}
                     >
                       {addr.label === 'Home' ? (
-                        <Home className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                        <Home className="w-3.5 h-3.5" />
                       ) : (
-                        <Briefcase className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                        <Briefcase className="w-3.5 h-3.5" />
                       )}
                       <span>{addr.label === 'Home' ? t('বাসা', 'Home') : addr.label}</span>
-                      {addr.isDefault && (
-                        <span className="text-[9px] bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 px-1 py-0.2 rounded font-bold">
-                          {t('ডিফল্ট', 'Default')}
-                        </span>
-                      )}
                     </button>
                   ))}
                   <button
@@ -1259,54 +1741,52 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       setHouseRoad('');
                       setArea('');
                     }}
-                    className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                    className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border-[1.5px] transition-colors cursor-pointer ${
                       selectedAddressPreset === 'custom'
-                        ? 'bg-sky-50 dark:bg-sky-950/60 border-sky-600 dark:border-sky-500 text-sky-700 dark:text-sky-300 shadow-2xs'
-                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                        ? 'bg-[#0E6B5C] border-[#0E6B5C] text-white'
+                        : 'bg-white border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3]'
                     }`}
                   >
-                    <span>{t('+ নতুন', '+ New')}</span>
+                    <span>{t('+ নতুন ঠিকানা', '+ New Address')}</span>
                   </button>
                 </div>
               </div>
             )}
 
-            {/* 1. Customer Information & Delivery Address (Unified Layer) */}
-            <div className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 rounded-2xl p-3 sm:p-3.5 space-y-2.5">
+            {/* 1. Customer Information & Delivery Address */}
+            <div className="bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                  <span className="w-5 h-5 rounded-md bg-sky-600 text-white flex items-center justify-center text-[10px] font-black">1</span>
-                  <span>{t('কাস্টমার ডিটেইলস', 'Customer Details')}</span>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#1B1B1B] flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-md bg-[#0E6B5C] text-white flex items-center justify-center text-[11px] font-bold">1</span>
+                  <span>{t('ক্রেতার তথ্য', 'Customer Details')}</span>
                 </h3>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* Your Name */}
                 <div>
-                  <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                    {t('ইউর নেম (আপনার নাম)', 'Your Name')} <span className="text-rose-500">*</span>
+                  <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                    {t('আপনার নাম', 'Your Name')} <span className="text-[#B91C1C]">*</span>
                   </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={customerName}
-                      onChange={(e) => {
-                        setCustomerName(e.target.value);
-                        setDeliveryName(e.target.value);
-                      }}
-                      placeholder={t('আপনার নাম লিখুন', 'Enter your name')}
-                      className={`w-full px-3 py-2 text-xs rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
-                        errors.name ? 'border-rose-400 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/20' : 'border-slate-300 dark:border-slate-700'
-                      } focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all`}
-                    />
-                  </div>
-                  {errors.name && <p className="text-[10px] text-rose-500 mt-0.5">{errors.name}</p>}
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => {
+                      setCustomerName(e.target.value);
+                      setDeliveryName(e.target.value);
+                    }}
+                    placeholder={t('আপনার সম্পূর্ণ নাম লিখুন', 'Enter your full name')}
+                    className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                      errors.name ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                    } focus:outline-hidden focus:border-[#0E6B5C] transition-colors`}
+                  />
+                  {errors.name && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.name}</p>}
                 </div>
 
                 {/* Mobile Number */}
                 <div>
-                  <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                    {t('মোবাইল নাম্বার (১১ ডিজিট)', 'Mobile Number (11-Digit)')} <span className="text-rose-500">*</span>
+                  <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                    {t('মোবাইল নম্বর', 'Mobile Number')} <span className="text-[#B91C1C]">*</span>
                   </label>
                   <input
                     type="tel"
@@ -1326,18 +1806,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       }
                     }}
                     placeholder="017XXXXXXXX"
-                    className={`w-full px-3 py-2 text-xs font-mono rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
-                      errors.mobile ? 'border-rose-400 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/20' : 'border-slate-300 dark:border-slate-700'
-                    } focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all`}
+                    className={`w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                      errors.mobile ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                    } focus:outline-hidden focus:border-[#0E6B5C] transition-colors`}
                   />
-                  {errors.mobile && <p className="text-[10px] text-rose-500 mt-0.5">{errors.mobile}</p>}
+                  {errors.mobile && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.mobile}</p>}
                 </div>
               </div>
 
-              {/* Full Permanent Address - Directly inside Customer Details Layer */}
+              {/* Full Delivery Address */}
               <div>
-                <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                  <span>{t('ফুল পার্মানেন্ট অ্যাড্রেস (সম্পূর্ণ ডেলিভারি ঠিকানা)', 'Full Permanent Address')}</span> <span className="text-rose-500">*</span>
+                <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                  <span>{t('সম্পূর্ণ ডেলিভারি ঠিকানা', 'Full Delivery Address')}</span> <span className="text-[#B91C1C]">*</span>
                 </label>
                 <textarea
                   rows={2}
@@ -1352,62 +1832,58 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       });
                     }
                   }}
-                  placeholder={t('বাসা নং, রোড নং, গ্রাম/এলাকা, থানা ও জেলা সহ সম্পূর্ণ স্থায়ী ঠিকানা লিখুন...', 'Enter complete permanent address including House/Road, Area, Thana & District...')}
-                  className={`w-full px-3 py-2 text-xs rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
-                    errors.address ? 'border-rose-400 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/20' : 'border-slate-300 dark:border-slate-700'
-                  } focus:ring-2 focus:ring-sky-500 transition-all leading-relaxed`}
+                  placeholder={t('বাসা নং, রোড, এলাকা, থানা ও জেলা লিখুন...', 'House, road, area, thana & district...')}
+                  className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                    errors.address ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                  } focus:outline-hidden focus:border-[#0E6B5C] transition-colors leading-relaxed`}
                 />
-                {errors.address && <p className="text-[10px] text-rose-500 mt-0.5">{errors.address}</p>}
+                {errors.address && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.address}</p>}
               </div>
 
-              {/* Add Note / Customer Instructions Toggle (Hidden by default, opens on click) */}
+              {/* Add Order Note Toggle */}
               <div className="pt-1">
                 {!showOrderNote && !deliveryInstructions.trim() ? (
                   <button
                     type="button"
                     onClick={() => setShowOrderNote(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-sky-300 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/30 hover:bg-sky-50 dark:hover:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-xs font-bold transition-all cursor-pointer group"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 group-hover:rotate-90 transition-transform duration-200" />
-                    <span>{t('+ অ্যাড নোট (Add Note)', '+ Add Order Note')}</span>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t('অর্ডার নোট যোগ করুন', 'Add order note')}</span>
                   </button>
                 ) : (
-                  <div className="p-2.5 sm:p-3 rounded-xl bg-sky-50/40 dark:bg-slate-850 border border-sky-200/80 dark:border-slate-700/80 space-y-1.5 animate-in fade-in slide-in-from-top-1 duration-200">
+                  <div className="p-3 rounded-xl bg-white border border-[#EDE7DD] space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <label className="text-[10px] sm:text-[11px] font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                        <span>{t('অর্ডার নোট / ডেলিভারি নির্দেশনা', 'Order Note / Delivery Instructions')}</span>
+                      <label className="text-xs font-semibold text-[#1B1B1B] flex items-center gap-1.5">
+                        <FileText className="w-3.5 h-3.5 text-[#0E6B5C]" />
+                        <span>{t('অর্ডার নোট', 'Order Note')}</span>
                       </label>
                       <button
                         type="button"
                         onClick={() => {
-                          if (!deliveryInstructions.trim()) {
-                            setShowOrderNote(false);
-                          } else {
-                            setDeliveryInstructions('');
-                            setShowOrderNote(false);
-                          }
+                          setDeliveryInstructions('');
+                          setShowOrderNote(false);
                         }}
-                        className="text-[10px] text-slate-400 hover:text-rose-500 transition-colors cursor-pointer font-medium"
+                        className="text-[11px] text-[#9A968F] hover:text-[#1B1B1B] transition-colors cursor-pointer font-medium"
                       >
-                        {deliveryInstructions.trim() ? t('রিমুভ', 'Remove') : t('লুকান', 'Hide')}
+                        {deliveryInstructions.trim() ? t('মুছুন', 'Remove') : t('লুকান', 'Hide')}
                       </button>
                     </div>
                     <textarea
                       rows={2}
                       value={deliveryInstructions}
                       onChange={(e) => setDeliveryInstructions(e.target.value)}
-                      placeholder={t('অর্ডার বা ডেলিভারি সম্পর্কিত কোনো বিশেষ নির্দেশনা বা নোট থাকলে লিখুন (ঐচ্ছিক)...', 'Any specific delivery instructions, preferred timing, or note for this order...')}
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500 transition-all leading-relaxed"
+                      placeholder={t('ডেলিভারি সময় বা বিশেষ কোনো নির্দেশনা থাকলে লিখুন (ঐচ্ছিক)...', 'Delivery timing or special note (optional)...')}
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-hidden focus:border-[#0E6B5C]"
                     />
                   </div>
                 )}
               </div>
 
-              {/* Create an Account Checkbox & Expandable Fields for Logged-Out Guests (Mobile & Desktop) */}
+              {/* Create an Account Checkbox for Guests */}
               {!currentCustomer ? (
-                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none group">
+                <div className="pt-2 border-t border-[#EDE7DD]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={shouldCreateAccount}
@@ -1422,19 +1898,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           });
                         }
                       }}
-                      className="w-4 h-4 rounded-md text-sky-600 border-slate-300 dark:border-slate-600 focus:ring-sky-500 cursor-pointer accent-sky-600"
+                      className="w-4 h-4 rounded text-[#0E6B5C] border-[#EDE7DD] focus:ring-[#0E6B5C] cursor-pointer accent-[#0E6B5C]"
                     />
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">
-                      {t('একটি অ্যাকাউন্ট তৈরি করুন (Create an Account)', 'Create an account')}
+                    <span className="text-xs font-semibold text-[#1B1B1B]">
+                      {t('একটি অ্যাকাউন্ট তৈরি করুন', 'Create an account for faster checkout')}
                     </span>
                   </label>
 
-                  {/* Expandable Email & Password Inputs */}
                   {shouldCreateAccount && (
-                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/90 shadow-2xs animate-in fade-in zoom-in-95 duration-200">
+                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-white border border-[#EDE7DD]">
                       <div>
-                        <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                          {t('ইমেইল অ্যাড্রেস', 'Email Address')} <span className="text-rose-500">*</span>
+                        <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                          {t('ইমেইল', 'Email Address')} <span className="text-[#B91C1C]">*</span>
                         </label>
                         <input
                           type="email"
@@ -1450,16 +1925,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             }
                           }}
                           placeholder="yourname@gmail.com"
-                          className={`w-full px-3 py-2 text-xs rounded-xl border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
-                            errors.email ? 'border-rose-400 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/20' : 'border-slate-300 dark:border-slate-700'
-                          } focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all`}
+                          className={`w-full px-3 py-2 text-xs rounded-xl border bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                            errors.email ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                          } focus:outline-hidden focus:border-[#0E6B5C]`}
                         />
-                        {errors.email && <p className="text-[10px] text-rose-500 mt-0.5">{errors.email}</p>}
+                        {errors.email && <p className="text-[10px] text-[#B91C1C] mt-0.5">{errors.email}</p>}
                       </div>
 
                       <div>
-                        <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                          {t('পাসওয়ার্ড তৈরি করুন', 'Create Password')} <span className="text-rose-500">*</span>
+                        <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                          {t('পাসওয়ার্ড', 'Password')} <span className="text-[#B91C1C]">*</span>
                         </label>
                         <div className="relative">
                           <input
@@ -1475,28 +1950,28 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                                 });
                               }
                             }}
-                            placeholder={t('ন্যূনতম ৪ অক্ষরের পাসওয়ার্ড', 'Min. 4 characters')}
-                            className={`w-full pl-3 pr-8 py-2 text-xs rounded-xl border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
-                              errors.password ? 'border-rose-400 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/20' : 'border-slate-300 dark:border-slate-700'
-                            } focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all`}
+                            placeholder={t('ন্যূনতম ৪ অক্ষর', 'Min. 4 characters')}
+                            className={`w-full pl-3 pr-8 py-2 text-xs rounded-xl border bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                              errors.password ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                            } focus:outline-hidden focus:border-[#0E6B5C]`}
                           />
                           <button
                             type="button"
                             onClick={() => setShowPassword(!showPassword)}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9A968F] hover:text-[#1B1B1B] cursor-pointer"
                           >
                             {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                           </button>
                         </div>
-                        {errors.password && <p className="text-[10px] text-rose-500 mt-0.5">{errors.password}</p>}
+                        {errors.password && <p className="text-[10px] text-[#B91C1C] mt-0.5">{errors.password}</p>}
                       </div>
                     </div>
                   )}
                 </div>
               ) : (
-                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500 dark:text-slate-400">{t('কাস্টমার অ্যাকাউন্ট:', 'Customer Account:')}</span>
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                <div className="pt-2 border-t border-[#EDE7DD] flex items-center justify-between text-xs">
+                  <span className="text-[#5C5A57]">{t('কাস্টমার অ্যাকাউন্ট:', 'Account:')}</span>
+                  <span className="font-semibold text-[#1E7A46] flex items-center gap-1">
                     <CheckCircle className="w-3.5 h-3.5" />
                     <span>{currentCustomer.name}</span>
                   </span>
@@ -1504,17 +1979,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               )}
 
               {/* Optional Selectors - Desktop Only */}
-              <div className="hidden sm:block space-y-2.5 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5">
-                  {/* Division */}
+              <div className="hidden sm:block pt-2 border-t border-[#EDE7DD]">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
                       {t('বিভাগ', 'Division')}
                     </label>
                     <select
                       value={division}
                       onChange={(e) => handleDivisionChange(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-sky-500 cursor-pointer"
+                      className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
                     >
                       {Object.keys(BANGLADESH_LOCATIONS).map((div) => (
                         <option key={div} value={div}>
@@ -1524,15 +1998,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     </select>
                   </div>
 
-                  {/* District */}
                   <div>
-                    <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
                       {t('জেলা', 'District')}
                     </label>
                     <select
                       value={district}
                       onChange={(e) => handleDistrictChange(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-sky-500 cursor-pointer"
+                      className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
                     >
                       {availableDistricts.map((dist) => (
                         <option key={dist} value={dist}>
@@ -1542,15 +2015,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     </select>
                   </div>
 
-                  {/* Upazila / Thana */}
                   <div>
-                    <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
                       {t('থানা / উপজেলা', 'Thana / Upazila')}
                     </label>
                     <select
                       value={upazila}
                       onChange={(e) => setUpazila(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-sky-500 cursor-pointer"
+                      className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
                     >
                       {availableUpazilas.map((upz) => (
                         <option key={upz} value={upz}>
@@ -1564,105 +2036,110 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
 
             {/* 2. Delivery Method - Inside Dhaka & Outside Dhaka */}
-            <div className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 rounded-2xl p-3 sm:p-3.5 space-y-2">
-              <h3 className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-md bg-sky-600 text-white flex items-center justify-center text-[10px] font-black">2</span>
-                <span>{t('ডেলিভারি মেথড', 'Delivery Method')}</span>
+            <div className="bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl p-4 space-y-2.5">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#1B1B1B] flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-[#0E6B5C] text-white flex items-center justify-center text-[11px] font-bold">2</span>
+                <span>{t('ডেলিভারি এলাকা', 'Delivery Zone')}</span>
               </h3>
 
-              <div className="grid grid-cols-2 gap-2">
-                {/* Inside Dhaka */}
+              <div className={`grid ${subDhakaZoneConfig ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'} gap-2.5`}>
                 <button
                   type="button"
                   onClick={() => setSelectedDeliveryMethod('inside')}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer relative overflow-hidden flex flex-col justify-between ${
+                  className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer ${
                     selectedDeliveryMethod === 'inside'
-                      ? 'border-sky-600 dark:border-sky-500 bg-white dark:bg-slate-900 ring-2 ring-sky-500/20 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 hover:bg-white dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600'
+                      ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                      : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-black text-slate-900 dark:text-white truncate">{t('ঢাকার ভেতরে', 'Inside Dhaka')}</span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-xs font-black text-sky-700 dark:text-sky-400">
-                        {subtotal >= 5000 ? t('ফ্রি', 'FREE') : `৳${siteSettings?.insideDhakaDeliveryFee ?? defaultInsideCityFee}`}
-                      </span>
-                      {selectedDeliveryMethod === 'inside' && (
-                        <CheckCircle className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                      )}
-                    </div>
+                    <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('ঢাকার ভেতরে', 'Inside Dhaka')}</span>
+                    <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
+                      {freeDeliveryThreshold > 0 && subtotal >= freeDeliveryThreshold ? t('ফ্রি', 'FREE') : `৳${insideZoneConfig.charge}`}
+                    </span>
                   </div>
                 </button>
 
-                {/* Outside Dhaka */}
+                {subDhakaZoneConfig && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDeliveryMethod('sub_dhaka')}
+                    className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer ${
+                      selectedDeliveryMethod === 'sub_dhaka'
+                        ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                        : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('সাব-ঢাকা', 'Sub-Dhaka')}</span>
+                      <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
+                        ৳{subDhakaZoneConfig.charge}
+                      </span>
+                    </div>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setSelectedDeliveryMethod('outside')}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer relative overflow-hidden flex flex-col justify-between ${
+                  className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer ${
                     selectedDeliveryMethod === 'outside'
-                      ? 'border-sky-600 dark:border-sky-500 bg-white dark:bg-slate-900 ring-2 ring-sky-500/20 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 hover:bg-white dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600'
+                      ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                      : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-black text-slate-900 dark:text-white truncate">{t('ঢাকার বাইরে', 'Outside Dhaka')}</span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-xs font-black text-sky-700 dark:text-sky-400">
-                        ৳{siteSettings?.outsideDhakaDeliveryFee ?? defaultOutsideCityFee}
-                      </span>
-                      {selectedDeliveryMethod === 'outside' && (
-                        <CheckCircle className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                      )}
-                    </div>
+                    <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('ঢাকার বাইরে', 'Outside Dhaka')}</span>
+                    <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
+                      ৳{outsideZoneConfig.charge}
+                    </span>
                   </div>
                 </button>
               </div>
             </div>
 
-            {/* 3. Payment Method - Horizontal Compact Layout with Icons on Mobile */}
-            <div className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 rounded-2xl p-3 sm:p-3.5 space-y-2.5">
-              <h3 className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-md bg-sky-600 text-white flex items-center justify-center text-[10px] font-black">3</span>
-                <span>{t('পেমেন্ট মেথড', 'Payment Method')}</span>
+            {/* 3. Payment Method - 3 Compact White Cards, 1 Deep Teal Icon Each, COD Pre-selected */}
+            <div className="bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl p-4 space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#1B1B1B] flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-[#0E6B5C] text-white flex items-center justify-center text-[11px] font-bold">3</span>
+                <span>{t('পেমেন্ট মাধ্যম', 'Payment Method')}</span>
               </h3>
 
-              {/* Horizontal Dynamic Grid with Icons */}
-              <div className={`grid ${paymentGridCols} gap-1.5 sm:gap-2`}>
+              {allowedOptionsCount === 0 ? (
+                <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#E9A426]/40 text-xs text-[#92400E] font-medium">
+                  {t(
+                    'বর্তমানে কোনো পেমেন্ট অপশন চালু নেই। অনুগ্রহ করে পরে চেষ্টা করুন।',
+                    'No payment options are currently enabled. Please try again later.'
+                  )}
+                </div>
+              ) : (
+              <div className={`grid ${paymentGridCols} gap-2.5`}>
                 {/* A. Cash on Delivery */}
                 {effectiveCodAllowed && (
                   <button
                     type="button"
                     onClick={() => setPaymentOptionType('cod')}
-                    className={`p-2 sm:p-2.5 rounded-xl border text-center sm:text-left transition-all cursor-pointer flex flex-col justify-between items-center sm:items-stretch relative ${
+                    className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
                       paymentOptionType === 'cod'
-                        ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 ring-2 ring-emerald-500/25 shadow-xs'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                        : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
                     }`}
                   >
-                    <div className="flex sm:flex-row flex-col items-center sm:items-start gap-1 sm:gap-2 w-full">
-                      <div className={`w-7 h-7 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                        paymentOptionType === 'cod'
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
-                      }`}>
+                    <div className="flex items-center justify-between gap-2 w-full">
+                      <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
                         <Banknote className="w-4 h-4" />
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="text-[10px] sm:text-xs font-black text-slate-900 dark:text-white leading-tight block truncate">
-                          {t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}
-                        </span>
-                        <p className="hidden sm:block text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {t('পণ্য পেয়ে টাকা দিন', 'Pay upon delivery')}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-1 sm:mt-2 flex items-center justify-center sm:justify-between w-full">
-                      <span className="text-[11px] sm:text-xs font-black text-emerald-700 dark:text-emerald-400">
-                        ৳{finalTotal}
-                      </span>
                       {paymentOptionType === 'cod' && (
-                        <CheckCircle className="hidden sm:inline w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
                       )}
+                    </div>
+                    <div>
+                      <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
+                        {t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}
+                      </span>
+                      <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
+                        ৳{finalTotal.toLocaleString('en-BD')}
+                      </span>
                     </div>
                   </button>
                 )}
@@ -1672,36 +2149,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setPaymentOptionType('full')}
-                    className={`p-2 sm:p-2.5 rounded-xl border text-center sm:text-left transition-all cursor-pointer flex flex-col justify-between items-center sm:items-stretch relative ${
+                    className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
                       paymentOptionType === 'full'
-                        ? 'border-sky-600 dark:border-sky-500 bg-sky-50/70 dark:bg-sky-950/40 ring-2 ring-sky-500/25 shadow-xs'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                        : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
                     }`}
                   >
-                    <div className="flex sm:flex-row flex-col items-center sm:items-start gap-1 sm:gap-2 w-full">
-                      <div className={`w-7 h-7 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                        paymentOptionType === 'full'
-                          ? 'bg-sky-600 text-white'
-                          : 'bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400'
-                      }`}>
+                    <div className="flex items-center justify-between gap-2 w-full">
+                      <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
                         <Wallet className="w-4 h-4" />
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="text-[10px] sm:text-xs font-black text-slate-900 dark:text-white leading-tight block truncate">
-                          {t('সম্পূর্ণ অগ্রিম', 'Full Advance')}
-                        </span>
-                        <p className="hidden sm:block text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {t('বিকাশ, নগদ, রকেট', 'bKash, Nagad, Rocket')}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-1 sm:mt-2 flex items-center justify-center sm:justify-between w-full">
-                      <span className="text-[11px] sm:text-xs font-black text-sky-700 dark:text-sky-400">
-                        ৳{finalTotal}
-                      </span>
                       {paymentOptionType === 'full' && (
-                        <CheckCircle className="hidden sm:inline w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                        <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
                       )}
+                    </div>
+                    <div>
+                      <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
+                        {t('সম্পূর্ণ অগ্রিম', 'Full Advance')}
+                      </span>
+                      <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
+                        ৳{finalTotal.toLocaleString('en-BD')}
+                      </span>
                     </div>
                   </button>
                 )}
@@ -1711,148 +2179,211 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setPaymentOptionType('delivery_only')}
-                    className={`p-2 sm:p-2.5 rounded-xl border text-center sm:text-left transition-all cursor-pointer flex flex-col justify-between items-center sm:items-stretch relative ${
+                    className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
                       paymentOptionType === 'delivery_only'
-                        ? 'border-amber-600 dark:border-amber-500 bg-amber-50/70 dark:bg-amber-950/40 ring-2 ring-amber-500/25 shadow-xs'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                        : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
                     }`}
                   >
-                    <div className="flex sm:flex-row flex-col items-center sm:items-start gap-1 sm:gap-2 w-full">
-                      <div className={`w-7 h-7 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                        paymentOptionType === 'delivery_only'
-                          ? 'bg-amber-600 text-white'
-                          : 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
-                      }`}>
+                    <div className="flex items-center justify-between gap-2 w-full">
+                      <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
                         <Truck className="w-4 h-4" />
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="text-[10px] sm:text-xs font-black text-slate-900 dark:text-white leading-tight block truncate">
-                          {t('ডেলিভারি চার্জ', 'Delivery Charge')}
-                        </span>
-                        <p className="hidden sm:block text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {t('শুধু ডেলিভারি ফি অগ্রিম', 'Advance delivery fee')}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-1 sm:mt-2 flex items-center justify-center sm:justify-between w-full">
-                      <span className="text-[11px] sm:text-xs font-black text-amber-700 dark:text-amber-400">
-                        ৳{deliveryCharge}
-                      </span>
                       {paymentOptionType === 'delivery_only' && (
-                        <CheckCircle className="hidden sm:inline w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
                       )}
+                    </div>
+                    <div>
+                      <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
+                        {t('ডেলিভারি চার্জ', 'Delivery Charge')}
+                      </span>
+                      <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
+                        ৳{deliveryCharge.toLocaleString('en-BD')}
+                      </span>
                     </div>
                   </button>
                 )}
               </div>
+              )}
 
               {/* Mobile Banking & Gateway Box if Full Advance or Delivery Charge is selected */}
-              {paymentOptionType !== 'cod' && (
-                <div className="p-3 sm:p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-xs space-y-3 shadow-2xs animate-in fade-in duration-150">
-                  {/* Provider Tabs */}
-                  <div>
-                    <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
-                      {t('গেটওয়ে নির্বাচন করুন:', 'Select Gateway:')}
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {activeGateways.map((gw) => {
-                        const isCard =
-                          gw.accountType === 'Card' ||
-                          gw.name.toLowerCase().includes('card') ||
-                          gw.name.toLowerCase().includes('visa') ||
-                          gw.name.toLowerCase().includes('master');
-                        const isBank =
-                          gw.accountType === 'Bank' ||
-                          gw.name.toLowerCase().includes('bank') ||
-                          gw.name.toLowerCase().includes('cellfin');
-
-                        return (
-                          <button
-                            key={gw.id}
-                            type="button"
-                            onClick={() => setSelectedGatewayId(gw.id)}
-                            className={`py-1.5 px-3 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                              selectedGatewayId === gw.id
-                                ? 'border-sky-600 dark:border-sky-500 bg-sky-600 text-white shadow-xs'
-                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                            }`}
-                          >
-                            {isCard ? (
-                              <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                            ) : isBank ? (
-                              <Building className="w-3.5 h-3.5 shrink-0" />
-                            ) : (
-                              <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                            )}
-                            <span>{gw.name}</span>
-                          </button>
-                        );
-                      })}
+              {allowedOptionsCount > 0 && paymentOptionType !== 'cod' && (
+                <div className="p-3.5 rounded-xl bg-white border border-[#EDE7DD] text-xs space-y-3">
+                  {activeGateways.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#E9A426]/40 text-xs text-[#92400E]">
+                      {t(
+                        'PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি। অনুগ্রহ করে ক্যাশ অন ডেলিভারি বেছে নিন।',
+                        'No receiving payment number is configured in PayVerify yet. Please use Cash on Delivery.'
+                      )}
                     </div>
-                  </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1.5">
+                          {t('গেটওয়ে নির্বাচন করুন:', 'Select Gateway:')}
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {activeGateways.map((gw) => {
+                            const pvKey = gw.payverifyMethodKey || matchPayVerifyMethodKey(gw);
+                            const isCard =
+                              gw.accountType === 'Card' ||
+                              gw.name.toLowerCase().includes('card') ||
+                              gw.name.toLowerCase().includes('visa') ||
+                              gw.name.toLowerCase().includes('master');
+                            const isBank =
+                              gw.accountType === 'Bank' ||
+                              gw.name.toLowerCase().includes('bank') ||
+                              gw.name.toLowerCase().includes('cellfin');
+                            const isSelected = currentGateway?.id === gw.id;
 
-                  {/* Compact & Beautiful Gateway Details Box for Mobile/Desktop */}
-                  <div className="p-2.5 sm:p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-xl space-y-2">
-                    {/* Single Clean Line: Account Number + Copy Icon Only + Dynamic Send Money Badge */}
-                    <div className="flex items-center justify-between gap-2 p-2 bg-white dark:bg-slate-900 rounded-lg border border-slate-200/90 dark:border-slate-700 shadow-2xs">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 hidden sm:inline shrink-0">
-                          {currentGateway.name}:
-                        </span>
-                        <span className="text-xs sm:text-sm font-black font-mono text-slate-900 dark:text-white tracking-wider truncate select-all">
-                          {currentGateway.accountNumber}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyNumber(currentGateway.accountNumber)}
-                          className="p-1 rounded-md text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer active:scale-90 shrink-0"
-                          title={copiedNumber ? t('কপি হয়েছে!', 'Copied!') : t('নম্বর কপি করুন', 'Copy number')}
-                          aria-label="Copy Account Number"
-                        >
-                          {copiedNumber ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
+                            return (
+                              <button
+                                key={gw.id}
+                                type="button"
+                                onClick={() => setSelectedGatewayId(gw.id)}
+                                className={`py-1.5 px-3 rounded-xl border-[1.5px] text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                                  isSelected
+                                    ? 'border-[#0E6B5C] bg-[#0E6B5C] text-white'
+                                    : 'border-[#0E6B5C] bg-white text-[#0E6B5C] hover:bg-[#ECF5F3]'
+                                }`}
+                              >
+                                {pvKey ? (
+                                  <IntegrationLogo
+                                    id={pvKey}
+                                    size="sm"
+                                    className="!w-5 !h-5 !rounded-md bg-white shrink-0"
+                                  />
+                                ) : isCard ? (
+                                  <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                                ) : isBank ? (
+                                  <Building className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>{gw.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {currentGateway && (
+                        <div className="p-3 bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl space-y-2">
+                          <div className="flex items-center justify-between gap-2 p-2.5 bg-white rounded-xl border border-[#EDE7DD]">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {(currentGateway.payverifyMethodKey || matchPayVerifyMethodKey(currentGateway)) && (
+                                <IntegrationLogo
+                                  id={
+                                    currentGateway.payverifyMethodKey ||
+                                    matchPayVerifyMethodKey(currentGateway) ||
+                                    ''
+                                  }
+                                  size="sm"
+                                  className="!w-6 !h-6 !rounded-md shrink-0"
+                                />
+                              )}
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#9A968F] hidden sm:inline shrink-0">
+                                {currentGateway.name}:
+                              </span>
+                              <span
+                                data-testid="checkout-gateway-receiving-number"
+                                className="text-xs sm:text-sm font-bold font-mono text-[#1B1B1B] tracking-wider truncate select-all"
+                              >
+                                {currentGateway.accountNumber}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyNumber(currentGateway.accountNumber)}
+                                className="p-1 rounded-md text-[#5C5A57] hover:text-[#0E6B5C] hover:bg-[#ECF5F3] transition-colors cursor-pointer shrink-0"
+                                title={copiedNumber ? t('কপি হয়েছে!', 'Copied!') : t('নম্বর কপি করুন', 'Copy number')}
+                                aria-label="Copy Account Number"
+                              >
+                                {copiedNumber ? (
+                                  <Check className="w-3.5 h-3.5 text-[#1E7A46]" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FDF5E4] text-[#1B1B1B] border border-[#E9A426]/50 whitespace-nowrap shrink-0">
+                              {currentGateway.txType || 'Send Money'}
+                            </span>
+                          </div>
+
+                          <div className="p-2.5 rounded-xl bg-white border border-[#EDE7DD] flex items-center justify-between text-xs">
+                            <span className="font-semibold text-[#5C5A57]">{t('এখন প্রদেয়:', 'Payable Now:')}</span>
+                            <span className="font-bold text-sm text-[#0E6B5C]">
+                              ৳ {advanceAmountPayable.toLocaleString('en-BD')}
+                            </span>
+                          </div>
+
+                          {currentGateway.payverifySynced && currentGateway.payverifyMethodKey && (
+                            <div className="space-y-1.5">
+                              <button
+                                type="button"
+                                data-testid="checkout-open-payverify-btn"
+                                disabled={payverifySessionLoading}
+                                onClick={handleOpenPayVerifyCheckout}
+                                className="w-full py-2 px-3 rounded-xl bg-[#ECF5F3] hover:bg-teal-100 border border-[#0E6B5C]/30 text-[#0E6B5C] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                              >
+                                {payverifySessionLoading ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {t(
+                                    'PayVerify পেমেন্ট পেজে যান / যাচাই করুন',
+                                    'Pay & Verify on PayVerify Page'
+                                  )}
+                                </span>
+                              </button>
+                              {payverifyVerifiedResult &&
+                                payverifyVerifiedResult.receivingNumber ===
+                                  currentGateway.accountNumber && (
+                                  <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
+                                    <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                    <span>
+                                      {payverifyVerifiedResult.verified
+                                        ? t(
+                                            'PayVerify যাচাই সম্পন্ন হয়েছে — এখন অর্ডার নিশ্চিত করুন।',
+                                            'Verified by PayVerify — click Place Order to finish.'
+                                          )
+                                        : t(
+                                            'PayVerify-তে পেমেন্ট তথ্য জমা হয়েছে — এখন অর্ডার নিশ্চিত করুন।',
+                                            'Submitted to PayVerify — click Place Order to finish.'
+                                          )}
+                                    </span>
+                                  </div>
+                                )}
+                            </div>
                           )}
-                        </button>
-                      </div>
 
-                      {/* Transaction Type badge set by Admin */}
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 whitespace-nowrap shrink-0 shadow-2xs">
-                        {currentGateway.txType || 'Send Money'}
-                      </span>
-                    </div>
+                          {paymentOptionType === 'delivery_only' && (
+                            <p className="text-[11px] text-[#5C5A57] bg-[#FDF5E4] p-2 rounded-xl border border-[#E9A426]/40">
+                              {t('বাকি টাকা', 'Remaining balance')} <strong className="text-[#1B1B1B]">৳{dueOnDelivery.toLocaleString('en-BD')}</strong> {t('পণ্য পাওয়ার পর ডেলিভারিম্যানকে পরিশোধ করবেন।', 'payable upon delivery.')}
+                            </p>
+                          )}
 
-                    {/* Payable Now Amount Highlight */}
-                    <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between text-xs">
-                      <span className="font-bold text-slate-600 dark:text-slate-400">{t('এখন প্রদেয়:', 'Payable Now:')}</span>
-                      <span className="font-black text-sm text-sky-700 dark:text-sky-400">
-                        ৳ {advanceAmountPayable.toLocaleString('en-BD')}
-                      </span>
-                    </div>
-
-                    {paymentOptionType === 'delivery_only' && (
-                      <p className="text-[10px] text-amber-800 dark:text-amber-300 font-semibold bg-amber-50/70 dark:bg-amber-950/40 p-1.5 rounded-lg border border-amber-200/60 dark:border-amber-800/60">
-                        * {t('বাকি টাকা', 'Remaining balance')} <b>৳{dueOnDelivery.toLocaleString('en-BD')}</b> {t('পণ্য পাওয়ার পর ডেলিভারিম্যানকে দিতে হবে।', 'to be paid upon delivery.')}
-                      </p>
-                    )}
-
-                    {/* Admin Instructions */}
-                    {currentGateway.instructions && (
-                      <div className="text-[11px] text-slate-600 dark:text-slate-300 bg-white/70 dark:bg-slate-900/60 p-2 rounded-lg border border-slate-200/60 dark:border-slate-700/60 leading-relaxed">
-                        <span className="font-bold text-slate-700 dark:text-slate-200 block text-[10px] uppercase tracking-wider mb-0.5">
-                          {t('পেমেন্ট নির্দেশিকা:', 'Payment Instructions:')}
-                        </span>
-                        {currentGateway.instructions}
-                      </div>
-                    )}
-                  </div>
+                          {currentGateway.instructions && (
+                            <div className="text-[11px] text-[#5C5A57] bg-white p-2.5 rounded-xl border border-[#EDE7DD] leading-relaxed">
+                              <span className="font-bold text-[#1B1B1B] block text-[10px] uppercase tracking-wider mb-0.5">
+                                {t('নির্দেশনা:', 'Instructions:')}
+                              </span>
+                              {currentGateway.instructions}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
 
                   {/* Sender Number & TrxID inputs */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5 pt-0.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
                     <div>
-                      <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                        {t('প্রেরকের মোবাইল নম্বর (১১ ডিজিট)', 'Sender Mobile Number (11-Digit)')} <span className="text-rose-500">*</span>
+                      <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                        {t('প্রেরকের মোবাইল নম্বর', 'Sender Mobile Number')} <span className="text-[#B91C1C]">*</span>
                       </label>
                       <input
                         type="tel"
@@ -1871,30 +2402,30 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           }
                         }}
                         placeholder="017XXXXXXXX"
-                        className={`w-full px-2.5 py-2 text-xs font-mono rounded-xl border ${
-                          errors.senderMobile ? 'border-rose-400 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/20' : 'border-slate-300 dark:border-slate-700'
-                        } bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500 transition-all`}
+                        className={`w-full px-3 py-2 text-xs font-mono rounded-xl border ${
+                          errors.senderMobile ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                        } bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-hidden focus:border-[#0E6B5C]`}
                       />
                       {errors.senderMobile && (
-                        <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5">{errors.senderMobile}</p>
+                        <p className="text-[10px] text-[#B91C1C] mt-0.5">{errors.senderMobile}</p>
                       )}
                     </div>
 
                     <div>
-                      <label className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                        {t('ট্রানজেকশন আইডি (TrxID)', 'Transaction ID (TrxID)')} <span className="text-rose-500">*</span>
+                      <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                        {t('ট্রানজেকশন আইডি (TrxID)', 'Transaction ID (TrxID)')} <span className="text-[#B91C1C]">*</span>
                       </label>
                       <input
                         type="text"
                         value={transactionId}
                         onChange={(e) => setTransactionId(e.target.value.toUpperCase())}
                         placeholder="e.g. 9J2B81X4A"
-                        className={`w-full px-2.5 py-2 text-xs rounded-xl border ${
-                          errors.transactionId ? 'border-rose-400 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/20' : 'border-slate-300 dark:border-slate-700'
-                        } bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono uppercase focus:ring-2 focus:ring-sky-500 transition-all`}
+                        className={`w-full px-3 py-2 text-xs rounded-xl border ${
+                          errors.transactionId ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                        } bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] font-mono uppercase focus:outline-hidden focus:border-[#0E6B5C]`}
                       />
                       {errors.transactionId && (
-                        <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5">{errors.transactionId}</p>
+                        <p className="text-[10px] text-[#B91C1C] mt-0.5">{errors.transactionId}</p>
                       )}
                     </div>
                   </div>
@@ -1903,22 +2434,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Order Summary & Placement */}
-          <div className="lg:col-span-5 p-4 sm:p-5 md:p-6 bg-slate-50/80 dark:bg-slate-900/90 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800 flex flex-col justify-between pb-14 sm:pb-6 lg:pb-6">
-            <div>
-              {/* Cart Items Confirmation / Inclusion Card (Positioned at Top of Right Column) */}
+          {/* Right Column: Sticky Order Summary & Placement */}
+          <div className="lg:col-span-5 p-4 sm:p-5 md:p-6 bg-[#FAF6F0] border-t lg:border-t-0 lg:border-l border-[#EDE7DD] flex flex-col justify-between pb-20 sm:pb-6 lg:pb-6">
+            <div className="lg:sticky lg:top-5 space-y-4">
+              {/* Other Cart Items Card (if any) */}
               {otherCartItems.length > 0 && (
-                <div className="mb-3.5 p-3 sm:p-3.5 bg-gradient-to-br from-indigo-50/90 via-slate-50 to-sky-50/80 dark:from-slate-850 dark:via-slate-800 dark:to-indigo-950/40 border border-indigo-200/90 dark:border-indigo-800/60 rounded-2xl shadow-xs space-y-2.5 transition-all">
+                <div className="p-3.5 bg-white border border-[#EDE7DD] rounded-xl shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-2xs text-xs font-bold">
+                      <span className="w-7 h-7 rounded-xl bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center shrink-0">
                         <ShoppingCart className="w-3.5 h-3.5" />
                       </span>
                       <div className="min-w-0">
-                        <h4 className="text-xs sm:text-[13px] font-black text-slate-900 dark:text-white leading-none truncate">
+                        <h4 className="sf-serif text-xs sm:text-sm font-bold text-[#1B1B1B] leading-tight truncate">
                           {t('আপনার কার্টের পণ্য', 'Items in Your Cart')} ({otherCartItems.length})
                         </h4>
-                        <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                        <p className="text-[11px] text-[#5C5A57] mt-0.5">
                           {t('একত্রে অর্ডার করুন', 'Combine and checkout together')}
                         </p>
                       </div>
@@ -1926,7 +2457,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <button
                       type="button"
                       onClick={handleAddAllCartItemsToCheckout}
-                      className="px-2.5 py-1 sm:px-3 sm:py-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl text-[11px] font-bold transition-all shadow-2xs flex items-center gap-1 shrink-0 cursor-pointer"
+                      className="px-3 py-1.5 bg-[#0E6B5C] hover:bg-[#0B564A] text-white rounded-xl text-[11px] font-semibold transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <Plus className="w-3 h-3 stroke-[2.5]" />
                       <span>{t('সব যোগ করুন', 'Add All')} (+৳{otherCartItemsTotal.toLocaleString('en-BD')})</span>
@@ -1940,7 +2471,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       return (
                         <div
                           key={cItem.productId + (cItem.variant || '') + idx}
-                          className="flex items-center justify-between gap-2 p-2 bg-white dark:bg-slate-800 rounded-xl border border-slate-200/90 dark:border-slate-700 shadow-2xs hover:border-indigo-200 dark:hover:border-indigo-700 transition-colors"
+                          className="flex items-center justify-between gap-2 p-2 bg-[#FAF6F0] rounded-xl border border-[#EDE7DD]"
                         >
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             <CartItemImage
@@ -1949,17 +2480,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                               sizeClassName="w-9 h-9 rounded-lg shrink-0"
                             />
                             <div className="min-w-0 flex-1">
-                              <p className="text-xs font-bold text-slate-900 dark:text-white truncate leading-snug" title={cItem.productName}>
+                              <p className="text-xs font-semibold text-[#1B1B1B] truncate leading-snug" title={cItem.productName}>
                                 {cItem.productName}
                               </p>
-                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                <span className="font-bold text-slate-800 dark:text-slate-200">
+                              <div className="flex items-center gap-1.5 text-[11px] text-[#5C5A57] mt-0.5">
+                                <span className="font-bold text-[#1B1B1B]">
                                   ৳{cItem.price.toLocaleString('en-BD')}
                                 </span>
-                                <span className="text-[10px] text-slate-400 dark:text-slate-500">× {cItem.quantity}</span>
-                                {cItem.variant && (
-                                  <span className="text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.2 rounded text-[10px] font-semibold border border-indigo-100 dark:border-indigo-800">
-                                    {cItem.variant}
+                                <span className="text-[10px] text-[#9A968F]">× {cItem.quantity}</span>
+                                {formatOrderItemVariantLabel(cItem) && (
+                                  <span className="text-[#0E6B5C] bg-[#ECF5F3] px-1.5 py-0.5 rounded text-[10px] font-medium">
+                                    {formatOrderItemVariantLabel(cItem)}
                                   </span>
                                 )}
                               </div>
@@ -1968,7 +2499,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleAddSingleCartItemToCheckout(cItem)}
-                            className="px-2.5 py-1 bg-slate-100 dark:bg-slate-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/80 hover:text-indigo-600 dark:hover:text-indigo-300 active:bg-indigo-100 text-slate-700 dark:text-slate-300 rounded-lg text-[11px] font-bold shrink-0 transition-all border border-slate-200 dark:border-slate-600 hover:border-indigo-200 flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1 bg-white hover:bg-[#ECF5F3] text-[#0E6B5C] rounded-xl text-[11px] font-semibold shrink-0 transition-colors border-[1.5px] border-[#0E6B5C] flex items-center gap-1 cursor-pointer"
                           >
                             <Plus className="w-3 h-3 stroke-[2.5]" />
                             <span>{t('যোগ করুন', 'Add')}</span>
@@ -1980,394 +2511,309 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               )}
 
-              {/* Product Variations Card (Positioned right above Order Summary) */}
-              {itemsList.some((item) => {
-                const p = (products || []).find((pr) => pr.id === item.productId);
-                return (p?.colors && p.colors.length > 0) || (p?.sizes && p.sizes.length > 0);
-              }) && (
-                <div className="mb-3.5 p-3 sm:p-3.5 bg-white dark:bg-slate-800/80 border border-sky-100 dark:border-slate-700/80 rounded-2xl shadow-xs space-y-2.5">
-                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-slate-700">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-5 h-5 rounded-lg bg-sky-500/10 dark:bg-sky-500/20 text-sky-600 dark:text-sky-400 flex items-center justify-center text-xs">
-                        <Palette className="w-3.5 h-3.5" />
-                      </span>
-                      <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                        {t('ভেরিয়েশন নির্বাচন করুন', 'Select Variations')}
-                      </h4>
-                    </div>
+              {/* Single Unified Order Summary Card with Inline Color & Size Selectors */}
+              <div className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] p-4 space-y-3.5">
+                <div className="flex items-center justify-between pb-2.5 border-b border-[#EDE7DD]">
+                  <h3 className="sf-serif text-sm sm:text-base font-bold text-[#1B1B1B]">
+                    {t('অর্ডার বিবরণী', 'Order Summary')} ({itemsList.length})
+                  </h3>
+                  <span className="text-[11px] text-[#9A968F] font-medium">
+                    {t('পরিবর্তনযোগ্য', 'Editable')}
+                  </span>
+                </div>
+
+                {/* Items List with Inline Variation & Quantity Controls */}
+                {itemsList.length === 0 ? (
+                  <div className="p-5 text-center bg-[#FAF6F0] rounded-xl border border-[#EDE7DD] text-xs text-[#5C5A57]">
+                    <p>{t('আপনার কার্ট খালি আছে।', 'Your cart is empty.')}</p>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="mt-3 px-4 py-2 bg-[#0E6B5C] hover:bg-[#0B564A] text-white rounded-xl text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      {t('শপিং চালিয়ে যান', 'Continue Shopping')}
+                    </button>
                   </div>
-
-                  <div className="space-y-3">
-                    {itemsList.map((item, originalIndex) => {
+                ) : (
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                    {itemsList.map((item, index) => {
                       const prod = (products || []).find((p) => p.id === item.productId);
-                      const availableColors = prod?.colors && prod.colors.length > 0 ? prod.colors : [];
-                      const availableSizes = prod?.sizes && prod.sizes.length > 0 ? prod.sizes : [];
-
-                      if (availableColors.length === 0 && availableSizes.length === 0) return null;
+                      const schema = resolveProductVariantSchema(prod, variantTypes);
+                      const variantLabel = formatOrderItemVariantLabel(item);
+                      const currentAttrs = item.variantAttributes || {};
 
                       return (
                         <div
-                          key={`${item.productId}_${item.variant || ''}_${originalIndex}`}
-                          className="p-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2"
+                          key={`${item.productId}_${item.variantId || item.variant || ''}_${index}`}
+                          className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#EDE7DD] space-y-2"
                         >
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-start gap-2.5">
                             <CartItemImage
                               item={item}
                               product={prod}
-                              sizeClassName="w-10 h-10 rounded-lg shrink-0"
+                              sizeClassName="w-11 h-11 rounded-lg shrink-0"
                             />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-bold text-slate-800 dark:text-white truncate" title={item.productName}>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-semibold text-[#1B1B1B] truncate leading-snug" title={item.productName}>
                                 {item.productName}
                               </p>
-                              <div className="flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap">
-                                {item.selectedColor && (
-                                  <span className="font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 px-1.5 py-0.2 rounded border border-sky-200 dark:border-sky-800">
-                                    {t('রং:', 'Color:')} {item.selectedColor}
+                              <div className="flex items-center justify-between gap-2 mt-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  <div className="flex items-center border border-[#EDE7DD] rounded-lg bg-white h-6 px-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateItemQuantity(item.productId, Math.max(1, item.quantity - 1), index)}
+                                      disabled={item.quantity <= 1}
+                                      className="w-5 h-5 flex items-center justify-center text-[#1B1B1B] hover:bg-[#FAF6F0] disabled:opacity-30 rounded text-xs font-bold cursor-pointer"
+                                      aria-label="Decrease quantity"
+                                    >
+                                      -
+                                    </button>
+                                    <span className="text-[11px] font-bold text-[#1B1B1B] px-1.5 select-none min-w-[18px] text-center">
+                                      {item.quantity}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateItemQuantity(item.productId, item.quantity + 1, index)}
+                                      className="w-5 h-5 flex items-center justify-center text-[#1B1B1B] hover:bg-[#FAF6F0] rounded text-xs font-bold cursor-pointer"
+                                      aria-label="Increase quantity"
+                                    >
+                                      +
+                                    </button>
+                                  </div>
+                                  <span className="text-[11px] text-[#9A968F]">
+                                    × ৳{item.price.toLocaleString('en-BD')}
                                   </span>
-                                )}
-                                {item.selectedSize && (
-                                  <span className="font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.2 rounded border border-indigo-200 dark:border-indigo-800">
-                                    {t('সাইজ:', 'Size:')} {item.selectedSize}
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="text-xs font-bold text-[#1B1B1B]">
+                                    ৳{(item.price * item.quantity).toLocaleString('en-BD')}
                                   </span>
-                                )}
-                                <span className="font-bold text-slate-700 dark:text-slate-300">
-                                  ৳{item.price.toLocaleString('en-BD')}
-                                </span>
+                                  {itemsList.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveProductItem(item.productId, index)}
+                                      className="p-1 rounded-lg text-[#9A968F] hover:text-[#B91C1C] hover:bg-white transition-colors cursor-pointer"
+                                      title="Remove item"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </div>
 
-                          {/* Color Selector */}
-                          {availableColors.length > 0 && (
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="font-bold text-slate-700 dark:text-slate-300">
-                                  {t('রং:', 'Color:')}{' '}
-                                  <b className="text-sky-600 dark:text-sky-400 font-extrabold">{item.selectedColor || t('রং বেছে নিন', 'Choose Color')}</b>
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {availableColors.map((col) => {
-                                  const isSelected = item.selectedColor === col.name;
-                                  return (
-                                    <button
-                                      key={col.name}
-                                      type="button"
-                                      onClick={() => handleSelectColorForProduct(item.productId, col, originalIndex)}
-                                      className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
-                                        isSelected
-                                          ? 'border-sky-600 dark:border-sky-500 bg-sky-50 dark:bg-sky-950/80 text-sky-900 dark:text-sky-200 ring-2 ring-sky-500/25 shadow-2xs'
-                                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                                      }`}
-                                    >
-                                      {col.imageUrl && col.imageUrl.trim() !== '' ? (
-                                        <img
-                                          src={getOptimizedImageUrl(col.imageUrl, 200)}
-                                          alt={col.name}
-                                          referrerPolicy="no-referrer"
-                                          onError={(e) => handleImageError(e, col.imageUrl)}
-                                          className="w-3.5 h-3.5 rounded-sm object-cover border border-slate-300 dark:border-slate-600 shrink-0"
-                                        />
-                                      ) : (
-                                        <span
-                                          className="w-2.5 h-2.5 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
-                                          style={{ backgroundColor: col.hexCode || col.colorCode || '#94a3b8' }}
-                                        />
-                                      )}
-                                      <span>{col.name}</span>
-                                      {isSelected && <Check className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
+                          {/* Compact Inline Unified Per-Axis Variation Selectors */}
+                          {schema.axes.length > 0 ? (
+                            <div className="pt-2 border-t border-[#EDE7DD] space-y-1.5">
+                              {schema.axes.map((axis) => {
+                                const isColor = isColorAxis(axis);
+                                const selectedVal = currentAttrs[axis.typeName] || '';
 
-                          {/* Size Selector */}
-                          {availableSizes.length > 0 && (
-                            <div className="space-y-1">
-                              <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 block">
-                                {t('সাইজ:', 'Size:')}{' '}
-                                <b className="text-indigo-600 dark:text-indigo-400 font-extrabold">{item.selectedSize || t('সাইজ বেছে নিন', 'Choose Size')}</b>
-                              </span>
-                              <div className="flex flex-wrap gap-1.5">
-                                {availableSizes.map((sz) => {
-                                  const isSelected = item.selectedSize === sz;
-                                  return (
-                                    <button
-                                      key={sz}
-                                      type="button"
-                                      onClick={() => handleSelectSizeForProduct(item.productId, sz, originalIndex)}
-                                      className={`min-w-[32px] px-2 py-0.5 rounded-lg border text-[11px] font-bold transition-all text-center cursor-pointer ${
-                                        isSelected
-                                          ? 'border-indigo-600 bg-indigo-600 text-white shadow-2xs'
-                                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                                      }`}
-                                    >
-                                      {sz}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
+                                return (
+                                  <div
+                                    key={axis.typeId || axis.typeName}
+                                    className="flex items-center gap-1.5 flex-wrap"
+                                  >
+                                    <span className="text-[10px] font-semibold text-[#5C5A57] shrink-0">
+                                      {axis.typeName}:
+                                    </span>
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      {axis.values.map((val, vIdx) => {
+                                        const valDisplay = formatVariantValueDisplay(
+                                          val,
+                                          axis.unit,
+                                          axis.kind
+                                        );
+                                        const isSelected =
+                                          selectedVal.toLowerCase() === valDisplay.toLowerCase() ||
+                                          selectedVal.toLowerCase() === val.label.toLowerCase();
+                                        const outOfStock =
+                                          schema.variants.length > 0 &&
+                                          isVariantChoiceOutOfStock(
+                                            prod,
+                                            axis.typeName,
+                                            valDisplay,
+                                            currentAttrs,
+                                            variantTypes
+                                          );
+                                        const swatchHex = isColor
+                                          ? resolveVariantColorHex(val.label, val.colorHex)
+                                          : '';
 
-                          {/* Quantity Selector under Size */}
-                          <div className="pt-2 mt-1 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between">
-                            <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300">
-                              {t('পরিমাণ:', 'Quantity:')}
-                            </span>
-                            <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 h-7 px-1 shadow-2xs">
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateItemQuantity(item.productId, Math.max(1, item.quantity - 1), originalIndex)}
-                                disabled={item.quantity <= 1}
-                                className="w-5 h-5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 active:bg-slate-200 disabled:opacity-40 rounded font-black text-xs transition-colors cursor-pointer"
-                                aria-label="Decrease quantity"
-                              >
-                                -
-                              </button>
-                              <span className="text-xs font-black text-slate-900 dark:text-white px-2 select-none min-w-[20px] text-center">
-                                {item.quantity}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateItemQuantity(item.productId, item.quantity + 1, originalIndex)}
-                                className="w-5 h-5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 active:bg-slate-200 rounded font-black text-xs transition-colors cursor-pointer"
-                                aria-label="Increase quantity"
-                              >
-                                +
-                              </button>
+                                        return (
+                                          <button
+                                            key={valDisplay || vIdx}
+                                            type="button"
+                                            disabled={outOfStock}
+                                            onClick={() =>
+                                              !outOfStock &&
+                                              handleSelectAxisValueForProduct(index, axis, valDisplay)
+                                            }
+                                            title={
+                                              outOfStock
+                                                ? `${valDisplay} (${t('স্টক নেই', 'Out of stock')})`
+                                                : valDisplay
+                                            }
+                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-all border ${
+                                              outOfStock
+                                                ? 'border-[#EDE7DD] bg-[#F3F0EA] text-[#9A968F] opacity-55 line-through cursor-not-allowed'
+                                                : isSelected
+                                                ? isColor
+                                                  ? 'border-[#0E6B5C] bg-[#ECF5F3] text-[#0E6B5C] cursor-pointer'
+                                                  : 'border-[#0E6B5C] bg-[#0E6B5C] text-white cursor-pointer'
+                                                : 'border-[#EDE7DD] bg-white text-[#1B1B1B] hover:border-[#0E6B5C] cursor-pointer'
+                                            }`}
+                                          >
+                                            {isColor && (
+                                              <span
+                                                className="w-2.5 h-2.5 rounded-full border border-[#1B1B1B]/15 shrink-0"
+                                                style={{ backgroundColor: swatchHex }}
+                                              />
+                                            )}
+                                            <span>{valDisplay}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
-                          </div>
+                          ) : variantLabel ? (
+                            <p className="text-[10px] font-medium text-[#5C5A57] pt-1 border-t border-[#EDE7DD] truncate">
+                              {variantLabel}
+                            </p>
+                          ) : null}
                         </div>
                       );
                     })}
                   </div>
+                )}
+
+                {/* Price Calculation in ৳ BDT */}
+                <div className="pt-3 border-t border-[#EDE7DD] space-y-2 text-xs">
+                  <div className="flex justify-between text-[#5C5A57]">
+                    <span>{t('সাবটোটাল', 'Subtotal')}</span>
+                    <span className="font-semibold text-[#1B1B1B]">৳ {subtotal.toLocaleString('en-BD')}</span>
+                  </div>
+
+                  {discountAmount > 0 && (
+                    <div className="flex justify-between text-[#1E7A46] font-semibold">
+                      <span>{t('ডিসকাউন্ট', 'Discount')} ({couponCode})</span>
+                      <span>- ৳ {discountAmount.toLocaleString('en-BD')}</span>
+                    </div>
+                  )}
+
+                  <div className="flex justify-between text-[#5C5A57]">
+                    <span>{t('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
+                    <span className="font-semibold text-[#1B1B1B]">
+                      {deliveryCharge === 0 ? t('ফ্রি', 'FREE') : `৳ ${deliveryCharge}`}
+                    </span>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-[#EDE7DD] flex justify-between items-baseline text-base font-bold text-[#1B1B1B]">
+                    <span>{t('সর্বমোট মূল্য', 'Total Amount')}</span>
+                    <span className="text-[#0E6B5C] text-lg font-bold">৳ {finalTotal.toLocaleString('en-BD')}</span>
+                  </div>
+
+                  {/* Dynamic breakdown based on payment method */}
+                  {paymentOptionType === 'delivery_only' && (
+                    <div className="p-2.5 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/40 text-[11px] space-y-1">
+                      <div className="flex justify-between text-[#1B1B1B] font-semibold">
+                        <span>{t('অগ্রিম (ডেলিভারি চার্জ):', 'Advance (Delivery Charge):')}</span>
+                        <span>৳ {advanceAmountPayable}</span>
+                      </div>
+                      <div className="flex justify-between text-[#5C5A57] font-semibold">
+                        <span>{t('ডেলিভারিতে প্রদেয়:', 'Due on Delivery:')}</span>
+                        <span>৳ {dueOnDelivery}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {paymentOptionType === 'full' && (
+                    <div className="p-2.5 rounded-xl bg-[#ECF5F3] border border-[#0E6B5C]/20 text-[11px] flex justify-between text-[#1E7A46] font-semibold">
+                      <span>{t('সম্পূর্ণ অগ্রিম পরিশোধিত:', 'Full Advance Paid:')}</span>
+                      <span>৳ {finalTotal} {t('(বাকি: ৳০)', '(Due: ৳0)')}</span>
+                    </div>
+                  )}
                 </div>
-              )}
 
-              <div className="flex items-center justify-between mb-2.5">
-                <h3 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
-                  {t('অর্ডার বিবরণী', 'Order Summary')} ({itemsList.length} {t('টি পণ্য', itemsList.length === 1 ? 'item' : 'items')})
-                </h3>
-                <span className="text-[10px] text-slate-400 font-bold uppercase">{t('পরিবর্তনযোগ্য', 'Editable')}</span>
-              </div>
-
-              {/* Items List with Removal Capability */}
-              {itemsList.length === 0 ? (
-                <div className="p-5 text-center bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-                  <p>{t('আপনার কার্ট খালি আছে।', 'Your cart is empty.')}</p>
+                {/* Place Order CTA */}
+                <div className="pt-2">
+                  <TurnstileWidget
+                    purpose="checkout"
+                    onTokenChange={setTurnstileToken}
+                    onRequiredChange={setTurnstileRequired}
+                    resetSignal={turnstileReset}
+                    className="mb-2"
+                  />
+                  {errors.general && (
+                    <div
+                      role="alert"
+                      className="mb-3 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-xs font-medium flex items-start gap-2"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span className="break-words">{errors.general}</span>
+                    </div>
+                  )}
                   <button
                     type="button"
-                    onClick={onClose}
-                    className="mt-2.5 px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                    data-testid="checkout-place-order-btn"
+                    disabled={isSubmitting || cartItems.length === 0 || isCheckoutBlockedByMaintenance}
+                    onClick={handlePlaceOrder}
+                    className="w-full py-3.5 px-4 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {t('শপিং চালিয়ে যান', 'Continue Shopping')}
+                    {isCheckoutBlockedByMaintenance ? (
+                      <span>{t('অর্ডার সাময়িকভাবে বন্ধ', 'Ordering Paused')}</span>
+                    ) : isSubmitting ? (
+                      <span className="flex items-center gap-2">
+                        <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        {t('অর্ডার প্রসেস হচ্ছে...', 'Processing Order...')}
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-2">
+                        <span>{t('অর্ডার নিশ্চিত করুন', 'Place Order')} (৳{finalTotal.toLocaleString('en-BD')})</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </span>
+                    )}
                   </button>
+                  <p className="text-[11px] text-center text-[#5C5A57] mt-2 leading-relaxed">
+                    {t('পণ্য হাতে পেয়ে টাকা পরিশোধ করুন — কোনো অগ্রিম লাগবে না।', 'Pay cash when your parcel arrives — no advance needed.')}
+                  </p>
                 </div>
-              ) : (
-                <div className="space-y-2 max-h-48 sm:max-h-56 overflow-y-auto pr-1">
-                  {itemsList.map((item, index) => {
-                    const prod = (products || []).find((p) => p.id === item.productId);
-                    return (
-                      <div
-                        key={item.productId + (item.variant || '') + index}
-                        className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs group"
-                      >
-                        <CartItemImage
-                          item={item}
-                          product={prod}
-                          sizeClassName="w-10 h-10 sm:w-11 sm:h-11 rounded-lg shrink-0"
-                        />
-                        <div className="flex-1 min-w-0">
-                          <p className="text-xs font-bold text-slate-800 dark:text-white truncate" title={item.productName}>
-                            {item.productName}
-                          </p>
-                        {item.selectedColor || item.selectedSize ? (
-                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                            {item.selectedColor && (
-                              <span className="text-[9px] font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 px-1.5 py-0.2 rounded border border-sky-200 dark:border-sky-800">
-                                {item.selectedColor}
-                              </span>
-                            )}
-                            {item.selectedSize && (
-                              <span className="text-[9px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.2 rounded border border-indigo-200 dark:border-indigo-800">
-                                Size: {item.selectedSize}
-                              </span>
-                            )}
-                          </div>
-                        ) : item.variant ? (
-                          <p className="text-[10px] font-semibold text-sky-600 dark:text-sky-400 truncate">
-                            {item.variant}
-                          </p>
-                        ) : null}
-                        <div className="flex items-center gap-1 mt-0.5">
-                          <div className="flex items-center border border-slate-200 dark:border-slate-700 rounded-md bg-white dark:bg-slate-900 h-5 px-0.5 shadow-2xs">
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateItemQuantity(item.productId, Math.max(1, item.quantity - 1), index)}
-                              disabled={item.quantity <= 1}
-                              className="w-4 h-4 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 rounded text-[10px] font-bold cursor-pointer"
-                              aria-label="Decrease quantity"
-                            >
-                              -
-                            </button>
-                            <span className="text-[10px] font-black text-slate-900 dark:text-white px-1 select-none min-w-[14px] text-center">
-                              {item.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateItemQuantity(item.productId, item.quantity + 1, index)}
-                              className="w-4 h-4 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-[10px] font-bold cursor-pointer"
-                              aria-label="Increase quantity"
-                            >
-                              +
-                            </button>
-                          </div>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                            × ৳{item.price.toLocaleString('en-BD')}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                          ৳{(item.price * item.quantity).toLocaleString('en-BD')}
-                        </span>
-                        {/* Remove item button - ONLY allowed if there are strictly more than 1 item */}
-                        {itemsList.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveProductItem(item.productId, index)}
-                            className="p-1 rounded-lg text-slate-300 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                            title="Remove item"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
               </div>
-              )}
-
-              {/* Price Calculation in ৳ BDT */}
-              <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
-                <div className="flex justify-between text-slate-600 dark:text-slate-400">
-                  <span>{t('সাবটোটাল', 'Subtotal')}</span>
-                  <span className="font-bold text-slate-900 dark:text-white">৳ {subtotal.toLocaleString('en-BD')}</span>
-                </div>
-
-                {discountAmount > 0 && (
-                  <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-bold">
-                    <span>{t('ডিসকাউন্ট', 'Discount')} ({couponCode})</span>
-                    <span>- ৳ {discountAmount.toLocaleString('en-BD')}</span>
-                  </div>
-                )}
-
-                <div className="flex justify-between text-slate-600 dark:text-slate-400">
-                  <span>{t('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {deliveryCharge === 0 ? t('ফ্রি', 'FREE') : `৳ ${deliveryCharge}`}
-                  </span>
-                </div>
-
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex justify-between text-sm sm:text-base font-black text-slate-900 dark:text-white">
-                  <span>{t('সর্বমোট মূল্য', 'Total Amount')}</span>
-                  <span className="text-sky-600 dark:text-sky-400">৳ {finalTotal.toLocaleString('en-BD')}</span>
-                </div>
-
-                {/* Dynamic breakdown based on payment method */}
-                {paymentOptionType === 'delivery_only' && (
-                  <div className="p-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[10px] sm:text-[11px] space-y-0.5">
-                    <div className="flex justify-between text-amber-900 dark:text-amber-300 font-bold">
-                      <span>{t('অগ্রিম (ডেলিভারি চার্জ):', 'Advance (Delivery Charge):')}</span>
-                      <span>৳ {advanceAmountPayable}</span>
-                    </div>
-                    <div className="flex justify-between text-slate-700 dark:text-slate-300 font-bold">
-                      <span>{t('ডেলিভারিতে প্রদেয়:', 'Due on Delivery:')}</span>
-                      <span>৳ {dueOnDelivery}</span>
-                    </div>
-                  </div>
-                )}
-
-                {paymentOptionType === 'full' && (
-                  <div className="p-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-[10px] sm:text-[11px] flex justify-between text-emerald-900 dark:text-emerald-300 font-bold">
-                    <span>{t('সম্পূর্ণ অগ্রিম পরিশোধিত:', 'Full Advance Paid:')}</span>
-                    <span>৳ {finalTotal} {t('(বাকি: ৳০)', '(Due: ৳0)')}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Place Order CTA with Premium Dark Styling & Smooth Animation */}
-            <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800">
-              {errors.general && (
-                <div
-                  role="alert"
-                  className="mb-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-start gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span className="break-words">{errors.general}</span>
-                </div>
-              )}
-              <button
-                type="button"
-                disabled={isSubmitting || cartItems.length === 0}
-                onClick={handlePlaceOrder}
-                className="relative overflow-hidden w-full py-3.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:bg-black dark:bg-sky-600 dark:hover:bg-sky-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg animate-dark-glow transition-all duration-300 cursor-pointer active:scale-[0.98] disabled:opacity-50 group border border-slate-800 dark:border-sky-500"
-              >
-                {/* Smooth Shimmering Lightning Sheen Animation */}
-                <div className="absolute inset-0 w-full h-full overflow-hidden pointer-events-none rounded-xl">
-                  <div className="w-1/2 h-full bg-gradient-to-r from-transparent via-white/15 to-transparent skew-x-[-25deg] animate-shine" />
-                </div>
-
-                {isSubmitting ? (
-                  <span className="relative z-10 flex items-center gap-2 text-slate-200">
-                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    {t('অর্ডার প্রসেস হচ্ছে...', 'Processing Order...')}
-                  </span>
-                ) : (
-                  <span className="relative z-10 flex items-center gap-2">
-                    <Zap className="w-4 h-4 text-amber-400 fill-amber-400 animate-pulse" />
-                    <span className="tracking-wide text-white">{t('অর্ডার নিশ্চিত করুন', 'Place Order')} (৳{finalTotal.toLocaleString('en-BD')})</span>
-                    <ArrowRight className="w-4 h-4 text-sky-400 dark:text-white transition-transform duration-300 group-hover:translate-x-1" />
-                  </span>
-                )}
-              </button>
-              <p className="text-[10px] text-center text-slate-400 dark:text-slate-500 mt-1.5">
-                {t('অর্ডার কনফার্ম করার মাধ্যমে আপনি শর্তাবলী ও ডেলিভারি নীতিমালার সাথে একমত হচ্ছেন।', 'By placing order, you agree to KenaX BD terms & delivery policy.')}
-              </p>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Mobile Fixed Bottom Sticky Order Bar for Instant 1-Tap Checkout */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 p-2.5 px-4 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] shadow-2xl flex items-center justify-between gap-3 animate-in slide-in-from-bottom duration-200">
+      {/* Mobile Fixed Bottom Sticky Order Bar */}
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-[#EDE7DD] p-3 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] shadow-[0_-4px_20px_-4px_rgba(27,27,27,0.08)] flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block leading-none">{t('সর্বমোট প্রদেয়', 'Total Payable')}</span>
-          <span className="text-sm font-black text-slate-900 dark:text-white">৳{finalTotal.toLocaleString('en-BD')}</span>
+          <span className="text-[10px] font-semibold text-[#9A968F] uppercase block leading-none">{t('সর্বমোট', 'Total')}</span>
+          <span className="text-base font-bold text-[#1B1B1B]">৳{finalTotal.toLocaleString('en-BD')}</span>
         </div>
         <button
           type="button"
-          disabled={isSubmitting || cartItems.length === 0}
+          data-testid="checkout-place-order-mobile-btn"
+          disabled={isSubmitting || cartItems.length === 0 || isCheckoutBlockedByMaintenance}
           onClick={handlePlaceOrder}
-          className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:bg-black dark:bg-sky-600 dark:hover:bg-sky-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+          className="flex-1 py-3 px-4 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-bold text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {isSubmitting ? (
+          {isCheckoutBlockedByMaintenance ? (
+            <span>{t('অর্ডার সাময়িকভাবে বন্ধ', 'Ordering Paused')}</span>
+          ) : isSubmitting ? (
             <span className="flex items-center gap-1.5">
               <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
               <span>{t('অর্ডার হচ্ছে...', 'Processing...')}</span>
             </span>
           ) : (
             <>
-              <Zap className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
               <span>{t('অর্ডার নিশ্চিত করুন', 'Place Order')}</span>
-              <ArrowRight className="w-3.5 h-3.5 text-sky-400 dark:text-white" />
+              <ArrowRight className="w-4 h-4" />
             </>
           )}
         </button>
@@ -2380,6 +2826,58 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         customMessage={restrictionModal.customMessage}
         customerPhone={restrictionModal.customerPhone}
         siteSettings={siteSettings}
+      />
+
+      {/* Order Protection Polite Bangla Enforcement Modal */}
+      <OrderProtectionModal
+        isOpen={protectionModal.isOpen}
+        evaluation={protectionModal.evaluation}
+        siteSettings={siteSettings}
+        deliveryCharge={deliveryCharge}
+        finalTotal={finalTotal}
+        customerPhone={cleanBDPhoneNumber(deliveryMobile || customerMobile)}
+        initialSenderMobile={senderMobile}
+        initialTransactionId={transactionId}
+        isSubmitting={isSubmitting}
+        onClose={() => setProtectionModal({ isOpen: false, evaluation: null })}
+        onConfirmWarning={() => {
+          setProtectionModal({ isOpen: false, evaluation: null });
+          handlePlaceOrder({ skipWarningConfirmation: true });
+        }}
+        onConfirmAdvance={(adv) => {
+          setPaymentOptionType(adv.paymentOptionType);
+          setSelectedGatewayId(adv.gatewayId);
+          setSenderMobile(adv.senderMobile);
+          setTransactionId(adv.transactionId);
+          setProtectionModal({ isOpen: false, evaluation: null });
+          handlePlaceOrder({ forcedAdvance: adv });
+        }}
+      />
+
+      <PayVerifyCheckoutModal
+        isOpen={payverifyCheckoutOpen}
+        session={payverifyCheckoutSession}
+        initialSenderMobile={senderMobile}
+        initialTransactionId={transactionId}
+        onClose={() => setPayverifyCheckoutOpen(false)}
+        onPaymentVerified={(res) => {
+          setPayverifyCheckoutOpen(false);
+          setSenderMobile(res.senderMobile);
+          setTransactionId(res.transactionId);
+          setPayverifyVerifiedResult({
+            sessionId: res.sessionId,
+            receivingNumber: res.receivingNumber,
+            syncedAt: lockedPayverifySyncedAtRef.current || payverifyState?.lastSyncedAt || undefined,
+            verified: res.verified,
+            messageBn: res.messageBn,
+          });
+          setErrors((prev) => {
+            const next = { ...prev };
+            delete next.senderMobile;
+            delete next.transactionId;
+            return next;
+          });
+        }}
       />
     </div>
   );

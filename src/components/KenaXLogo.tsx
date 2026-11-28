@@ -38,7 +38,10 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
     }
   });
 
+  const [imgError, setImgError] = useState(false);
+
   useEffect(() => {
+    setImgError(false);
     if (isDark) {
       // In night mode, if user has configured customDarkLogoUrl use it, otherwise use the crisp pure white KenaX logo
       setActiveLogo(customDarkLogoUrl || null);
@@ -50,28 +53,6 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
     }
   }, [customLogoUrl, customDarkLogoUrl, isDark]);
 
-  // If a custom siteName is provided (e.g. Bengali name like "কেনাএক্সবিডি"), render it with elite styling!
-  if (siteName && siteName !== 'KenaX BD' && !activeLogo) {
-    return (
-      <div className={`inline-flex items-center select-none gap-2 ${className}`} title={siteName}>
-        <div className="flex flex-col">
-          <span
-            className={`text-xl sm:text-2xl font-black tracking-tight ${
-              isDark ? 'text-white' : 'text-slate-900'
-            } bg-clip-text text-transparent bg-gradient-to-r ${
-              isDark ? 'from-white via-sky-200 to-sky-400' : 'from-sky-600 via-blue-700 to-indigo-800'
-            }`}
-          >
-            {siteName}
-          </span>
-          <span className={`text-[10px] font-extrabold tracking-widest ${isDark ? 'text-sky-400' : 'text-sky-600'} uppercase`}>
-            Official Store
-          </span>
-        </div>
-      </div>
-    );
-  }
-
   // Height sizing for responsive embedding
   const heightClasses = {
     xs: 'h-5 sm:h-6',
@@ -81,15 +62,49 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
     xl: 'h-16 sm:h-20',
   }[size];
 
-  // If a custom logo image was uploaded by admin from device, render it directly with night mode contrast protection
-  if (activeLogo) {
+  // If a custom logo image was uploaded by admin in Store Profile, always render it identically in all languages
+  if (activeLogo && !imgError) {
     return (
-      <div className={`inline-flex items-center select-none ${className}`} title="KenaX BD">
+      <div
+        className={`inline-flex items-center select-none gap-2 ${className}`}
+        title={siteName || 'KenaX BD'}
+      >
         <img
           src={activeLogo}
-          alt="KenaX BD"
+          alt={siteName || 'KenaX BD'}
+          onError={() => setImgError(true)}
           className={`${heightClasses} w-auto object-contain max-w-[180px] sm:max-w-[240px]`}
         />
+      </div>
+    );
+  }
+
+  // If a custom non-KenaX store name fallback is provided when no logo image exists, render the exact same brand name in both languages
+  const normalizedSiteName = (siteName || '').trim();
+  const isDefaultKenaXBrand =
+    !normalizedSiteName ||
+    normalizedSiteName.toLowerCase() === 'kenax bd' ||
+    normalizedSiteName === 'কেনাক্স বিডি' ||
+    normalizedSiteName === 'কেনাএক্স বিডি' ||
+    normalizedSiteName === 'কেনাএক্সবিডি';
+
+  if (!isDefaultKenaXBrand) {
+    return (
+      <div className={`inline-flex items-center select-none gap-2 ${className}`} title={normalizedSiteName}>
+        <div className="flex flex-col">
+          <span
+            className={`text-xl sm:text-2xl font-black tracking-tight ${
+              isDark ? 'text-white' : 'text-slate-900'
+            } bg-clip-text text-transparent bg-gradient-to-r ${
+              isDark ? 'from-white via-sky-200 to-sky-400' : 'from-sky-600 via-blue-700 to-indigo-800'
+            }`}
+          >
+            {normalizedSiteName}
+          </span>
+          <span className={`text-[10px] font-extrabold tracking-widest ${isDark ? 'text-sky-400' : 'text-sky-600'} uppercase`}>
+            Official Store
+          </span>
+        </div>
       </div>
     );
   }

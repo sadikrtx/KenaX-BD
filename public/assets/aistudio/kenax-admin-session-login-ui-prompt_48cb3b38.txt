@@ -1,0 +1,36 @@
+# AI Studio Prompt — KenaX BD Admin: session must survive reload (stay signed in for 3 days)
+
+Paste this whole prompt into Google AI Studio for the KenaX BD project. It fixes ONE problem: the admin sign-in being lost on page reload. Do not break any existing code, data, or functionality.
+
+---
+
+## Problem
+
+In the admin panel, signing in works — both the Staff Portal login and the Google Super Admin login ("Google দিয়ে সুপার অ্যাডমিন লগইন") — but the session is lost as soon as the page is reloaded or refreshed, and the admin is thrown back to the login screen. The signed-in state is apparently kept only in page memory, so every reload forces a fresh login.
+
+## Fix: durable admin session with a 3-day expiry
+
+1. **Persist the session.** After a successful admin sign-in (staff login OR Google Super Admin login), store the session durably in the browser using `localStorage` (not in-memory state, not sessionStorage): the staff/admin identity (id, name, email, role), and an expiry timestamp exactly **3 days** from the sign-in moment. NEVER store any password.
+   - For the Google Super Admin sign-in, also set Firebase Auth persistence to `browserLocalPersistence` so the Firebase session itself survives reloads.
+2. **Restore on load.** When the admin app loads (including after a reload, refresh, or closing and reopening the tab/browser), if a stored session exists and has not expired, restore it and open the admin directly — no login screen. Re-validate the restored identity against Firestore (staff record still exists and is Active, role unchanged) before granting access; if validation fails, clear the session and show the login screen.
+3. **Auto-logout at expiry.** Once the 3 days pass, the session is cleared automatically and the next visit shows the login screen. Do not silently extend the expiry on activity — 3 days from sign-in, fixed.
+4. **Manual logout clears everything.** The Logout action must clear the stored session (and sign out of Firebase Auth) so the next visit requires a fresh login.
+5. Apply this to BOTH sign-in paths (staff email/password login and Google Super Admin login) so behaviour is identical. Customer (storefront) accounts are NOT affected — this is admin-side only.
+
+## Also: rebuild the Staff Portal login UI — clean and smart
+
+The current Staff Portal login page is cluttered and filled with subtitle/description text. Rebuild that login page's UI (visual only — the login logic, fields, and both sign-in methods stay functionally identical):
+
+1. **Remove ALL subtitle, description, helper, and explanatory text.** No paragraphs, no taglines, no hints under fields, no feature lists, no marketing copy. Keep only what is needed to sign in.
+2. The page contains ONLY: the KenaX BD logo/brand mark, one heading ("Staff Portal"), the Email-or-Mobile field, the Password field (with a show/hide eye toggle), the Login button, a divider, and the Google Super Admin login button. Error messages appear only when a login actually fails, as one short line.
+3. **Smart, modern look:** one centered card on a clean warm background (matching the admin's existing warm color palette), generous spacing, rounded corners, soft shadow, clear visual hierarchy — the kind of minimal, polished login screen used by modern dashboards (think Linear/Vercel-style cleanliness adapted to this brand's warm colors). Nothing else on the page.
+4. Fully responsive: on mobile the card fills the width comfortably with tap-friendly fields and buttons; on desktop it stays a compact centered card — no stretched forms, no empty clutter around it.
+5. Smooth performance: no heavy animations or large assets; the page must load instantly.
+6. Do not change field names, validation, the staff login endpoint, the Google sign-in flow, or any post-login behaviour — this is a visual rebuild of the login page only, combined with the session-persistence fix above (after this rebuild, a successful login must still set the 3-day durable session).
+
+## Hard rules
+
+- Do not change any login screen design, any Firestore data, staff accounts, roles, or permissions. Only session persistence behaviour changes.
+- Do not store passwords or tokens in plain text beyond the standard Firebase Auth persistence mechanism.
+- Keep performance smooth; restoring a session must not noticeably slow down the admin's first load.
+- After building, verify: sign in as Super Admin → reload the page → still signed in → close the tab and reopen the admin → still signed in → use Logout → reload → login screen appears. Repeat the reload check once for a staff (Moderator) login as well.

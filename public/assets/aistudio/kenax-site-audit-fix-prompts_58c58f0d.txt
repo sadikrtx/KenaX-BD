@@ -1,0 +1,91 @@
+# KenaX BD — Site Audit Fix Prompts (from the 21 Nov 2026 audit)
+
+Give these to Google AI Studio ONE at a time, in order. Each prompt is self-contained.
+Standing rules inside every prompt: match the current UI exactly, NO subtitle/description text anywhere, never break existing functional code or data.
+
+---
+
+## Prompt 1 — URGENT: hide all staff-only data from customers (storefront privacy)
+
+```
+In the KenaX BD storefront, staff-only information is currently visible to the public. Hide ALL of it from customers (it may stay visible only inside the admin, for signed-in staff):
+
+1. Product detail page: remove the "🛠️ Staff Sourcing Data" box (cost price, sell price, estimated profit, margin, supplier link) from the customer view entirely.
+2. Product cards everywhere (home, shop, related products): remove the "Source: Shopbase Reseller" link and its "Staff Only: Open Dropshipping Source Page" text from the customer view.
+3. Public pages must never show admin controls or admin wording: remove the "✏️ Edit Banner" button from public banners, and replace staff-facing empty-state texts (e.g. "You can assign this tag to any product from the Admin Dashboard") with a normal customer message like "No products here yet."
+4. Do not change how any of this works inside the admin panel — admin/staff views stay exactly as they are. Only the public storefront changes.
+5. Match the current UI exactly; remove the elements cleanly so no empty gaps or broken layout remain. No subtitle/description text anywhere.
+Verify: open a product page and the home page signed out — no cost price, profit, margin, supplier link, edit button, or admin wording anywhere.
+```
+
+---
+
+## Prompt 2 — Storefront truth cleanup (gadget branding, counts, addresses, delivery charge)
+
+```
+The KenaX BD storefront's marketing does not match the real catalogue (13 fashion/home products, no electronics). Make everything on the public site truthful and consistent, without changing the design:
+
+1. Remove gadget branding until gadgets are actually stocked: replace the gadget hero ("Mega Gadget Fest") with a hero about the real fashion/home range; remove Mobile / Xiaomi / Redmi / Smartphones / Gadgets links from the main navigation; remove inflated category counts ("Electronics 142+" etc.) — show a category tile only if it contains products, with its real count or no count.
+2. Discount claims must match real product discounts — remove "Up to 40%/70% OFF" banners unless products with those discounts exist.
+3. Categories/filters: hide any category or tag that contains 0 products from the shop filters, home tiles, and navigation.
+4. ONE address and ONE phone number everywhere (footer, About, Contact): use the store's real address and phone from Settings as the single source and render it identically on all pages. Remove the conflicting Banani/Dhanmondi variants.
+5. Delivery charge consistency: the Terms say ৳60 inside Dhaka / ৳120 outside. Remove the "Free Delivery" badge from product pages (or make badges read the same rule from Settings) so the whole site states one rule.
+6. About page: remove inflated figures (52,400+ customers, 128,500+ deliveries, 50,000+ families) and reviews of products the store does not sell; keep one short true story and the real contact details. Fix the About hero so its heading is visible on arrival (it currently hides below a large empty band).
+7. Reviews: show ONE consistent review count per product (header and Reviews tab must agree), compute the star breakdown from the actual reviews, and never show a breakdown that the real reviews cannot produce.
+Match the current UI exactly; no subtitle/description text; do not break any existing functionality.
+```
+
+---
+
+## Prompt 3 — Storefront polish (popup, product media, search label, register, loading)
+
+```
+Polish pass for the KenaX BD storefront — small fixes, current design unchanged:
+
+1. The "Special Offer (1/3)" popup (OFFER50) must NOT block the home page on load. Show it at most once per visitor, only after they have browsed (e.g. after 30 seconds or on exit intent), or remove it entirely.
+2. Products without a photo: show a clean branded placeholder (store logo on the brand background) instead of the grey "No Image" box, everywhere cards and product pages render. On the product page, colour options must render as real colour swatches filled with the actual colour, not blank white squares.
+3. Search results: add one line above results — "Results for '<query>' — N items" (and on no-match, repeat the query in the message). Clear the search box when navigating to a different page so stale queries never appear.
+4. Fix the heading "ALL Product" to "All Products".
+5. Customer login page: remove the "Seller Dashboard" link. Register page: set ONE password rule — minimum 8 characters — and state exactly that in the placeholder; add a terms & privacy acceptance checkbox required before registering.
+6. Signed-out visitors opening the customer dashboard must be taken to the login page and returned to the dashboard after login (no all-zero dashboard for guests).
+7. Policy/Contact/Track Order pages: content must not sit under the sticky header, and avoid the multi-second blank spinner — show the page shell immediately with a subtle loading state. Fix the Track Order help text spacing ("your Order ID and your 11-digit Mobile Number in the search box").
+8. Remove the duplicated FAQ from the Contact page (it already lives in the Policies hub).
+Match the current UI exactly; no subtitle/description text anywhere; break no existing functionality.
+```
+
+---
+
+## Prompt 4 — Admin data integrity & security fixes
+
+```
+Fix these correctness and security problems in the KenaX BD admin. Data and design otherwise stay the same:
+
+1. SECURITY — Customers page: delete the PASSWORD column completely, including the Show and Copy Password buttons. Customer passwords must never be displayed or retrievable anywhere in the admin.
+2. Reports — "Collection & Regional Comparison": the total double-counts (it shows ৳6,580 when real sales are ৳3,290) because it adds payment-status slices and region slices together. Show the two breakdowns separately, each totalling the real gross amount.
+3. Reports — Top Categories share: compute the share from product sales only (exclude delivery charges), so a single selling category shows 100%.
+4. Overview — "Average order value" is labelled "per delivered order" but includes pending orders. Either compute it per delivered order only, or relabel it "per order" and compute over all orders — label and number must agree. Revenue Trend must include today's sales instead of claiming no data. Top Selling Products and category item counts must be computed from the same order data so they agree with Reports.
+5. Inventory — products whose stock was never counted (the 999 placeholders) must be marked "stock unknown" and EXCLUDED from Total Stock until a real count is entered. Reserved Stock must equal the units in pending/confirmed undelivered orders. Stock Value and Cost Value cards must show real computed numbers or be removed.
+6. Coupons — usage counts must come from real orders only (the current demo counts like 142/78/35 uses against 3 orders are wrong). Recompute from order data; fix the chart so "% off" and "uses" are not plotted on the same axis.
+7. Activity Logs — fix pagination so Next/Prev actually change pages. Log order, payment, product, inventory and customer events too, not only settings changes. Store and display staff emails in lowercase.
+8. Staff — prevent duplicate staff accounts with the same email: if a staff record with the email already exists, block creating a second one and show a clear message. Fix the "Granted Permissions per Staff" chart to show "All" for Full Access staff instead of "1".
+Match the current UI exactly; no subtitle/description text; do not change any data model beyond what these fixes require.
+```
+
+---
+
+## Prompt 5 — Admin minimal UI cleanup (subtitles, Overview, sidebar, Settings)
+
+```
+Minimal-UI cleanup of the KenaX BD admin. Follow the Muse Permissions screen as the design model: one title, no explanations. Match the current UI exactly and break no functionality.
+
+1. Remove ALL subtitle/description/helper text under page titles, section titles, and stat cards across the whole admin (Overview, Payments, Advance Payment, Products, Inventory, Coupons, Customers, Activity Logs, Reports, Staff, Settings). Keep titles, values, and labels only.
+2. Overview: keep only 4 stat cards — Total Orders, Gross Sales, Pending COD, Delivered Orders — and remove the duplicated order-pipeline row that repeats the same numbers.
+3. Remove the "QUICK ROLE TESTER" (Super / Manager / Mod buttons) from the production sidebar.
+4. Orders list: rename the "OC" and "COC" column headers to plain words ("Assignee", "COD Check"); give the Columns panel a clear close (X) button.
+5. Advance Payment page: while there are no advance payments, replace the six zero cards and long empty-state paragraph with ONE line: "No advance payments yet." Remove the "LIVE" badge and disable Export only with a one-word reason ("No data").
+6. Payments page: replace the three cards repeating the same total with one Total Collection card plus a method breakdown; remove the near-empty trend chart until there are at least 7 days of data.
+7. Reports: move the "Verification Seal & Signature Preview" block out of Reports into Settings.
+8. Settings: each sub-tab gets exactly ONE save button (remove Save All / Save Slides / Save & Publish duplicates); keep the sub-tab navigation as it is.
+9. Integration sub-tab: the current panel shows a Cloud Functions error ("API server returned HTML/Text instead of JSON… Not Configured… No API key generated yet") for an integration path this project does not use — Muse connects through a separate Cloudflare Worker. Replace this panel's content with a simple status line "Connected via Cloudflare Worker" and remove the error box, the API-key fields, and the misleading configure form. Do not touch the Worker or any Muse Permissions functionality.
+Verify: every admin tab still loads and works; no page shows subtitle text; the Integration tab shows no error.
+```

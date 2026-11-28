@@ -4,6 +4,7 @@ import path from 'path';
 import type { Order } from '../types/index.ts';
 import { updateOrderInStore } from '../db/orders.ts';
 import { writeOrderToFirestore } from '../db/firestoreSync.ts';
+import { integrationsStore } from '../db/integrationsStore.ts';
 
 export interface TikTokUserData {
   email?: string;
@@ -135,7 +136,7 @@ export function normalizeTikTokPhone(phone?: string): string | undefined {
 }
 
 /**
- * Load TikTok credentials from server settings or environment variables
+ * Load TikTok credentials from server-only vault, environment variables, or sanitized server settings
  */
 export function getTikTokServerConfig(): {
   pixelId?: string;
@@ -144,9 +145,19 @@ export function getTikTokServerConfig(): {
   enabled: boolean;
   apiVersion: string;
 } {
-  let pixelId = process.env.PUBLIC_TIKTOK_PIXEL_ID || process.env.TIKTOK_PIXEL_ID;
-  let accessToken = process.env.TIKTOK_ACCESS_TOKEN || process.env.TIKTOK_EVENTS_API_TOKEN;
-  let testEventCode = process.env.TIKTOK_TEST_EVENT_CODE;
+  if (integrationsStore.isDisconnected('tiktok_ads')) {
+    return {
+      enabled: false,
+      apiVersion: process.env.TIKTOK_API_VERSION || 'v1.3',
+    };
+  }
+
+  const storeRec = integrationsStore.getRecord('tiktok_ads');
+  const storeToken = integrationsStore.getSecret('tiktok_ads', 'eventsApiToken');
+
+  let pixelId = String(storeRec?.publicConfig?.pixelId || '') || process.env.PUBLIC_TIKTOK_PIXEL_ID || process.env.TIKTOK_PIXEL_ID;
+  let accessToken = storeToken || process.env.TIKTOK_ACCESS_TOKEN || process.env.TIKTOK_EVENTS_API_TOKEN;
+  let testEventCode = String(storeRec?.publicConfig?.testEventCode || '') || process.env.TIKTOK_TEST_EVENT_CODE;
   let enabled = true;
   let apiVersion = process.env.TIKTOK_API_VERSION || 'v1.3';
 
@@ -157,9 +168,9 @@ export function getTikTokServerConfig(): {
       const parsed = JSON.parse(raw);
       const tiktokSettings = parsed?.advertiserSettings?.tiktok;
       if (tiktokSettings) {
-        if (tiktokSettings.pixelId) pixelId = tiktokSettings.pixelId;
-        if (tiktokSettings.eventsApiToken) accessToken = tiktokSettings.eventsApiToken;
-        if (tiktokSettings.testEventCode) testEventCode = tiktokSettings.testEventCode;
+        if (!pixelId && tiktokSettings.pixelId) pixelId = tiktokSettings.pixelId;
+        if (!accessToken && tiktokSettings.eventsApiToken) accessToken = tiktokSettings.eventsApiToken;
+        if (!testEventCode && tiktokSettings.testEventCode) testEventCode = tiktokSettings.testEventCode;
         if (typeof tiktokSettings.enabled === 'boolean') enabled = tiktokSettings.enabled;
         if (tiktokSettings.apiVersion) apiVersion = tiktokSettings.apiVersion;
       }
