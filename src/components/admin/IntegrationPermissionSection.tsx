@@ -298,15 +298,21 @@ export const IntegrationPermissionSection: React.FC<IntegrationPermissionSection
     ? 'নিজস্ব সেকশন'
     : integration?.disconnected
       ? 'সংযোগ বিচ্ছিন্ন'
-      : integration?.status === 'partial'
-        ? 'আংশিক সেটআপ'
-        : 'সংযুক্ত';
+      : integration?.status === 'error'
+        ? 'সমস্যা আছে'
+        : integration?.status === 'partial'
+          ? 'আংশিক সেটআপ'
+          : 'সংযুক্ত';
 
   const statusTone = isCustomSection
     ? 'custom'
     : integration?.disconnected
       ? 'disconnected'
-      : 'connected';
+      : integration?.status === 'error'
+        ? 'error'
+        : integration?.status === 'partial'
+          ? 'warning'
+          : 'connected';
 
   return (
     <>

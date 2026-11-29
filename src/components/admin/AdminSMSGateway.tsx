@@ -35,7 +35,12 @@ import {
   computeSmsMonthlyTally,
   OWNER_AUTHORIZED_ALERT_MOBILE,
 } from '../../lib/smsAutomationHelpers.ts';
-import { INTEGRATIONS_UPDATED_EVENT } from '../../lib/integrationsApiClient.ts';
+import {
+  dispatchIntegrationsUpdated,
+  INTEGRATIONS_UPDATED_EVENT,
+  isJsonApiResponse,
+} from '../../lib/integrationsApiClient.ts';
+import { resolveCanonicalAlertChannels } from '../../lib/notificationChannelsResolver.ts';
 import { toBanglaDigits } from '../../utils/orderStatusMachine.ts';
 import { SmsBalanceCard } from './sms/SmsBalanceCard.tsx';
 import { SmsTriggersAndMappingPanel } from './sms/SmsTriggersAndMappingPanel.tsx';
@@ -105,12 +110,23 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [statusRes, settingsRes, logsRes, fbSettings, fbLogs] = await Promise.all([
-        fetch('/api/sms/status', { credentials: 'include' }).then((r) => r.json()).catch(() => null),
-        fetch('/api/sms/settings', { credentials: 'include' }).then((r) => r.json()).catch(() => null),
-        fetch('/api/sms/logs/summary', { credentials: 'include' }).then((r) => r.json()).catch(() => null),
+      const safeJsonFetch = async (url: string) => {
+        try {
+          const resp = await fetch(url, { credentials: 'include' });
+          if (!isJsonApiResponse(resp)) return null;
+          return await resp.json().catch(() => null);
+        } catch {
+          return null;
+        }
+      };
+
+      const [statusRes, settingsRes, logsRes, fbSettings, fbLogs, canonicalChannels] = await Promise.all([
+        safeJsonFetch('/api/sms/status'),
+        safeJsonFetch('/api/sms/settings'),
+        safeJsonFetch('/api/sms/logs/summary'),
         getSMSSettingsFromDB().catch(() => null),
         getSMSLogsFromDB(150).catch(() => []),
+        resolveCanonicalAlertChannels().catch(() => null),
       ]);
 
       if (statusRes?.success) {
@@ -120,7 +136,10 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
         setBalance(statusRes.balance || null);
         setQuietQueueCount(Number(statusRes.quietQueueCount || 0));
       } else {
-        setConnected(false);
+        const smsCh = canonicalChannels?.channels?.find((c) => c.channel === 'SMS');
+        setConnected(Boolean(smsCh?.connected));
+        if (smsCh?.providerLabelBn) setProviderNameBn(smsCh.providerLabelBn);
+        if (smsCh?.publicConfig?.senderId) setSenderIdLabel(String(smsCh.publicConfig.senderId));
       }
 
       // Merge stored Firestore + server SMS settings while correcting legacy alert number
@@ -209,13 +228,16 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
           actorName: currentStaff?.name || currentStaff?.email || 'Admin',
         }),
       });
-      const json = await resp.json().catch(() => ({}));
-      if (!resp.ok || !json?.success) {
-        throw new Error(json?.error || 'SMS সেটিংস সংরক্ষণ করা যায়নি।');
+      if (isJsonApiResponse(resp)) {
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || !json?.success) {
+          throw new Error(json?.error || 'SMS সেটিংস সংরক্ষণ করা যায়নি।');
+        }
       }
 
       await saveSMSSettingsToDB(sanitized).catch(() => {});
       invalidateSMSCache();
+      dispatchIntegrationsUpdated();
 
       // Unify two-way with Order Settings' orderConfirmationSms switch (§2)
       if (onUpdateSiteSettings && siteSettings?.orderSecuritySettings) {

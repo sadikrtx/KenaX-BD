@@ -68,10 +68,7 @@ function hasMatchingTag(product: Product, keywords: string[]): boolean {
 function hasRealDiscount(product: Product): boolean {
   const price = Number(product.price || 0);
   const orig = Number(product.originalPrice || 0);
-  if (orig > price && price > 0) return true;
-  if (typeof product.discountPercent === 'number' && product.discountPercent > 0) return true;
-  if (product.discountType === 'flat' && Number(product.discountValue || 0) > 0) return true;
-  return false;
+  return orig > price && price > 0;
 }
 
 /**

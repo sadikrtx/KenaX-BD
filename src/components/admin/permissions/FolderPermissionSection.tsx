@@ -32,7 +32,7 @@ export interface FolderPermissionSectionProps {
   title: string;
   iconKey: string;
   statusLabel?: string;
-  statusTone?: 'connected' | 'disconnected' | 'custom';
+  statusTone?: 'connected' | 'disconnected' | 'custom' | 'warning' | 'error';
   isCustomSection?: boolean;
   isFocused?: boolean;
   loading?: boolean;
@@ -136,9 +136,13 @@ export const FolderPermissionSection: React.FC<FolderPermissionSectionProps> = (
   const statusBadgeCls =
     statusTone === 'disconnected'
       ? 'bg-slate-100 text-slate-700 border-slate-300'
-      : statusTone === 'custom'
-        ? 'bg-teal-50 text-[#0F766E] border-teal-200'
-        : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+      : statusTone === 'error'
+        ? 'bg-rose-50 text-rose-700 border-rose-200'
+        : statusTone === 'warning'
+          ? 'bg-amber-50 text-amber-800 border-amber-200'
+          : statusTone === 'custom'
+            ? 'bg-teal-50 text-[#0F766E] border-teal-200'
+            : 'bg-emerald-50 text-emerald-700 border-emerald-200';
 
   return (
     <section

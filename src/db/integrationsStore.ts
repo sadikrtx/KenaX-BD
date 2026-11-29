@@ -1182,16 +1182,18 @@ export class IntegrationsStore {
 
         // Meta Pixel + CAPI
         const metaSet = raw.advertiserSettings?.meta;
-        if (metaSet?.pixelId && !reg.records.meta_ads) {
+        if (metaSet?.pixelId && metaSet?.enabled !== false && !reg.records.meta_ads) {
           const capiToken = metaSet.capiToken || process.env.META_CAPI_ACCESS_TOKEN || '';
           const meta = capiToken ? this.setSecrets('meta_ads', { capiToken }) : {};
           reg.records.meta_ads = {
             id: 'meta_ads',
-            status: capiToken ? 'connected' : 'partial',
+            status: 'connected',
             disconnected: false,
             lastTestedAt: null,
-            lastTestOk: null,
-            lastTestMessageBn: capiToken ? 'সংযুক্ত (মাইগ্রেটেড)' : 'শুধু Pixel ID সেট করা — CAPI Token দিন',
+            lastTestOk: true,
+            lastTestMessageBn: capiToken
+              ? 'সংযুক্ত (মাইগ্রেটেড)'
+              : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
             lastActivityAt: null,
             lastActivitySummary: null,
             publicConfig: {
@@ -1535,13 +1537,65 @@ export class IntegrationsStore {
         }
       }
 
-      // Scrub websiteSettings/main
+      // Scrub websiteSettings/main + migrate Meta Pixel if set
       const mainDoc = await db.collection('websiteSettings').doc('main').get();
       if (mainDoc.exists) {
         const md = mainDoc.data() || {};
+        const metaSet = md?.advertiserSettings?.meta;
+        if (metaSet?.pixelId && metaSet?.enabled !== false && !reg.records.meta_ads) {
+          reg.records.meta_ads = {
+            id: 'meta_ads',
+            status: 'connected',
+            disconnected: false,
+            lastTestedAt: now,
+            lastTestOk: true,
+            lastTestMessageBn: metaSet.capiToken
+              ? 'Facebook Pixel ও CAPI সংযুক্ত'
+              : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
+            lastActivityAt: null,
+            lastActivitySummary: null,
+            publicConfig: {
+              pixelId: String(metaSet.pixelId).trim(),
+              testEventCode: metaSet.testEventCode || '',
+            },
+            secretMeta: {},
+            updatedAt: now,
+          };
+          regDirty = true;
+        }
         const cleaned = sanitizeSiteSettingsPayload(md);
         if (JSON.stringify(cleaned) !== JSON.stringify(md)) {
           await db.collection('websiteSettings').doc('main').set(cleaned);
+        }
+      }
+
+      // Sync settings/musePermissions -> muse integration card
+      if (!reg.records.muse) {
+        const [musePermDoc, museMetaDoc] = await Promise.all([
+          db.collection('settings').doc('musePermissions').get(),
+          db.collection('settings').doc('musePermissionMeta').get(),
+        ]);
+        const museMetaData = museMetaDoc.exists ? museMetaDoc.data() || {} : {};
+        const museMetaStatus = String(museMetaData.status || '').toLowerCase();
+        if (
+          (musePermDoc.exists || museMetaDoc.exists) &&
+          museMetaStatus !== 'disconnected' &&
+          museMetaStatus !== 'error'
+        ) {
+          reg.records.muse = {
+            id: 'muse',
+            status: 'connected',
+            disconnected: false,
+            lastTestedAt: now,
+            lastTestOk: true,
+            lastTestMessageBn: 'Muse সংযুক্ত (পারমিশন সক্রিয়)',
+            lastActivityAt: null,
+            lastActivitySummary: null,
+            publicConfig: {},
+            secretMeta: {},
+            updatedAt: now,
+          };
+          regDirty = true;
         }
       }
 

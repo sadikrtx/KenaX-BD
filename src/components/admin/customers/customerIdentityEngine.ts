@@ -24,6 +24,7 @@ import {
   getStatusLabelAndTone,
   maskPhoneBangla,
 } from '../products/productPerformanceEngine';
+import { getRealCustomerEmail } from '../../../utils/customerEmailPlaceholder';
 
 export type CustomerPerformanceTab =
   | 'overview'
@@ -293,10 +294,9 @@ export function normalizeCustomerPhone(raw: string | null | undefined): string {
 }
 
 export function normalizeCustomerEmail(raw: string | null | undefined): string {
-  const cleaned = String(raw || '').trim().toLowerCase();
-  if (!cleaned || !cleaned.includes('@') || !cleaned.includes('.')) return '';
-  if (cleaned === 'guest@kenaxbd.com' || cleaned.startsWith('guest@')) return '';
-  return cleaned;
+  const real = getRealCustomerEmail(raw);
+  if (!real || !real.includes('.')) return '';
+  return real.toLowerCase();
 }
 
 export function getWhatsAppPhoneDigits(rawPhone: string | null | undefined): string {
@@ -548,8 +548,9 @@ export function resolveCustomerIdentities(
     if (ra !== rb) parent[rb] = ra;
   };
 
+  // Identity merging rule: records merge ONLY on identical verified normalized mobile
+  // (the store's canonical identity key). Never merge distinct people by email.
   const firstByPhone = new Map<string, number>();
-  const firstByEmail = new Map<string, number>();
   const customerIndexById = new Map<string, number>();
 
   nodes.forEach((node, idx) => {
@@ -561,21 +562,20 @@ export function resolveCustomerIdentities(
       if (prev !== undefined) union(prev, idx);
       else firstByPhone.set(node.phone, idx);
     }
-    if (node.email) {
-      const prev = firstByEmail.get(node.email);
-      if (prev !== undefined) union(prev, idx);
-      else firstByEmail.set(node.email, idx);
-    }
   });
 
-  // Also link orders that carry a real non-guest customerId directly matching a CustomerRecord
+  // Link orders that carry a real non-guest customerId directly matching a CustomerRecord
+  // ONLY when they do not carry a conflicting different verified mobile number.
   nodes.forEach((node, idx) => {
     if (node.kind === 'order') {
       const cid = String(node.record.customerId || '').trim();
       if (cid && cid !== 'cust-guest' && !cid.toLowerCase().startsWith('guest')) {
         const custIdx = customerIndexById.get(cid);
         if (custIdx !== undefined) {
-          union(custIdx, idx);
+          const custPhone = nodes[custIdx].phone;
+          if (!node.phone || !custPhone || node.phone === custPhone) {
+            union(custIdx, idx);
+          }
         }
       }
     }

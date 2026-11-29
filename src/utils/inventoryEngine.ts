@@ -1,5 +1,10 @@
-import { Order, Product, ProductVariant, StockLog, StockMovementType, Supplier } from '../types';
-import { deduplicateOrdersById, getCanonicalOrderBucket, isNonRevenueOrder } from './salesAnalytics';
+import { CartActivity, Order, Product, ProductVariant, StockLog, StockMovementType, Supplier } from '../types';
+import {
+  deduplicateOrdersById,
+  getCanonicalOrderBucket,
+  isNonRevenueOrder,
+  isUnifiedTestOrder,
+} from './salesAnalytics';
 import type { Dealer } from '../types/dealer';
 import { formatVariantValueDisplay, resolveProductVariantSchema } from './variantSystem';
 
@@ -215,15 +220,90 @@ export function getEffectivePhysicalStock(product: Product): number {
 // ============================================================================
 
 export function matchProductForOrderItem(products: Product[], item: any): Product | undefined {
-  if (!item) return undefined;
-  return products.find(
-    (p) =>
-      (item.productId && p.id === item.productId) ||
-      (item.sku && p.sku && p.sku.toLowerCase() === String(item.sku).toLowerCase()) ||
-      (p.name &&
-        (item.productName || item.name) &&
-        p.name.trim().toLowerCase() === String(item.productName || item.name).trim().toLowerCase())
-  );
+  if (!item || !Array.isArray(products) || products.length === 0) return undefined;
+  const itemId = String(item.productId || item.id || '').trim();
+  const itemSku = String(item.sku || '').trim().toLowerCase();
+  const itemName = String(item.productName || item.name || '').trim().toLowerCase();
+
+  return products.find((p) => {
+    if (!p) return false;
+    if (itemId && p.id === itemId) return true;
+    if (itemSku && p.sku && p.sku.trim().toLowerCase() === itemSku) return true;
+    if (itemName) {
+      if (p.name && p.name.trim().toLowerCase() === itemName) return true;
+      if (p.banglaName && p.banglaName.trim().toLowerCase() === itemName) return true;
+    }
+    return false;
+  });
+}
+
+export interface ProductRealActivityCounter {
+  cartCount: number;
+  orderUnits: number;
+  orderCount: number;
+}
+
+/**
+ * Single source of truth for per-product Cart & Order counters on the Admin Products list.
+ * - Order counter: sums units ordered (`item.quantity`) across deduplicated real orders
+ *   (all active & delivered statuses: Pending, Follow Up, Confirmed, Processing, Ready to Ship,
+ *   In Transit, Shipped, Out for Delivery, Delivered, Completed, Hold; excluding Cancelled,
+ *   Returned, Refunded, Spam, Failed Delivery, and Test orders).
+ * - Cart counter: sums item quantities from real `cartActivities` records for each product.
+ * - Orders/cart items referencing deleted or uncatalogued items (e.g. verification items)
+ *   are safely ignored and never attributed to any catalogue row.
+ */
+export function computeProductOrderAndCartCounters(
+  products: Product[],
+  orders: Order[] = [],
+  cartActivities: CartActivity[] = []
+): Record<string, ProductRealActivityCounter> {
+  const result: Record<string, ProductRealActivityCounter> = {};
+  if (!Array.isArray(products) || products.length === 0) return result;
+
+  const orderIdsByProduct = new Map<string, Set<string>>();
+  for (const p of products) {
+    if (!p?.id) continue;
+    result[p.id] = { cartCount: 0, orderUnits: 0, orderCount: 0 };
+    orderIdsByProduct.set(p.id, new Set<string>());
+  }
+
+  const uniqueOrders = deduplicateOrdersById(orders || []);
+  for (const order of uniqueOrders) {
+    if (!order) continue;
+    if (isNonRevenueOrder(order) || isUnifiedTestOrder(order)) continue;
+
+    const items = getNormalizedOrderItems(order);
+    for (const item of items) {
+      const matched = matchProductForOrderItem(products, item);
+      if (!matched || !result[matched.id]) continue;
+      result[matched.id].orderUnits += item.quantity;
+      orderIdsByProduct.get(matched.id)?.add(order.id);
+    }
+  }
+
+  for (const [productId, idSet] of orderIdsByProduct.entries()) {
+    if (result[productId]) {
+      result[productId].orderCount = idSet.size;
+    }
+  }
+
+  for (const activity of cartActivities || []) {
+    if (!activity || !Array.isArray(activity.items)) continue;
+    for (const cartItem of activity.items) {
+      if (!cartItem) continue;
+      const matched = matchProductForOrderItem(products, {
+        productId: cartItem.productId,
+        sku: cartItem.sku,
+        productName: cartItem.name,
+        name: cartItem.name,
+      });
+      if (!matched || !result[matched.id]) continue;
+      result[matched.id].cartCount += Math.max(1, Number(cartItem.quantity) || 1);
+    }
+  }
+
+  return result;
 }
 
 export function getNormalizedOrderItems(order: Order): Array<{
@@ -308,9 +388,6 @@ export function buildInventoryDataset(
     });
   });
 
-  let totalReservedOverall = 0;
-  let totalDeliveredOverall = 0;
-
   for (const order of uniqueOrders) {
     const bucket = getCanonicalOrderBucket(order);
     const isDelivered = bucket === 'delivered';
@@ -324,9 +401,6 @@ export function buildInventoryDataset(
     const items = getNormalizedOrderItems(order);
     for (const item of items) {
       const qty = item.quantity;
-      if (isReserved) totalReservedOverall += qty;
-      else if (isDelivered) totalDeliveredOverall += qty;
-
       const matched = matchProductForOrderItem(products, item);
       if (!matched) continue;
       const entry = orderMetricsMap.get(matched.id) || {
@@ -579,6 +653,10 @@ export function buildInventoryDataset(
   const movementBuckets = Array.from(bucketMap.values())
     .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
     .slice(-14);
+
+  // One computation, one number everywhere: derive headline totals strictly from the catalogue rows
+  const totalReservedOverall = rows.reduce((sum, r) => sum + r.reserved, 0);
+  const totalDeliveredOverall = rows.reduce((sum, r) => sum + r.delivered, 0);
 
   return {
     rows,

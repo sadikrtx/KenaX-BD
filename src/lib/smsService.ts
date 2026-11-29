@@ -320,9 +320,10 @@ export async function triggerOrderStatusSMS(
 }
 
 // Generate instant WhatsApp direct message link for order receipt/confirmation
-export function getWhatsAppOrderUrl(order: Order, type: 'customer' | 'admin' = 'customer'): string {
-  const phone = (type === 'customer' ? (order.customerMobile || order.deliveryMobile) : '8801800000000')?.replace(/[^0-9]/g, '');
-  const formattedPhone = phone?.startsWith('88') ? phone : `88${phone}`;
+export function getWhatsAppOrderUrl(order: Order, type: 'customer' | 'admin' = 'customer', adminPhoneFallback: string = ''): string {
+  const rawPhone = type === 'customer' ? (order.customerMobile || order.deliveryMobile) : adminPhoneFallback;
+  const phone = (rawPhone || '')?.replace(/[^0-9]/g, '');
+  const formattedPhone = phone ? (phone.startsWith('88') ? phone : `88${phone}`) : '';
 
   const message = `🛍️ *KenaX BD - Order #${order.id}*
 👤 *Customer:* ${order.deliveryName || order.customerName || 'Valued Customer'}

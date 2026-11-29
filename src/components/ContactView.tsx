@@ -15,6 +15,7 @@ import {
   getBDPhoneValidationError,
 } from '../utils/phoneUtils';
 import { getStoreContactInfo } from '../utils/storefrontHelpers';
+import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
 import { useLanguage } from '../context/LanguageContext';
 import showroomImg from '../assets/images/contact_dhaka_showroom_1795335564305.jpg';
 
@@ -33,13 +34,34 @@ export const ContactView: React.FC<ContactViewProps> = ({ siteSettings }) => {
   const [phoneError, setPhoneError] = useState('');
 
   const contact = getStoreContactInfo(siteSettings);
+  const delivery = getUnifiedDeliverySettings(siteSettings);
   const waHref = contact.whatsappHref || 'https://wa.me/8801887713212';
   const hours = siteSettings?.supportHours || t('সকাল ৯টা – রাত ১০টা (প্রতিদিন)', '9:00 AM – 10:00 PM (Every Day)');
+  const subDhakaPartBn =
+    delivery.subDhakaFee > 0 &&
+    delivery.subDhakaFee !== delivery.insideDhakaFee &&
+    delivery.subDhakaFee !== delivery.outsideDhakaFee
+      ? ` • ঢাকার পার্শ্ববর্তী এলাকা ৳${delivery.subDhakaFee}`
+      : '';
+  const subDhakaPartEn =
+    delivery.subDhakaFee > 0 &&
+    delivery.subDhakaFee !== delivery.insideDhakaFee &&
+    delivery.subDhakaFee !== delivery.outsideDhakaFee
+      ? ` • Sub-Dhaka ৳${delivery.subDhakaFee}`
+      : '';
+  const freePartBn =
+    delivery.freeDeliveryThreshold > 0
+      ? ` • ৳${delivery.freeDeliveryThreshold.toLocaleString('en-BD')}+ ফ্রি ডেলিভারি`
+      : '';
+  const freePartEn =
+    delivery.freeDeliveryThreshold > 0
+      ? ` • Free over ৳${delivery.freeDeliveryThreshold.toLocaleString('en-BD')}`
+      : '';
   const deliveryText =
     siteSettings?.nationwideDeliveryText ||
     t(
-      `ঢাকার ভিতরে ৳${contact.insideDhakaCharge} (২৪–৪৮ ঘণ্টা) • ঢাকার বাইরে ৳${contact.outsideDhakaCharge} (৩–৫ দিন)`,
-      `Inside Dhaka ৳${contact.insideDhakaCharge} (24–48h) • Outside Dhaka ৳${contact.outsideDhakaCharge} (3–5 days)`
+      `ঢাকার ভিতরে ৳${delivery.insideDhakaFee} (২৪–৪৮ ঘণ্টা)${subDhakaPartBn} • ঢাকার বাইরে ৳${delivery.outsideDhakaFee} (৩–৫ দিন)${freePartBn}`,
+      `Inside Dhaka ৳${delivery.insideDhakaFee} (${delivery.deliveryTimeInside})${subDhakaPartEn} • Outside Dhaka ৳${delivery.outsideDhakaFee} (${delivery.deliveryTimeOutside})${freePartEn}`
     );
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -114,7 +136,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ siteSettings }) => {
               <div className="aspect-[4/3] w-full overflow-hidden bg-[#FAF6F0] border-b border-[#EDE7DD]">
                 <img
                   src={showroomImg}
-                  alt={t('কেনাক্স বিডি ঢাকা শোরুম ও কাস্টমার কেয়ার', 'KenaX BD Dhaka Showroom & Customer Care')}
+                  alt={t('কেনাক্স বিডি টাঙ্গাইল শোরুম ও কাস্টমার কেয়ার', 'KenaX BD Tangail Showroom & Customer Care')}
                   className="w-full h-full object-cover object-center"
                 />
               </div>

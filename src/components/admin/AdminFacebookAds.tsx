@@ -629,16 +629,25 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
 
   useEffect(() => {
     const unsubscribe = subscribeToEventLogs((logs) => {
-      setBrowserLogs(logs.filter((l) => l.platform === 'meta' || l.platform === 'all'));
+      setBrowserLogs(
+        savedPixelValid
+          ? logs.filter((l) => l.platform === 'meta' || l.platform === 'all')
+          : []
+      );
     });
     return unsubscribe;
-  }, []);
+  }, [savedPixelValid]);
 
   const fetchServerLogs = async () => {
+    if (!savedPixelValid) {
+      setServerLogs([]);
+      return;
+    }
     setIsLoadingLogs(true);
     try {
       const res = await fetch('/api/meta/logs');
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.toLowerCase().includes('application/json')) {
         const data = await res.json();
         if (Array.isArray(data)) {
           setServerLogs(data);
@@ -655,10 +664,11 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
 
   useEffect(() => {
     fetchServerLogs();
-  }, []);
+  }, [savedPixelValid]);
 
   // Merge browserLogs and serverLogs by eventId (or standalone entry)
   const unifiedLogs: UnifiedMetaEventLog[] = useMemo(() => {
+    if (!savedPixelValid) return [];
     const map = new Map<string, UnifiedMetaEventLog>();
 
     for (const b of browserLogs) {
@@ -717,7 +727,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     return Array.from(map.values()).sort(
       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
     );
-  }, [browserLogs, serverLogs]);
+  }, [browserLogs, serverLogs, savedPixelValid]);
 
   // Latest event & 7-day count
   const latestEvent = unifiedLogs.length > 0 ? unifiedLogs[0] : null;
@@ -2136,7 +2146,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
               </p>
             </div>
             <ToggleSwitch
-              checked={Boolean(draftMeta.enabled)}
+              checked={savedPixelValid && Boolean(draftMeta.enabled)}
               disabled={!savedPixelValid}
               onChange={(next) =>
                 setDraftMeta((prev) => ({ ...prev, enabled: next }))
@@ -2150,16 +2160,16 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
             <div className="space-y-4">
               <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200/80 overflow-hidden">
                 {EVENT_DEFINITIONS.map((ev) => {
-                  const isChecked = Boolean(
-                    (draftMeta.events || DEFAULT_META_EVENTS)[ev.key]
-                  );
+                  const isChecked =
+                    savedPixelValid &&
+                    Boolean((draftMeta.events || DEFAULT_META_EVENTS)[ev.key]);
                   const stat = perEventStats[ev.metaName] || {
                     total: 0,
                     browserCount: 0,
                     serverCount: 0,
                     lastTimestamp: undefined,
                   };
-                  const showSilentChip = isChecked && stat.total === 0;
+                  const showSilentChip = savedPixelValid && isChecked && stat.total === 0;
 
                   return (
                     <div
@@ -2253,7 +2263,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                   </p>
                 </div>
                 <ToggleSwitch
-                  checked={Boolean(draftMeta.enableAdvancedMatching)}
+                  checked={savedPixelValid && Boolean(draftMeta.enableAdvancedMatching)}
                   disabled={!savedPixelValid}
                   onChange={(next) =>
                     setDraftMeta((prev) => ({

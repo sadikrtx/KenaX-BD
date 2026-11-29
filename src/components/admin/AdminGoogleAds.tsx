@@ -549,17 +549,11 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
     return missing;
   }, [savedHasAdsId, savedPurchaseLabel]);
 
-  // Normalize Google events from client-side log (ONLY Google or 'all' events)
+  // Normalize Google events from client-side log (ONLY strictly Google events, and only when configured)
   const googleEvents = useMemo<NormalizedGoogleEvent[]>(() => {
+    if (!savedHasAnyId) return [];
     return rawBrowserLogs
-      .filter((ev) => {
-        if (ev.platform === 'google') return true;
-        if (ev.platform === 'all') {
-          const ch = String(ev.channel || '').toLowerCase();
-          return ch.includes('google') || ch.includes('ga4') || ch.includes('gtag') || ch.includes('gtm');
-        }
-        return false;
-      })
+      .filter((ev) => ev.platform === 'google')
       .map((ev) => {
         const payload = ev.payload || {};
         const rawVal = payload.value ?? payload.amount;
@@ -591,7 +585,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
           isTest,
         };
       });
-  }, [rawBrowserLogs]);
+  }, [rawBrowserLogs, savedHasAnyId]);
 
   // Last 7 days event count (Proof-of-Life)
   const last7DaysEventCount = useMemo(() => {
@@ -1653,7 +1647,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                 <div className="flex items-center gap-2 shrink-0">
                   {!savedHasAnyId && <Lock className="h-4 w-4 text-slate-400" />}
                   <ToggleSwitch
-                    checked={Boolean(draft.enabled)}
+                    checked={savedHasAnyId && Boolean(draft.enabled)}
                     disabled={!savedHasAnyId}
                     onChange={(next) => setDraft((prev) => ({ ...prev, enabled: next }))}
                     ariaLabel={isBn ? 'গুগল ট্র্যাকিং চালু বা বন্ধ' : 'Toggle Google Tracking'}
@@ -2406,7 +2400,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                     </p>
                   </div>
                   <ToggleSwitch
-                    checked={Boolean(draft.enabled)}
+                    checked={savedHasAnyId && Boolean(draft.enabled)}
                     disabled={!savedHasAnyId}
                     onChange={(next) => setDraft((prev) => ({ ...prev, enabled: next }))}
                     ariaLabel={isBn ? 'গুগল ট্র্যাকিং চালু বা বন্ধ' : 'Enable Google Tracking'}
@@ -2438,7 +2432,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                     </p>
                   </div>
                   <ToggleSwitch
-                    checked={Boolean(draft.enableEnhancedConversions)}
+                    checked={savedHasFullAdsConversion && Boolean(draft.enableEnhancedConversions)}
                     disabled={!savedHasFullAdsConversion}
                     onChange={(next) => setDraft((prev) => ({ ...prev, enableEnhancedConversions: next }))}
                     ariaLabel={isBn ? 'এনহ্যান্সড কনভার্সন চালু বা বন্ধ' : 'Toggle Enhanced Conversions'}
@@ -2458,7 +2452,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                     </p>
                   </div>
                   <ToggleSwitch
-                    checked={Boolean(draft.enableEnhancedEcommerce)}
+                    checked={savedHasAnyId && Boolean(draft.enableEnhancedEcommerce)}
                     disabled={!savedHasAnyId}
                     onChange={(next) => setDraft((prev) => ({ ...prev, enableEnhancedEcommerce: next }))}
                     ariaLabel={isBn ? 'GA4 dataLayer চালু বা বন্ধ' : 'Toggle GA4 Enhanced E-commerce dataLayer'}
@@ -2484,7 +2478,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
 
               <div className="divide-y divide-slate-100">
                 {GA4_EVENT_DEFINITIONS.map((def) => {
-                  const isOn = Boolean((draft.events || DEFAULT_GOOGLE_EVENTS)[def.key]);
+                  const isOn = savedHasAnyId && Boolean((draft.events || DEFAULT_GOOGLE_EVENTS)[def.key]);
                   const stats = eventStatsMap[def.ga4Name];
                   const count = stats?.count || 0;
                   return (
@@ -2505,6 +2499,10 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                               {isBn
                                 ? `শেষ: ${formatDateTime(stats.lastTimestamp, true)} · মোট ${formatNum(count, true)} বার`
                                 : `Last: ${formatDateTime(stats.lastTimestamp, false)} · Total ${count}`}
+                            </span>
+                          ) : !savedHasAnyId ? (
+                            <span className="text-slate-400">
+                              {isBn ? 'সংযুক্ত নয় — বন্ধ' : 'Not connected — Off'}
                             </span>
                           ) : isOn ? (
                             <span className="font-medium text-amber-700">

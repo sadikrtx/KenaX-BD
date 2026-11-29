@@ -23,7 +23,9 @@ import {
   ShopFilterState,
   ShopSortOption,
 } from './components/ShopCatalogView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import { resolveCartItemMaxStock } from './utils/deliveryZoneHelper';
 
 const TrackOrderView = lazyWithRetry(() =>
   import('./components/TrackOrderView').then((m) => ({ default: m.TrackOrderView }))
@@ -180,6 +182,7 @@ import {
   subscribeToLandingPages,
   getLandingPagesFromDB,
   subscribeToReviews,
+  clearCustomerSessionToken,
 } from './lib/firebase';
 import { onAuthStateChanged, type User as FirebaseAuthUser } from 'firebase/auth';
 import {
@@ -357,28 +360,30 @@ export default function App() {
         return urlView;
       }
 
-      // 7. Direct persistent saved view
-      const savedView = localStorage.getItem('kenax_current_view');
-      if (savedView) {
-        if (savedView === 'admin-dashboard' || savedView === 'admin') {
-          if (loadStaffSession()) {
-            return 'admin-dashboard';
+      // 7. Direct persistent saved view (only when landing on bare root with no query params)
+      if ((pathname === '' || pathname === '/') && !window.location.search) {
+        const savedView = localStorage.getItem('kenax_current_view');
+        if (savedView) {
+          if (savedView === 'admin-dashboard' || savedView === 'admin') {
+            if (loadStaffSession()) {
+              return 'admin-dashboard';
+            }
+            localStorage.setItem('kenax_current_view', 'home');
+            return 'home';
           }
-          localStorage.setItem('kenax_current_view', 'home');
-          return 'home';
+          if (
+            savedView === 'seller-portal' ||
+            savedView === 'reseller-portal' ||
+            savedView === 'partner-login' ||
+            savedView === 'product' ||
+            savedView === 'landing-page' ||
+            savedView === 'order-success'
+          ) {
+            localStorage.setItem('kenax_current_view', 'home');
+            return 'home';
+          }
+          return savedView;
         }
-        if (
-          savedView === 'seller-portal' ||
-          savedView === 'reseller-portal' ||
-          savedView === 'partner-login' ||
-          savedView === 'product' ||
-          savedView === 'landing-page' ||
-          savedView === 'order-success'
-        ) {
-          localStorage.setItem('kenax_current_view', 'home');
-          return 'home';
-        }
-        return savedView;
       }
     } catch {}
     return 'home';
@@ -705,8 +710,17 @@ export default function App() {
     return id;
   });
 
-  // Freshly Placed Order State (in-memory only for /order-success; never persisted to localStorage)
-  const [justPlacedOrder, setJustPlacedOrder] = useState<Order | null>(null);
+  // Freshly Placed Order State (persisted for /order-success so page refreshes keep the order summary)
+  const [justPlacedOrder, setJustPlacedOrder] = useState<Order | null>(() => {
+    try {
+      const raw = localStorage.getItem('kenax_last_placed_order');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.id) return parsed;
+      }
+    } catch {}
+    return null;
+  });
 
   // Database Data States (Cloud Firestore Single Source of Truth — no browser-local shared caches)
   const [products, setProducts] = useState<Product[]>([]);
@@ -1441,6 +1455,15 @@ export default function App() {
     };
   }, [selectedProductForDetail?.id]);
 
+  const closeAllOverlays = (opts?: { keepCheckout?: boolean }) => {
+    setIsCartOpen(false);
+    if (!opts?.keepCheckout) setIsCheckoutOpen(false);
+    setIsAIAssistantOpen(false);
+    setIsCustomerAuthOpen(false);
+    setIsAdminLoginOpen(false);
+    setIsPolicyModalOpen(false);
+  };
+
   function navigateStorefront(
     targetView: string,
     opts?: {
@@ -1460,6 +1483,7 @@ export default function App() {
     }
   ) {
     const cleanTarget = (targetView || 'home').trim();
+    closeAllOverlays({ keepCheckout: cleanTarget === 'checkout' });
     const s = shopStateRef.current;
 
     if (cleanTarget === 'home') {
@@ -1889,6 +1913,7 @@ export default function App() {
   };
 
   const handleOpenProductDetail = (product: Product, _forceStandardView = false) => {
+    closeAllOverlays();
     const currentScrollY = window.scrollY;
 
     // Track navigation history: if currently viewing a product and clicking another product (e.g. related/similar products),
@@ -2105,6 +2130,7 @@ export default function App() {
 
     const onPopState = (event: PopStateEvent) => {
       try {
+        closeAllOverlays();
         const pathname = (window.location.pathname || '').toLowerCase().replace(/\/$/, '');
         const hash = (window.location.hash || '').toLowerCase();
         const urlParams = new URLSearchParams(window.location.search);
@@ -2837,6 +2863,10 @@ export default function App() {
     };
   };
 
+  const lastAddToCartRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+  const cartRef = useRef<OrderItem[]>(cart);
+  cartRef.current = cart;
+
   const handleAddToCart = (
     product: Product,
     quantity = 1,
@@ -2850,6 +2880,15 @@ export default function App() {
       price?: number;
     }
   ) => {
+    // Guard against rapid duplicate clicks / double dispatch within 150ms for the exact same product + variant
+    const dedupeKey = `${product.id}|${variant || ''}`;
+    const nowTs = Date.now();
+    if (lastAddToCartRef.current.key === dedupeKey && nowTs - lastAddToCartRef.current.ts < 150) {
+      return;
+    }
+    lastAddToCartRef.current = { key: dedupeKey, ts: nowTs };
+
+    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
     const { exactImage, detectedColor, detectedColorImage, detectedSize, resolvedPrice } =
       resolveVariantSelectionDetails(product, variant, customImage, variantMeta);
 
@@ -2868,36 +2907,44 @@ export default function App() {
       });
     }
 
-    let nextCart: OrderItem[] = [];
-    setCart((prev) => {
-      const newItem: OrderItem = {
-        productId: product.id,
-        productName: product.name,
-        productImage: customImage || detectedColorImage || exactImage,
-        ...(detectedColor ? { selectedColor: detectedColor } : {}),
-        ...(detectedSize ? { selectedSize: detectedSize } : {}),
-        ...(detectedColorImage || (customImage && customImage.trim() !== '')
-          ? { selectedColorImage: detectedColorImage || customImage }
-          : {}),
-        quantity,
-        price: resolvedPrice,
-        total: resolvedPrice * quantity,
-        ...(variant ? { variant } : {}),
-        ...(variantMeta?.variantId ? { variantId: variantMeta.variantId } : {}),
-        ...(variantMeta?.variantAttributes && Object.keys(variantMeta.variantAttributes).length > 0
-          ? { variantAttributes: variantMeta.variantAttributes }
-          : {}),
-      };
-      nextCart = sanitizeCart([...prev, newItem]);
-      return nextCart;
-    });
+    const newItem: OrderItem = {
+      productId: product.id,
+      productName: product.name,
+      productImage: customImage || detectedColorImage || exactImage,
+      ...(detectedColor ? { selectedColor: detectedColor } : {}),
+      ...(detectedSize ? { selectedSize: detectedSize } : {}),
+      ...(detectedColorImage || (customImage && customImage.trim() !== '')
+        ? { selectedColorImage: detectedColorImage || customImage }
+        : {}),
+      quantity: safeQty,
+      price: resolvedPrice,
+      total: resolvedPrice * safeQty,
+      ...(variant ? { variant } : {}),
+      ...(variantMeta?.variantId ? { variantId: variantMeta.variantId } : {}),
+      ...(variantMeta?.variantAttributes && Object.keys(variantMeta.variantAttributes).length > 0
+        ? { variantAttributes: variantMeta.variantAttributes }
+        : {}),
+    };
+
+    const clampCartItemStock = (items: OrderItem[]): OrderItem[] =>
+      items.map((it) => {
+        const maxStock = resolveCartItemMaxStock(it, products);
+        if (maxStock > 0 && it.quantity > maxStock) {
+          return { ...it, quantity: maxStock, total: it.price * maxStock };
+        }
+        return it;
+      });
+
+    const computedNextCart = clampCartItemStock(sanitizeCart([...cartRef.current, newItem]));
+    cartRef.current = computedNextCart;
+    setCart((prev) => clampCartItemStock(sanitizeCart([...prev, newItem])));
 
     setIsCartOpen(true);
-    syncCartActivity(nextCart, product);
-    recordProductAction(product.id, 'add_to_cart', quantity);
+    syncCartActivity(computedNextCart, product);
+    recordProductAction(product.id, 'add_to_cart', safeQty);
 
     // Multi-Channel AddToCart tracking (Meta Pixel, CAPI, TikTok, GA4)
-    trackPixelAddToCart(product, quantity, variant, siteSettings);
+    trackPixelAddToCart(product, safeQty, variant, siteSettings);
   };
 
   const handleBuyNow = (
@@ -2952,6 +2999,12 @@ export default function App() {
         : {}),
     };
 
+    const maxStock = resolveCartItemMaxStock(singleItem, products);
+    if (maxStock > 0 && singleItem.quantity > maxStock) {
+      singleItem.quantity = maxStock;
+      singleItem.total = resolvedPrice * maxStock;
+    }
+
     checkoutItemsRef.current = [singleItem];
     setCheckoutItems([singleItem]);
     if (currentViewRef.current !== 'checkout') {
@@ -2974,14 +3027,18 @@ export default function App() {
         ? item.productId === productId && (item.variant || '') === (targetVariant || '')
         : item.productId === productId;
 
-    let nextCart: OrderItem[] = [];
-    setCart((prev) => {
-      nextCart = prev.map((item) =>
-        matchesTarget(item) ? { ...item, quantity, total: quantity * item.price } : item
-      );
-      return nextCart;
-    });
-    syncCartActivity(nextCart);
+    const applyQty = (list: OrderItem[]) =>
+      list.map((item) => {
+        if (!matchesTarget(item)) return item;
+        const maxStock = resolveCartItemMaxStock(item, products);
+        const clampedQty = maxStock > 0 ? Math.min(quantity, maxStock) : quantity;
+        return { ...item, quantity: clampedQty, total: clampedQty * item.price };
+      });
+
+    const computedNext = applyQty(cartRef.current);
+    cartRef.current = computedNext;
+    setCart((prev) => applyQty(prev));
+    syncCartActivity(computedNext);
   };
 
   const handleRemoveCartItem = (productId: string, targetVariant?: string) => {
@@ -2990,13 +3047,11 @@ export default function App() {
         ? !(item.productId === productId && (item.variant || '') === (targetVariant || ''))
         : item.productId !== productId;
 
-    let nextCart: OrderItem[] = [];
-    setCart((prev) => {
-      nextCart = prev.filter(keepItem);
-      return nextCart;
-    });
+    const computedNext = cartRef.current.filter(keepItem);
+    cartRef.current = computedNext;
+    setCart((prev) => prev.filter(keepItem));
     setCheckoutItems((prev) => prev.filter(keepItem));
-    syncCartActivity(nextCart);
+    syncCartActivity(computedNext);
   };
 
   const handleUpdateCartItem = (
@@ -3012,21 +3067,23 @@ export default function App() {
     const applyUpdates = (item: OrderItem): OrderItem => {
       if (!matchesTarget(item)) return item;
       const next = { ...item, ...updates };
+      if (updates.quantity !== undefined) {
+        const maxStock = resolveCartItemMaxStock(next, products);
+        if (maxStock > 0 && next.quantity > maxStock) {
+          next.quantity = maxStock;
+        }
+      }
       if (updates.price !== undefined || updates.quantity !== undefined) {
         next.total = Number(next.price || 0) * Number(next.quantity || 1);
       }
       return next;
     };
 
-    let nextCart: OrderItem[] = [];
-    setCart((prev) => {
-      nextCart = prev.map(applyUpdates);
-      return nextCart;
-    });
-
+    const computedNext = cartRef.current.map(applyUpdates);
+    cartRef.current = computedNext;
+    setCart((prev) => prev.map(applyUpdates));
     setCheckoutItems((prev) => prev.map(applyUpdates));
-
-    syncCartActivity(nextCart);
+    syncCartActivity(computedNext);
   };
 
   const handleToggleWishlist = (product: Product) => {
@@ -3042,8 +3099,27 @@ export default function App() {
     });
   };
 
-  // Coupon handling
-  const handleApplyCoupon = (code: string, silent: boolean = false): boolean => {
+  // Coupon handling — returns specific, accurate validation errors (never generic "invalid" for min-spend/expired/inactive)
+  const handleApplyCoupon = (
+    code: string,
+    _silent: boolean = false
+  ): { ok: boolean; error?: string } => {
+    const isEn = (() => {
+      try {
+        return localStorage.getItem('kenax_language') === 'en';
+      } catch {
+        return false;
+      }
+    })();
+
+    const trimmedCode = (code || '').trim().toUpperCase();
+    if (!trimmedCode) {
+      return {
+        ok: false,
+        error: isEn ? 'Please enter a coupon code.' : 'অনুগ্রহ করে কুপন কোড লিখুন।',
+      };
+    }
+
     let couponList = INITIAL_COUPONS;
     try {
       const savedCoupons = localStorage.getItem('kenax_coupons');
@@ -3056,16 +3132,42 @@ export default function App() {
     } catch {}
 
     const coupon = couponList.find(
-      (c) => c.code && c.code.toUpperCase() === code.toUpperCase() && c.isActive
+      (c) => c.code && c.code.trim().toUpperCase() === trimmedCode
     );
-    if (!coupon) return false;
+    if (!coupon) {
+      return {
+        ok: false,
+        error: isEn ? 'Invalid coupon code.' : 'কুপন কোডটি সঠিক নয়।',
+      };
+    }
+
+    if (coupon.isActive === false) {
+      return {
+        ok: false,
+        error: isEn ? 'This coupon is currently inactive.' : 'এই কুপনটি বর্তমানে সক্রিয় নয়।',
+      };
+    }
+
+    const expiryRaw = (coupon as any).expiryDate || (coupon as any).expiresAt;
+    if (expiryRaw) {
+      const expiryMs = new Date(expiryRaw).getTime();
+      if (!Number.isNaN(expiryMs) && expiryMs < Date.now()) {
+        return {
+          ok: false,
+          error: isEn ? 'This coupon has expired.' : 'এই কুপনটির মেয়াদ শেষ হয়ে গেছে।',
+        };
+      }
+    }
 
     const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    if (subtotal > 0 && subtotal < coupon.minSpend) {
-      if (!silent) {
-        alert(`Minimum spend of ৳${coupon.minSpend} required for coupon ${coupon.code}`);
-      }
-      return false;
+    if (coupon.minSpend > 0 && subtotal < coupon.minSpend) {
+      const minText = coupon.minSpend.toLocaleString('en-BD');
+      return {
+        ok: false,
+        error: isEn
+          ? `Minimum spend of ৳${minText} is required for coupon ${coupon.code}.`
+          : `এই কুপনের জন্য কমপক্ষে ৳${minText} কিনতে হবে।`,
+      };
     }
 
     let discount = 0;
@@ -3082,7 +3184,7 @@ export default function App() {
 
     setAppliedCoupon(coupon.code);
     setDiscountAmount(Math.round(discount));
-    return true;
+    return { ok: true };
   };
 
   // Recalculate discount or auto-apply pending popup coupon (P1) when cart changes
@@ -3112,7 +3214,13 @@ export default function App() {
     const coupon = couponList.find(
       (c) => c.code && c.code.toUpperCase() === codeToTry.toUpperCase() && c.isActive
     );
-    if (!coupon) return;
+    if (!coupon) {
+      if (appliedCoupon) {
+        setAppliedCoupon(null);
+        setDiscountAmount(0);
+      }
+      return;
+    }
 
     const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
     if (subtotal >= coupon.minSpend && subtotal > 0) {
@@ -3128,6 +3236,9 @@ export default function App() {
       const roundedDiscount = Math.round(discount);
       setAppliedCoupon((prev) => (prev === coupon.code ? prev : coupon.code));
       setDiscountAmount((prev) => (prev === roundedDiscount ? prev : roundedDiscount));
+    } else if (appliedCoupon) {
+      setAppliedCoupon(null);
+      setDiscountAmount(0);
     }
   }, [cart, appliedCoupon]);
 
@@ -3166,14 +3277,7 @@ export default function App() {
   const handleCloseCheckout = () => {
     setIsCheckoutOpen(false);
     setCheckoutOrderSource('manual');
-    const itemsToSave = checkoutItemsRef.current;
-    if (itemsToSave && itemsToSave.length > 0 && currentViewRef.current !== 'checkout') {
-      setCart((prev) => {
-        const next = sanitizeCart([...prev, ...itemsToSave]);
-        syncCartActivity(next);
-        return next;
-      });
-    }
+    // Never merge checkoutItems back into cart — cart already contains the user's cart items and merging doubled quantities
     checkoutItemsRef.current = [];
     setCheckoutItems([]);
     if (currentViewRef.current === 'checkout') {
@@ -3217,6 +3321,7 @@ export default function App() {
     setCheckoutItems([]);
     setIsCheckoutOpen(false);
     setJustPlacedOrder(newOrder);
+    safeSetLocalStorage('kenax_last_placed_order', JSON.stringify(newOrder));
     if (newOrder.orderSource !== 'landing_page') {
       navigateStorefront('order-success', { replace: true });
     }
@@ -3384,6 +3489,8 @@ export default function App() {
     setCurrentStaff(null);
     setCurrentRole('customer');
     localStorage.removeItem('kenax_current_customer');
+    localStorage.removeItem('kenax_last_placed_order');
+    clearCustomerSessionToken();
     clearStaffSession();
     localStorage.removeItem('kenax_cart');
     localStorage.removeItem('kenax_wishlist');
@@ -4466,7 +4573,7 @@ export default function App() {
                       7-Day Easy Return
                     </h3>
                     <p className="text-sm text-[#5C5A57] mt-1.5 leading-relaxed">
-                      Carefully packed at our Dhaka studio with hassle-free exchanges and returns.
+                      Carefully packed at our Tangail studio with hassle-free exchanges and returns.
                     </p>
                   </div>
                 </div>
@@ -4522,6 +4629,7 @@ export default function App() {
             homeSliderSections={siteSettings.homeSliderSections}
             reviewStatsByProductId={reviewStatsByProductId}
             lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
+            isLoading={!productsLoaded}
           />
         )}
 
@@ -4541,6 +4649,7 @@ export default function App() {
             onNavigate={handleNavigate}
             siteSettings={siteSettings}
             onUpdateSettings={handleUpdateSettings}
+            isLoading={!productsLoaded}
           />
         )}
 
@@ -4564,97 +4673,179 @@ export default function App() {
           }
           if (lpResolution.kind === 'active') {
             return (
-              <ProductLandingPageView
-                landingPage={lpResolution.page}
-                product={lpResolution.product}
-                allProducts={publishedProducts}
-                variantTypes={variantTypes}
-                siteSettings={siteSettings}
-                onSelectProduct={(p) => handleOpenProductDetail(p)}
-                onAddToCart={(p, qty, variant, customImg, variantMeta) =>
-                  handleAddToCart(p, qty, variant, customImg, variantMeta)
+              <ErrorBoundary
+                fallback={
+                  <div className="min-h-[60vh] flex items-center justify-center p-6">
+                    <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-sm">
+                      <h2 className="text-xl font-bold text-slate-900 mb-2">এই পেজটি এখন পাওয়া যাচ্ছে না</h2>
+                      <p className="text-sm text-slate-600 mb-6">
+                        দুঃখিত, এই অফার পেজটি লোড করা যায়নি। আমাদের হোম পেজ থেকে সব পণ্য দেখতে পারেন।
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('home')}
+                        className="px-6 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm cursor-pointer"
+                      >
+                        হোম পেজে ফিরুন
+                      </button>
+                    </div>
+                  </div>
                 }
-                onBuyNow={(p, qty, variant, customImg, variantMeta) =>
-                  handleBuyNow(p, qty, variant, customImg, 'landing_page', variantMeta)
-                }
-                onOrderPlaced={handleOrderPlaced}
-                onBackToStore={() => handleNavigate('home')}
-                onOpenPolicy={(slug) => handleOpenPolicy(slug)}
-              />
+              >
+                <ProductLandingPageView
+                  landingPage={lpResolution.page}
+                  product={lpResolution.product}
+                  allProducts={publishedProducts}
+                  variantTypes={variantTypes}
+                  siteSettings={siteSettings}
+                  onSelectProduct={(p) => handleOpenProductDetail(p)}
+                  onAddToCart={(p, qty, variant, customImg, variantMeta) =>
+                    handleAddToCart(p, qty, variant, customImg, variantMeta)
+                  }
+                  onBuyNow={(p, qty, variant, customImg, variantMeta) =>
+                    handleBuyNow(p, qty, variant, customImg, 'landing_page', variantMeta)
+                  }
+                  onOrderPlaced={handleOrderPlaced}
+                  onBackToStore={() => handleNavigate('home')}
+                  onOpenPolicy={(slug) => handleOpenPolicy(slug)}
+                />
+              </ErrorBoundary>
             );
           }
           return (
-            <ProductLandingPageView
-              product={null}
-              allProducts={publishedProducts}
-              variantTypes={variantTypes}
-              siteSettings={siteSettings}
-              unavailableState={{
-                reasonBn:
-                  lpResolution.kind === 'unavailable'
-                    ? lpResolution.reasonBn
-                    : 'দুঃখিত, এই অফার পেজটি বর্তমানে চালু নেই বা খুঁজে পাওয়া যায়নি।',
-                linkedStoreProduct:
-                  lpResolution.kind === 'unavailable'
-                    ? lpResolution.linkedStoreProduct
-                    : null,
-              }}
-              onSelectProduct={(p) => handleOpenProductDetail(p)}
-              onBackToStore={() => handleNavigate('home')}
-              onOpenPolicy={(slug) => handleOpenPolicy(slug)}
-            />
+            <ErrorBoundary
+              fallback={
+                <div className="min-h-[60vh] flex items-center justify-center p-6">
+                  <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-sm">
+                    <h2 className="text-xl font-bold text-slate-900 mb-2">এই পেজটি এখন পাওয়া যাচ্ছে না</h2>
+                    <p className="text-sm text-slate-600 mb-6">
+                      দুঃখিত, এই অফার পেজটি বর্তমানে চালু নেই বা খুঁজে পাওয়া যায়নি।
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleNavigate('home')}
+                      className="px-6 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm cursor-pointer"
+                    >
+                      হোম পেজে ফিরুন
+                    </button>
+                  </div>
+                </div>
+              }
+            >
+              <ProductLandingPageView
+                product={null}
+                allProducts={publishedProducts}
+                variantTypes={variantTypes}
+                siteSettings={siteSettings}
+                unavailableState={{
+                  reasonBn:
+                    lpResolution.kind === 'unavailable'
+                      ? lpResolution.reasonBn
+                      : 'দুঃখিত, এই অফার পেজটি বর্তমানে চালু নেই বা খুঁজে পাওয়া যায়নি।',
+                  linkedStoreProduct:
+                    lpResolution.kind === 'unavailable'
+                      ? lpResolution.linkedStoreProduct
+                      : null,
+                }}
+                onSelectProduct={(p) => handleOpenProductDetail(p)}
+                onBackToStore={() => handleNavigate('home')}
+                onOpenPolicy={(slug) => handleOpenPolicy(slug)}
+              />
+            </ErrorBoundary>
           );
         })()}
 
-        {/* VIEW: Dedicated Product Page */}
-        {currentView === 'product' && (
-          ((selectedProductForDetail && isProductPublished(selectedProductForDetail)) || publishedProducts.length > 0) ? (
-            <ProductPageView
-              product={
-                (selectedProductForDetail && isProductPublished(selectedProductForDetail)
-                  ? selectedProductForDetail
-                  : null) || publishedProducts[0]
-              }
-              allProducts={publishedProducts}
-              variantTypes={variantTypes}
-              onSelectProduct={(p) => handleOpenProductDetail(p)}
-              onAddToCart={(p, qty, variant, customImg, variantMeta) => handleAddToCart(p, qty, variant, customImg, variantMeta)}
-              onBuyNow={(p, qty, variant, customImg, variantMeta) => handleBuyNow(p, qty, variant, customImg, 'manual', variantMeta)}
-              onToggleWishlist={handleToggleWishlist}
-              isWishlisted={Boolean(
-                ((selectedProductForDetail && isProductPublished(selectedProductForDetail)
-                  ? selectedProductForDetail
-                  : null) || publishedProducts[0]) &&
-                  wishlist.some(
-                    (w) =>
-                      w.id ===
-                      ((selectedProductForDetail && isProductPublished(selectedProductForDetail)
-                        ? selectedProductForDetail
-                        : null) || publishedProducts[0]).id
-                  )
-              )}
-              wishlist={wishlist}
-              currentRole={currentRole}
-              isLoggedIn={Boolean(currentCustomer)}
-              onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-              onNavigate={handleNavigate}
-              onSelectCategory={(cat, subcat) => {
-                handleSelectCategory(cat, subcat || 'All');
-              }}
-              insideDhakaFee={siteSettings.insideDhakaDeliveryFee}
-              outsideDhakaFee={siteSettings.outsideDhakaDeliveryFee}
-              orders={orders}
-              currentCustomer={currentCustomer}
-              onBack={handleBackFromProduct}
-              previousItem={productNavHistory.length > 0 ? productNavHistory[productNavHistory.length - 1] : null}
-              siteSettings={siteSettings}
-            />
-          ) : (
-            <div className="min-h-[50vh] flex items-center justify-center py-12">
-              <div className="w-8 h-8 border-4 border-sky-600 border-t-transparent rounded-full animate-spin" />
+        {/* VIEW: Dedicated Product Page — NEVER fall back to publishedProducts[0] on invalid/missing product IDs */}
+        {currentView === 'product' && (() => {
+          const urlProdId = (() => {
+            try {
+              const p = new URLSearchParams(window.location.search);
+              return (p.get('product') || p.get('p') || p.get('id') || '').trim();
+            } catch {
+              return '';
+            }
+          })();
+
+          let resolvedProduct: Product | null = null;
+          if (urlProdId) {
+            const lower = urlProdId.toLowerCase();
+            resolvedProduct =
+              publishedProducts.find(
+                (p) =>
+                  p.id === urlProdId ||
+                  p.id.toLowerCase() === lower ||
+                  (p.slug && p.slug.toLowerCase() === lower) ||
+                  (p.sku && p.sku.toLowerCase() === lower)
+              ) || null;
+          } else if (selectedProductForDetail && isProductPublished(selectedProductForDetail)) {
+            resolvedProduct = selectedProductForDetail;
+          }
+
+          if (resolvedProduct) {
+            return (
+              <ProductPageView
+                product={resolvedProduct}
+                allProducts={publishedProducts}
+                variantTypes={variantTypes}
+                onSelectProduct={(p) => handleOpenProductDetail(p)}
+                onAddToCart={(p, qty, variant, customImg, variantMeta) => handleAddToCart(p, qty, variant, customImg, variantMeta)}
+                onBuyNow={(p, qty, variant, customImg, variantMeta) => handleBuyNow(p, qty, variant, customImg, 'manual', variantMeta)}
+                onToggleWishlist={handleToggleWishlist}
+                isWishlisted={wishlist.some((w) => w.id === resolvedProduct!.id)}
+                wishlist={wishlist}
+                currentRole={currentRole}
+                isLoggedIn={Boolean(currentCustomer)}
+                onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                onNavigate={handleNavigate}
+                onSelectCategory={(cat, subcat) => {
+                  handleSelectCategory(cat, subcat || 'All');
+                }}
+                insideDhakaFee={siteSettings.insideDhakaDeliveryFee}
+                outsideDhakaFee={siteSettings.outsideDhakaDeliveryFee}
+                orders={orders}
+                currentCustomer={currentCustomer}
+                onBack={handleBackFromProduct}
+                previousItem={productNavHistory.length > 0 ? productNavHistory[productNavHistory.length - 1] : null}
+                siteSettings={siteSettings}
+              />
+            );
+          }
+
+          if (!productsLoaded) {
+            return (
+              <div className="min-h-[50vh] flex items-center justify-center py-12">
+                <div className="w-8 h-8 border-4 border-[#0E6B5C] border-t-transparent rounded-full animate-spin" />
+              </div>
+            );
+          }
+
+          return (
+            <div className="min-h-[55vh] flex items-center justify-center px-4 py-16">
+              <div className="max-w-md w-full bg-white rounded-2xl border border-[#EDE7DD] p-8 text-center shadow-sm">
+                <h1 className="text-xl font-bold text-[#1B1B1B] mb-2">পণ্যটি পাওয়া যায়নি</h1>
+                <p className="text-sm text-[#5C5A57] mb-6">
+                  দুঃখিত, আপনি যে পণ্যটি খুঁজছেন তা এখন স্টকে নেই বা সরিয়ে ফেলা হয়েছে।
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('shop')}
+                    className="px-5 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    শপে ফিরুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('home')}
+                    className="px-5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white hover:bg-[#FAF6F0] text-[#1B1B1B] text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    হোম পেজ
+                  </button>
+                </div>
+              </div>
             </div>
-          )
-        )}
+          );
+        })()}
 
         {/* VIEW: Track Order */}
         {(currentView === 'track' || currentView === 'track-order') && (
@@ -4704,6 +4895,7 @@ export default function App() {
               products={publishedProducts}
               currentCustomer={currentCustomer}
               onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+              onLogout={handleCustomerLogout}
             />
           ) : (
             <AuthPageView
@@ -4863,6 +5055,26 @@ export default function App() {
         {currentView === 'order-success' && (
           <OrderSuccessPageView
             order={justPlacedOrder}
+            currentCustomer={currentCustomer}
+            onCustomerClaimed={(claimedCustomer) => {
+              setCurrentCustomer(claimedCustomer);
+              try {
+                localStorage.setItem('kenax_current_customer', JSON.stringify(claimedCustomer));
+              } catch {}
+              fetchCustomerOrdersFromDB(claimedCustomer)
+                .then((custOrders) => {
+                  if (custOrders && custOrders.length > 0) {
+                    setOrders((prev) => {
+                      const merged = [...custOrders];
+                      prev.forEach((o) => {
+                        if (!merged.some((m) => m.id === o.id)) merged.push(o);
+                      });
+                      return merged;
+                    });
+                  }
+                })
+                .catch(() => {});
+            }}
             onTrackOrder={(orderToTrack) => {
               setSelectedTrackOrder(orderToTrack);
               navigateStorefront('track');
@@ -4872,6 +5084,68 @@ export default function App() {
             }}
           />
         )}
+
+        {/* VIEW: Clean Not-Found Fallback for unknown ?view= routes (never render blank main) */}
+        {(() => {
+          const knownViews = new Set([
+            'home',
+            'shop',
+            'tag-view',
+            'landing-page',
+            'lp',
+            'product',
+            'track',
+            'track-order',
+            'customer-dashboard',
+            'about',
+            'contact',
+            'policy',
+            'policies',
+            'faq',
+            'help',
+            'terms',
+            'privacy',
+            'refund',
+            'return',
+            'exchange',
+            'auth',
+            'login',
+            'register',
+            'checkout',
+            'order-success',
+          ]);
+          const isKnown =
+            knownViews.has(currentView) ||
+            currentView.startsWith('tag:') ||
+            currentView.startsWith('tag-');
+          if (isKnown) return null;
+          return (
+            <div className="min-h-[55vh] flex items-center justify-center px-4 py-16">
+              <div className="max-w-md w-full bg-white rounded-2xl border border-[#EDE7DD] p-8 text-center shadow-sm">
+                <h1 className="text-xl font-bold text-[#1B1B1B] mb-2">পেজটি পাওয়া যায়নি</h1>
+                <p className="text-sm text-[#5C5A57] mb-6">
+                  দুঃখিত, আপনি যে পেজটি খুঁজছেন তা আমাদের স্টোরে নেই বা সরিয়ে ফেলা হয়েছে।
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('home')}
+                    className="px-5 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    হোম পেজে যান
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('shop')}
+                    className="px-5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white hover:bg-[#FAF6F0] text-[#1B1B1B] text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    সব পণ্য দেখুন
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
             </React.Suspense>
         </div>
       </main>
@@ -5026,6 +5300,7 @@ export default function App() {
             termsOfServiceText={siteSettings.termsOfService}
             refundPolicyText={siteSettings.refundPolicy}
             faqs={siteSettings.faqs}
+            siteSettings={siteSettings}
           />
         )}
 

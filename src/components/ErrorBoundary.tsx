@@ -24,6 +24,22 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('[KenaX BD] Uncaught Error caught by ErrorBoundary:', error, errorInfo);
+    try {
+      const msg = String(error?.message || error || '');
+      const isChunkError =
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes('Importing a module script failed') ||
+        msg.includes('Loading chunk') ||
+        msg.includes('ChunkLoadError');
+      if (isChunkError && typeof window !== 'undefined') {
+        const key = 'kenax_chunk_reload_once';
+        const lastReload = Number(sessionStorage.getItem(key) || '0');
+        if (!lastReload || Date.now() - lastReload > 15000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+        }
+      }
+    } catch {}
   }
 
   private handleReload = () => {

@@ -14,10 +14,10 @@ import { useLanguage } from '../../context/LanguageContext';
 import { AI_BRAINS_UPDATED_EVENT } from '../../lib/chatBotApiClient';
 import { GMAIL_CONNECTION_UPDATED_EVENT } from '../../lib/emailService';
 import {
-  fetchGatedTabs,
   INTEGRATIONS_UPDATED_EVENT,
   type GatedTabsSnapshot,
 } from '../../lib/integrationsApiClient';
+import { resolveCanonicalGatedTabs } from '../../lib/notificationChannelsResolver';
 import {
   buildSidebarOpenSectionsStorageKey,
   doesSidebarItemMatchQuery,
@@ -263,7 +263,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     let active = true;
     const syncGates = async () => {
       try {
-        const res = await fetchGatedTabs();
+        const res = await resolveCanonicalGatedTabs();
         if (active && res?.ok && res.gatedTabs) {
           setGatedTabs(res.gatedTabs);
         }

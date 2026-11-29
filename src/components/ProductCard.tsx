@@ -10,7 +10,13 @@ import {
 } from '../utils/imageOptimizer';
 import { resolveOriginalImageMedia, getSynchronouslyResolvedMedia } from '../lib/firebase';
 import { getProductStockStatus } from '../utils/stockUtils';
-import { doesProductHaveVariants } from '../utils/variantSystem';
+import {
+  doesProductHaveVariants,
+  resolveProductVariantSchema,
+  isColorAxis,
+  isSizeAxis,
+} from '../utils/variantSystem';
+import { computeProductDiscountPercent } from '../utils/storefrontHelpers';
 import { useLanguage } from '../context/LanguageContext';
 
 export interface ProductReviewStats {
@@ -160,19 +166,10 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
       };
     }, [rawSecondaryImage, product.id]);
 
-    // ONE badge max per product card: Warm Marigold #E9A426 discount badge ONLY if real discount exists
+    // ONE badge max per product card: Warm Marigold #E9A426 discount badge computed strictly from price vs originalPrice
     const discountBadgeText = (() => {
-      if (product.discountType === 'flat' && product.discountValue && product.discountValue > 0) {
-        return `-৳${product.discountValue.toLocaleString('en-BD')}`;
-      }
-      if (product.originalPrice && product.price && product.originalPrice > product.price) {
-        const pct = Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100);
-        if (pct > 0) return `-${pct}%`;
-      }
-      if (product.discountPercent && product.discountPercent > 0) {
-        return `-${Math.round(product.discountPercent)}%`;
-      }
-      return null;
+      const pct = computeProductDiscountPercent(product.price, product.originalPrice);
+      return pct > 0 ? `-${pct}%` : null;
     })();
 
     // Real review rating & count from the same live reviews source as ProductPageView.
@@ -191,6 +188,16 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
     }, [resolvedReviewStats]);
 
     const hasVariants = useMemo(() => doesProductHaveVariants(product), [product]);
+    const variantPromptText = useMemo(() => {
+      if (!hasVariants) return '';
+      const schema = resolveProductVariantSchema(product);
+      const hasColor = schema.axes.some((ax) => isColorAxis(ax));
+      const hasSize = schema.axes.some((ax) => isSizeAxis(ax));
+      if (hasColor && hasSize) return t('রং / সাইজ বেছে নিন', 'Choose colour / size');
+      if (hasColor) return t('রং বেছে নিন', 'Choose colour');
+      if (hasSize) return t('সাইজ বেছে নিন', 'Choose size');
+      return t('ভ্যারিয়েন্ট বেছে নিন', 'Choose variant');
+    }, [hasVariants, product, t]);
 
     const stockStatus = getProductStockStatus(product);
     const isOutOfStock = stockStatus === 'out_of_stock';
@@ -207,7 +214,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
     const handleCardCartClick = (e: React.MouseEvent) => {
       e.stopPropagation();
       if (hasVariants) {
-        emitStorefrontToast(t('রং / সাইজ বেছে নিন', 'Choose colour / size'));
+        emitStorefrontToast(variantPromptText);
         onQuickView(product);
         return;
       }
@@ -217,7 +224,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
     const handleCardOrderClick = (e: React.MouseEvent) => {
       e.stopPropagation();
       if (hasVariants) {
-        emitStorefrontToast(t('রং / সাইজ বেছে নিন', 'Choose colour / size'));
+        emitStorefrontToast(variantPromptText);
         onQuickView(product);
         return;
       }
@@ -432,7 +439,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
                   className="py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] font-semibold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer min-w-0"
                   title={
                     hasVariants
-                      ? t('রং / সাইজ বেছে নিন', 'Choose colour / size')
+                      ? variantPromptText
                       : t('কার্টে যোগ করুন', 'Add to Cart')
                   }
                 >
@@ -446,7 +453,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
                   className="py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-[11px] sm:text-xs flex items-center justify-center transition-colors cursor-pointer min-w-0"
                   title={
                     hasVariants
-                      ? t('রং / সাইজ বেছে নিন', 'Choose colour / size')
+                      ? variantPromptText
                       : t('অর্ডার করুন', 'Order Now')
                   }
                 >

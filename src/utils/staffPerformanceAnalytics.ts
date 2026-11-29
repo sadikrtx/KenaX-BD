@@ -118,8 +118,8 @@ export interface StaffDailyActiveSpan {
 export interface ResolvedDayAttendance {
   staffKey: string;
   dateKey: string;
-  status: StaffAttendanceStatus | 'not_yet';
-  shortCodeBn: 'হা' | 'অন' | 'ছু' | 'সা' | 'অ' | '—';
+  status: StaffAttendanceStatus | 'not_yet' | 'scheduled';
+  shortCodeBn: 'হা' | 'অন' | 'ছু' | 'সা' | 'অ' | 'নি' | 'ছু*' | '—';
   labelBn: string;
   source: StaffAttendanceSource | 'auto_derived';
   isLate: boolean;
@@ -1225,9 +1225,9 @@ export function resolveDayAttendanceForMember(params: {
   const stored = attendanceByKeyAndDate.get(`${normKey}__${dateKey}`);
 
   const statusMeta = (
-    st: StaffAttendanceStatus | 'not_yet',
+    st: StaffAttendanceStatus | 'not_yet' | 'scheduled',
     isLate = false
-  ): { shortCodeBn: 'হা' | 'অন' | 'ছু' | 'সা' | 'অ' | '—'; labelBn: string } => {
+  ): { shortCodeBn: 'হা' | 'অন' | 'ছু' | 'সা' | 'অ' | 'নি' | 'ছু*' | '—'; labelBn: string } => {
     switch (st) {
       case 'present':
         return { shortCodeBn: 'হা', labelBn: isLate ? 'হাজির (দেরি)' : 'হাজির' };
@@ -1239,12 +1239,84 @@ export function resolveDayAttendanceForMember(params: {
         return { shortCodeBn: 'সা', labelBn: 'সাপ্তাহিক ছুটি' };
       case 'absent':
         return { shortCodeBn: 'অন', labelBn: 'অনুপস্থিত' };
+      case 'scheduled':
+        return { shortCodeBn: 'নি', labelBn: 'নির্ধারিত (আসন্ন)' };
       default:
         return { shortCodeBn: '—', labelBn: 'এখনো আসেনি' };
     }
   };
 
-  // 1. Owner override wins
+  // 0a. Future dates (dateKey > todayKey) MUST NEVER be marked as attendance (present/half_day/absent).
+  // Any pre-approved leave or pre-scheduled owner override renders distinctly as 'scheduled' (not counted as attendance).
+  if (dateKey > todayKey) {
+    const futureLeaveCheck = isStaffOnLeaveOnDate(
+      member.key,
+      dateKey,
+      attendanceByKeyAndDate,
+      approvedLeaves
+    );
+    if (futureLeaveCheck.onLeave) {
+      return {
+        staffKey: member.key,
+        dateKey,
+        status: 'scheduled',
+        shortCodeBn: 'ছু*',
+        labelBn: 'নির্ধারিত ছুটি (আসন্ন)',
+        source: 'leave_approved',
+        isLate: false,
+        lateMinutes: 0,
+        leaveRequestId: futureLeaveCheck.leaveRequestId,
+      };
+    }
+    if (stored && stored.source === 'owner_override') {
+      return {
+        staffKey: member.key,
+        dateKey,
+        status: 'scheduled',
+        shortCodeBn: stored.status === 'leave' ? 'ছু*' : 'নি',
+        labelBn:
+          stored.status === 'leave'
+            ? 'নির্ধারিত ছুটি (আসন্ন)'
+            : stored.status === 'weekly_off'
+              ? 'নির্ধারিত ছুটি (সাপ্তাহিক)'
+              : 'নির্ধারিত (আসন্ন)',
+        source: 'owner_override',
+        isLate: false,
+        lateMinutes: 0,
+        note: stored.note,
+      };
+    }
+    return {
+      staffKey: member.key,
+      dateKey,
+      status: 'not_yet',
+      shortCodeBn: '—',
+      labelBn: 'আসন্ন দিন',
+      source: 'auto_derived',
+      isLate: false,
+      lateMinutes: 0,
+    };
+  }
+
+  // 0b. Dates strictly before the staff member joined MUST consistently show 'যোগদানের পূর্বে'
+  // (never mark 1 Nov as 'হাজির' while 2–23 Nov say 'যোগদানের পূর্বে').
+  if (member.joinedAtMs !== null) {
+    const joinedDateKey = toDhakaDateKey(member.joinedAtMs);
+    if (dateKey < joinedDateKey) {
+      return {
+        staffKey: member.key,
+        dateKey,
+        status: 'not_yet',
+        shortCodeBn: '—',
+        labelBn: 'যোগদানের পূর্বে',
+        source: 'auto_derived',
+        isLate: false,
+        lateMinutes: 0,
+      };
+    }
+  }
+
+  // 1. Owner override wins (for today or past dates on/after join date)
   if (stored && stored.source === 'owner_override') {
     const checkMs = parsePerfTimestampMs(stored.checkInTimeIso) ?? earliestActivityMsByDate.get(dateKey) ?? null;
     const lateEval =
@@ -1342,8 +1414,8 @@ export function resolveDayAttendanceForMember(params: {
     };
   }
 
-  // 6. Future / today / before join vs past working day
-  if (dateKey >= todayKey) {
+  // 6. Today (no check-in yet) vs past working day (absent)
+  if (dateKey === todayKey) {
     const meta = statusMeta('not_yet', false);
     return {
       staffKey: member.key,
@@ -1355,24 +1427,6 @@ export function resolveDayAttendanceForMember(params: {
       isLate: false,
       lateMinutes: 0,
     };
-  }
-
-  // If date is before the staff member joined (and they had no activity), don't mark absent before join date
-  if (member.joinedAtMs !== null) {
-    const joinedDateKey = toDhakaDateKey(member.joinedAtMs);
-    if (dateKey < joinedDateKey) {
-      const meta = statusMeta('not_yet', false);
-      return {
-        staffKey: member.key,
-        dateKey,
-        status: 'not_yet',
-        shortCodeBn: meta.shortCodeBn,
-        labelBn: 'যোগদানের পূর্বে',
-        source: 'auto_derived',
-        isLate: false,
-        lateMinutes: 0,
-      };
-    }
   }
 
   const meta = statusMeta('absent', false);
@@ -1485,18 +1539,20 @@ export function computeMonthlyAttendanceForMember(params: {
     });
     days.push(resolved);
 
-    if (resolved.status === 'present') {
-      presentDays++;
-      if (resolved.isLate) lateDays++;
-    } else if (resolved.status === 'half_day') {
-      halfDays++;
-      if (resolved.isLate) lateDays++;
-    } else if (resolved.status === 'absent') {
-      absentDays++;
-    } else if (resolved.status === 'leave') {
-      leaveDays++;
-    } else if (resolved.status === 'weekly_off') {
-      weeklyOffDays++;
+    if (dateKey <= todayKey) {
+      if (resolved.status === 'present') {
+        presentDays++;
+        if (resolved.isLate) lateDays++;
+      } else if (resolved.status === 'half_day') {
+        halfDays++;
+        if (resolved.isLate) lateDays++;
+      } else if (resolved.status === 'absent') {
+        absentDays++;
+      } else if (resolved.status === 'leave') {
+        leaveDays++;
+      } else if (resolved.status === 'weekly_off') {
+        weeklyOffDays++;
+      }
     }
   }
 
@@ -1833,8 +1889,13 @@ export function computeMonthlyPerformanceScore(params: {
     appliedWeightSum += wTgt;
   }
 
+  // Do NOT award a misleading 100 performance score from attendance alone when
+  // delivery performance carries weight (wDel > 0) but the staff member has zero
+  // handled/confirmed orders in the period (deliveryRatePct === null).
+  const hasRequiredOrderPerformance = wDel <= 0 || deliveryRatePct !== null;
+
   const totalScore =
-    appliedWeightSum > 0
+    appliedWeightSum > 0 && hasRequiredOrderPerformance
       ? Math.max(0, Math.min(100, Math.round((weightedEarned / appliedWeightSum) * 100)))
       : null;
 
@@ -1887,6 +1948,7 @@ export function computeFullTeamPerformanceAnalytics(params: {
     cancelledCount: number;
     returnedCount: number;
     deliveredRevenue: number;
+    handledOrders: Order[];
   };
   todayWorkloadBalance: {
     perStaffTodayOrders: Array<{ staffKey: string; name: string; count: number; inHandCount: number }>;
@@ -1948,6 +2010,7 @@ export function computeFullTeamPerformanceAnalytics(params: {
     cancelledCount: 0,
     returnedCount: 0,
     deliveredRevenue: 0,
+    handledOrders: [] as Order[],
   };
 
   let unassignedPendingTodayCount = 0;
@@ -1985,6 +2048,7 @@ export function computeFullTeamPerformanceAnalytics(params: {
           unattributedSummary.pendingCount++;
         } else {
           unattributedSummary.confirmedCount++;
+          unattributedSummary.handledOrders.push(order);
           if (bucket === 'processing' || bucket === 'ready_to_ship' || bucket === 'in_transit') {
             unattributedSummary.processingCount++;
           } else if (bucket === 'delivered') {

@@ -1210,45 +1210,155 @@ export function computeOrderCompleteness(order: Order): CompletenessIssue[] {
   return issues;
 }
 
+export interface OrderDuplicateMatchInfo {
+  matchedOrder: Order;
+  matchedOrderId: string;
+  matchedProductName: string;
+  diffMinutes: number;
+  windowMinutes: number;
+  reasonBn: string;
+  reasonEn: string;
+}
+
 /**
- * 7-day Duplicate-Order Warning (Section 11):
- * Finds another non-cancelled order from the same phone containing at least one matching product within 7 days.
+ * Resolves the configured Order Protection duplicate-order time window (in minutes).
+ * Defaults to 15 minutes when not explicitly set in settings.orderSecuritySettings.
  */
-export function findDuplicateOrderWarning(order: Order, allOrders: Order[]): Order | null {
+export function getDuplicateOrderWindowMinutes(
+  settings?: { orderSecuritySettings?: { duplicateOrderBlockMinutes?: number } } | null
+): number {
+  const raw = Number(settings?.orderSecuritySettings?.duplicateOrderBlockMinutes);
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 15;
+}
+
+function getOrderProductMatchKeys(order: Order): Array<{ key: string; label: string }> {
+  const result: Array<{ key: string; label: string }> = [];
+  const seen = new Set<string>();
+  for (const item of order.items || []) {
+    if (!item) continue;
+    const label = String(item.productName || item.name || item.productId || item.id || '').trim();
+    const idKey = String(item.productId || item.id || '').trim().toLowerCase();
+    const nameKey = String(item.productName || item.name || '').trim().toLowerCase();
+    if (idKey && !seen.has(`id:${idKey}`)) {
+      seen.add(`id:${idKey}`);
+      result.push({ key: `id:${idKey}`, label: label || idKey });
+    }
+    if (nameKey && !seen.has(`name:${nameKey}`)) {
+      seen.add(`name:${nameKey}`);
+      result.push({ key: `name:${nameKey}`, label: label || nameKey });
+    }
+  }
+  return result;
+}
+
+/**
+ * Unified Order Protection Duplicate Match:
+ * Flags an order as duplicate ONLY when another non-cancelled/non-spam order has:
+ *  1) the same normalized mobile number,
+ *  2) at least one matching product (by productId or productName), AND
+ *  3) timestamps within the configured duplicateOrderBlockMinutes window (default 15 min).
+ * Returns structured match metadata explaining WHY the order was flagged.
+ */
+export function findDuplicateOrderMatch(
+  order: Order,
+  allOrders: Order[],
+  settings?: { orderSecuritySettings?: { duplicateOrderBlockMinutes?: number } } | null
+): OrderDuplicateMatchInfo | null {
+  if (!order) return null;
+  const myStage = normalizeCanonicalStage(order.orderStatus);
+  const myRawStatus = String(order.orderStatus || '').toLowerCase().trim();
+  if (myStage === 'Cancelled' || order.isFakeOrder || myRawStatus === 'spam' || myRawStatus === 'fake order') {
+    return null;
+  }
+
   const myPhone = normalizeBDPhoneNumber(order.deliveryMobile || order.customerMobile || order.phone || '');
   if (!myPhone || myPhone.length < 10) return null;
 
-  const myProductIds = new Set(
-    (order.items || [])
-      .map((i) => (i.productId || i.id || i.productName || '').trim().toLowerCase())
-      .filter(Boolean)
-  );
-  if (myProductIds.size === 0) return null;
+  const myTime = new Date(order.createdAt || '').getTime();
+  if (!Number.isFinite(myTime)) return null;
 
-  const myTime = new Date(order.createdAt || Date.now()).getTime();
-  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const myProducts = getOrderProductMatchKeys(order);
+  if (myProducts.length === 0) return null;
+  const myProductMap = new Map<string, string>(myProducts.map((p) => [p.key, p.label]));
 
-  const matches = allOrders
-    .filter((other) => {
-      if (!other || other.id === order.id) return false;
-      const otherStage = normalizeCanonicalStage(other.orderStatus);
-      if (otherStage === 'Cancelled') return false;
-      const otherPhone = normalizeBDPhoneNumber(other.deliveryMobile || other.customerMobile || other.phone || '');
-      if (otherPhone !== myPhone) return false;
+  const windowMinutes = getDuplicateOrderWindowMinutes(settings);
+  const windowMs = windowMinutes * 60 * 1000;
 
-      const otherTime = new Date(other.createdAt || 0).getTime();
-      if (!Number.isNaN(myTime) && !Number.isNaN(otherTime)) {
-        if (Math.abs(myTime - otherTime) > SEVEN_DAYS_MS) return false;
-      }
+  let bestMatch: {
+    other: Order;
+    diffMs: number;
+    matchedProductName: string;
+  } | null = null;
 
-      const otherProductIds = (other.items || []).map((i) =>
-        (i.productId || i.id || i.productName || '').trim().toLowerCase()
-      );
-      return otherProductIds.some((pid) => pid && myProductIds.has(pid));
-    })
-    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  for (const other of allOrders || []) {
+    if (!other || other.id === order.id) continue;
+    const otherStage = normalizeCanonicalStage(other.orderStatus);
+    const otherRawStatus = String(other.orderStatus || '').toLowerCase().trim();
+    if (
+      otherStage === 'Cancelled' ||
+      other.isFakeOrder ||
+      otherRawStatus === 'spam' ||
+      otherRawStatus === 'fake order'
+    ) {
+      continue;
+    }
 
-  return matches[0] || null;
+    const otherPhone = normalizeBDPhoneNumber(other.deliveryMobile || other.customerMobile || other.phone || '');
+    if (otherPhone !== myPhone) continue;
+
+    const otherTime = new Date(other.createdAt || '').getTime();
+    if (!Number.isFinite(otherTime)) continue;
+
+    const diffMs = Math.abs(myTime - otherTime);
+    if (diffMs > windowMs) continue;
+
+    const otherProducts = getOrderProductMatchKeys(other);
+    const matchedEntry = otherProducts.find((p) => myProductMap.has(p.key));
+    if (!matchedEntry) continue;
+
+    if (!bestMatch || diffMs < bestMatch.diffMs) {
+      bestMatch = {
+        other,
+        diffMs,
+        matchedProductName: myProductMap.get(matchedEntry.key) || matchedEntry.label,
+      };
+    }
+  }
+
+  if (!bestMatch) return null;
+
+  const diffMinutes = Math.max(0, Math.round(bestMatch.diffMs / 60000));
+  const matchedOrderId = bestMatch.other.siteOrderNumber || bestMatch.other.id;
+  const timeGapBn =
+    diffMinutes < 1
+      ? '১ মিনিটের কম'
+      : `${toBanglaDigits(diffMinutes)} মিনিট`;
+  const timeGapEn =
+    diffMinutes < 1
+      ? '< 1 min'
+      : `${diffMinutes} ${diffMinutes === 1 ? 'min' : 'mins'}`;
+
+  return {
+    matchedOrder: bestMatch.other,
+    matchedOrderId,
+    matchedProductName: bestMatch.matchedProductName,
+    diffMinutes,
+    windowMinutes,
+    reasonBn: `ডুপ্লিকেট: একই নম্বর + একই পণ্য (${bestMatch.matchedProductName}) — #${matchedOrderId} এর সাথে ${timeGapBn} ব্যবধানে (সীমা: ${toBanglaDigits(windowMinutes)} মিনিট)`,
+    reasonEn: `Duplicate: same phone + same product (${bestMatch.matchedProductName}) as #${matchedOrderId}, ${timeGapEn} apart (window: ${windowMinutes}m)`,
+  };
+}
+
+/**
+ * Duplicate-Order Warning (Section 11):
+ * Uses the unified Order Protection duplicate rule (same mobile + same product within configured window).
+ */
+export function findDuplicateOrderWarning(
+  order: Order,
+  allOrders: Order[],
+  settings?: { orderSecuritySettings?: { duplicateOrderBlockMinutes?: number } } | null
+): Order | null {
+  return findDuplicateOrderMatch(order, allOrders, settings)?.matchedOrder || null;
 }
 
 /**

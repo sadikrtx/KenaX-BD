@@ -580,18 +580,86 @@ function createFirestoreDataAdapter(db) {
       return list;
     },
     async getOrderById(orderId) {
-      const direct = await db.collection("orders").doc(orderId).get();
-      if (direct.exists) {
-        const data = direct.data();
-        return { docId: direct.id, data: { ...data, id: data.id || direct.id } };
+      const raw = String(orderId || "").trim();
+      if (!raw) return null;
+      const upper = raw.toUpperCase();
+      const withoutPrefix = upper.replace(/^KB-/, "");
+      const candidates = Array.from(
+        new Set([raw, upper, upper.startsWith("KB-") ? upper : `KB-${upper}`, withoutPrefix].filter(Boolean))
+      );
+      for (const cand of candidates) {
+        const direct = await db.collection("orders").doc(cand).get();
+        if (direct.exists) {
+          const data = direct.data();
+          return { docId: direct.id, data: { ...data, id: data.id || direct.id } };
+        }
       }
-      const q = await db.collection("orders").where("id", "==", orderId).limit(1).get();
-      if (!q.empty) {
-        const first = q.docs[0];
-        const data = first.data();
-        return { docId: first.id, data: { ...data, id: data.id || first.id } };
+      for (const cand of candidates) {
+        const q = await db.collection("orders").where("id", "==", cand).limit(1).get();
+        if (!q.empty) {
+          const first = q.docs[0];
+          const data = first.data();
+          return { docId: first.id, data: { ...data, id: data.id || first.id } };
+        }
+      }
+      for (const cand of Array.from(new Set([raw, upper]))) {
+        const qTrk = await db.collection("orders").where("trackingNumber", "==", cand).limit(1).get();
+        if (!qTrk.empty) {
+          const first = qTrk.docs[0];
+          const data = first.data();
+          return { docId: first.id, data: { ...data, id: data.id || first.id } };
+        }
       }
       return null;
+    },
+    async getCustomerTokenSecret() {
+      if (process.env.CUSTOMER_TOKEN_SECRET) return process.env.CUSTOMER_TOKEN_SECRET;
+      const ref = db.collection(SECRET_COLLECTION).doc("customer_token_secret");
+      const snap = await ref.get();
+      if (snap.exists && snap.data()?.secret) {
+        return String(snap.data().secret);
+      }
+      const generated = crypto.randomBytes(32).toString("hex");
+      await ref.set({ secret: generated, createdAt: new Date().toISOString() }, { merge: true });
+      return generated;
+    },
+    async getAllCustomers() {
+      const [custSnap, delSnap] = await Promise.all([
+        db.collection("customers").get(),
+        db.collection("deletedCustomers").get().catch(() => ({ forEach: () => {} })),
+      ]);
+      const deletedIds = new Set();
+      delSnap.forEach((d) => deletedIds.add(d.id));
+      const list = [];
+      custSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (!data) return;
+        const cid = data.id || docSnap.id;
+        if (deletedIds.has(cid) || deletedIds.has(docSnap.id)) return;
+        list.push({ ...data, id: cid });
+      });
+      return list;
+    },
+    async getCustomerById(customerId) {
+      if (!customerId) return null;
+      const snap = await db.collection("customers").doc(customerId).get();
+      if (!snap.exists) return null;
+      const data = snap.data();
+      return data ? { ...data, id: data.id || snap.id } : null;
+    },
+    async saveCustomerDoc(customerId, data) {
+      const { FieldValue } = require("firebase-admin/firestore");
+      const payload = { ...data, id: customerId, isV2Account: true, updatedAt: new Date().toISOString() };
+      delete payload.password;
+      await db.collection("customers").doc(customerId).set(
+        {
+          ...payload,
+          password: FieldValue.delete(),
+        },
+        { merge: true }
+      );
+      await db.collection("deletedCustomers").doc(customerId).delete().catch(() => {});
+      return payload;
     },
     async updateOrder(docId, updates) {
       const ref = db.collection("orders").doc(docId);
@@ -2100,7 +2168,7 @@ function createIntegrationApp(adapterOverride) {
   staffAuthRouter.post("/track-order", async (req, res) => {
     try {
       const adapter = getAdapter();
-      const rawOrderId = String(req.body?.orderId || "").trim();
+      const rawOrderId = String(req.body?.orderId || "").trim().toUpperCase();
       const rawPhone = normalizePhoneDigits(req.body?.phone || "");
       if (!rawOrderId || rawPhone.length < 10) {
         return res.status(400).json({
@@ -2142,6 +2210,7 @@ function createIntegrationApp(adapterOverride) {
         });
       }
 
+      const deliveryAmt = Number(ord.deliveryCharge ?? ord.deliveryFee ?? 0);
       // Return strictly sanitized tracking view (no internal notes, IPs, or unrelated PII)
       const sanitizedOrder = {
         id: ord.id || found.docId,
@@ -2160,7 +2229,8 @@ function createIntegrationApp(adapterOverride) {
         city: ord.city || "",
         division: ord.division || "",
         subtotal: Number(ord.subtotal || 0),
-        deliveryFee: Number(ord.deliveryFee || 0),
+        deliveryFee: deliveryAmt,
+        deliveryCharge: deliveryAmt,
         discount: Number(ord.discount || 0),
         totalAmount: Number(ord.totalAmount || 0),
         paidAmount: Number(ord.paidAmount || 0),
@@ -2180,6 +2250,533 @@ function createIntegrationApp(adapterOverride) {
         error: "track_order_failed",
         message: err?.message || "Failed to look up order.",
         now: new Date().toISOString(),
+      });
+    }
+  });
+
+  // ============================================================================
+  // CUSTOMER AUTH & ORDERS API (/api/staff-auth/customer/*)
+  // ============================================================================
+  function sanitizeCustomerDoc(cust) {
+    if (!cust) return null;
+    const copy = { ...cust };
+    delete copy.password;
+    delete copy.passwordHash;
+    return copy;
+  }
+
+  function phonesMatchSuffix(a, b) {
+    const da = normalizePhoneDigits(a);
+    const db = normalizePhoneDigits(b);
+    if (da.length < 10 || db.length < 10) return false;
+    return da === db || da.slice(-10) === db.slice(-10);
+  }
+
+  function signCustomerToken(customer, secret) {
+    const payload = {
+      sub: customer.id,
+      email: String(customer.email || "").trim().toLowerCase(),
+      mobile: normalizePhoneDigits(customer.mobile || ""),
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    };
+    const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const sig = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+    return `${encoded}.${sig}`;
+  }
+
+  function verifyCustomerToken(token, secret) {
+    try {
+      const parts = String(token || "").split(".");
+      if (parts.length !== 2) return null;
+      const [encoded, sig] = parts;
+      const expected = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+      const a = Buffer.from(sig, "utf8");
+      const b = Buffer.from(expected, "utf8");
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+      const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+      if (!payload?.sub || (payload.exp && Date.now() > payload.exp)) return null;
+      return payload;
+    } catch {
+      return null;
+    }
+  }
+
+  function isCustomerRegisteredWithPassword(c) {
+    if (!c) return false;
+    return Boolean(
+      (typeof c.passwordHash === "string" && c.passwordHash.trim().length > 0) ||
+      (typeof c.password === "string" && c.password.trim().length > 0 && c.password !== "1234" && !c.isGuestAccount)
+    );
+  }
+
+  function extractBearerToken(req) {
+    const authHeader = String(req.headers?.authorization || "");
+    if (authHeader.startsWith("Bearer ")) return authHeader.slice(7).trim();
+    return "";
+  }
+
+  staffAuthRouter.post("/customer/register", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const name = String(req.body?.name || "").trim();
+      const email = String(req.body?.email || "").trim().toLowerCase();
+      const rawMobile = String(req.body?.mobile || "").trim();
+      const mobileDigits = normalizePhoneDigits(rawMobile);
+      const password = String(req.body?.password || "");
+
+      if (!name || name.length < 2) {
+        return res.status(400).json({ ok: false, error: "invalid_name", message: "অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন।" });
+      }
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ ok: false, error: "invalid_email", message: "সঠিক ইমেইল অ্যাড্রেস লিখুন।" });
+      }
+      if (mobileDigits.length < 10) {
+        return res.status(400).json({ ok: false, error: "invalid_mobile", message: "সঠিক ১১ সংখ্যার মোবাইল নম্বর লিখুন।" });
+      }
+      if (password.length < 6) {
+        return res.status(400).json({ ok: false, error: "weak_password", message: "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।" });
+      }
+
+      const allCustomers = await adapter.getAllCustomers();
+      const duplicate = allCustomers.find((c) => {
+        const emailHit = c.email && String(c.email).trim().toLowerCase() === email;
+        const phoneHit = c.mobile && phonesMatchSuffix(c.mobile, mobileDigits);
+        return (emailHit || phoneHit) && isCustomerRegisteredWithPassword(c);
+      });
+
+      if (duplicate) {
+        return res.status(409).json({
+          ok: false,
+          error: "duplicate_account",
+          message: "এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে",
+        });
+      }
+
+      // Check if an unclaimed guest record exists with the exact same mobile so we preserve their order links
+      const existingGuest = allCustomers.find(
+        (c) => c.mobile && phonesMatchSuffix(c.mobile, mobileDigits) && !isCustomerRegisteredWithPassword(c)
+      );
+
+      const nowIso = new Date().toISOString();
+      const customerId = existingGuest?.id || `cust-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+      const newCustomer = {
+        ...(existingGuest || {}),
+        id: customerId,
+        name,
+        email,
+        mobile: mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits,
+        passwordHash: hashPasswordScrypt(password),
+        isGuestAccount: false,
+        addresses: Array.isArray(existingGuest?.addresses) ? existingGuest.addresses : [],
+        wishlist: Array.isArray(existingGuest?.wishlist) ? existingGuest.wishlist : [],
+        cart: Array.isArray(existingGuest?.cart) ? existingGuest.cart : [],
+        orderIds: Array.isArray(existingGuest?.orderIds) ? existingGuest.orderIds : [],
+        createdAt: existingGuest?.createdAt || nowIso,
+        updatedAt: nowIso,
+        isV2Account: true,
+      };
+
+      await adapter.saveCustomerDoc(customerId, newCustomer);
+      const secret = await adapter.getCustomerTokenSecret();
+      const sanitized = sanitizeCustomerDoc(newCustomer);
+      const token = signCustomerToken(sanitized, secret);
+
+      return res.status(201).json({
+        ok: true,
+        customer: sanitized,
+        token,
+        now: nowIso,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "customer_register_failed",
+        message: err?.message || "অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে।",
+      });
+    }
+  });
+
+  staffAuthRouter.post("/customer/login", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const identifier = String(req.body?.identifier || req.body?.email || req.body?.mobile || "").trim();
+      const password = String(req.body?.password || "");
+      if (!identifier || !password) {
+        return res.status(400).json({
+          ok: false,
+          error: "missing_credentials",
+          message: "ইমেইল/মোবাইল এবং পাসওয়ার্ড উভয়ই প্রয়োজন।",
+        });
+      }
+
+      const lowerId = identifier.toLowerCase();
+      const phoneId = normalizePhoneDigits(identifier);
+      const allCustomers = await adapter.getAllCustomers();
+      const matches = allCustomers.filter((c) => {
+        const emailHit = c.email && String(c.email).trim().toLowerCase() === lowerId;
+        const phoneHit = phoneId.length >= 10 && c.mobile && phonesMatchSuffix(c.mobile, phoneId);
+        return emailHit || phoneHit;
+      });
+
+      if (matches.length === 0) {
+        return res.status(404).json({
+          ok: false,
+          error: "account_not_found",
+          message: "এই ইমেইল/মোবাইল দিয়ে কোনো অ্যাকাউন্ট নেই",
+        });
+      }
+
+      // Prefer registered (password-bearing) account over unclaimed guest record
+      const target = matches.find((c) => isCustomerRegisteredWithPassword(c)) || matches[0];
+      if (!isCustomerRegisteredWithPassword(target)) {
+        return res.status(403).json({
+          ok: false,
+          error: "account_unclaimed",
+          canClaim: true,
+          mobile: target.mobile || "",
+          message: "এই মোবাইল নম্বরে অতিথি অর্ডার আছে — অনুগ্রহ করে পাসওয়ার্ড সেট করে অ্যাকাউন্ট চালু করুন।",
+        });
+      }
+
+      const storedHash = target.passwordHash || "";
+      const legacyPlain = typeof target.password === "string" ? target.password : "";
+      const { valid, needsUpgrade } = verifyStaffPasswordServer(password, storedHash, legacyPlain);
+      if (!valid) {
+        return res.status(401).json({
+          ok: false,
+          error: "wrong_password",
+          message: "পাসওয়ার্ড ভুল হয়েছে",
+        });
+      }
+
+      if (needsUpgrade || (!target.passwordHash && legacyPlain)) {
+        await adapter.saveCustomerDoc(target.id, {
+          ...target,
+          passwordHash: hashPasswordScrypt(password),
+          isGuestAccount: false,
+        });
+      }
+
+      const secret = await adapter.getCustomerTokenSecret();
+      const sanitized = sanitizeCustomerDoc({ ...target, isGuestAccount: false });
+      const token = signCustomerToken(sanitized, secret);
+
+      return res.status(200).json({
+        ok: true,
+        customer: sanitized,
+        token,
+        now: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "customer_login_failed",
+        message: err?.message || "লগইন করতে সমস্যা হয়েছে।",
+      });
+    }
+  });
+
+  staffAuthRouter.post("/customer/claim", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawMobile = String(req.body?.mobile || "").trim();
+      const mobileDigits = normalizePhoneDigits(rawMobile);
+      const newPassword = String(req.body?.newPassword || req.body?.password || "");
+      const optionalName = String(req.body?.name || "").trim();
+      const optionalEmail = String(req.body?.email || "").trim().toLowerCase();
+      const optionalOrderId = String(req.body?.orderId || "").trim().toUpperCase();
+
+      if (mobileDigits.length < 10) {
+        return res.status(400).json({ ok: false, error: "invalid_mobile", message: "সঠিক মোবাইল নম্বর লিখুন।" });
+      }
+      if (newPassword.length < 6) {
+        return res.status(400).json({ ok: false, error: "weak_password", message: "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।" });
+      }
+
+      const allCustomers = await adapter.getAllCustomers();
+      const registeredConflict = allCustomers.find((c) => {
+        const phoneHit = c.mobile && phonesMatchSuffix(c.mobile, mobileDigits);
+        const emailHit = optionalEmail && c.email && String(c.email).trim().toLowerCase() === optionalEmail;
+        return (phoneHit || emailHit) && isCustomerRegisteredWithPassword(c);
+      });
+      if (registeredConflict) {
+        return res.status(409).json({
+          ok: false,
+          error: "duplicate_account",
+          message: "এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে",
+        });
+      }
+
+      // Verify either an unclaimed guest customer or an existing order exists for this mobile
+      const guestRecord = allCustomers.find(
+        (c) => c.mobile && phonesMatchSuffix(c.mobile, mobileDigits) && !isCustomerRegisteredWithPassword(c)
+      );
+      const allOrders = await adapter.getAllOrders();
+      const matchingOrders = allOrders.filter((o) => {
+        const pHit = phonesMatchSuffix(o.customerMobile, mobileDigits) || phonesMatchSuffix(o.deliveryMobile, mobileDigits);
+        return pHit;
+      });
+      if (optionalOrderId) {
+        const orderMatches = matchingOrders.some((o) => {
+          const oid = String(o.id || "").toUpperCase();
+          return oid === optionalOrderId || oid === `KB-${optionalOrderId}` || oid.replace(/^KB-/, "") === optionalOrderId.replace(/^KB-/, "");
+        });
+        if (!orderMatches) {
+          return res.status(404).json({
+            ok: false,
+            error: "order_mismatch",
+            message: "অর্ডার নম্বর ও মোবাইল নম্বর মিলছে না।",
+          });
+        }
+      }
+
+      if (!guestRecord && matchingOrders.length === 0) {
+        return res.status(404).json({
+          ok: false,
+          error: "no_guest_order_found",
+          message: "এই মোবাইল নম্বরে কোনো অতিথি অর্ডার পাওয়া যায়নি।",
+        });
+      }
+
+      const latestOrder = matchingOrders[0];
+      const nowIso = new Date().toISOString();
+      const customerId = guestRecord?.id || `cust-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
+      const mergedOrderIds = Array.from(
+        new Set([
+          ...(Array.isArray(guestRecord?.orderIds) ? guestRecord.orderIds : []),
+          ...matchingOrders.map((o) => o.id).filter(Boolean),
+        ])
+      );
+      const claimed = {
+        ...(guestRecord || {}),
+        id: customerId,
+        name: optionalName || guestRecord?.name || latestOrder?.customerName || "Customer",
+        email: optionalEmail || guestRecord?.email || latestOrder?.customerEmail || "",
+        mobile: local11,
+        passwordHash: hashPasswordScrypt(newPassword),
+        isGuestAccount: false,
+        addresses: Array.isArray(guestRecord?.addresses) ? guestRecord.addresses : [],
+        wishlist: Array.isArray(guestRecord?.wishlist) ? guestRecord.wishlist : [],
+        cart: Array.isArray(guestRecord?.cart) ? guestRecord.cart : [],
+        orderIds: mergedOrderIds,
+        createdAt: guestRecord?.createdAt || nowIso,
+        updatedAt: nowIso,
+        isV2Account: true,
+      };
+
+      await adapter.saveCustomerDoc(customerId, claimed);
+      const secret = await adapter.getCustomerTokenSecret();
+      const sanitized = sanitizeCustomerDoc(claimed);
+      const token = signCustomerToken(sanitized, secret);
+
+      return res.status(200).json({
+        ok: true,
+        customer: sanitized,
+        token,
+        now: nowIso,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "customer_claim_failed",
+        message: err?.message || "অ্যাকাউন্ট চালু করতে সমস্যা হয়েছে।",
+      });
+    }
+  });
+
+  staffAuthRouter.post("/customer/reset-password", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const identifier = String(req.body?.identifier || req.body?.email || req.body?.mobile || "").trim();
+      const verifyMobile = String(req.body?.verifyMobile || "").trim();
+      const newPassword = String(req.body?.newPassword || req.body?.password || "");
+
+      if (!identifier) {
+        return res.status(400).json({ ok: false, error: "missing_identifier", message: "ইমেইল বা মোবাইল নম্বর লিখুন।" });
+      }
+      if (newPassword.length < 6) {
+        return res.status(400).json({ ok: false, error: "weak_password", message: "নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।" });
+      }
+
+      const lowerId = identifier.toLowerCase();
+      const phoneId = normalizePhoneDigits(identifier);
+      const allCustomers = await adapter.getAllCustomers();
+      const matches = allCustomers.filter((c) => {
+        const emailHit = c.email && String(c.email).trim().toLowerCase() === lowerId;
+        const phoneHit = phoneId.length >= 10 && c.mobile && phonesMatchSuffix(c.mobile, phoneId);
+        return emailHit || phoneHit;
+      });
+
+      const target = matches.find((c) => isCustomerRegisteredWithPassword(c)) || matches[0];
+      if (!target) {
+        return res.status(404).json({
+          ok: false,
+          error: "account_not_found",
+          message: "এই ইমেইল/মোবাইল দিয়ে কোনো অ্যাকাউন্ট নেই",
+        });
+      }
+
+      if (verifyMobile && target.mobile && !phonesMatchSuffix(target.mobile, verifyMobile)) {
+        return res.status(400).json({
+          ok: false,
+          error: "mobile_mismatch",
+          message: "এই অ্যাকাউন্টের সাথে প্রদত্ত মোবাইল নম্বর মিলছে না।",
+        });
+      }
+
+      await adapter.saveCustomerDoc(target.id, {
+        ...target,
+        passwordHash: hashPasswordScrypt(newPassword),
+        isGuestAccount: false,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        message: "পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে! এখন নতুন পাসওয়ার্ড দিয়ে লগইন করুন।",
+        now: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "reset_password_failed",
+        message: err?.message || "পাসওয়ার্ড রিসেট করতে সমস্যা হয়েছে।",
+      });
+    }
+  });
+
+  staffAuthRouter.post("/customer/guest-order-link", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const rawMobile = String(req.body?.mobile || "").trim();
+      const mobileDigits = normalizePhoneDigits(rawMobile);
+      const orderId = String(req.body?.orderId || "").trim();
+      const name = String(req.body?.name || "Guest Customer").trim();
+      const email = String(req.body?.email || "").trim().toLowerCase();
+      const address = req.body?.address || null;
+
+      if (mobileDigits.length < 10) {
+        return res.status(400).json({ ok: false, error: "invalid_mobile" });
+      }
+
+      const allCustomers = await adapter.getAllCustomers();
+      const existing = allCustomers.find(
+        (c) => (c.mobile && phonesMatchSuffix(c.mobile, mobileDigits)) || (email && c.email && String(c.email).trim().toLowerCase() === email)
+      );
+
+      const nowIso = new Date().toISOString();
+      if (existing) {
+        const orderIds = Array.from(new Set([...(Array.isArray(existing.orderIds) ? existing.orderIds : []), ...(orderId ? [orderId] : [])]));
+        const addresses = Array.isArray(existing.addresses) ? [...existing.addresses] : [];
+        if (address && address.fullAddress && !addresses.some((a) => a.fullAddress === address.fullAddress)) {
+          addresses.push({ ...address, id: address.id || `addr-${Date.now()}` });
+        }
+        await adapter.saveCustomerDoc(existing.id, {
+          ...existing,
+          orderIds,
+          addresses,
+          updatedAt: nowIso,
+        });
+        return res.status(200).json({ ok: true, customerId: existing.id, alreadyRegistered: isCustomerRegisteredWithPassword(existing) });
+      }
+
+      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
+      const guestId = `cust-guest-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+      const guestDoc = {
+        id: guestId,
+        name,
+        email,
+        mobile: local11,
+        isGuestAccount: true,
+        addresses: address && address.fullAddress ? [{ ...address, id: address.id || `addr-${Date.now()}`, isDefault: true }] : [],
+        wishlist: [],
+        cart: [],
+        orderIds: orderId ? [orderId] : [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        isV2Account: true,
+      };
+      await adapter.saveCustomerDoc(guestId, guestDoc);
+      return res.status(201).json({ ok: true, customerId: guestId, alreadyRegistered: false });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: "guest_link_failed", message: err?.message });
+    }
+  });
+
+  staffAuthRouter.get("/customer/me", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const token = extractBearerToken(req);
+      const secret = await adapter.getCustomerTokenSecret();
+      const decoded = verifyCustomerToken(token, secret);
+      if (!decoded) {
+        return res.status(401).json({ ok: false, error: "unauthorized" });
+      }
+      const cust = await adapter.getCustomerById(decoded.sub);
+      if (!cust) {
+        return res.status(404).json({ ok: false, error: "customer_not_found" });
+      }
+      return res.status(200).json({ ok: true, customer: sanitizeCustomerDoc(cust) });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: "customer_me_failed", message: err?.message });
+    }
+  });
+
+  staffAuthRouter.get("/customer/orders", async (req, res) => {
+    try {
+      const adapter = getAdapter();
+      const token = extractBearerToken(req);
+      const secret = await adapter.getCustomerTokenSecret();
+      const decoded = verifyCustomerToken(token, secret);
+      if (!decoded) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "অনুগ্রহ করে পুনরায় লগইন করুন।" });
+      }
+
+      const cust = await adapter.getCustomerById(decoded.sub);
+      const cId = cust?.id || decoded.sub;
+      const cEmail = String(cust?.email || decoded.email || "").trim().toLowerCase();
+      const cMobile = normalizePhoneDigits(cust?.mobile || decoded.mobile || "");
+      const custOrderIds = new Set(Array.isArray(cust?.orderIds) ? cust.orderIds : []);
+
+      const allOrders = await adapter.getAllOrders();
+      const matched = allOrders
+        .filter((ord) => {
+          if (!ord) return false;
+          if (custOrderIds.has(ord.id)) return true;
+          if (cId && cId !== "cust-guest" && ord.customerId === cId) return true;
+          if (cEmail && ord.customerEmail && String(ord.customerEmail).trim().toLowerCase() === cEmail) return true;
+          if (cMobile.length >= 10) {
+            if (
+              phonesMatchSuffix(ord.customerMobile, cMobile) ||
+              phonesMatchSuffix(ord.deliveryMobile, cMobile) ||
+              phonesMatchSuffix(ord.customerPhone, cMobile)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        })
+        .map((ord) => {
+          const deliveryAmt = Number(ord.deliveryCharge ?? ord.deliveryFee ?? 0);
+          return {
+            ...ord,
+            deliveryFee: deliveryAmt,
+            deliveryCharge: deliveryAmt,
+            orderStatus: ord.orderStatus || ord.status || "Pending",
+            status: ord.status || ord.orderStatus || "Pending",
+          };
+        });
+
+      return res.status(200).json({
+        ok: true,
+        orders: matched,
+        now: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: "customer_orders_failed",
+        message: err?.message || "অর্ডার লোড করতে সমস্যা হয়েছে।",
       });
     }
   });

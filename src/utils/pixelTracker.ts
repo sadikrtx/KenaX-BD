@@ -134,9 +134,39 @@ export function normalizeBdPhone(phone?: string): string {
 }
 
 let isMetaInitialized = false;
-let isTikTokInitialized = false;
-let isGoogleInitialized = false;
 let currentActivePixelId = '';
+let currentTikTokPixelId = '';
+let currentGoogleConfigKey = '';
+
+function isMetaPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {
+  return Boolean(adv?.meta?.enabled && adv.meta.pixelId && adv.meta.pixelId.trim());
+}
+
+function isTikTokPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {
+  return Boolean(adv?.tiktok?.enabled && adv.tiktok.pixelId && adv.tiktok.pixelId.trim());
+}
+
+function isGoogleTagReady(adv?: SiteSettings['advertiserSettings']): boolean {
+  const g = adv?.google;
+  return Boolean(
+    g?.enabled &&
+      (g.ga4MeasurementId?.trim() ||
+        g.googleAdsConversionId?.trim() ||
+        g.gtmContainerId?.trim())
+  );
+}
+
+async function parseTrackingJsonSafe(response: Response): Promise<any | null> {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    return null;
+  }
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Initialize all tracking scripts (Meta Pixel, TikTok Pixel, Google Ads / GA4 / GTM, and Custom Scripts)
@@ -196,8 +226,8 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
   const tiktok = adv.tiktok;
   if (tiktok?.enabled && tiktok?.pixelId && tiktok.pixelId.trim()) {
     const ttPixelId = tiktok.pixelId.trim();
-    if (!isTikTokInitialized) {
-      isTikTokInitialized = true;
+    if (currentTikTokPixelId !== ttPixelId) {
+      currentTikTokPixelId = ttPixelId;
       try {
         if (!window.ttq) {
           /* eslint-disable */
@@ -237,7 +267,7 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
               ttq._t[e] = +new Date();
               ttq._o = ttq._o || {};
               ttq._o[e] = n || {};
-              var o = d.createElement('script');
+              var o = d.createElement(e ? 'script' : 'script');
               (o.type = 'text/javascript'), (o.async = !0), (o.src = i + '?sdkid=' + e + '&lib=' + t);
               var a = d.getElementsByTagName('script')[0];
               a.parentNode.insertBefore(o, a);
@@ -254,13 +284,16 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
 
   // 3. Google Ads / GA4 / GTM Injection
   const google = adv.google;
-  if (google?.enabled) {
-    if (!isGoogleInitialized) {
-      isGoogleInitialized = true;
+  const gtmId = google?.gtmContainerId?.trim() || '';
+  const ga4Id = google?.ga4MeasurementId?.trim() || '';
+  const adsId = google?.googleAdsConversionId?.trim() || '';
+  const googleConfigKey = [gtmId, ga4Id, adsId].filter(Boolean).join('|');
+  if (google?.enabled && googleConfigKey) {
+    if (currentGoogleConfigKey !== googleConfigKey) {
+      currentGoogleConfigKey = googleConfigKey;
       try {
         // GTM Container Injection
-        if (google.gtmContainerId && google.gtmContainerId.trim()) {
-          const gtmId = google.gtmContainerId.trim();
+        if (gtmId) {
           const scriptId = 'kenax-gtm-script';
           if (!document.getElementById(scriptId)) {
             const script = document.createElement('script');
@@ -363,10 +396,10 @@ async function dispatchServerCAPI(
       body: JSON.stringify(payload),
     });
 
-    const resJson = await response.json();
+    const resJson = await parseTrackingJsonSafe(response);
     return {
-      success: response.ok && resJson.success,
-      message: resJson.message || (response.ok ? 'CAPI delivered' : 'CAPI dispatch failed'),
+      success: Boolean(response.ok && resJson?.success),
+      message: resJson?.message || (response.ok && resJson ? 'CAPI delivered' : 'CAPI endpoint unavailable'),
     };
   } catch (err: any) {
     return {
@@ -412,10 +445,10 @@ async function dispatchServerTikTokEvents(
       body: JSON.stringify(payload),
     });
 
-    const resJson = await response.json();
+    const resJson = await parseTrackingJsonSafe(response);
     return {
-      success: response.ok && resJson.success,
-      message: resJson.message || (response.ok ? 'TikTok Events API delivered' : 'TikTok Events API dispatch failed'),
+      success: Boolean(response.ok && resJson?.success),
+      message: resJson?.message || (response.ok && resJson ? 'TikTok Events API delivered' : 'TikTok endpoint unavailable'),
     };
   } catch (err: any) {
     return {
@@ -435,33 +468,59 @@ export async function trackPixelPageView(
 ) {
   const eventId = generateMetaEventId('pageview');
   const adv = settings?.advertiserSettings;
+  const nowIso = new Date().toISOString();
 
   // Capture URL Attribution on each page view
   captureUrlAttribution();
 
-  // Meta Pixel (Browser)
-  if (adv?.meta?.enabled && adv.meta.events?.pageView !== false) {
+  // Meta Pixel (Browser + Server CAPI)
+  if (isMetaPixelReady(adv) && adv?.meta?.events?.pageView !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'PageView', {}, { eventID: eventId });
       }
     } catch {}
 
-    // Server-Side CAPI Dispatch
-    dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url });
+    dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'PageView',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: { pageTitle, url },
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // TikTok Pixel
-  if (adv?.tiktok?.enabled && adv.tiktok.events?.pageView !== false) {
+  if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.pageView !== false) {
     try {
       if (window.ttq) {
         window.ttq.page();
       }
     } catch {}
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'PageView',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel',
+      timestamp: nowIso,
+      payload: { pageTitle, url },
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // Google Analytics / GTM
-  if (adv?.google?.enabled) {
+  if (isGoogleTagReady(adv) && adv?.google?.events?.pageView !== false) {
     try {
       if (window.gtag) {
         window.gtag('event', 'page_view', { page_title: pageTitle, page_location: url });
@@ -470,20 +529,18 @@ export async function trackPixelPageView(
         window.dataLayer.push({ event: 'page_view', page_title: pageTitle });
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'PageView',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI • TikTok • Google',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: { pageTitle, url },
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-    capiStatus: 'sent',
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'page_view',
+      platform: 'google',
+      channel: 'gtag.js / dataLayer',
+      timestamp: nowIso,
+      payload: { pageTitle, url },
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -501,6 +558,7 @@ export async function trackPixelViewContent(
   const allowMeta = platformFilter?.facebook !== false;
   const allowTikTok = platformFilter?.tiktok !== false;
   const allowGoogle = platformFilter?.google !== false;
+  const nowIso = new Date().toISOString();
 
   const metaPayload = {
     content_name: product.name,
@@ -512,19 +570,31 @@ export async function trackPixelViewContent(
   };
 
   // Meta Pixel (Browser)
-  if (allowMeta && adv?.meta?.enabled && adv.meta.events?.viewContent !== false) {
+  if (allowMeta && isMetaPixelReady(adv) && adv?.meta?.events?.viewContent !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'ViewContent', metaPayload, { eventID: eventId });
       }
     } catch {}
 
-    // Server-Side CAPI
-    dispatchServerCAPI('ViewContent', eventId, metaPayload);
+    dispatchServerCAPI('ViewContent', eventId, metaPayload).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'ViewContent',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // TikTok Pixel
-  if (allowTikTok && adv?.tiktok?.enabled && adv.tiktok.events?.viewContent !== false) {
+  if (allowTikTok && isTikTokPixelReady(adv) && adv?.tiktok?.events?.viewContent !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('ViewContent', {
@@ -538,10 +608,28 @@ export async function trackPixelViewContent(
         });
       }
     } catch {}
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'ViewContent',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // Google Analytics / GA4 Enhanced Ecommerce
-  if (allowGoogle && adv?.google?.enabled && adv.google.enableEnhancedEcommerce !== false) {
+  if (
+    allowGoogle &&
+    isGoogleTagReady(adv) &&
+    adv?.google?.enableEnhancedEcommerce !== false &&
+    adv?.google?.events?.viewItem !== false
+  ) {
     try {
       if (window.gtag) {
         window.gtag('event', 'view_item', {
@@ -559,20 +647,18 @@ export async function trackPixelViewContent(
         });
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'ViewContent',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI • TikTok • Google',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: metaPayload,
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-    capiStatus: 'sent',
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'view_item',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -589,6 +675,7 @@ export async function trackPixelAddToCart(
   const adv = settings?.advertiserSettings;
   const unitPrice = product.price || 0;
   const totalValue = unitPrice * quantity;
+  const nowIso = new Date().toISOString();
 
   const metaPayload = {
     content_name: product.name,
@@ -602,19 +689,31 @@ export async function trackPixelAddToCart(
   };
 
   // Meta Pixel (Browser)
-  if (adv?.meta?.enabled && adv.meta.events?.addToCart !== false) {
+  if (isMetaPixelReady(adv) && adv?.meta?.events?.addToCart !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'AddToCart', metaPayload, { eventID: eventId });
       }
     } catch {}
 
-    // Server-Side CAPI
-    dispatchServerCAPI('AddToCart', eventId, metaPayload);
+    dispatchServerCAPI('AddToCart', eventId, metaPayload).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'AddToCart',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // TikTok Pixel
-  if (adv?.tiktok?.enabled && adv.tiktok.events?.addToCart !== false) {
+  if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.addToCart !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('AddToCart', {
@@ -628,10 +727,27 @@ export async function trackPixelAddToCart(
         });
       }
     } catch {}
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'AddToCart',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // Google Analytics / GA4
-  if (adv?.google?.enabled && adv.google.enableEnhancedEcommerce !== false) {
+  if (
+    isGoogleTagReady(adv) &&
+    adv?.google?.enableEnhancedEcommerce !== false &&
+    adv?.google?.events?.addToCart !== false
+  ) {
     try {
       if (window.gtag) {
         window.gtag('event', 'add_to_cart', {
@@ -650,20 +766,18 @@ export async function trackPixelAddToCart(
         });
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'AddToCart',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI • TikTok • Google',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: metaPayload,
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-    capiStatus: 'sent',
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'add_to_cart',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -678,6 +792,7 @@ export async function trackPixelInitiateCheckout(
   const adv = settings?.advertiserSettings;
   const contentIds = items.map((i) => i.id);
   const numItems = items.reduce((acc, curr) => acc + (curr.quantity || 1), 0);
+  const nowIso = new Date().toISOString();
 
   const metaPayload = {
     content_ids: contentIds,
@@ -688,19 +803,31 @@ export async function trackPixelInitiateCheckout(
   };
 
   // Meta Pixel (Browser)
-  if (adv?.meta?.enabled && adv.meta.events?.initiateCheckout !== false) {
+  if (isMetaPixelReady(adv) && adv?.meta?.events?.initiateCheckout !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'InitiateCheckout', metaPayload, { eventID: eventId });
       }
     } catch {}
 
-    // Server-Side CAPI
-    dispatchServerCAPI('InitiateCheckout', eventId, metaPayload);
+    dispatchServerCAPI('InitiateCheckout', eventId, metaPayload).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'InitiateCheckout',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // TikTok Pixel
-  if (adv?.tiktok?.enabled && adv.tiktok.events?.initiateCheckout !== false) {
+  if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.initiateCheckout !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('InitiateCheckout', {
@@ -716,10 +843,27 @@ export async function trackPixelInitiateCheckout(
         });
       }
     } catch {}
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'InitiateCheckout',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // Google Analytics / GA4
-  if (adv?.google?.enabled && adv.google.enableEnhancedEcommerce !== false) {
+  if (
+    isGoogleTagReady(adv) &&
+    adv?.google?.enableEnhancedEcommerce !== false &&
+    adv?.google?.events?.beginCheckout !== false
+  ) {
     try {
       if (window.gtag) {
         window.gtag('event', 'begin_checkout', {
@@ -734,20 +878,18 @@ export async function trackPixelInitiateCheckout(
         });
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'InitiateCheckout',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI • TikTok • Google',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: metaPayload,
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-    capiStatus: 'sent',
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'begin_checkout',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: nowIso,
+      payload: metaPayload,
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -768,6 +910,7 @@ export async function trackPixelPurchase(
   const contentIds = (order.items || []).map((i) => i.productId || i.id);
   const numItems = (order.items || []).reduce((acc, curr) => acc + (curr.quantity || 1), 0);
   const contentNames = (order.items || []).map((i) => i.productName || i.name).join(', ');
+  const nowIso = new Date().toISOString();
 
   const metaPayload = {
     content_name: contentNames || 'Order Items',
@@ -785,8 +928,15 @@ export async function trackPixelPurchase(
     name: order.customerName || order.deliveryName,
   };
 
+  const safeLogPayload = {
+    ...metaPayload,
+    customerPhone: userData.phone ? `${userData.phone.slice(0, 5)}***` : 'N/A',
+    customerName: userData.name,
+    orderId: order.id,
+  };
+
   // Meta Pixel (Browser)
-  if (allowMeta && adv?.meta?.enabled && adv.meta.events?.purchase !== false) {
+  if (allowMeta && isMetaPixelReady(adv) && adv?.meta?.events?.purchase !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'Purchase', metaPayload, { eventID: eventId });
@@ -795,10 +945,23 @@ export async function trackPixelPurchase(
       console.warn('[Meta Pixel Purchase Error]', e);
     }
     dispatchServerCAPI('Purchase', eventId, metaPayload, userData).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'Purchase',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI (Deduplicated)',
+      timestamp: nowIso,
+      payload: safeLogPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // TikTok Pixel
-  if (allowTikTok && adv?.tiktok?.enabled && adv.tiktok.events?.purchase !== false) {
+  if (allowTikTok && isTikTokPixelReady(adv) && adv?.tiktok?.events?.purchase !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('CompletePayment', {
@@ -811,10 +974,23 @@ export async function trackPixelPurchase(
       }
     } catch {}
     dispatchServerTikTokEvents('CompletePayment', eventId, metaPayload, userData).catch(() => {});
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'CompletePayment',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel + Events API',
+      timestamp: nowIso,
+      payload: safeLogPayload,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // Google Ads Conversion & GA4 Enhanced Ecommerce
-  if (allowGoogle && adv?.google?.enabled) {
+  if (allowGoogle && isGoogleTagReady(adv) && adv?.google?.events?.purchase !== false) {
     try {
       if (window.gtag) {
         window.gtag('event', 'purchase', {
@@ -831,7 +1007,7 @@ export async function trackPixelPurchase(
           })),
         });
 
-        if (adv.google.googleAdsConversionId && adv.google.googleAdsPurchaseLabel) {
+        if (adv.google?.googleAdsConversionId && adv.google?.googleAdsPurchaseLabel) {
           const sendTo = `${adv.google.googleAdsConversionId}/${adv.google.googleAdsPurchaseLabel}`;
           window.gtag('event', 'conversion', {
             send_to: sendTo,
@@ -842,25 +1018,18 @@ export async function trackPixelPurchase(
         }
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'Purchase',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI (Deduplicated) • TikTok • Google Ads',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: {
-      ...metaPayload,
-      customerPhone: userData.phone ? `${userData.phone.slice(0, 5)}***` : 'N/A',
-      customerName: userData.name,
-      orderId: order.id,
-    },
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-    capiStatus: 'sent',
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'purchase',
+      platform: 'google',
+      channel: adv.google?.googleAdsConversionId ? 'GA4 + Google Ads' : 'GA4 / gtag.js',
+      timestamp: nowIso,
+      payload: safeLogPayload,
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -870,44 +1039,68 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
   if (!query || !query.trim()) return;
   const eventId = generateMetaEventId('search');
   const adv = settings?.advertiserSettings;
+  const nowIso = new Date().toISOString();
 
-  if (adv?.meta?.enabled && adv.meta.events?.search !== false) {
+  if (isMetaPixelReady(adv) && adv?.meta?.events?.search !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'Search', { search_string: query }, { eventID: eventId });
       }
     } catch {}
 
-    dispatchServerCAPI('Search', eventId, { search_string: query, resultsCount });
+    dispatchServerCAPI('Search', eventId, { search_string: query, resultsCount }).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'Search',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: { search_string: query, resultsCount },
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+    });
   }
 
-  if (adv?.tiktok?.enabled && adv.tiktok.events?.search !== false) {
+  if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.search !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('Search', { query });
       }
     } catch {}
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'Search',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel',
+      timestamp: nowIso,
+      payload: { search_string: query, resultsCount },
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+    });
   }
 
-  if (adv?.google?.enabled) {
+  if (isGoogleTagReady(adv) && adv?.google?.events?.search !== false) {
     try {
       if (window.gtag) {
         window.gtag('event', 'search', { search_term: query });
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'Search',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI • TikTok • Google',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: { search_string: query, resultsCount },
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'search',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: nowIso,
+      payload: { search_string: query, resultsCount },
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -919,13 +1112,14 @@ export async function trackPixelCompleteRegistration(
 ) {
   const eventId = generateMetaEventId('reg');
   const adv = settings?.advertiserSettings;
+  const nowIso = new Date().toISOString();
 
   const customData = {
     status: 'completed',
     customer_id: customer?.id,
   };
 
-  if (adv?.meta?.enabled) {
+  if (isMetaPixelReady(adv)) {
     try {
       if (window.fbq) {
         window.fbq('track', 'CompleteRegistration', customData, { eventID: eventId });
@@ -936,36 +1130,59 @@ export async function trackPixelCompleteRegistration(
       phone: customer?.phone,
       email: customer?.email,
       name: customer?.name,
+    }).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'CompleteRegistration',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: customData,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
     });
   }
 
-  if (adv?.tiktok?.enabled) {
+  if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.completeRegistration !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('CompleteRegistration', customData);
       }
     } catch {}
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'CompleteRegistration',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel',
+      timestamp: nowIso,
+      payload: customData,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+    });
   }
 
-  if (adv?.google?.enabled) {
+  if (isGoogleTagReady(adv) && adv?.google?.events?.signUp !== false) {
     try {
       if (window.gtag) {
         window.gtag('event', 'sign_up', { method: 'phone' });
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'CompleteRegistration',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI • TikTok • Google',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: customData,
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'sign_up',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: nowIso,
+      payload: customData,
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -978,10 +1195,11 @@ export async function trackPixelContact(
 ) {
   const eventId = generateMetaEventId(`lead-${channel}`);
   const adv = settings?.advertiserSettings;
+  const nowIso = new Date().toISOString();
 
   const customData = { channel, details };
 
-  if (adv?.meta?.enabled && adv.meta.events?.contact !== false) {
+  if (isMetaPixelReady(adv) && adv?.meta?.events?.contact !== false) {
     try {
       if (window.fbq) {
         window.fbq('track', 'Contact', customData, { eventID: eventId });
@@ -989,36 +1207,59 @@ export async function trackPixelContact(
       }
     } catch {}
 
-    dispatchServerCAPI('Contact', eventId, customData);
+    dispatchServerCAPI('Contact', eventId, customData).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'Contact',
+      platform: 'meta',
+      channel: 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: customData,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+    });
   }
 
-  if (adv?.tiktok?.enabled && adv.tiktok.events?.contact !== false) {
+  if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.contact !== false) {
     try {
       if (window.ttq) {
         window.ttq.track('Contact', customData);
       }
     } catch {}
+
+    addEventLog({
+      id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'Contact',
+      platform: 'tiktok',
+      channel: 'TikTok Pixel',
+      timestamp: nowIso,
+      payload: customData,
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+    });
   }
 
-  if (adv?.google?.enabled) {
+  if (isGoogleTagReady(adv) && adv?.google?.events?.generateLead !== false) {
     try {
       if (window.gtag) {
         window.gtag('event', 'generate_lead', { channel, details });
       }
     } catch {}
-  }
 
-  addEventLog({
-    id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    eventName: 'Contact / Lead',
-    platform: 'all',
-    channel: 'Meta Pixel + CAPI • TikTok • Google',
-    timestamp: new Date().toLocaleTimeString(),
-    payload: customData,
-    status: 'sent',
-    eventId,
-    deduplicated: true,
-  });
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'generate_lead',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: nowIso,
+      payload: customData,
+      status: 'sent',
+      eventId,
+    });
+  }
 }
 
 /**
@@ -1053,26 +1294,26 @@ export async function sendManualTestEvent(
       }),
     });
 
-    const resJson = await response.json();
-    const isSuccess = response.ok && resJson.success;
+    const resJson = await parseTrackingJsonSafe(response);
+    const isSuccess = Boolean(response.ok && resJson?.success);
 
     addEventLog({
       id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       eventName: `Test: ${eventName}`,
       platform: 'meta',
       channel: 'Meta Pixel + CAPI (Test Mode)',
-      timestamp: new Date().toLocaleTimeString(),
+      timestamp: new Date().toISOString(),
       payload: { ...customPayload, testEventCode: adv?.meta?.testEventCode || 'None' },
       status: isSuccess ? 'sent' : 'failed',
       eventId,
       capiStatus: isSuccess ? 'sent' : 'failed',
       deduplicated: true,
-      errorMessage: isSuccess ? undefined : resJson.message,
+      errorMessage: isSuccess ? undefined : resJson?.message || 'CAPI সার্ভার এন্ডপয়েন্ট পাওয়া যায়নি',
     });
 
     return {
       success: isSuccess,
-      message: resJson.message || (isSuccess ? 'Delivered to Meta Graph API' : 'CAPI Failed'),
+      message: resJson?.message || (isSuccess ? 'Delivered to Meta Graph API' : 'CAPI endpoint unavailable'),
     };
   } catch (err: any) {
     return {
@@ -1118,26 +1359,26 @@ export async function sendManualTikTokTestEvent(
       }),
     });
 
-    const resJson = await response.json();
-    const isSuccess = response.ok && resJson.success;
+    const resJson = await parseTrackingJsonSafe(response);
+    const isSuccess = Boolean(response.ok && resJson?.success);
 
     addEventLog({
       id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       eventName: `Test: ${eventName}`,
       platform: 'tiktok',
       channel: 'TikTok Pixel + Events API (Test Mode)',
-      timestamp: new Date().toLocaleTimeString(),
+      timestamp: new Date().toISOString(),
       payload: { ...customPayload, testEventCode: adv?.tiktok?.testEventCode || 'None' },
       status: isSuccess ? 'sent' : 'failed',
       eventId,
       capiStatus: isSuccess ? 'sent' : 'failed',
       deduplicated: true,
-      errorMessage: isSuccess ? undefined : resJson.message,
+      errorMessage: isSuccess ? undefined : resJson?.message || 'TikTok Events API সার্ভার এন্ডপয়েন্ট পাওয়া যায়নি',
     });
 
     return {
       success: isSuccess,
-      message: resJson.message || (isSuccess ? 'Delivered to TikTok Events API' : 'TikTok Events API Failed'),
+      message: resJson?.message || (isSuccess ? 'Delivered to TikTok Events API' : 'TikTok Events API endpoint unavailable'),
     };
   } catch (err: any) {
     return {
@@ -1321,8 +1562,9 @@ export function trackGoogleViewItemList(
 ) {
   if (typeof window === 'undefined' || !itemsList || itemsList.length === 0) return;
   const adv = settings?.advertiserSettings;
-  if (adv?.google?.enabled && window.gtag) {
-    try {
+  if (!isGoogleTagReady(adv) || adv?.google?.events?.viewItemList === false) return;
+  try {
+    if (window.gtag) {
       window.gtag('event', 'view_item_list', {
         item_list_name: listName,
         items: itemsList.slice(0, 10).map((p, idx) => ({
@@ -1333,15 +1575,26 @@ export function trackGoogleViewItemList(
           index: idx + 1,
         })),
       });
-    } catch {}
-  }
+    }
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'view_item_list',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: new Date().toISOString(),
+      payload: { item_list_name: listName, count: itemsList.length },
+      status: 'sent',
+      eventId: generateMetaEventId('g-list'),
+    });
+  } catch {}
 }
 
 export function trackGoogleSelectItem(product: Product, listName: string = 'Category Listing', settings?: SiteSettings | null) {
   if (typeof window === 'undefined' || !product) return;
   const adv = settings?.advertiserSettings;
-  if (adv?.google?.enabled && window.gtag) {
-    try {
+  if (!isGoogleTagReady(adv) || adv?.google?.events?.selectItem === false) return;
+  try {
+    if (window.gtag) {
       window.gtag('event', 'select_item', {
         item_list_name: listName,
         items: [
@@ -1353,8 +1606,18 @@ export function trackGoogleSelectItem(product: Product, listName: string = 'Cate
           },
         ],
       });
-    } catch {}
-  }
+    }
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'select_item',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: new Date().toISOString(),
+      payload: { item_list_name: listName, content_name: product.name },
+      status: 'sent',
+      eventId: generateMetaEventId('g-sel'),
+    });
+  } catch {}
 }
 
 export function trackGoogleSearch(query: string, count: number = 0, settings?: SiteSettings | null) {
@@ -1377,11 +1640,13 @@ export function trackGoogleRemoveFromCart(
 ) {
   if (typeof window === 'undefined' || !product) return;
   const adv = settings?.advertiserSettings;
-  if (adv?.google?.enabled && window.gtag) {
-    try {
+  if (!isGoogleTagReady(adv) || adv?.google?.events?.removeFromCart === false) return;
+  try {
+    const val = (product.price || 0) * quantity;
+    if (window.gtag) {
       window.gtag('event', 'remove_from_cart', {
         currency: 'BDT',
-        value: (product.price || 0) * quantity,
+        value: val,
         items: [
           {
             item_id: product.id,
@@ -1392,8 +1657,18 @@ export function trackGoogleRemoveFromCart(
           },
         ],
       });
-    } catch {}
-  }
+    }
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'remove_from_cart',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: new Date().toISOString(),
+      payload: { content_name: product.name, value: val, currency: 'BDT' },
+      status: 'sent',
+      eventId: generateMetaEventId('g-rfc'),
+    });
+  } catch {}
 }
 
 export function trackGoogleBeginCheckout(
@@ -1411,15 +1686,26 @@ export function trackGoogleAddPaymentInfo(
 ) {
   if (typeof window === 'undefined') return;
   const adv = settings?.advertiserSettings;
-  if (adv?.google?.enabled && window.gtag) {
-    try {
+  if (!isGoogleTagReady(adv) || adv?.google?.events?.addPaymentInfo === false) return;
+  try {
+    if (window.gtag) {
       window.gtag('event', 'add_payment_info', {
         currency: 'BDT',
         value: totalAmount,
         payment_type: paymentMethod,
       });
-    } catch {}
-  }
+    }
+    addEventLog({
+      id: `ev-g-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'add_payment_info',
+      platform: 'google',
+      channel: 'GA4 / gtag.js',
+      timestamp: new Date().toISOString(),
+      payload: { payment_type: paymentMethod, value: totalAmount, currency: 'BDT' },
+      status: 'sent',
+      eventId: generateMetaEventId('g-pay'),
+    });
+  } catch {}
 }
 
 export function trackGooglePurchase(order: Order, settings?: SiteSettings | null) {

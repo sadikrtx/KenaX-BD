@@ -414,8 +414,8 @@ Explore deals now: {{siteName}}
 
 export const DEFAULT_WHATSAPP_SETTINGS: WhatsAppSettings = {
   enabled: true,
-  businessNumber: '8801800000000',
-  pinnedAdminNumber: '01887713212',
+  businessNumber: '',
+  pinnedAdminNumber: '',
   senderName: 'KenaX BD Official',
   provider: 'direct_link',
   instanceId: '',

@@ -14,7 +14,14 @@ import {
   Plug,
   X,
 } from 'lucide-react';
-import type { SiteSettings, UserRole, StaffUser } from '../../types/index.ts';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../../lib/firebase.ts';
+import type { Order, SiteSettings, UserRole, StaffUser } from '../../types/index.ts';
+import {
+  getCourierVerificationState,
+  isCourierConnectedInHub,
+  type CourierHubStatusMap,
+} from '../../utils/deliveryZoneHelper.ts';
 import {
   CATALOGUE_BY_ID,
   INTEGRATION_CATALOGUE,
@@ -26,9 +33,9 @@ import {
   INTEGRATIONS_UPDATED_EVENT,
   deleteCustomIntegration,
   deleteManualCourier,
-  fetchIntegrationsHub,
   testIntegration,
 } from '../../lib/integrationsApiClient.ts';
+import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
 import { IntegrationSetupModal } from './integrations/IntegrationSetupModal.tsx';
 import { CustomCourierModal } from './integrations/CustomCourierModal.tsx';
 import { CustomIntegrationWizardModal } from './integrations/CustomIntegrationWizardModal.tsx';
@@ -43,6 +50,7 @@ import { useLanguage } from '../../context/LanguageContext.tsx';
 
 export interface AdminIntegrationSettingsProps {
   settings: SiteSettings;
+  orders?: Order[];
   onUpdateSettings: (newSettings: Partial<SiteSettings>) => Promise<void> | void;
   currentUserRole?: UserRole;
   currentStaff?: StaffUser | null;
@@ -73,6 +81,8 @@ const DISPLAY_GROUPS: DisplayGroupDef[] = [
 ];
 
 export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> = ({
+  settings,
+  orders,
   currentUserRole,
   onNavigateToPermissions,
   onNavigateToTab,
@@ -84,6 +94,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [integrations, setIntegrations] = useState<IntegrationPublicState[]>([]);
   const [manualCouriers, setManualCouriers] = useState<ManualCourierEntry[]>([]);
   const [museWorkerSnippet, setMuseWorkerSnippet] = useState<string>('');
+  const [musePermissionsActive, setMusePermissionsActive] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -122,16 +133,29 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const loadHub = useCallback(async () => {
     try {
       setLoadError(null);
-      const data = await fetchIntegrationsHub();
+      const [data, musePermSnap, museMetaSnap] = await Promise.all([
+        resolveCanonicalIntegrationsHub(),
+        getDoc(doc(db, 'settings', 'musePermissions')).catch(() => null),
+        getDoc(doc(db, 'settings', 'musePermissionMeta')).catch(() => null),
+      ]);
       setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);
       setMuseWorkerSnippet(data.museWorkerSnippet || '');
+      const metaData = museMetaSnap?.exists() ? (museMetaSnap.data() as Record<string, any>) : null;
+      const metaStatus = String(metaData?.status || '').toLowerCase();
+      setMusePermissionsActive(
+        Boolean(
+          (musePermSnap?.exists() || museMetaSnap?.exists()) &&
+            metaStatus !== 'disconnected' &&
+            metaStatus !== 'error'
+        )
+      );
     } catch (err: any) {
-      setLoadError(err?.message || 'ইন্টিগ্রেশন তালিকা লোড করা যায়নি।');
+      setLoadError(err?.message || t('ইন্টিগ্রেশন তালিকা লোড করা যায়নি।', 'Failed to load integrations.'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     loadHub();
@@ -159,13 +183,151 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     };
   }, [openMenuId]);
 
+  // Reconcile courier cards with the single unified courier connection record
+  // so Integrations, Delivery, Courier Ledger, Fraud Checker, and Order Details always agree.
+  const reconciledIntegrations = useMemo<IntegrationPublicState[]>(() => {
+    const hubMap: CourierHubStatusMap = {};
+    for (const it of integrations) {
+      if (it.kind === 'courier') {
+        hubMap[it.id] = {
+          status: it.status,
+          disconnected: Boolean(it.disconnected),
+          lastTestedAt: it.lastTestedAt,
+          lastTestMessageBn: it.lastTestMessageBn,
+        };
+      }
+    }
+
+    const byId = new Map<string, IntegrationPublicState>();
+    for (const it of integrations) {
+      byId.set(it.id, it);
+    }
+
+    for (const cat of INTEGRATION_CATALOGUE) {
+      if (cat.kind !== 'courier') continue;
+      const existing = byId.get(cat.id);
+      const connected = isCourierConnectedInHub(cat.id, settings, hubMap, orders);
+      const ver = getCourierVerificationState(cat.id, settings, hubMap, orders);
+      if (existing) {
+        if (!existing.disconnected && connected && existing.status !== 'connected') {
+          byId.set(cat.id, {
+            ...existing,
+            status: 'connected',
+            lastTestMessageBn: existing.lastTestMessageBn || ver.message || 'সংযুক্ত আছে',
+          });
+        }
+      } else if (connected) {
+        byId.set(cat.id, {
+          id: cat.id,
+          name: cat.name,
+          kind: cat.kind,
+          kindLabelBn: cat.kindLabelBn,
+          status: 'connected',
+          disconnected: false,
+          lastTestedAt: ver.checkedAt || null,
+          lastTestOk: true,
+          lastTestMessageBn: ver.message || 'সংযুক্ত আছে',
+          lastActivityAt: null,
+          lastActivitySummary: null,
+          publicConfig: {},
+          secretMeta: {},
+          permissionsSectionKey: cat.permissionsSectionKey,
+          gatedSidebarTab: cat.gatedSidebarTab,
+        });
+      }
+    }
+
+    // Reconcile Meta Pixel (Facebook Ads) from Storefront/Ads settings
+    const metaCat = CATALOGUE_BY_ID['meta_ads'];
+    const metaCfg = settings?.advertiserSettings?.meta;
+    const metaExisting = byId.get('meta_ads');
+    const metaPixelId = String(
+      metaCfg?.pixelId || metaExisting?.publicConfig?.pixelId || ''
+    ).trim();
+    if (metaCat && metaPixelId && metaCfg?.enabled !== false && !metaExisting?.disconnected) {
+      const hasCapi = Boolean(
+        metaExisting?.secretMeta?.capiToken?.configured ||
+          (metaCfg?.capiToken && metaCfg.capiToken.trim())
+      );
+      if (metaExisting) {
+        if (metaExisting.status !== 'connected') {
+          byId.set('meta_ads', {
+            ...metaExisting,
+            status: 'connected',
+            lastTestOk: metaExisting.lastTestOk ?? true,
+            lastTestMessageBn: hasCapi
+              ? 'Facebook Pixel ও CAPI সংযুক্ত'
+              : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
+            publicConfig: { ...metaExisting.publicConfig, pixelId: metaPixelId },
+          });
+        }
+      } else {
+        byId.set('meta_ads', {
+          id: metaCat.id,
+          name: metaCat.name,
+          kind: metaCat.kind,
+          kindLabelBn: metaCat.kindLabelBn,
+          status: 'connected',
+          disconnected: false,
+          lastTestedAt: null,
+          lastTestOk: true,
+          lastTestMessageBn: hasCapi
+            ? 'Facebook Pixel ও CAPI সংযুক্ত'
+            : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
+          lastActivityAt: null,
+          lastActivitySummary: null,
+          publicConfig: { pixelId: metaPixelId },
+          secretMeta: {},
+          permissionsSectionKey: metaCat.permissionsSectionKey,
+          gatedSidebarTab: metaCat.gatedSidebarTab,
+        });
+      }
+    }
+
+    // Reconcile Muse from settings/musePermissions
+    const museCat = CATALOGUE_BY_ID['muse'];
+    const museExisting = byId.get('muse');
+    if (museCat && musePermissionsActive && !museExisting?.disconnected) {
+      if (museExisting) {
+        if (museExisting.status !== 'connected') {
+          byId.set('muse', {
+            ...museExisting,
+            status: 'connected',
+            lastTestOk: true,
+            lastTestMessageBn: museExisting.lastTestMessageBn || 'Muse সংযুক্ত (পারমিশন সক্রিয়)',
+          });
+        }
+      } else {
+        byId.set('muse', {
+          id: museCat.id,
+          name: museCat.name,
+          kind: museCat.kind,
+          kindLabelBn: museCat.kindLabelBn,
+          status: 'connected',
+          disconnected: false,
+          lastTestedAt: null,
+          lastTestOk: true,
+          lastTestMessageBn: 'Muse সংযুক্ত (পারমিশন সক্রিয়)',
+          lastActivityAt: null,
+          lastActivitySummary: null,
+          publicConfig: {},
+          secretMeta: {},
+          permissionsSectionKey: museCat.permissionsSectionKey,
+          gatedSidebarTab: museCat.gatedSidebarTab,
+        });
+      }
+    }
+
+    return Array.from(byId.values());
+  }, [integrations, settings, orders, musePermissionsActive]);
+
   const integrationById = useMemo(() => {
     const map: Record<string, IntegrationPublicState> = {};
-    for (const item of integrations) {
+    for (const item of reconciledIntegrations) {
       map[item.id] = item;
     }
     return map;
-  }, [integrations]);
+  }, [reconciledIntegrations]);
 
   const normalizedQuery = searchTerm.trim().toLowerCase();
 
@@ -183,7 +345,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
 
   // Connected / Partial section items at top
   const connectedSectionItems = useMemo(() => {
-    const active = integrations.filter(
+    const active = reconciledIntegrations.filter(
       (item) =>
         !item.disconnected &&
         (item.status === 'connected' || item.status === 'partial') &&
@@ -195,17 +357,17 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       if (b.id === 'muse' && a.id !== 'muse') return 1;
       return a.name.localeCompare(b.name);
     });
-  }, [integrations, matchesQuery]);
+  }, [reconciledIntegrations, matchesQuery]);
 
   const topConnectedIdSet = useMemo(() => {
     return new Set(
-      integrations
+      reconciledIntegrations
         .filter(
           (item) => !item.disconnected && (item.status === 'connected' || item.status === 'partial')
         )
         .map((i) => i.id)
     );
-  }, [integrations]);
+  }, [reconciledIntegrations]);
 
   // Build unified card items per category group (excluding items already in top সংযুক্ত section)
   const groupedItems = useMemo(() => {
@@ -236,7 +398,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       });
 
       // Custom integrations & custom couriers belonging to this group (not currently in top সংযুক্ত)
-      const customs = integrations.filter(
+      const customs = reconciledIntegrations.filter(
         (it) =>
           (it.isCustom || Boolean(it.customCourierMode)) &&
           grp.kinds.includes(it.kind) &&
@@ -252,7 +414,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         items: combined,
       };
     });
-  }, [integrationById, integrations, matchesQuery, topConnectedIdSet]);
+  }, [integrationById, reconciledIntegrations, matchesQuery, topConnectedIdSet]);
 
   const filteredManualCouriers = useMemo(() => {
     return manualCouriers.filter((mc) => matchesQuery(mc.name, 'কুরিয়ার', mc.id));
@@ -490,7 +652,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                 onClick={() => setSetupTargetId(item.id)}
                 className="min-h-[36px] px-3.5 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
               >
-                {t('কানেক্ট', 'Connect')}
+                {t('সম্পন্ন করুন', 'Complete Setup')}
               </button>
             )}
           </div>
@@ -813,7 +975,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
               <span className="w-10 h-1.5 rounded-full bg-[#D9CCA8]" />
             </div>
             <h3 className="text-base font-extrabold text-slate-900">
-              {deleteTarget.name} মুছে ফেলবেন?
+              {t(`${deleteTarget.name} মুছে ফেলবেন?`, `Delete ${deleteTarget.name}?`)}
             </h3>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -822,7 +984,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                 onClick={() => setDeleteTarget(null)}
                 className="min-h-[42px] px-4 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
               >
-                বাতিল
+                {t('বাতিল', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -830,7 +992,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                 onClick={handleConfirmDelete}
                 className="min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
-                {deleting ? 'মুছে ফেলা হচ্ছে...' : 'মুছে ফেলুন'}
+                {deleting ? t('মুছে ফেলা হচ্ছে...', 'Deleting...') : t('মুছে ফেলুন', 'Delete')}
               </button>
             </div>
           </div>

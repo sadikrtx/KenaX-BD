@@ -30,6 +30,7 @@ import { KenaXLogo } from './KenaXLogo';
 import { evaluateChatBotRules, searchCatalogHierarchicalMatrix } from '../lib/chatBotRuleMatcher';
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { recordBotOrderLink } from '../lib/chatBotApiClient';
+import { isJsonContentResponse, recordStorefrontChatExchange } from '../lib/chatBotUnifiedSync';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
 import { usePayVerifyPublicNumbers } from '../lib/integrationsApiClient';
@@ -384,7 +385,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     siteSettings.whatsappNumber ||
     siteSettings.phone ||
     siteSettings.officialWhatsAppAgentNumber ||
-    '01719143897';
+    '01887713212';
   const superAdminNumber = siteSettings.whatsappSuperAdminNumber || officialAgentNumber;
   const telegramBotUsername = siteSettings.telegramBotUsername || 'kenaxbd_bot';
   const messengerUrl = siteSettings.messengerLink || 'https://m.me/kenaxbd';
@@ -395,6 +396,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     id: siteSettings.aiBotActiveBrainId || 'brain-gemini-default',
     name: botName,
   });
+
+  useEffect(() => {
+    setActiveServerBot((prev) => ({
+      id: siteSettings.aiBotActiveBrainId || prev.id || 'brain-gemini-default',
+      name: botName,
+    }));
+  }, [siteSettings.aiBotActiveBrainId, botName]);
 
   // Delivery Charges (Fix 4: derived from configured deliveryZones)
   const chatConfiguredZones = Array.isArray(siteSettings.deliveryZones) ? siteSettings.deliveryZones : [];
@@ -1266,6 +1274,20 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
         };
 
+        const unifiedConvId = recordStorefrontChatExchange({
+          conversationId: serverConversationId,
+          customerText: textToSend,
+          botReplyText: ruleMatch.replyText,
+          botId: activeServerBot.id,
+          botName: activeServerBot.name || botName,
+          customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
+          customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+          outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
+          matchedRuleId: ruleMatch.matchedRule?.id,
+          isTest: isPreviewEnvironment(),
+        });
+        if (!serverConversationId) setServerConversationId(unifiedConvId);
+
         setAiMessages((prev) => [...prev, botMsg]);
         setIsAiThinking(false);
         return;
@@ -1333,6 +1355,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           }),
         });
 
+        if (!res.ok || !isJsonContentResponse(res)) {
+          throw new Error('Non-JSON AI endpoint response');
+        }
         data = await res.json();
         if (data.conversationId) {
           setServerConversationId(data.conversationId);
@@ -1725,6 +1750,35 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         quickReplies: dynamicQuickReplies.length > 0 ? dynamicQuickReplies : undefined,
         orderData: finalOrderData,
       };
+
+      const savedConvId = recordStorefrontChatExchange({
+        conversationId: data?.conversationId || serverConversationId,
+        customerText: textToSend,
+        botReplyText: botReply,
+        botId: data?.botId || activeServerBot.id,
+        botName: data?.botName || activeServerBot.name || botName,
+        customerName:
+          finalOrderData?.customerName ||
+          currentCustomer?.name ||
+          guestName ||
+          'স্টোরফ্রন্ট ক্রেতা',
+        customerPhone:
+          finalOrderData?.customerMobile ||
+          currentCustomer?.mobile ||
+          currentCustomer?.phone ||
+          orderCustomerMobile ||
+          undefined,
+        outcome: finalOrderData?.orderId
+          ? 'ordered'
+          : actionLinks.length > 0
+            ? 'agent_handoff'
+            : 'inquiry',
+        orderId: finalOrderData?.orderId,
+        isTest: isPreviewEnvironment(),
+      });
+      if (!serverConversationId && savedConvId) {
+        setServerConversationId(savedConvId);
+      }
 
       setAiMessages((prev) => [...prev, botMsg]);
     } catch {

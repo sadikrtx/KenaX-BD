@@ -27,7 +27,11 @@ import {
 import { ActivityLog, Order, OrderStatus, StaffUser, UserRole } from '../../types';
 import { ClickableOrderId } from '../common/ClickableOrderId';
 import { useLanguage } from '../../context/LanguageContext';
-import { deduplicateOrdersById, getCanonicalOrderBucket } from '../../utils/salesAnalytics';
+import {
+  deduplicateOrdersById,
+  getCanonicalOrderBucket,
+  isUnifiedTestOrder,
+} from '../../utils/salesAnalytics';
 import {
   formatMyNumber,
   formatMyTaka,
@@ -41,6 +45,7 @@ import {
   toBnDigits,
 } from './AdminMyDashboardCharts';
 import { MyAttendanceAndLeaveCard } from './MyAttendanceAndLeaveCard';
+import { formatActivityLogAction, formatActivityLogDetails } from '../../utils/activityLogFormatter';
 
 interface AdminMyDashboardProps {
   orders: Order[];
@@ -83,23 +88,6 @@ interface PersonalActivityEntry {
 
 const DHAKA_TZ = 'Asia/Dhaka';
 
-const TEST_ORDER_PATTERN =
-  /\b(test|testing|demo|verify|verification|audit|qa|sample|dummy|fake|check)\b|টেস্ট|পরীক্ষা|ভেরিফিকেশন|ডেমো/i;
-
-const DUMMY_PHONES = new Set([
-  '01700000000',
-  '01800000000',
-  '01900000000',
-  '01600000000',
-  '01500000000',
-  '01300000000',
-  '01400000000',
-  '01111111111',
-  '01234567890',
-  '01000000000',
-  '00000000000',
-]);
-
 const NON_STAFF_ACTORS = new Set([
   'customer',
   'system',
@@ -118,33 +106,7 @@ const NON_STAFF_ACTORS = new Set([
 ]);
 
 function isTestOrVerificationOrder(order: Order): boolean {
-  if (!order) return false;
-  const anyOrder = order as unknown as Record<string, unknown>;
-  if (anyOrder.isTestOrder === true || anyOrder.isTest === true || anyOrder.isVerificationOrder === true) {
-    return true;
-  }
-
-  const normalizedPhone = String(order.deliveryMobile || order.customerMobile || '').replace(/\D/g, '');
-  if (normalizedPhone && DUMMY_PHONES.has(normalizedPhone)) {
-    return true;
-  }
-
-  const haystack = [
-    order.id,
-    order.customerName,
-    order.deliveryName,
-    order.customerEmail,
-    order.deliveryAddress,
-    order.fullAddress,
-    order.notes,
-    order.adminNotes,
-    anyOrder.orderNote,
-    anyOrder.adminNote,
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  return TEST_ORDER_PATTERN.test(haystack);
+  return isUnifiedTestOrder(order);
 }
 
 function parseTimestampMs(raw: unknown): number | null {
@@ -991,8 +953,8 @@ export const AdminMyDashboard: React.FC<AdminMyDashboardProps> = ({
 
       entries.push({
         id: log.id || dedupKey,
-        action: translateOrderActivityAction(log.action, isBn),
-        details: String(log.details || '').trim(),
+        action: formatActivityLogAction(log.action, isBn) || translateOrderActivityAction(log.action, isBn),
+        details: formatActivityLogDetails(log, isBn),
         orderId: log.orderId || (String(log.module || '').toLowerCase() === 'orders' ? log.targetId : undefined),
         timestampMs: ms,
         rawTimestamp: log.timestamp,

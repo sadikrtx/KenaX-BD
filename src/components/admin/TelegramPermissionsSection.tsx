@@ -15,9 +15,19 @@ import {
   deleteCustomPermissionItem,
   fetchIntegrationPermissions,
   INTEGRATIONS_UPDATED_EVENT,
+  isJsonApiResponse,
   PERMISSIONS_UPDATED_EVENT,
   updateIntegrationPermissions,
 } from '../../lib/integrationsApiClient.ts';
+import {
+  getTelegramSettingsFromDB,
+  saveTelegramSettingsToDB,
+} from '../../lib/telegramBotService.ts';
+import {
+  getChannelStatusLabelBn,
+  getChannelStatusTone,
+  resolveCanonicalAlertChannels,
+} from '../../lib/notificationChannelsResolver.ts';
 import {
   FolderPermissionSection,
   type UnifiedPermissionFolder,
@@ -62,14 +72,19 @@ export const TelegramPermissionsSection: React.FC<TelegramPermissionsSectionProp
   );
   const [showNewFolderModal, setShowNewFolderModal] = useState(false);
 
+  const [statusLabel, setStatusLabel] = useState<string>('সংযুক্ত');
+  const [statusTone, setStatusTone] = useState<'connected' | 'warning' | 'error' | 'disconnected'>('connected');
+
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
       const resp = await fetch('/api/telegram/permissions', { credentials: 'include' });
-      const data = await resp.json().catch(() => ({}));
+      const data = isJsonApiResponse(resp) ? await resp.json().catch(() => ({})) : null;
       if (resp.ok && data?.success) {
         const isConn = Boolean(data.connected);
         setConnected(isConn);
+        setStatusLabel(isConn ? 'সংযুক্ত' : 'সংযুক্ত নয়');
+        setStatusTone(isConn ? 'connected' : 'disconnected');
         if (data.permissions) {
           setPermissions({ ...DEFAULT_TELEGRAM_PERMISSIONS, ...data.permissions });
         }
@@ -83,7 +98,22 @@ export const TelegramPermissionsSection: React.FC<TelegramPermissionsSectionProp
         }
         setErrorMsg(null);
       } else {
-        setConnected(false);
+        // Static Hosting fallback: use canonical channel state + Firestore Telegram settings
+        const [channelsRes, tgDb] = await Promise.all([
+          resolveCanonicalAlertChannels().catch(() => null),
+          getTelegramSettingsFromDB().catch(() => null),
+        ]);
+        const tgCh = channelsRes?.channels?.find((c) => c.channel === 'Telegram');
+        const isVis = Boolean(tgCh && (tgCh.connected || tgCh.status === 'partial' || tgCh.status === 'unverified'));
+        setConnected(isVis);
+        if (tgCh) {
+          setStatusLabel(getChannelStatusLabelBn(tgCh.status));
+          setStatusTone(getChannelStatusTone(tgCh.status));
+        }
+        if (tgDb?.permissions) {
+          setPermissions({ ...DEFAULT_TELEGRAM_PERMISSIONS, ...tgDb.permissions });
+        }
+        setErrorMsg(null);
       }
     } catch {
       setConnected(false);
@@ -226,11 +256,20 @@ export const TelegramPermissionsSection: React.FC<TelegramPermissionsSectionProp
         credentials: 'include',
         body: JSON.stringify({ permissions: { [key]: nextVal }, actorName: actorLabel }),
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.success) {
-        throw new Error(data?.error || 'পারমিশন সংরক্ষণ করা যায়নি।');
+      if (isJsonApiResponse(resp)) {
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.success) {
+          throw new Error(data?.error || 'পারমিশন সংরক্ষণ করা যায়নি।');
+        }
+        setPermissions(data.permissions || nextState);
+      } else {
+        const currentDb = await getTelegramSettingsFromDB();
+        await saveTelegramSettingsToDB({
+          ...currentDb,
+          permissions: nextState,
+        } as any);
+        setPermissions(nextState);
       }
-      setPermissions(data.permissions || nextState);
       onRecordAuditLog?.(
         nextVal ? 'Telegram Permission Enabled' : 'Telegram Permission Disabled',
         'Telegram Permissions',
@@ -306,8 +345,8 @@ export const TelegramPermissionsSection: React.FC<TelegramPermissionsSectionProp
         sectionId="telegram"
         title="Telegram"
         iconKey="telegram"
-        statusLabel="সংযুক্ত"
-        statusTone="connected"
+        statusLabel={statusLabel}
+        statusTone={statusTone}
         isFocused={isFocused}
         loading={loading}
         searchQuery={searchQuery}

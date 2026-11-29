@@ -1,5 +1,7 @@
 import type { ChatBotRule, SiteSettings, Product, Category } from '../types/index.ts';
 import { DEFAULT_CHATBOT_RULES } from '../data/defaultChatBotRules.ts';
+import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper.ts';
+import { getStoreContactInfo } from '../utils/storefrontHelpers.ts';
 
 export interface RuleMatchResult {
   matchedRule: ChatBotRule;
@@ -76,22 +78,47 @@ const SYNONYM_MAP: Record<string, string[]> = {
 export function formatRuleTemplate(text: string, settings?: Partial<SiteSettings>): string {
   if (!text) return '';
 
+  const delivery = getUnifiedDeliverySettings(settings);
+  const contact = getStoreContactInfo(settings as any);
   const siteName = settings?.siteName || 'KenaX BD';
-  const dhakaDelivery = (settings?.deliveryChargeInsideDhaka ?? 60).toString();
-  const outsideDelivery = (settings?.deliveryChargeOutsideDhaka ?? 120).toString();
-  const agentPhone = settings?.officialWhatsAppAgentNumber || settings?.whatsappNumber || '01719143897';
+  const dhakaDelivery = delivery.insideDhakaFee.toString();
+  const outsideDelivery = delivery.outsideDhakaFee.toString();
+  const agentPhone = contact.phone || settings?.officialWhatsAppAgentNumber || settings?.whatsappNumber || '+880 1887-713212';
   const superAdminPhone = settings?.whatsappSuperAdminNumber || '01887713212';
   const telegramBot = settings?.telegramBotUsername || 'kenaxbd_bot';
   const botName = settings?.aiBotName || 'KenaX AI Bot';
+  const storeAddress = contact.address || 'Tangail, Bangladesh';
+  const storeEmail = contact.email || 'kenaxbd@gmail.com';
+  const supportHours = settings?.supportHours || 'প্রতিদিন সকাল ৯:০০ টা থেকে রাত ১০:০০ টা পর্যন্ত';
+  const freeDeliveryLine =
+    delivery.freeDeliveryThreshold > 0
+      ? `\n🎁 **ফ্রি ডেলিভারি:** ৳${delivery.freeDeliveryThreshold.toLocaleString('en-BD')} বা তার বেশি অর্ডারে ফ্রি ডেলিভারি!`
+      : '';
 
-  return text
+  let out = text
     .replace(/\{\{siteName\}\}/gi, siteName)
     .replace(/\{\{deliveryChargeDhaka\}\}/gi, `৳${dhakaDelivery}`)
     .replace(/\{\{deliveryChargeOutside\}\}/gi, `৳${outsideDelivery}`)
+    .replace(/\{\{freeDeliveryLine\}\}/gi, freeDeliveryLine)
     .replace(/\{\{officialAgentNumber\}\}/gi, agentPhone)
     .replace(/\{\{whatsappSuperAdmin\}\}/gi, superAdminPhone)
     .replace(/\{\{telegramBot\}\}/gi, `@${telegramBot.replace('@', '')}`)
-    .replace(/\{\{botName\}\}/gi, botName);
+    .replace(/\{\{botName\}\}/gi, botName)
+    .replace(/\{\{storeAddress\}\}/gi, storeAddress)
+    .replace(/\{\{storeEmail\}\}/gi, storeEmail)
+    .replace(/\{\{supportHours\}\}/gi, supportHours);
+
+  // Normalize any legacy Firestore-stored default chatbot rules that still contain old hardcoded values
+  out = out
+    .replace(/৳\s*৬০/g, `৳${dhakaDelivery}`)
+    .replace(/৳\s*১২০/g, `৳${outsideDelivery}`)
+    .replace(/\n?🎁\s*\*?\*?স্পেশাল অফার:?\*?\*?\s*৳\s*৫,০০০[^\n]*/g, freeDeliveryLine)
+    .replace(/ধানমন্ডি,\s*ঢাকা\s*-?\s*১২০৯(?:,\s*বাংলাদেশ)?/g, storeAddress)
+    .replace(/\+?880\s*1719[- ]?143897(?:\s*\/\s*\+?880\s*1887[- ]?713212)?/g, agentPhone)
+    .replace(/\n?🌐\s*\*?\*?অফিসিয়াল ওয়েবসাইট:?\*?\*?\s*https?:\/\/(?:www\.)?kenaxbd\.com/gi, '')
+    .replace(/https?:\/\/(?:www\.)?kenaxbd\.com/gi, siteName);
+
+  return out;
 }
 
 /**

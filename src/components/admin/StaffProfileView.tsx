@@ -132,6 +132,7 @@ const SHORT_CODE_EN: Record<string, string> = {
   absent: 'A',
   leave: 'L',
   weekly_off: 'W',
+  scheduled: 'S',
   not_yet: '—',
 };
 
@@ -141,6 +142,7 @@ const LABEL_EN: Record<string, string> = {
   absent: 'Absent',
   leave: 'Leave',
   weekly_off: 'Weekly Off',
+  scheduled: 'Scheduled (Upcoming)',
   not_yet: '—',
 };
 
@@ -622,8 +624,9 @@ export const StaffProfileView: React.FC<StaffProfileViewProps> = ({
     }
   };
 
-  const handleToggleLeaveDay = async (dateKey: string, currentStatus: string) => {
+  const handleToggleLeaveDay = async (dateKey: string, currentStatus: string, labelBn?: string) => {
     if (!isSuperAdmin) return;
+    if (dateKey > todayKey || labelBn === 'যোগদানের পূর্বে') return;
     const nextStatus: StaffAttendanceStatus = currentStatus === 'leave' ? 'present' : 'leave';
     await onSaveAttendanceOverride({
       member,
@@ -1669,6 +1672,7 @@ export const StaffProfileView: React.FC<StaffProfileViewProps> = ({
             const dayNum = Number(d.dateKey.slice(-2));
             const code = isBn ? d.shortCodeBn : SHORT_CODE_EN[d.status] || '—';
             const lbl = isBn ? d.labelBn : LABEL_EN[d.status] || '—';
+            const canToggle = isSuperAdmin && d.dateKey <= todayKey && d.labelBn !== 'যোগদানের পূর্বে';
             const colorCls =
               d.status === 'present'
                 ? d.isLate
@@ -1682,16 +1686,18 @@ export const StaffProfileView: React.FC<StaffProfileViewProps> = ({
                 ? 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
                 : d.status === 'absent'
                 ? 'bg-rose-50 text-[#BE123C] border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800'
+                : d.status === 'scheduled'
+                ? 'bg-indigo-50 text-indigo-700 border-indigo-200 border-dashed dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-700'
                 : 'bg-slate-50 text-slate-400 border-slate-200 dark:bg-slate-800/40 dark:text-slate-500 dark:border-slate-700';
             return (
               <button
                 key={d.dateKey}
                 type="button"
-                disabled={!isSuperAdmin}
-                onClick={() => handleToggleLeaveDay(d.dateKey, d.status)}
+                disabled={!canToggle}
+                onClick={() => handleToggleLeaveDay(d.dateKey, d.status, d.labelBn)}
                 title={`${d.dateKey}: ${lbl}`}
                 className={`p-1.5 rounded-xl border text-center flex flex-col items-center justify-center ${colorCls} ${
-                  isSuperAdmin ? 'hover:scale-105 cursor-pointer' : 'cursor-default'
+                  canToggle ? 'hover:scale-105 cursor-pointer' : 'cursor-default opacity-80'
                 }`}
               >
                 <span className="text-[10px] font-bold opacity-80">{fmtDigits(dayNum)}</span>

@@ -122,9 +122,9 @@ export const AdminCourierKhata: React.FC<AdminCourierKhataProps> = ({
   const connectedCouriers = useMemo(
     () =>
       SINGLE_COURIER_REGISTRY.filter((c) =>
-        isCourierConnectedInHub(c.id, settings, hubStatusMap)
+        isCourierConnectedInHub(c.id, settings, hubStatusMap, orders)
       ),
-    [settings, hubStatusMap]
+    [settings, hubStatusMap, orders]
   );
   const connectedCourierIds = useMemo(
     () => new Set<string>(connectedCouriers.map((c) => c.id)),

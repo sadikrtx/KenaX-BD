@@ -95,6 +95,11 @@ export interface ConnectorActionResponse {
   snapshot?: Omit<IntegrationsHubSnapshot, 'ok' | 'museWorkerSnippet'>;
 }
 
+export function isJsonApiResponse(res: Response): boolean {
+  const ct = res.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
+}
+
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const authHeaders = await buildStaffAuthHeaders({});
   const res = await fetch(path, {
@@ -104,6 +109,9 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...(init.headers || {}),
     },
   });
+  if (!isJsonApiResponse(res)) {
+    throw new Error(`API endpoint unavailable (HTTP ${res.status})`);
+  }
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok && !('tested' in data)) {
     throw new Error(data?.error || data?.messageBn || `অনুরোধ ব্যর্থ হয়েছে (HTTP ${res.status})`);

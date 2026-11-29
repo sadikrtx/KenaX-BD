@@ -76,6 +76,7 @@ import {
   saveNavViewSnapshot,
   useHistoryModal,
 } from '../../../utils/navigationHistory';
+import { formatCustomerEmailDisplay } from '../../../utils/customerEmailPlaceholder';
 
 interface CustomerPerformancePageProps {
   customerKey: string | null;
@@ -390,14 +391,14 @@ export const CustomerPerformancePage: React.FC<CustomerPerformancePageProps> = (
                   )}
                 </div>
 
-                {/* Names Used (when multiple names exist on this phone/identity) */}
+                {/* Names Used / Aliases (when multiple names exist on this phone/identity) */}
                 {identity.namesUsed.length > 1 && (
                   <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-400 dark:text-slate-500 font-medium">
-                      {isBn ? 'ব্যবহৃত নাম:' : 'Names used:'}
+                    <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                      {isBn ? 'আরও নাম:' : 'Also known as:'}
                     </span>
                     <span className="font-medium">
-                      {identity.namesUsed.join(' · ')}
+                      {identity.namesUsed.slice(1).join(' · ')}
                     </span>
                   </div>
                 )}
@@ -418,12 +419,19 @@ export const CustomerPerformancePage: React.FC<CustomerPerformancePageProps> = (
                         .join(', ')}
                     </span>
                   )}
-                  {identity.email && (
-                    <span className="inline-flex items-center gap-1 min-w-0">
-                      <Mail className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                      <span className="truncate max-w-[220px]">{identity.email}</span>
-                    </span>
-                  )}
+                  {(() => {
+                    const emailDisplay = formatCustomerEmailDisplay(identity.email, isBn);
+                    return (
+                      <span
+                        className={`inline-flex items-center gap-1 min-w-0 ${
+                          emailDisplay.isPlaceholder ? 'text-slate-400 italic' : ''
+                        }`}
+                      >
+                        <Mail className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                        <span className="truncate max-w-[220px]">{emailDisplay.text}</span>
+                      </span>
+                    );
+                  })()}
                   {(identity.primaryDistrict || identity.primaryAddress) && (
                     <span className="inline-flex items-center gap-1 min-w-0">
                       <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" />

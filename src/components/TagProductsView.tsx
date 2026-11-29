@@ -3,6 +3,7 @@ import { ArrowRight, Package } from 'lucide-react';
 import { Product, UserRole, SiteSettings } from '../types';
 import { ProductCard } from './ProductCard';
 import { sortProductsByPagePriority } from '../utils/productPriorityUtils';
+import { getProductComputedDiscountPercent } from '../utils/storefrontHelpers';
 import { useLanguage } from '../context/LanguageContext';
 
 interface TagProductsViewProps {
@@ -19,6 +20,7 @@ interface TagProductsViewProps {
   onNavigate: (view: string) => void;
   siteSettings?: SiteSettings;
   onUpdateSettings?: (newSettings: Partial<SiteSettings>) => Promise<void> | void;
+  isLoading?: boolean;
 }
 
 export const TagProductsView: React.FC<TagProductsViewProps> = ({
@@ -33,6 +35,7 @@ export const TagProductsView: React.FC<TagProductsViewProps> = ({
   isLoggedIn,
   onOpenCustomerAuth,
   onNavigate,
+  isLoading = false,
 }) => {
   const { t } = useLanguage();
   const cleanTag = (tag || '').trim();
@@ -60,8 +63,7 @@ export const TagProductsView: React.FC<TagProductsViewProps> = ({
       }
       if (lowerTag.includes('deal') || lowerTag.includes('offer')) {
         if (
-          p.originalPrice > p.price ||
-          (p.discountPercent || 0) > 0 ||
+          getProductComputedDiscountPercent(p) > 0 ||
           p.saleBadge === 'Hot' ||
           (p.tags && p.tags.some((tItem) => tItem.toLowerCase().includes('deal')))
         )
@@ -98,9 +100,11 @@ export const TagProductsView: React.FC<TagProductsViewProps> = ({
             <h1 className="sf-serif text-2xl sm:text-3xl font-bold text-[#1B1B1B]">
               {cleanTag}
             </h1>
-            <span className="px-3 py-1 rounded-lg bg-[#FDF5E4] text-[#9A6708] border border-[#E9A426]/40 text-xs font-bold">
-              {taggedProducts.length} {t('টি পণ্য', taggedProducts.length === 1 ? 'product' : 'products')}
-            </span>
+            {!isLoading && (
+              <span className="px-3 py-1 rounded-lg bg-[#FDF5E4] text-[#9A6708] border border-[#E9A426]/40 text-xs font-bold">
+                {taggedProducts.length} {t('টি পণ্য', taggedProducts.length === 1 ? 'product' : 'products')}
+              </span>
+            )}
           </div>
 
           <button
@@ -116,7 +120,23 @@ export const TagProductsView: React.FC<TagProductsViewProps> = ({
 
       {/* Tagged Products Grid (4 cols desktop, 2 cols mobile) */}
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
-        {taggedProducts.length === 0 ? (
+        {isLoading && allProducts.length === 0 ? (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div
+                key={`tag-skel-${idx}`}
+                className="bg-white rounded-xl border border-[#EDE7DD] overflow-hidden animate-pulse"
+              >
+                <div className="aspect-square bg-[#F3EEE6]" />
+                <div className="p-3 space-y-2">
+                  <div className="h-3.5 bg-[#EDE7DD] rounded w-3/4" />
+                  <div className="h-3 bg-[#F3EEE6] rounded w-1/2" />
+                  <div className="h-8 bg-[#EDE7DD] rounded-lg w-full mt-2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : taggedProducts.length === 0 ? (
           <div className="bg-white rounded-xl border border-[#EDE7DD] p-10 text-center max-w-md mx-auto space-y-4 shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)]">
             <div className="w-12 h-12 rounded-xl bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center mx-auto">
               <Package className="w-6 h-6" />

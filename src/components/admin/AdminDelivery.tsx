@@ -344,13 +344,13 @@ export const AdminDelivery: React.FC<AdminDeliveryProps> = ({
 
   const connectedRegisteredCouriers = useMemo(
     () =>
-      registeredCouriers.filter((c) => isCourierConnectedInHub(c.id, settings, hubStatusMap)),
-    [registeredCouriers, settings, hubStatusMap]
+      registeredCouriers.filter((c) => isCourierConnectedInHub(c.id, settings, hubStatusMap, orders)),
+    [registeredCouriers, settings, hubStatusMap, orders]
   );
 
   const courierDropdownOptions = useMemo(
-    () => getConnectedParcelTrackingCourierNames(registeredCouriers, settings, hubStatusMap),
-    [registeredCouriers, settings, hubStatusMap]
+    () => getConnectedParcelTrackingCourierNames(registeredCouriers, settings, hubStatusMap, orders),
+    [registeredCouriers, settings, hubStatusMap, orders]
   );
 
   // Reset courierFilter cleanly if the selected courier is no longer connected
@@ -566,7 +566,7 @@ export const AdminDelivery: React.FC<AdminDeliveryProps> = ({
     if (!row.assignment.trackingId) return false;
     const entry = getCourierRegistryEntry(row.assignment.canonicalCourierName, settings);
     const courierId = entry?.id || 'steadfast';
-    const ver = getCourierVerificationState(courierId, settings, hubStatusMap);
+    const ver = getCourierVerificationState(courierId, settings, hubStatusMap, orders);
     if (ver.status !== 'success') return false;
 
     const credsPayload = buildCourierCredentialsPayload(courierId, settings);
@@ -641,7 +641,7 @@ export const AdminDelivery: React.FC<AdminDeliveryProps> = ({
     }
     const entry = getCourierRegistryEntry(row.assignment.canonicalCourierName, settings);
     const courierId = entry?.id || 'steadfast';
-    const ver = getCourierVerificationState(courierId, settings, hubStatusMap);
+    const ver = getCourierVerificationState(courierId, settings, hubStatusMap, orders);
     if (ver.status !== 'success') {
       showToast('Integration-এ এই কুরিয়ারের সংযোগ যাচাই বাকি', 'info');
       return;
@@ -669,9 +669,9 @@ export const AdminDelivery: React.FC<AdminDeliveryProps> = ({
       if (r.isDelivered || r.isReturnedOrCancelled) return false;
       const entry = getCourierRegistryEntry(r.assignment.canonicalCourierName, settings);
       const cid = entry?.id || '';
-      return cid ? getCourierVerificationState(cid, settings, hubStatusMap).status === 'success' : false;
+      return cid ? getCourierVerificationState(cid, settings, hubStatusMap, orders).status === 'success' : false;
     });
-  }, [bookedParcelRows, settings, hubStatusMap]);
+  }, [bookedParcelRows, settings, hubStatusMap, orders]);
 
   const handleBulkRefreshStatuses = async () => {
     if (connectedConsignedRows.length === 0) {
@@ -810,6 +810,7 @@ export const AdminDelivery: React.FC<AdminDeliveryProps> = ({
       <section id="delivery-setup" className="space-y-4">
         <AdminCourierLogisticsSettings
           settings={settings}
+          orders={orders}
           onUpdateSettings={onUpdateSettings}
           showToast={showToast}
           onNavigateToIntegration={onNavigateToIntegration}
@@ -1542,7 +1543,7 @@ export const AdminDelivery: React.FC<AdminDeliveryProps> = ({
                   (hc) => hc.name.toLowerCase() === courierNameInput.trim().toLowerCase()
                 );
                 const ver = selectedEntry
-                  ? getCourierVerificationState(selectedEntry.id, settings, hubStatusMap)
+                  ? getCourierVerificationState(selectedEntry.id, settings, hubStatusMap, orders)
                   : { status: 'untested' as const };
                 const isVerified =
                   ver.status === 'success' ||

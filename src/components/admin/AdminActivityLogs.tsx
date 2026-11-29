@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ActivityLog, ActivityLogEntityType, StaffUser, UserRole } from '../../types';
+import { useLanguage } from '../../context/LanguageContext';
 import { ActivityLogCharts } from './activity-logs/ActivityLogCharts';
 import { ActivityLogRetentionCard } from './activity-logs/ActivityLogRetentionCard';
 import {
@@ -28,21 +29,27 @@ import {
   computeWeeklySummary,
   detectSuspiciousLogs,
   extractBeforeAfterDiff,
+  formatCount,
   formatDhakaAbsolute,
-  formatRelativeBn,
+  formatRelativeTime,
   getActorIdentity,
   getDhakaDateKey,
-  getModuleLabelBn,
+  getModuleLabel,
   groupConsecutiveBursts,
   isSensitiveActivity,
   normalizeModuleKey,
   printDayActivityLogs,
   resolveEntityJumpTarget,
-  toBnNumber,
   triggerCsvDownload,
   WIRED_COVERAGE_POINTS_BN,
+  WIRED_COVERAGE_POINTS_EN,
   type BurstLogRow,
 } from './activity-logs/activityLogUtils';
+import {
+  formatActivityLogAction,
+  formatActivityLogDetails,
+  humanizeFieldKey,
+} from '../../utils/activityLogFormatter';
 
 export interface ActivityLogJumpPayload {
   entityType: ActivityLogEntityType;
@@ -67,6 +74,8 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
   onNavigateToEntity,
   onLogsDeleted,
 }) => {
+  const { language, t } = useLanguage();
+  const isBn = language === 'bn';
   const [searchQuery, setSearchQuery] = useState('');
   const [moduleFilter, setModuleFilter] = useState('all');
   const [actorFilter, setActorFilter] = useState('all');
@@ -137,11 +146,11 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
 
   // Top summary & coverage metadata
   const weeklySummary = useMemo(
-    () => computeWeeklySummary(sortedLogs, currentStaff),
-    [sortedLogs, currentStaff]
+    () => computeWeeklySummary(sortedLogs, currentStaff, Date.now(), isBn),
+    [sortedLogs, currentStaff, isBn]
   );
 
-  const dateBounds = useMemo(() => computeEntryDateBounds(sortedLogs), [sortedLogs]);
+  const dateBounds = useMemo(() => computeEntryDateBounds(sortedLogs, isBn), [sortedLogs, isBn]);
 
   // Computed suspicious flags ("নজর দিন") across real entries
   const suspiciousMap = useMemo(() => detectSuspiciousLogs(sortedLogs), [sortedLogs]);
@@ -157,15 +166,15 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
       .sort((a, b) => b[1] - a[1])
       .map(([key, count]) => ({
         key,
-        labelBn: getModuleLabelBn(key),
+        label: getModuleLabel(key, isBn),
         count,
       }));
-  }, [sortedLogs]);
+  }, [sortedLogs, isBn]);
 
   const actorOptions = useMemo(() => {
     const map = new Map<string, { key: string; label: string; isMuse: boolean; count: number }>();
     for (const l of sortedLogs) {
-      const id = getActorIdentity(l);
+      const id = getActorIdentity(l, isBn);
       const prev = map.get(id.key);
       if (prev) {
         prev.count += 1;
@@ -178,18 +187,18 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
       if (!a.isMuse && b.isMuse) return 1;
       return b.count - a.count;
     });
-  }, [sortedLogs]);
+  }, [sortedLogs, isBn]);
 
   const actionTypeOptions = useMemo(() => {
-    const map = new Map<string, { key: string; labelBn: string; count: number }>();
+    const map = new Map<string, { key: string; label: string; count: number }>();
     for (const l of sortedLogs) {
-      const info = classifyActionType(l);
+      const info = classifyActionType(l, isBn);
       const prev = map.get(info.key);
       if (prev) prev.count += 1;
-      else map.set(info.key, { key: info.key, labelBn: info.labelBn, count: 1 });
+      else map.set(info.key, { key: info.key, label: info.label, count: 1 });
     }
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
-  }, [sortedLogs]);
+  }, [sortedLogs, isBn]);
 
   // Active filter detection
   const activeFilterCount =
@@ -229,12 +238,12 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
       }
 
       if (actorFilter !== 'all') {
-        const actor = getActorIdentity(log);
+        const actor = getActorIdentity(log, isBn);
         if (actor.key !== actorFilter) return false;
       }
 
       if (actionTypeFilter !== 'all') {
-        if (classifyActionType(log).key !== actionTypeFilter) return false;
+        if (classifyActionType(log, isBn).key !== actionTypeFilter) return false;
       }
 
       if (datePreset !== 'all') {
@@ -259,9 +268,11 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
           log.staffEmail,
           log.staffRole,
           log.module,
-          getModuleLabelBn(log.module),
+          getModuleLabel(log.module, isBn),
           log.action,
+          formatActivityLogAction(log.action, isBn),
           log.details,
+          formatActivityLogDetails(log, isBn),
           log.targetId,
           log.orderId,
           log.productId,
@@ -314,6 +325,13 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
     return groupedRows.slice(start, start + pageSize);
   }, [groupedRows, safePage, pageSize]);
 
+  const visibleEntryCount = useMemo(() => {
+    return paginatedRows.reduce(
+      (sum, row) => sum + (row.type === 'burst' ? row.count : 1),
+      0
+    );
+  }, [paginatedRows]);
+
   const toggleRowExpand = (id: string) => {
     setExpandedRowIds((prev) => {
       const next = new Set(prev);
@@ -334,32 +352,32 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
 
   const handleExportFilteredCsv = () => {
     if (filteredLogs.length === 0) return;
-    const csv = buildActivityLogsCsv(filteredLogs);
+    const csv = buildActivityLogsCsv(filteredLogs, isBn);
     const suffix = hasActiveFilters ? 'filtered' : 'all';
     triggerCsvDownload(csv, `kenax-activity-logs-${suffix}-${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
   const handlePrintDay = () => {
     if (!printDateYmd) return;
-    printDayActivityLogs(sortedLogs, printDateYmd);
+    printDayActivityLogs(sortedLogs, printDateYmd, isBn);
     setPrintPickerOpen(false);
   };
 
   const handleJump = (log: ActivityLog) => {
-    const target = resolveEntityJumpTarget(log);
+    const target = resolveEntityJumpTarget(log, isBn);
     if (target && onNavigateToEntity) {
       onNavigateToEntity({ entityType: target.entityType, entityId: target.entityId });
     }
   };
 
   const handleActorClick = (log: ActivityLog) => {
-    const actor = getActorIdentity(log);
+    const actor = getActorIdentity(log, isBn);
     setActorFilter((prev) => (prev === actor.key ? 'all' : actor.key));
   };
 
   const renderModuleTag = (rawModule: string) => {
     const key = normalizeModuleKey(rawModule);
-    const label = getModuleLabelBn(key);
+    const label = getModuleLabel(key, isBn);
     let cls = 'bg-slate-100 text-slate-700 border-slate-200';
     if (key === 'orders' || key === 'permissions' || key === 'roles') {
       cls = 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25';
@@ -378,32 +396,32 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
   };
 
   const renderExpandedDetails = (log: ActivityLog) => {
-    const diffs = extractBeforeAfterDiff(log);
-    const jumpTarget = resolveEntityJumpTarget(log);
+    const diffs = extractBeforeAfterDiff(log, isBn);
+    const jumpTarget = resolveEntityJumpTarget(log, isBn);
     const suspiciousReasons = suspiciousMap.get(log.id) || [];
 
     return (
       <div className="p-3.5 sm:p-4 rounded-xl bg-[#FFF9EC]/75 border border-[#F2A007]/30 space-y-3 text-xs">
-        {/* Verbatim full detail text */}
+        {/* Human-readable full detail text */}
         <div className="space-y-1">
-          <div className="text-[11px] font-bold text-slate-500">পূর্ণ বিবরণ</div>
+          <div className="text-[11px] font-bold text-slate-500">{t('পূর্ণ বিবরণ', 'Full Details')}</div>
           <p className="text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
-            {log.details || '—'}
+            {formatActivityLogDetails(log, isBn) || '—'}
           </p>
         </div>
 
         {/* Before -> After diff table */}
         {diffs.length > 0 && (
           <div className="space-y-1.5">
-            <div className="text-[11px] font-bold text-slate-500">আগে → পরে</div>
+            <div className="text-[11px] font-bold text-slate-500">{t('আগে → পরে', 'Before → After')}</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {diffs.map((item, idx) => (
                 <div
                   key={`${log.id}-diff-${idx}`}
                   className="p-2.5 rounded-lg bg-white border border-slate-200 flex flex-col gap-1"
                 >
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
-                    {item.field}
+                  <span className="text-[10px] font-bold text-slate-500 tracking-wide">
+                    {humanizeFieldKey(item.field, isBn)}
                   </span>
                   <div className="flex items-center gap-1.5 flex-wrap text-xs">
                     <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 line-through break-all">
@@ -425,7 +443,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
           <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-1">
             <div className="font-bold flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>নজর দিন</span>
+              <span>{t('নজর দিন', 'Attention')}</span>
             </div>
             <ul className="list-disc pl-4 space-y-0.5">
               {suspiciousReasons.map((reason, idx) => (
@@ -439,9 +457,9 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F2A007]/25">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 font-mono">
             <span>ID: {log.id}</span>
-            {log.targetId && <span>Ref: {log.targetId}</span>}
+            {log.targetId && <span>{t('রেফারেন্স:', 'Ref:')} {log.targetId}</span>}
             {(log.ipAddress || log.ip) && <span>IP: {log.ipAddress || log.ip}</span>}
-            {log.device && <span className="font-sans">ডিভাইস: {log.device}</span>}
+            {log.device && <span className="font-sans">{t('ডিভাইস:', 'Device:')} {log.device}</span>}
           </div>
 
           {jumpTarget && onNavigateToEntity && (
@@ -453,7 +471,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               }}
               className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold transition-colors cursor-pointer"
             >
-              <span>{jumpTarget.labelBn}</span>
+              <span>{jumpTarget.label}</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
           )}
@@ -464,8 +482,8 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
 
   const renderDesktopSingleRow = (log: ActivityLog, isNestedInBurst = false) => {
     const isExpanded = expandedRowIds.has(log.id);
-    const actor = getActorIdentity(log);
-    const sensitive = isSensitiveActivity(log);
+    const actor = getActorIdentity(log, isBn);
+    const sensitive = isSensitiveActivity(log, isBn);
     const suspiciousReasons = suspiciousMap.get(log.id);
     const isNewLive = liveNewIds.has(log.id);
     const ipVal = log.ipAddress || log.ip || '';
@@ -491,16 +509,16 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 }`}
               />
               <span className="text-xs font-semibold text-slate-900 tabular-nums">
-                {formatRelativeBn(log.timestamp)}
+                {formatRelativeTime(log.timestamp, isBn)}
               </span>
               {isNewLive && (
                 <span className="px-1.5 py-0.5 rounded bg-[#F2A007]/20 text-amber-900 text-[10px] font-bold">
-                  নতুন
+                  {t('নতুন', 'New')}
                 </span>
               )}
             </div>
             <div className="pl-5 text-[11px] text-slate-500 tabular-nums mt-0.5">
-              {formatDhakaAbsolute(log.timestamp)}
+              {formatDhakaAbsolute(log.timestamp, isBn)}
             </div>
             <div className="pl-5 text-[10px] font-mono text-slate-400 mt-0.5 select-all">
               {log.id}
@@ -516,7 +534,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 handleActorClick(log);
               }}
               className="text-left group cursor-pointer"
-              title="এই সদস্যের কাজ ফিল্টার করুন"
+              title={t('এই সদস্যের কাজ ফিল্টার করুন', 'Filter by this member')}
             >
               <span className="font-bold text-xs text-slate-900 group-hover:text-[#0F766E] group-hover:underline flex items-center gap-1.5 flex-wrap">
                 <span>{actor.label}</span>
@@ -527,7 +545,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 )}
               </span>
               <span className="text-[11px] text-slate-500 block mt-0.5">
-                {actor.roleLabelBn}
+                {actor.roleLabel}
                 {log.staffEmail ? ` · ${log.staffEmail.trim().toLowerCase()}` : ''}
               </span>
             </button>
@@ -541,7 +559,9 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
           {/* 4. Action Taken + sensitive / suspicious marks */}
           <td className="py-3 px-4 align-top">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-bold text-xs text-slate-900">{log.action}</span>
+              <span className="font-bold text-xs text-slate-900">
+                {formatActivityLogAction(log.action, isBn)}
+              </span>
               {sensitive.sensitive && (
                 <span
                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
@@ -550,7 +570,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                       : 'bg-amber-50 text-amber-900 border-amber-300'
                   }`}
                 >
-                  {sensitive.tagBn}
+                  {sensitive.tag}
                 </span>
               )}
               {suspiciousReasons && suspiciousReasons.length > 0 && (
@@ -559,7 +579,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300"
                 >
                   <AlertTriangle className="w-3 h-3" />
-                  <span>নজর দিন</span>
+                  <span>{t('নজর দিন', 'Attention')}</span>
                 </span>
               )}
             </div>
@@ -570,14 +590,14 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             )}
           </td>
 
-          {/* 5. Audit Details (verbatim stored text) */}
+          {/* 5. Audit Details (human-readable sentence) */}
           <td className="py-3 px-4 align-top max-w-sm">
             <p className="text-xs text-slate-700 line-clamp-2 leading-relaxed break-words">
-              {log.details}
+              {formatActivityLogDetails(log, isBn)}
             </p>
             {log.targetId && (
               <span className="inline-block mt-0.5 text-[10px] font-mono text-slate-400">
-                Ref: {log.targetId}
+                {t('রেফারেন্স:', 'Ref:')} {log.targetId}
               </span>
             )}
           </td>
@@ -607,10 +627,10 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
   const renderDesktopBurstRow = (burst: BurstLogRow) => {
     const isBurstOpen = expandedBurstIds.has(burst.id);
     const lead = burst.leadLog;
-    const actor = getActorIdentity(lead);
+    const actor = getActorIdentity(lead, isBn);
     const anySuspicious = burst.items.some((item) => suspiciousMap.has(item.id));
     const anyNewLive = burst.items.some((item) => liveNewIds.has(item.id));
-    const sensitive = isSensitiveActivity(lead);
+    const sensitive = isSensitiveActivity(lead, isBn);
     const ipVal = lead.ipAddress || lead.ip || '';
 
     return (
@@ -627,19 +647,19 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 }`}
               />
               <span className="text-xs font-bold text-slate-900 tabular-nums">
-                {formatRelativeBn(burst.newestTimestamp)}
+                {formatRelativeTime(burst.newestTimestamp, isBn)}
               </span>
               {anyNewLive && (
                 <span className="px-1.5 py-0.5 rounded bg-[#F2A007]/20 text-amber-900 text-[10px] font-bold">
-                  নতুন
+                  {t('নতুন', 'New')}
                 </span>
               )}
             </div>
             <div className="pl-5 text-[11px] text-slate-500 tabular-nums mt-0.5">
-              {formatDhakaAbsolute(burst.newestTimestamp)}
+              {formatDhakaAbsolute(burst.newestTimestamp, isBn)}
             </div>
             <div className="pl-5 text-[10px] font-mono text-slate-400 mt-0.5">
-              {lead.id} (+{toBnNumber(burst.count - 1)})
+              {lead.id} (+{formatCount(burst.count - 1, isBn)})
             </div>
           </td>
 
@@ -656,7 +676,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 {actor.label}
               </span>
               <span className="text-[11px] text-slate-500 block mt-0.5">
-                {actor.roleLabelBn}
+                {actor.roleLabel}
               </span>
             </button>
           </td>
@@ -667,20 +687,26 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
 
           <td className="py-3 px-4 align-top">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-bold text-xs text-slate-900">{lead.action}</span>
+              <span className="font-bold text-xs text-slate-900">
+                {formatActivityLogAction(lead.action, isBn)}
+              </span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#0F766E] text-white tabular-nums">
                 <Layers className="w-3 h-3" />
-                <span>{toBnNumber(burst.count)} টি ধারাবাহিক কাজ</span>
+                <span>
+                  {isBn
+                    ? `${formatCount(burst.count, true)} টি ধারাবাহিক কাজ`
+                    : `${burst.count} consecutive`}
+                </span>
               </span>
               {sensitive.sensitive && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300">
-                  {sensitive.tagBn}
+                  {sensitive.tag}
                 </span>
               )}
               {anySuspicious && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
                   <AlertTriangle className="w-3 h-3" />
-                  <span>নজর দিন</span>
+                  <span>{t('নজর দিন', 'Attention')}</span>
                 </span>
               )}
             </div>
@@ -688,10 +714,14 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
 
           <td className="py-3 px-4 align-top max-w-sm">
             <p className="text-xs text-slate-700 line-clamp-2 leading-relaxed">
-              {lead.details}
+              {formatActivityLogDetails(lead, isBn)}
             </p>
             <span className="text-[11px] font-semibold text-[#0F766E] mt-0.5 inline-block">
-              {isBurstOpen ? 'সবগুলো লুকাতে ক্লিক করুন' : `সব ${toBnNumber(burst.count)} টি দেখতে ক্লিক করুন`}
+              {isBurstOpen
+                ? t('সবগুলো লুকাতে ক্লিক করুন', 'Click to collapse')
+                : isBn
+                ? `সব ${formatCount(burst.count, true)} টি দেখতে ক্লিক করুন`
+                : `Click to view all ${burst.count}`}
             </span>
           </td>
 
@@ -711,8 +741,8 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
   };
 
   const renderMobileSingleCard = (log: ActivityLog, isNested = false) => {
-    const actor = getActorIdentity(log);
-    const sensitive = isSensitiveActivity(log);
+    const actor = getActorIdentity(log, isBn);
+    const sensitive = isSensitiveActivity(log, isBn);
     const suspiciousReasons = suspiciousMap.get(log.id);
     const isNewLive = liveNewIds.has(log.id);
     const ipVal = log.ipAddress || log.ip || '';
@@ -734,35 +764,39 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               {renderModuleTag(log.module)}
               {sensitive.sensitive && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300">
-                  {sensitive.tagBn}
+                  {sensitive.tag}
                 </span>
               )}
               {suspiciousReasons && suspiciousReasons.length > 0 && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
                   <AlertTriangle className="w-3 h-3" />
-                  <span>নজর দিন</span>
+                  <span>{t('নজর দিন', 'Attention')}</span>
                 </span>
               )}
               {isNewLive && (
                 <span className="px-1.5 py-0.5 rounded bg-[#F2A007]/20 text-amber-900 text-[10px] font-bold">
-                  নতুন
+                  {t('নতুন', 'New')}
                 </span>
               )}
             </div>
-            <div className="font-bold text-sm text-slate-900 mt-1.5 break-words">{log.action}</div>
+            <div className="font-bold text-sm text-slate-900 mt-1.5 break-words">
+              {formatActivityLogAction(log.action, isBn)}
+            </div>
           </div>
 
           <button
             type="button"
             onClick={() => setSelectedDetailLog(log)}
-            aria-label="বিস্তারিত দেখুন"
+            aria-label={t('বিস্তারিত দেখুন', 'View details')}
             className="min-w-[44px] min-h-[44px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-[#FFF9EC] flex items-center justify-center text-[#0F766E] text-xs font-bold shrink-0 cursor-pointer"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
 
-        <p className="text-xs text-slate-700 leading-relaxed break-words line-clamp-2">{log.details}</p>
+        <p className="text-xs text-slate-700 leading-relaxed break-words line-clamp-2">
+          {formatActivityLogDetails(log, isBn)}
+        </p>
 
         <div className="grid grid-cols-1 gap-1 pt-2 border-t border-slate-100 text-[11px] text-slate-600">
           <div className="flex items-center justify-between gap-2">
@@ -771,13 +805,13 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               onClick={() => handleActorClick(log)}
               className="min-h-[32px] font-bold text-[#0F766E] hover:underline truncate text-left cursor-pointer"
             >
-              {actor.label} ({actor.roleLabelBn})
+              {actor.label} ({actor.roleLabel})
             </button>
             <span className="tabular-nums font-medium text-slate-700 shrink-0">
-              {formatRelativeBn(log.timestamp)}
+              {formatRelativeTime(log.timestamp, isBn)}
             </span>
           </div>
-          <div className="text-slate-500 tabular-nums">{formatDhakaAbsolute(log.timestamp)}</div>
+          <div className="text-slate-500 tabular-nums">{formatDhakaAbsolute(log.timestamp, isBn)}</div>
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-slate-500">
             <span className="break-all">ID: {log.id}</span>
             <span>
@@ -800,8 +834,18 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               <ClipboardList className="w-5 h-5" />
             </span>
             <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-              অ্যাক্টিভিটি লগ
+              {t('অ্যাক্টিভিটি লগ', 'Activity Logs')}
             </h1>
+            <span
+              data-testid="activity-logs-header-count"
+              className="px-2.5 py-0.5 rounded-full bg-[#0F766E]/10 border border-[#0F766E]/20 text-[#0F766E] text-xs font-extrabold tabular-nums"
+            >
+              {hasActiveFilters
+                ? `${formatCount(filteredLogs.length, isBn)} / ${formatCount(sortedLogs.length, isBn)}`
+                : isBn
+                ? `${formatCount(filteredLogs.length, true)} টি`
+                : `${filteredLogs.length}`}
+            </span>
             {suspiciousMap.size > 0 && (
               <button
                 type="button"
@@ -813,7 +857,9 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 }`}
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>নজর দিন ({toBnNumber(suspiciousMap.size)})</span>
+                <span>
+                  {t('নজর দিন', 'Attention')} ({formatCount(suspiciousMap.size, isBn)})
+                </span>
               </button>
             )}
           </div>
@@ -827,12 +873,12 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-[#FFF9EC] text-slate-800 text-xs font-bold transition-colors cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5 text-[#0F766E]" />
-                <span>দিন প্রিন্ট</span>
+                <span>{t('দিন প্রিন্ট', 'Print Day')}</span>
               </button>
               {printPickerOpen && (
                 <div className="absolute right-0 mt-2 z-30 w-64 p-3.5 rounded-2xl bg-white border border-slate-200 shadow-lg space-y-2.5">
                   <label htmlFor="print-day-input" className="block text-xs font-bold text-slate-800">
-                    তারিখ বেছে নিন (Asia/Dhaka)
+                    {t('তারিখ বেছে নিন (ঢাকা সময়)', 'Select date (Asia/Dhaka)')}
                   </label>
                   <input
                     id="print-day-input"
@@ -847,14 +893,14 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                       onClick={() => setPrintPickerOpen(false)}
                       className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
                     >
-                      বাতিল
+                      {t('বাতিল', 'Cancel')}
                     </button>
                     <button
                       type="button"
                       onClick={handlePrintDay}
                       className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold cursor-pointer"
                     >
-                      প্রিন্ট করুন
+                      {t('প্রিন্ট করুন', 'Print')}
                     </button>
                   </div>
                 </div>
@@ -869,7 +915,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0b5d56] disabled:opacity-40 text-white text-xs font-bold transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
+              <span>{t('CSV ডাউনলোড', 'Export CSV')}</span>
             </button>
           </div>
         </div>
@@ -878,22 +924,26 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
         <div className="px-3.5 py-2.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/35 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-900 font-semibold tabular-nums">
           <span className="flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-[#F2A007] shrink-0" />
-            <span>{weeklySummary.textBn}</span>
+            <span>{weeklySummary.text}</span>
           </span>
           {liveNewIds.size > 0 && (
             <span className="text-[11px] font-bold text-[#0F766E]">
-              লাইভ নতুন এন্ট্রি: {toBnNumber(liveNewIds.size)} টি
+              {isBn
+                ? `লাইভ নতুন এন্ট্রি: ${formatCount(liveNewIds.size, true)} টি`
+                : `Live new entries: ${liveNewIds.size}`}
             </span>
           )}
         </div>
 
         {/* Coverage Line (§3): wired action points + first/last entry dates */}
         <div className="text-[11px] text-slate-600 leading-relaxed flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-bold text-slate-800">কভারেজ:</span>
-          <span>{WIRED_COVERAGE_POINTS_BN.join(' · ')}</span>
+          <span className="font-bold text-slate-800">{t('কভারেজ:', 'Coverage:')}</span>
+          <span>{(isBn ? WIRED_COVERAGE_POINTS_BN : WIRED_COVERAGE_POINTS_EN).join(' · ')}</span>
           {dateBounds.firstDate && dateBounds.lastDate && (
             <span className="text-slate-500 tabular-nums">
-              | প্রথম এন্ট্রি: <strong className="text-slate-700">{dateBounds.firstDate}</strong> · সর্বশেষ:{' '}
+              | {t('প্রথম এন্ট্রি:', 'First:')}{' '}
+              <strong className="text-slate-700">{dateBounds.firstDate}</strong> ·{' '}
+              {t('সর্বশেষ:', 'Latest:')}{' '}
               <strong className="text-slate-700">{dateBounds.lastDate}</strong>
             </span>
           )}
@@ -932,8 +982,8 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="স্টাফ, কাজ বা আইডি খুঁজুন..."
-              aria-label="লগ খুঁজুন"
+              placeholder={t('স্টাফ, কাজ বা আইডি খুঁজুন...', 'Search staff, action or ID...')}
+              aria-label={t('লগ খুঁজুন', 'Search logs')}
               className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-hidden focus:border-[#0F766E]"
             />
           </div>
@@ -947,10 +997,10 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             }`}
           >
             <SlidersHorizontal className="w-4 h-4" />
-            <span>ফিল্টার</span>
+            <span>{t('ফিল্টার', 'Filters')}</span>
             {activeFilterCount > 0 && (
               <span className="px-1.5 py-0.5 rounded-md bg-white/20 text-[10px] tabular-nums">
-                {toBnNumber(activeFilterCount)}
+                {formatCount(activeFilterCount, isBn)}
               </span>
             )}
           </button>
@@ -959,7 +1009,9 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
         {hasActiveFilters && (
           <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-100">
             <span className="font-semibold text-[#0F766E] tabular-nums">
-              মিলেছে: {toBnNumber(filteredLogs.length)} টি এন্ট্রি
+              {isBn
+                ? `মিলেছে: ${formatCount(filteredLogs.length, true)} টি এন্ট্রি`
+                : `Matched: ${filteredLogs.length} entries`}
             </span>
             <button
               type="button"
@@ -967,7 +1019,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
-              <span>মুছুন</span>
+              <span>{t('মুছুন', 'Clear')}</span>
             </button>
           </div>
         )}
@@ -983,8 +1035,8 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="স্টাফ, কাজ, বিবরণ বা এন্ট্রি আইডি খুঁজুন..."
-              aria-label="লগ খুঁজুন"
+              placeholder={t('স্টাফ, কাজ, বিবরণ বা এন্ট্রি আইডি খুঁজুন...', 'Search staff, action, details or ID...')}
+              aria-label={t('লগ খুঁজুন', 'Search logs')}
               className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-hidden focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
             />
           </div>
@@ -994,13 +1046,15 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             <select
               value={moduleFilter}
               onChange={(e) => setModuleFilter(e.target.value)}
-              aria-label="মডিউল ফিল্টার"
+              aria-label={t('মডিউল ফিল্টার', 'Module filter')}
               className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 cursor-pointer focus:outline-hidden focus:border-[#0F766E]"
             >
-              <option value="all">সব মডিউল ({toBnNumber(sortedLogs.length)})</option>
+              <option value="all">
+                {t('সব মডিউল', 'All Modules')} ({formatCount(sortedLogs.length, isBn)})
+              </option>
               {moduleOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>
-                  {opt.labelBn} ({toBnNumber(opt.count)})
+                  {opt.label} ({formatCount(opt.count, isBn)})
                 </option>
               ))}
             </select>
@@ -1011,13 +1065,13 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             <select
               value={actorFilter}
               onChange={(e) => setActorFilter(e.target.value)}
-              aria-label="সদস্য ফিল্টার"
+              aria-label={t('সদস্য ফিল্টার', 'Member filter')}
               className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 cursor-pointer focus:outline-hidden focus:border-[#0F766E]"
             >
-              <option value="all">সবাই</option>
+              <option value="all">{t('সবাই', 'Everyone')}</option>
               {actorOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>
-                  {opt.label} ({toBnNumber(opt.count)})
+                  {opt.label} ({formatCount(opt.count, isBn)})
                 </option>
               ))}
             </select>
@@ -1028,13 +1082,13 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             <select
               value={actionTypeFilter}
               onChange={(e) => setActionTypeFilter(e.target.value)}
-              aria-label="কাজের ধরন ফিল্টার"
+              aria-label={t('কাজের ধরন ফিল্টার', 'Action type filter')}
               className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 cursor-pointer focus:outline-hidden focus:border-[#0F766E]"
             >
-              <option value="all">সব ধরনের কাজ</option>
+              <option value="all">{t('সব ধরনের কাজ', 'All Actions')}</option>
               {actionTypeOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>
-                  {opt.labelBn} ({toBnNumber(opt.count)})
+                  {opt.label} ({formatCount(opt.count, isBn)})
                 </option>
               ))}
             </select>
@@ -1045,14 +1099,14 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             <select
               value={datePreset}
               onChange={(e) => setDatePreset(e.target.value as DateRangePreset)}
-              aria-label="তারিখ পরিসর"
+              aria-label={t('তারিখ পরিসর', 'Date range')}
               className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 cursor-pointer focus:outline-hidden focus:border-[#0F766E]"
             >
-              <option value="all">সব সময়</option>
-              <option value="today">আজ</option>
-              <option value="7d">গত ৭ দিন</option>
-              <option value="30d">গত ৩০ দিন</option>
-              <option value="custom">নিজের range</option>
+              <option value="all">{t('সব সময়', 'All time')}</option>
+              <option value="today">{t('আজ', 'Today')}</option>
+              <option value="7d">{t('গত ৭ দিন', 'Last 7 days')}</option>
+              <option value="30d">{t('গত ৩০ দিন', 'Last 30 days')}</option>
+              <option value="custom">{t('নিজের তারিখ', 'Custom range')}</option>
             </select>
           </div>
         </div>
@@ -1065,7 +1119,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 <>
                   <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
                     <Calendar className="w-3.5 h-3.5 text-[#0F766E]" />
-                    <span>শুরু:</span>
+                    <span>{t('শুরু:', 'From:')}</span>
                     <input
                       type="date"
                       value={customStartDate}
@@ -1074,7 +1128,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                     />
                   </label>
                   <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
-                    <span>শেষ:</span>
+                    <span>{t('শেষ:', 'To:')}</span>
                     <input
                       type="date"
                       value={customEndDate}
@@ -1086,7 +1140,9 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               )}
               {hasActiveFilters && (
                 <span className="text-xs font-semibold text-[#0F766E] tabular-nums">
-                  ফিল্টারে মিলেছে: {toBnNumber(filteredLogs.length)} টি এন্ট্রি
+                  {isBn
+                    ? `ফিল্টারে মিলেছে: ${formatCount(filteredLogs.length, true)} টি এন্ট্রি`
+                    : `Filtered: ${filteredLogs.length} entries`}
                 </span>
               )}
             </div>
@@ -1098,7 +1154,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>ফিল্টার মুছুন</span>
+                <span>{t('ফিল্টার মুছুন', 'Clear Filters')}</span>
               </button>
             )}
           </div>
@@ -1112,12 +1168,12 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="bg-[#FFF9EC]/80 border-b border-slate-200 text-slate-700 text-[11px] font-bold">
-                <th className="py-3 px-4">সময়</th>
-                <th className="py-3 px-4">Staff User</th>
-                <th className="py-3 px-4">Module</th>
-                <th className="py-3 px-4">Action Taken</th>
-                <th className="py-3 px-4">Audit Details</th>
-                <th className="py-3 px-4">IP &amp; Session</th>
+                <th className="py-3 px-4">{t('সময়', 'Time')}</th>
+                <th className="py-3 px-4">{t('স্টাফ সদস্য', 'Staff User')}</th>
+                <th className="py-3 px-4">{t('মডিউল', 'Module')}</th>
+                <th className="py-3 px-4">{t('কাজ', 'Action Taken')}</th>
+                <th className="py-3 px-4">{t('বিস্তারিত বিবরণ', 'Audit Details')}</th>
+                <th className="py-3 px-4">{t('আইপি ও সেশন', 'IP & Session')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -1126,7 +1182,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                   <td colSpan={6} className="py-14 px-4 text-center">
                     <ClipboardList className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                     <p className="text-sm font-bold text-slate-700">
-                      এই ফিল্টারে কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি
+                      {t('এই ফিল্টারে কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি', 'No activity logs found for these filters')}
                     </p>
                     {hasActiveFilters && (
                       <button
@@ -1135,7 +1191,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                         className="mt-3 min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>সব ফিল্টার মুছুন</span>
+                        <span>{t('সব ফিল্টার মুছুন', 'Clear All Filters')}</span>
                       </button>
                     )}
                   </td>
@@ -1157,7 +1213,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             <div className="py-10 px-4 text-center bg-white rounded-xl border border-slate-200">
               <ClipboardList className="w-8 h-8 mx-auto mb-2 text-slate-300" />
               <p className="text-sm font-bold text-slate-700">
-                কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি
+                {t('কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি', 'No activity logs found')}
               </p>
               {hasActiveFilters && (
                 <button
@@ -1166,7 +1222,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                   className="mt-3 min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>সব ফিল্টার মুছুন</span>
+                  <span>{t('সব ফিল্টার মুছুন', 'Clear All Filters')}</span>
                 </button>
               )}
             </div>
@@ -1177,7 +1233,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               }
               const isBurstOpen = expandedBurstIds.has(row.id);
               const lead = row.leadLog;
-              const actor = getActorIdentity(lead);
+              const actor = getActorIdentity(lead, isBn);
               return (
                 <div
                   key={row.id}
@@ -1189,21 +1245,25 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                         {renderModuleTag(lead.module)}
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#0F766E] text-white tabular-nums">
                           <Layers className="w-3 h-3" />
-                          <span>{toBnNumber(row.count)} টি ধারাবাহিক কাজ</span>
+                          <span>
+                            {isBn
+                              ? `${formatCount(row.count, true)} টি ধারাবাহিক কাজ`
+                              : `${row.count} consecutive`}
+                          </span>
                         </span>
                       </div>
                       <div className="font-bold text-sm text-slate-900 break-words">
-                        {lead.action}
+                        {formatActivityLogAction(lead.action, isBn)}
                       </div>
                       <div className="text-xs text-slate-600">
-                        {actor.label} · {formatRelativeBn(row.newestTimestamp)}
+                        {actor.label} · {formatRelativeTime(row.newestTimestamp, isBn)}
                       </div>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => toggleBurstExpand(row.id)}
-                      aria-label={isBurstOpen ? 'গ্রুপ লুকান' : 'গ্রুপ খুলুন'}
+                      aria-label={isBurstOpen ? t('গ্রুপ লুকান', 'Collapse group') : t('গ্রুপ খুলুন', 'Expand group')}
                       className="min-w-[44px] min-h-[44px] rounded-xl border border-[#F2A007]/40 bg-white flex items-center justify-center text-[#0F766E] shrink-0 cursor-pointer"
                     >
                       <ChevronDown
@@ -1227,13 +1287,29 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
         <div className="px-4 py-3 bg-[#FFF9EC]/60 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="tabular-nums font-medium">
-              দেখানো হচ্ছে <strong className="font-bold text-slate-900">{toBnNumber(paginatedRows.length)}</strong> টি সারি · মোট{' '}
-              <strong className="font-bold text-slate-900">{toBnNumber(filteredLogs.length)}</strong> টি এন্ট্রি
+              {isBn ? (
+                <>
+                  দেখানো হচ্ছে{' '}
+                  <strong className="font-bold text-slate-900">{formatCount(visibleEntryCount, true)}</strong> টি এন্ট্রি
+                  {paginatedRows.length !== visibleEntryCount && (
+                    <span className="text-slate-500"> ({formatCount(paginatedRows.length, true)} সারি)</span>
+                  )}{' '}
+                  · মোট <strong className="font-bold text-slate-900">{formatCount(filteredLogs.length, true)}</strong> টি এন্ট্রি
+                </>
+              ) : (
+                <>
+                  Showing <strong className="font-bold text-slate-900">{visibleEntryCount}</strong> entries
+                  {paginatedRows.length !== visibleEntryCount && (
+                    <span className="text-slate-500"> ({paginatedRows.length} rows)</span>
+                  )}{' '}
+                  · Total <strong className="font-bold text-slate-900">{filteredLogs.length}</strong> entries
+                </>
+              )}
             </span>
 
             <div className="flex items-center gap-1.5 sm:pl-3 sm:border-l border-slate-200">
               <label htmlFor="activity-page-size" className="text-slate-600 font-medium">
-                প্রতি পেজে:
+                {t('প্রতি পেজে:', 'Per page:')}
               </label>
               <select
                 id="activity-page-size"
@@ -1256,10 +1332,10 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               className="min-h-[44px] md:min-h-[38px] px-3.5 py-2 md:py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
-              <span>আগে</span>
+              <span>{t('আগে', 'Prev')}</span>
             </button>
             <span className="px-2.5 py-2 md:py-1.5 font-bold text-slate-800 bg-white rounded-lg border border-slate-200 tabular-nums">
-              পেজ {toBnNumber(safePage)} / {toBnNumber(totalPages)}
+              {t('পেজ', 'Page')} {formatCount(safePage, isBn)} / {formatCount(totalPages, isBn)}
             </span>
             <button
               type="button"
@@ -1267,7 +1343,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               className="min-h-[44px] md:min-h-[38px] px-3.5 py-2 md:py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
             >
-              <span>পরে</span>
+              <span>{t('পরে', 'Next')}</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1285,11 +1361,11 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-              <h3 className="text-sm font-extrabold text-slate-900">লগ ফিল্টার</h3>
+              <h3 className="text-sm font-extrabold text-slate-900">{t('লগ ফিল্টার', 'Filter Logs')}</h3>
               <button
                 type="button"
                 onClick={() => setMobileFiltersOpen(false)}
-                aria-label="বন্ধ করুন"
+                aria-label={t('বন্ধ করুন', 'Close')}
                 className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1298,72 +1374,74 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">মডিউল</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{t('মডিউল', 'Module')}</label>
                 <select
                   value={moduleFilter}
                   onChange={(e) => setModuleFilter(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
                 >
-                  <option value="all">সব মডিউল ({toBnNumber(sortedLogs.length)})</option>
+                  <option value="all">
+                    {t('সব মডিউল', 'All Modules')} ({formatCount(sortedLogs.length, isBn)})
+                  </option>
                   {moduleOptions.map((opt) => (
                     <option key={opt.key} value={opt.key}>
-                      {opt.labelBn} ({toBnNumber(opt.count)})
+                      {opt.label} ({formatCount(opt.count, isBn)})
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">সদস্য</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{t('সদস্য', 'Member')}</label>
                 <select
                   value={actorFilter}
                   onChange={(e) => setActorFilter(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
                 >
-                  <option value="all">সবাই</option>
+                  <option value="all">{t('সবাই', 'Everyone')}</option>
                   {actorOptions.map((opt) => (
                     <option key={opt.key} value={opt.key}>
-                      {opt.label} ({toBnNumber(opt.count)})
+                      {opt.label} ({formatCount(opt.count, isBn)})
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">কাজের ধরন</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{t('কাজের ধরন', 'Action Type')}</label>
                 <select
                   value={actionTypeFilter}
                   onChange={(e) => setActionTypeFilter(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
                 >
-                  <option value="all">সব ধরনের কাজ</option>
+                  <option value="all">{t('সব ধরনের কাজ', 'All Actions')}</option>
                   {actionTypeOptions.map((opt) => (
                     <option key={opt.key} value={opt.key}>
-                      {opt.labelBn} ({toBnNumber(opt.count)})
+                      {opt.label} ({formatCount(opt.count, isBn)})
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">সময়সীমা</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{t('সময়সীমা', 'Date Range')}</label>
                 <select
                   value={datePreset}
                   onChange={(e) => setDatePreset(e.target.value as DateRangePreset)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
                 >
-                  <option value="all">সব সময়</option>
-                  <option value="today">আজ</option>
-                  <option value="7d">গত ৭ দিন</option>
-                  <option value="30d">গত ৩০ দিন</option>
-                  <option value="custom">নিজের range</option>
+                  <option value="all">{t('সব সময়', 'All time')}</option>
+                  <option value="today">{t('আজ', 'Today')}</option>
+                  <option value="7d">{t('গত ৭ দিন', 'Last 7 days')}</option>
+                  <option value="30d">{t('গত ৩০ দিন', 'Last 30 days')}</option>
+                  <option value="custom">{t('নিজের তারিখ', 'Custom range')}</option>
                 </select>
               </div>
 
               {datePreset === 'custom' && (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">শুরু</label>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">{t('শুরু', 'From')}</label>
                     <input
                       type="date"
                       value={customStartDate}
@@ -1372,7 +1450,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">শেষ</label>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">{t('শেষ', 'To')}</label>
                     <input
                       type="date"
                       value={customEndDate}
@@ -1394,7 +1472,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                   }}
                   className="flex-1 min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
                 >
-                  সব মুছুন
+                  {t('সব মুছুন', 'Clear All')}
                 </button>
               )}
               <button
@@ -1402,7 +1480,7 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 onClick={() => setMobileFiltersOpen(false)}
                 className="flex-1 min-h-[44px] rounded-xl bg-[#0F766E] text-white text-xs font-extrabold cursor-pointer"
               >
-                প্রয়োগ করুন ({toBnNumber(filteredLogs.length)})
+                {t('প্রয়োগ করুন', 'Apply')} ({formatCount(filteredLogs.length, isBn)})
               </button>
             </div>
           </div>
@@ -1424,17 +1502,17 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {renderModuleTag(selectedDetailLog.module)}
                   <span className="text-xs font-bold text-slate-900 truncate">
-                    {selectedDetailLog.action}
+                    {formatActivityLogAction(selectedDetailLog.action, isBn)}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                  {formatDhakaAbsolute(selectedDetailLog.timestamp)}
+                  {formatDhakaAbsolute(selectedDetailLog.timestamp, isBn)}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedDetailLog(null)}
-                aria-label="বন্ধ করুন"
+                aria-label={t('বন্ধ করুন', 'Close')}
                 className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <X className="w-4 h-4" />

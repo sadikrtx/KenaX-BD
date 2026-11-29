@@ -25,10 +25,11 @@ import {
   buildActivityLogsCsv,
   buildDeletionTombstone,
   computeRetentionCandidates,
+  formatCount,
   formatDhakaAbsolute,
-  toBnNumber,
   triggerCsvDownload,
 } from './activityLogUtils';
+import { useLanguage } from '../../../context/LanguageContext';
 
 interface ActivityLogRetentionCardProps {
   logs: ActivityLog[];
@@ -37,11 +38,11 @@ interface ActivityLogRetentionCardProps {
   onLogsDeleted: (deletedIds: string[], tombstone: ActivityLog) => void;
 }
 
-const RETENTION_OPTIONS: { value: ActivityLogRetentionDays; label: string }[] = [
-  { value: 0, label: 'বন্ধ' },
-  { value: 7, label: '৭ দিন' },
-  { value: 10, label: '১০ দিন' },
-  { value: 30, label: '৩০ দিন' },
+const RETENTION_OPTIONS: { value: ActivityLogRetentionDays; labelBn: string; labelEn: string }[] = [
+  { value: 0, labelBn: 'বন্ধ', labelEn: 'Off' },
+  { value: 7, labelBn: '৭ দিন', labelEn: '7 Days' },
+  { value: 10, labelBn: '১০ দিন', labelEn: '10 Days' },
+  { value: 30, labelBn: '৩০ দিন', labelEn: '30 Days' },
 ];
 
 const AUTO_CLEANUP_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000; // 12h guard per stored lastAutoCleanupAt
@@ -52,6 +53,8 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
   currentStaff,
   onLogsDeleted,
 }) => {
+  const { language, t } = useLanguage();
+  const isBn = language === 'bn';
   // Strictly Super Admin ONLY — no other role ever sees retention or delete controls
   const isStrictSuperAdmin = currentRole === 'super_admin';
 
@@ -145,7 +148,9 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
         );
         setStatusMessage({
           type: 'success',
-          text: `মেয়াদ অনুযায়ী ${toBnNumber(deletedCount)} টি পুরনো এন্ট্রি স্বয়ংক্রিয়ভাবে মুছা হয়েছে ও ১ টি টুম্বস্টোন রেকর্ড রাখা হয়েছে।`,
+          text: isBn
+            ? `মেয়াদ অনুযায়ী ${formatCount(deletedCount, true)} টি পুরনো এন্ট্রি স্বয়ংক্রিয়ভাবে মুছা হয়েছে ও ১ টি টুম্বস্টোন রেকর্ড রাখা হয়েছে।`
+            : `${deletedCount} older entries auto-cleaned per retention policy with 1 tombstone record preserved.`,
         });
       })
       .catch((err) => {
@@ -158,6 +163,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
     retentionForecast,
     currentStaff,
     onLogsDeleted,
+    isBn,
   ]);
 
   if (!isStrictSuperAdmin) return null;
@@ -179,13 +185,15 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
         type: 'success',
         text:
           days === 0
-            ? 'স্বয়ংক্রিয় মুছা বন্ধ করা হয়েছে।'
-            : `লগ রাখার মেয়াদ ${toBnNumber(days)} দিন সংরক্ষিত হয়েছে।`,
+            ? t('স্বয়ংক্রিয় মুছা বন্ধ করা হয়েছে।', 'Automatic cleanup turned off.')
+            : isBn
+            ? `লগ সংরক্ষণের মেয়াদ ${formatCount(days, true)} দিন সংরক্ষিত হয়েছে।`
+            : `Log retention period saved as ${days} days.`,
       });
     } catch {
       setStatusMessage({
         type: 'error',
-        text: 'মেয়াদ সেটিংস সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।',
+        text: t('মেয়াদ সেটিংস সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।', 'Could not save retention setting. Please try again.'),
       });
     } finally {
       setIsSavingSetting(false);
@@ -216,7 +224,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
 
   const handleExportBeforeDelete = () => {
     if (modalTargets.length === 0) return;
-    const csv = buildActivityLogsCsv(modalTargets);
+    const csv = buildActivityLogsCsv(modalTargets, isBn);
     const suffix = confirmMode === 'manual_all' ? 'all-backup' : `older-than-${retentionSettings.retentionDays}d`;
     triggerCsvDownload(csv, `kenax-activity-logs-${suffix}-${new Date().toISOString().slice(0, 10)}.csv`);
     setHasExportedBeforeDelete(true);
@@ -260,7 +268,9 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
       );
       setStatusMessage({
         type: 'success',
-        text: `${toBnNumber(deletedCount)} টি এন্ট্রি মুছা হয়েছে। স্থায়ী প্রমাণ হিসেবে ১ টি টুম্বস্টোন এন্ট্রি সংরক্ষিত আছে।`,
+        text: isBn
+          ? `${formatCount(deletedCount, true)} টি এন্ট্রি মুছা হয়েছে। স্থায়ী প্রমাণ হিসেবে ১ টি টুম্বস্টোন এন্ট্রি সংরক্ষিত আছে।`
+          : `${deletedCount} entries deleted. 1 permanent tombstone entry kept as audit proof.`,
       });
       setConfirmMode(null);
       setConfirmChecked(false);
@@ -268,7 +278,9 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
     } catch (err: any) {
       setStatusMessage({
         type: 'error',
-        text: `এন্ট্রি মুছা যায়নি: ${err?.message || 'Firestore অনুমতি বা সংযোগ যাচাই করুন।'}`,
+        text: isBn
+          ? `এন্ট্রি মুছা যায়নি: ${err?.message || 'ফায়ারস্টোর অনুমতি বা সংযোগ যাচাই করুন।'}`
+          : `Delete failed: ${err?.message || 'Check permissions or connection.'}`,
       });
     } finally {
       setIsDeleting(false);
@@ -277,7 +289,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
 
   return (
     <section
-      aria-label="Log রাখার মেয়াদ"
+      aria-label={t('লগ সংরক্ষণের মেয়াদ', 'Log Retention Policy')}
       className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4"
     >
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -285,9 +297,11 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
           <span className="w-8 h-8 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 text-[#0F766E] flex items-center justify-center shrink-0">
             <Clock className="w-4 h-4" />
           </span>
-          <h2 className="text-sm font-bold text-slate-900">Log রাখার মেয়াদ</h2>
+          <h2 className="text-sm font-bold text-slate-900">
+            {t('লগ সংরক্ষণের মেয়াদ', 'Log Retention Policy')}
+          </h2>
           <span className="text-[11px] font-semibold text-[#0F766E] bg-[#0F766E]/10 px-2 py-0.5 rounded-md">
-            শুধুমাত্র সুপার অ্যাডমিন
+            {t('শুধুমাত্র সুপার অ্যাডমিন', 'Super Admin only')}
           </span>
         </div>
 
@@ -306,7 +320,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-[#FFF9EC] hover:border-[#F2A007]/50'
                 }`}
               >
-                {opt.label}
+                {isBn ? opt.labelBn : opt.labelEn}
               </button>
             );
           })}
@@ -317,29 +331,32 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-3 border-t border-slate-100">
         <div className="space-y-1 text-xs text-slate-700">
           <p className="font-medium">
-            মোট সংরক্ষিত এন্ট্রি:{' '}
+            {t('মোট সংরক্ষিত এন্ট্রি:', 'Total stored entries:')}{' '}
             <strong className="font-bold text-slate-900 tabular-nums">
-              {toBnNumber(logs.length)} টি
+              {isBn ? `${formatCount(logs.length, true)} টি` : logs.length}
             </strong>
             {retentionSettings.retentionDays > 0 ? (
               <>
                 {' · '}
                 <span className="font-semibold text-amber-800 bg-[#FFF9EC] border border-[#F2A007]/40 px-2 py-0.5 rounded-md tabular-nums">
-                  এই setting-এ {toBnNumber(retentionForecast.candidates.length)} টি পুরনো entry মুছবে
+                  {isBn
+                    ? `এই সেটিংয়ে ${formatCount(retentionForecast.candidates.length, true)} টি পুরনো এন্ট্রি মুছবে`
+                    : `${retentionForecast.candidates.length} older entries will be removed`}
                 </span>
               </>
             ) : (
               <>
                 {' · '}
                 <span className="text-slate-500">
-                  এই setting-এ ০ টি পুরনো entry মুছবে (মেয়াদ বন্ধ)
+                  {t('এই সেটিংয়ে ০ টি পুরনো এন্ট্রি মুছবে (মেয়াদ বন্ধ)', '0 entries scheduled for deletion (retention off)')}
                 </span>
               </>
             )}
           </p>
           {retentionSettings.lastAutoCleanupAt && (
             <p className="text-[11px] text-slate-500 tabular-nums">
-              সর্বশেষ স্বয়ংক্রিয় পরিষ্কার: {formatDhakaAbsolute(retentionSettings.lastAutoCleanupAt)}
+              {t('সর্বশেষ স্বয়ংক্রিয় পরিষ্কার:', 'Last auto cleanup:')}{' '}
+              {formatDhakaAbsolute(retentionSettings.lastAutoCleanupAt, isBn)}
             </p>
           )}
         </div>
@@ -352,7 +369,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
             className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 bg-[#FFF9EC] hover:bg-amber-100/70 text-amber-900 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>মেয়াদের বাইরের গুলো মুছুন</span>
+            <span>{t('মেয়াদের বাইরের গুলো মুছুন', 'Delete Expired')}</span>
           </button>
 
           <button
@@ -362,7 +379,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
             className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold transition-colors cursor-pointer"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            <span>সব মুছুন</span>
+            <span>{t('সব মুছুন', 'Delete All')}</span>
           </button>
         </div>
       </div>
@@ -399,14 +416,14 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                 <AlertTriangle className="w-5 h-5 shrink-0" />
                 <h3 id="retention-delete-title" className="text-sm font-bold">
                   {confirmMode === 'manual_all'
-                    ? 'সব অ্যাক্টিভিটি লগ মুছে ফেলবেন?'
-                    : 'মেয়াদের বাইরের লগ মুছে ফেলবেন?'}
+                    ? t('সব অ্যাক্টিভিটি লগ মুছে ফেলবেন?', 'Delete all activity logs?')
+                    : t('মেয়াদের বাইরের লগ মুছে ফেলবেন?', 'Delete expired activity logs?')}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={closeConfirmModal}
-                aria-label="বন্ধ করুন"
+                aria-label={t('বন্ধ করুন', 'Close')}
                 className="p-1.5 rounded-lg text-slate-500 hover:bg-white hover:text-slate-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -416,17 +433,22 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
             <div className="p-5 space-y-4 text-xs text-slate-700">
               <div className="p-3.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 space-y-1.5">
                 <p className="font-bold text-slate-900 tabular-nums">
-                  মোট {toBnNumber(modalTargets.length)} টি এন্ট্রি স্থায়ীভাবে মুছা হবে।
+                  {isBn
+                    ? `মোট ${formatCount(modalTargets.length, true)} টি এন্ট্রি স্থায়ীভাবে মুছা হবে।`
+                    : `${modalTargets.length} entries will be permanently deleted.`}
                 </p>
                 <p className="text-slate-600 leading-relaxed">
-                  মুছার পর প্রমাণ হিসেবে ঠিক ১ টি স্থায়ী টুম্বস্টোন এন্ট্রি (কতটি মুছল · কে · কখন · হাতে) থেকে যাবে। আগের টুম্বস্টোন এন্ট্রিগুলোও কখনো মুছবে না।
+                  {t(
+                    'মুছার পর প্রমাণ হিসেবে ঠিক ১ টি স্থায়ী টুম্বস্টোন এন্ট্রি (কতটি মুছল · কে · কখন · হাতে) থেকে যাবে। আগের টুম্বস্টোন এন্ট্রিগুলোও কখনো মুছবে না।',
+                    'After deletion, 1 permanent tombstone entry will remain as an audit trail. Previous tombstone entries are never deleted.'
+                  )}
                 </p>
               </div>
 
               {/* Export First Button */}
               <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70">
                 <span className="font-semibold text-slate-800">
-                  মুছার আগে ব্যাকআপ রাখতে চান?
+                  {t('মুছার আগে ব্যাকআপ রাখতে চান?', 'Want to back up before deleting?')}
                 </span>
                 <button
                   type="button"
@@ -434,7 +456,11 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold shrink-0 cursor-pointer transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{hasExportedBeforeDelete ? 'আবার Export' : 'আগে Export করুন'}</span>
+                  <span>
+                    {hasExportedBeforeDelete
+                      ? t('আবার ডাউনলোড করুন', 'Download again')
+                      : t('আগে ব্যাকআপ ডাউনলোড করুন', 'Download backup first')}
+                  </span>
                 </button>
               </div>
 
@@ -447,21 +473,31 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                   className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
                 />
                 <span className="font-medium text-slate-800 leading-relaxed">
-                  আমি নিশ্চিত যে এই {toBnNumber(modalTargets.length)} টি লগ স্থায়ীভাবে মুছে ফেলতে চাই।
+                  {isBn
+                    ? `আমি নিশ্চিত যে এই ${formatCount(modalTargets.length, true)} টি লগ স্থায়ীভাবে মুছে ফেলতে চাই।`
+                    : `I confirm that I want to permanently delete these ${modalTargets.length} logs.`}
                 </span>
               </label>
 
               {/* Double Confirmation Step 2: Keyword */}
               <div className="space-y-1.5">
                 <label htmlFor="confirm-delete-word" className="block font-semibold text-slate-800">
-                  নিশ্চিত করতে নিচে <span className="font-bold text-rose-700">মুছুন</span> (অথবা DELETE) লিখুন
+                  {isBn ? (
+                    <>
+                      নিশ্চিত করতে নিচে <span className="font-bold text-rose-700">মুছুন</span> লিখুন
+                    </>
+                  ) : (
+                    <>
+                      Type <span className="font-bold text-rose-700">DELETE</span> below to confirm
+                    </>
+                  )}
                 </label>
                 <input
                   id="confirm-delete-word"
                   type="text"
                   value={confirmText}
                   onChange={(e) => setConfirmText(e.target.value)}
-                  placeholder="মুছুন"
+                  placeholder={isBn ? 'মুছুন' : 'DELETE'}
                   autoComplete="off"
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-hidden focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
                 />
@@ -475,7 +511,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                 onClick={closeConfirmModal}
                 className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
               >
-                বাতিল
+                {t('বাতিল', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -488,7 +524,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                 ) : (
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
-                <span>নিশ্চিত করে মুছুন</span>
+                <span>{t('নিশ্চিত করে মুছুন', 'Confirm Delete')}</span>
               </button>
             </div>
           </div>

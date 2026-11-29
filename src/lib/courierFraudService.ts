@@ -1,4 +1,9 @@
-import type { CourierBreakdownItem, CourierFraudReport, SiteSettings } from '../types/index.ts';
+import type { CourierBreakdownItem, CourierFraudReport, Order, SiteSettings } from '../types/index.ts';
+import {
+  SINGLE_COURIER_REGISTRY,
+  isCourierConnectedInHub,
+  type CourierHubStatusMap,
+} from '../utils/deliveryZoneHelper.ts';
 
 // Session-long in-memory cache + in-flight deduplication per phone number
 const fraudCache = new Map<string, { report: CourierFraudReport; cachedAt: number }>();
@@ -14,11 +19,25 @@ function isRealCredential(value?: string): boolean {
 }
 
 /**
- * Extracts active courier API credentials from SiteSettings.
+ * Extracts active courier API credentials from SiteSettings (or unified courier connection state).
  */
-export function getCourierApiCredentials(settings?: SiteSettings): {
+export function getCourierApiCredentials(
+  settings?: SiteSettings,
+  hubStatusMap?: CourierHubStatusMap | null,
+  orders?: ReadonlyArray<Order> | null
+): {
   configuredCouriers: string[];
 } {
+  const configuredCouriers: string[] = [];
+  for (const entry of SINGLE_COURIER_REGISTRY) {
+    if (isCourierConnectedInHub(entry.id, settings, hubStatusMap, orders)) {
+      configuredCouriers.push(entry.name);
+    }
+  }
+  if (configuredCouriers.length > 0) {
+    return { configuredCouriers };
+  }
+
   const creds = settings?.courierCredentials || {};
   const steadfastConfigured = Boolean(
     creds.hasSteadfastKeys ||
@@ -36,8 +55,7 @@ export function getCourierApiCredentials(settings?: SiteSettings): {
       (isRealCredential(creds.carrybeeClientId) && isRealCredential(creds.carrybeeClientSecret))
   );
 
-  const configuredCouriers: string[] = [];
-  if (steadfastConfigured) configuredCouriers.push('Steadfast');
+  if (steadfastConfigured) configuredCouriers.push('SteadFast');
   if (pathaoConfigured) configuredCouriers.push('Pathao');
   if (redxConfigured) configuredCouriers.push('RedX');
   if (carrybeeConfigured) configuredCouriers.push('Carrybee');
@@ -46,10 +64,14 @@ export function getCourierApiCredentials(settings?: SiteSettings): {
 }
 
 /**
- * Returns true if at least one courier partner API is configured in store settings.
+ * Returns true if at least one courier partner API is connected via the unified connection record.
  */
-export function hasConfiguredCourierApi(settings?: SiteSettings): boolean {
-  return getCourierApiCredentials(settings).configuredCouriers.length > 0;
+export function hasConfiguredCourierApi(
+  settings?: SiteSettings,
+  hubStatusMap?: CourierHubStatusMap | null,
+  orders?: ReadonlyArray<Order> | null
+): boolean {
+  return getCourierApiCredentials(settings, hubStatusMap, orders).configuredCouriers.length > 0;
 }
 
 export function normalizePhoneForCourier(rawPhone: string): string {
@@ -207,11 +229,15 @@ export async function checkCourierFraud(
         signal: AbortSignal.timeout(6000),
       });
 
-      if (!res.ok) {
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || !ct.includes('application/json')) {
         throw new Error(`Server returned HTTP ${res.status}`);
       }
 
       const data = await res.json();
+      if (!data || typeof data !== 'object' || data.success === false) {
+        throw new Error(data?.message || 'Fraud check endpoint unavailable');
+      }
       const totalOrders = Number(data.totalOrders ?? 0);
       const deliveredOrders = Number(data.deliveredOrders ?? 0);
       const cancelledOrders = Number(data.cancelledOrders ?? data.returnedOrders ?? 0);
@@ -243,6 +269,7 @@ export async function checkCourierFraud(
         courierSource: data.courierSource || 'Steadfast BD Network',
         courierBreakdown: breakdown.length > 0 ? breakdown : undefined,
         checkedAt: new Date().toISOString(),
+        checkFailed: false,
         rawDetails: data.rawDetails,
       };
 
@@ -256,6 +283,7 @@ export async function checkCourierFraud(
       if (options?.throwOnError) {
         throw err;
       }
+      // Do NOT fabricate a checkedAt timestamp or cache a failed check as completed.
       const fallbackReport: CourierFraudReport = {
         phone: normalizedPhone,
         totalOrders: 0,
@@ -265,13 +293,10 @@ export async function checkCourierFraud(
         successRate: 0,
         cancelledRate: 0,
         riskLevel: 'unknown',
-        riskReason: 'No courier history available for this phone number.',
-        checkedAt: new Date().toISOString(),
+        riskReason: 'কুরিয়ার সার্ভার থেকে এই মুহূর্তে যাচাই করা যায়নি।',
+        checkedAt: '',
+        checkFailed: true,
       };
-      fraudCache.set(normalizedPhone, {
-        report: fallbackReport,
-        cachedAt: Date.now(),
-      });
       return fallbackReport;
     } finally {
       inFlightRequests.delete(normalizedPhone);

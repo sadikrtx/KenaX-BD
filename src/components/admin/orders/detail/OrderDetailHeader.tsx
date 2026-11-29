@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { WhatsAppIcon as SiWhatsapp, FacebookIcon as SiFacebook, MessengerIcon as SiMessenger } from '../../../common/BrandSocialIcons';
 import type { Order, SiteSettings, UserRole } from '../../../../types/index.ts';
+import { isUnifiedTestOrder } from '../../../../utils/salesAnalytics.ts';
 import type { ReturnStockDisposition } from '../../../../utils/inventoryLifecycle.ts';
 import {
   ALL_CANONICAL_STAGES,
@@ -554,6 +555,15 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                 {renderSourceIcon(sourceDisplay.channelKey)}
                 <span className="truncate max-w-[180px]">{sourceDisplay.label}</span>
               </span>
+
+              {isUnifiedTestOrder(order) && (
+                <span
+                  title={isBn ? 'টেস্ট অর্ডার' : 'Test Order'}
+                  className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-extrabold"
+                >
+                  টেস্ট
+                </span>
+              )}
             </div>
 
             {/* Bangla Date + Time */}

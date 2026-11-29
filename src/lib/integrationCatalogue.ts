@@ -114,7 +114,7 @@ export interface AlertChannelPublicState {
   providerLabelBn: string;
   connected: boolean;
   enabled: boolean;
-  status: 'connected' | 'not_connected' | 'error';
+  status: 'connected' | 'partial' | 'unverified' | 'not_connected' | 'error';
   publicConfig: Record<string, any>;
   secretMeta: Record<string, SecretMaskMeta>;
   lastTestedAt: string | null;

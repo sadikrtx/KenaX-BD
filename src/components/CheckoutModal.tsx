@@ -44,6 +44,8 @@ import {
   getCustomersFromDB,
   checkIpBlockedForCheckout,
   upsertIncompleteOrderInDB,
+  registerCustomerViaServer,
+  syncGuestCustomerViaServer,
 } from '../lib/firebase';
 import { detectCustomerPublicIp, CHECKOUT_IP_BLOCKED_MESSAGE_BN } from '../utils/ipBlockSystem';
 import {
@@ -89,6 +91,8 @@ import {
 } from '../utils/variantSystem';
 import {
   getConfiguredDeliveryZones,
+  computeUnifiedDeliveryCharge,
+  resolveCartItemMaxStock,
 } from '../utils/deliveryZoneHelper';
 import {
   evaluateMaintenanceRuntime,
@@ -510,10 +514,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         : itemsList.find((item) => item.productId === productId);
     if (!existingItem) return;
 
+    const maxStock = resolveCartItemMaxStock(existingItem, products);
+    const cappedQty = maxStock !== null && maxStock > 0 ? Math.min(newQty, maxStock) : newQty;
+    if (cappedQty === existingItem.quantity) return;
+
     const updates: OrderItem = {
       ...existingItem,
-      quantity: newQty,
-      total: existingItem.price * newQty,
+      quantity: cappedQty,
+      total: existingItem.price * cappedQty,
     };
 
     setItemsList((prev) =>
@@ -775,10 +783,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       ? subDhakaZoneConfig
       : outsideZoneConfig;
 
-  let deliveryCharge = Number(activeZoneConfig.charge);
-
-  // Free delivery threshold or per-product Free Delivery override
-  const freeDeliveryThreshold = siteSettings?.freeDeliveryThreshold ?? 5000;
+  // Free delivery threshold or per-product Free Delivery override (applies to ALL zones when threshold is met)
   const allItemsFreeDelivery =
     itemsList.length > 0 &&
     itemsList.every((item) => {
@@ -786,12 +791,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       return Boolean(prod?.freeDelivery);
     });
 
-  if (
-    allItemsFreeDelivery ||
-    (freeDeliveryThreshold > 0 && subtotal >= freeDeliveryThreshold && selectedDeliveryMethod === 'inside')
-  ) {
-    deliveryCharge = 0;
-  }
+  const unifiedDeliveryCalc = computeUnifiedDeliveryCharge({
+    subtotal,
+    zoneCharge: Number(activeZoneConfig.charge),
+    allItemsFreeDelivery,
+    siteSettings,
+  });
+  const deliveryCharge = unifiedDeliveryCalc.charge;
 
   const finalTotal = Math.max(0, subtotal - discountAmount + deliveryCharge);
 
@@ -1074,9 +1080,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           if (emailValidationError) {
             errs.email = t('সঠিক ইমেইল ঠিকানা দিন', emailValidationError);
           }
-        } else {
-          const safeMobile = cleanBDPhoneNumber(deliveryMobile || customerMobile) || 'customer';
-          setCustomerEmail(`${safeMobile}@kenax.com.bd`);
         }
 
         if (!guestPassword || guestPassword.trim().length < 4) {
@@ -1383,79 +1386,59 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         ? Math.max(0, finalTotal - deliveryCharge)
         : 0;
 
-    // If guest, search existing customer records directly in Cloud Firestore by Email or Mobile to prevent duplicates
+    // Link guest checkout cleanly to central customer store without overwriting existing accounts or storing plaintext passwords
     let finalCustomerId = currentCustomer?.id;
     if (!currentCustomer) {
       const guestEmail = customerEmail.trim().toLowerCase();
-      const guestMobileDigits = (customerMobile.trim() || deliveryMobile.trim()).replace(/[^0-9]/g, '');
+      const guestPhone = customerMobile.trim() || deliveryMobile.trim();
+      const guestName = customerName.trim() || deliveryName.trim() || 'Guest Customer';
+      const defaultAddrObj = {
+        id: 'addr-' + Date.now(),
+        label: 'Default Address',
+        name: deliveryName.trim() || guestName,
+        mobile: deliveryMobile.trim() || guestPhone,
+        division,
+        district,
+        upazila,
+        area: area.trim() || upazila,
+        fullAddress: fullAddress.trim(),
+        isDefault: true,
+      };
 
-      // Only query existing customer list when signed in as staff; public guest checkout creates a fresh customer record
-      let allCusts: CustomerRecord[] = [];
-      if (auth.currentUser) {
+      if (shouldCreateAccount && guestPassword && guestPassword.trim().length >= 6 && guestEmail) {
         try {
-          allCusts = await getCustomersFromDB();
-        } catch {
-          allCusts = [];
-        }
+          const regRes = await registerCustomerViaServer({
+            name: guestName,
+            email: guestEmail,
+            mobile: guestPhone,
+            password: guestPassword.trim(),
+          });
+          if (regRes.ok && regRes.customer) {
+            finalCustomerId = regRes.customer.id;
+            localStorage.setItem('kenax_current_customer', JSON.stringify(regRes.customer));
+            if (onCustomerCreated) {
+              onCustomerCreated(regRes.customer);
+            }
+          }
+        } catch {}
       }
 
-      const existingMatched = allCusts.find((c) => {
-        if (guestEmail && c.email && c.email.trim().toLowerCase() === guestEmail) return true;
-        if (guestMobileDigits) {
-          const custDigits = (c.mobile || '').replace(/[^0-9]/g, '');
-          if (custDigits && (custDigits === guestMobileDigits || (guestMobileDigits.length >= 10 && custDigits.endsWith(guestMobileDigits.slice(-10))))) return true;
-        }
-        return false;
-      });
-
-      if (existingMatched) {
-        finalCustomerId = existingMatched.id;
-        const updatedCustomer: CustomerRecord = {
-          ...existingMatched,
-          totalOrders: (existingMatched.totalOrders || 0) + 1,
-          ordersCount: (existingMatched.ordersCount || 0) + 1,
-          totalSpent: (existingMatched.totalSpent || 0) + finalTotal,
-        };
-        saveCustomerToDB(updatedCustomer).catch(() => {});
-      } else {
-        finalCustomerId = 'cust-' + Date.now();
-        const newCustomer: CustomerRecord = {
-          id: finalCustomerId,
-          name: customerName.trim() || deliveryName.trim(),
-          email: guestEmail,
-          mobile: customerMobile.trim() || deliveryMobile.trim(),
-          password: guestPassword,
-          status: 'active',
-          totalOrders: 1,
-          ordersCount: 1,
-          totalSpent: finalTotal,
-          isBlocked: false,
-          registeredAt: nowISO,
-          savedAddresses: [
-            {
-              id: 'addr-' + Date.now(),
-              label: 'Default Address',
-              name: deliveryName.trim() || customerName.trim(),
-              mobile: deliveryMobile.trim() || customerMobile.trim(),
-              division,
-              district,
-              upazila,
-              area: area.trim() || upazila,
-              fullAddress: fullAddress.trim(),
-              isDefault: true,
-            },
-          ],
-          createdAt: nowISO,
-        };
-
+      if (!finalCustomerId) {
         try {
-          await saveCustomerToDB(newCustomer, { isNewRegistration: true });
-          if (onCustomerCreated) {
-            onCustomerCreated(newCustomer);
+          const linkRes = await syncGuestCustomerViaServer({
+            mobile: guestPhone,
+            name: guestName,
+            email: guestEmail,
+            address: defaultAddrObj,
+          });
+          if (linkRes.ok && linkRes.customerId) {
+            finalCustomerId = linkRes.customerId;
           }
-        } catch (err) {
-          console.warn('Auto guest customer creation fallback:', err);
-        }
+        } catch {}
+      }
+
+      if (!finalCustomerId) {
+        finalCustomerId = 'cust-guest-' + Date.now();
       }
     }
 
@@ -1488,7 +1471,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       id: 'KB-PENDING',
       customerId: finalCustomerId || 'cust-guest',
       customerName: customerName.trim() || deliveryName.trim(),
-      customerEmail: customerEmail.trim() || 'customer@kenaxbd.com',
+      customerEmail: customerEmail.trim(),
       customerMobile: customerMobile.trim() || deliveryMobile.trim(),
       customerPhone: customerMobile.trim() || deliveryMobile.trim(),
       phone: customerMobile.trim() || deliveryMobile.trim(),
@@ -2055,7 +2038,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('ঢাকার ভেতরে', 'Inside Dhaka')}</span>
                     <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
-                      {freeDeliveryThreshold > 0 && subtotal >= freeDeliveryThreshold ? t('ফ্রি', 'FREE') : `৳${insideZoneConfig.charge}`}
+                      {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : `৳${insideZoneConfig.charge}`}
                     </span>
                   </div>
                 </button>
@@ -2073,7 +2056,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('সাব-ঢাকা', 'Sub-Dhaka')}</span>
                       <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
-                        ৳{subDhakaZoneConfig.charge}
+                        {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : `৳${subDhakaZoneConfig.charge}`}
                       </span>
                     </div>
                   </button>
@@ -2091,7 +2074,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('ঢাকার বাইরে', 'Outside Dhaka')}</span>
                     <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
-                      ৳{outsideZoneConfig.charge}
+                      {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : `৳${outsideZoneConfig.charge}`}
                     </span>
                   </div>
                 </button>
@@ -2559,31 +2542,46 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                               </p>
                               <div className="flex items-center justify-between gap-2 mt-1.5">
                                 <div className="flex items-center gap-1.5">
-                                  <div className="flex items-center border border-[#EDE7DD] rounded-lg bg-white h-6 px-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUpdateItemQuantity(item.productId, Math.max(1, item.quantity - 1), index)}
-                                      disabled={item.quantity <= 1}
-                                      className="w-5 h-5 flex items-center justify-center text-[#1B1B1B] hover:bg-[#FAF6F0] disabled:opacity-30 rounded text-xs font-bold cursor-pointer"
-                                      aria-label="Decrease quantity"
-                                    >
-                                      -
-                                    </button>
-                                    <span className="text-[11px] font-bold text-[#1B1B1B] px-1.5 select-none min-w-[18px] text-center">
-                                      {item.quantity}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUpdateItemQuantity(item.productId, item.quantity + 1, index)}
-                                      className="w-5 h-5 flex items-center justify-center text-[#1B1B1B] hover:bg-[#FAF6F0] rounded text-xs font-bold cursor-pointer"
-                                      aria-label="Increase quantity"
-                                    >
-                                      +
-                                    </button>
-                                  </div>
-                                  <span className="text-[11px] text-[#9A968F]">
-                                    × ৳{item.price.toLocaleString('en-BD')}
-                                  </span>
+                                  {(() => {
+                                    const itemMaxStock = resolveCartItemMaxStock(item, products);
+                                    const atMaxStock = itemMaxStock !== null && item.quantity >= itemMaxStock;
+                                    return (
+                                      <>
+                                        <div className="flex items-center border border-[#EDE7DD] rounded-lg bg-white h-6 px-0.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleUpdateItemQuantity(item.productId, Math.max(1, item.quantity - 1), index)}
+                                            disabled={item.quantity <= 1}
+                                            className="w-5 h-5 flex items-center justify-center text-[#1B1B1B] hover:bg-[#FAF6F0] disabled:opacity-30 rounded text-xs font-bold cursor-pointer"
+                                            aria-label="Decrease quantity"
+                                          >
+                                            -
+                                          </button>
+                                          <span className="text-[11px] font-bold text-[#1B1B1B] px-1.5 select-none min-w-[18px] text-center">
+                                            {item.quantity}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleUpdateItemQuantity(item.productId, item.quantity + 1, index)}
+                                            disabled={atMaxStock}
+                                            title={atMaxStock ? t(`সর্বোচ্চ স্টক ${itemMaxStock}টি`, `Max available stock: ${itemMaxStock}`) : undefined}
+                                            className="w-5 h-5 flex items-center justify-center text-[#1B1B1B] hover:bg-[#FAF6F0] disabled:opacity-30 disabled:cursor-not-allowed rounded text-xs font-bold cursor-pointer"
+                                            aria-label="Increase quantity"
+                                          >
+                                            +
+                                          </button>
+                                        </div>
+                                        <span className="text-[11px] text-[#9A968F]">
+                                          × ৳{item.price.toLocaleString('en-BD')}
+                                        </span>
+                                        {atMaxStock && (
+                                          <span className="text-[10px] font-semibold text-amber-700">
+                                            ({t(`স্টক: ${itemMaxStock}`, `Stock: ${itemMaxStock}`)})
+                                          </span>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
                                 </div>
 
                                 <div className="flex items-center gap-1.5 shrink-0">

@@ -17,11 +17,11 @@ import {
   X,
   Navigation,
 } from 'lucide-react';
-import type { BlockedIpEntry, Order } from '../../../../types/index.ts';
+import type { BlockedIpEntry, Order, SiteSettings } from '../../../../types/index.ts';
 import {
   STAGE_META,
   computeOrderFinancials,
-  findDuplicateOrderWarning,
+  findDuplicateOrderMatch,
   formatBanglaOrderDateTime,
   formatCount,
   formatMoney,
@@ -39,6 +39,10 @@ import {
   getCustomerInitials,
   getSemanticStageStyle,
 } from './orderDetailTheme.ts';
+import {
+  formatCustomerEmailDisplay,
+  getRealCustomerEmail,
+} from '../../../../utils/customerEmailPlaceholder.ts';
 
 export type QuickCallOutcome = 'called_confirmed' | 'no_answer' | 'switched_off';
 
@@ -56,6 +60,7 @@ interface OrderCustomerCardProps {
   canEditCustomer: boolean;
   isSuperAdmin: boolean;
   isBn: boolean;
+  settings?: SiteSettings | null;
   blockedIps?: BlockedIpEntry[];
   onSaveCustomerInfo?: (payload: InlineCustomerInfoPayload) => Promise<void> | void;
   onBlockIp?: (params: {
@@ -81,6 +86,7 @@ export const OrderCustomerCard: React.FC<OrderCustomerCardProps> = ({
   canEditCustomer,
   isSuperAdmin,
   isBn,
+  settings,
   blockedIps = [],
   onSaveCustomerInfo,
   onBlockIp,
@@ -114,7 +120,8 @@ export const OrderCustomerCard: React.FC<OrderCustomerCardProps> = ({
   const initials = getCustomerInitials(customerName);
   const rawPhone = order.deliveryMobile || order.customerMobile || order.phone || '';
   const cleanPhone = normalizeBDPhoneNumber(rawPhone) || rawPhone;
-  const email = (order.customerEmail || '').trim();
+  const email = getRealCustomerEmail(order.customerEmail);
+  const emailDisplay = formatCustomerEmailDisplay(order.customerEmail, isBn);
   const fullAddress =
     order.fullAddress ||
     (typeof order.deliveryAddress === 'string' ? order.deliveryAddress : '') ||
@@ -247,7 +254,7 @@ export const OrderCustomerCard: React.FC<OrderCustomerCardProps> = ({
     }
   };
 
-  const duplicateOrder = findDuplicateOrderWarning(order, allOrders);
+  const duplicateMatch = findDuplicateOrderMatch(order, allOrders, settings);
   const otherOrders = getCustomerOtherOrders(order, allOrders);
   const customerKey =
     getOrderPrimaryPhone(order) || order.customerEmail || order.customerId || order.id;
@@ -305,23 +312,21 @@ export const OrderCustomerCard: React.FC<OrderCustomerCardProps> = ({
         </div>
       </div>
 
-      {/* 7-Day Duplicate Order Warning */}
-      {duplicateOrder && (
+      {/* Order Protection Duplicate Order Warning (same mobile + same product within configured window) */}
+      {duplicateMatch && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-start gap-2 text-amber-950 min-w-0">
             <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0 mt-0.5" />
             <p className="font-semibold leading-relaxed break-words">
-              {isBn
-                ? `সতর্কতা: গত ৭ দিনে একই পণ্যের আরেকটি অর্ডার (#${duplicateOrder.id}) আছে।`
-                : `Warning: Another order (#${duplicateOrder.id}) with the same item within 7 days.`}
+              {isBn ? duplicateMatch.reasonBn : duplicateMatch.reasonEn}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => onOpenOtherOrder(duplicateOrder)}
+            onClick={() => onOpenOtherOrder(duplicateMatch.matchedOrder)}
             className="min-h-[36px] px-3 rounded-xl bg-white border border-amber-300 text-amber-900 font-bold hover:bg-amber-100 cursor-pointer shrink-0 print:hidden"
           >
-            {isBn ? 'দেখুন' : 'View'} #{duplicateOrder.id}
+            {isBn ? 'দেখুন' : 'View'} #{duplicateMatch.matchedOrderId}
           </button>
         </div>
       )}
@@ -461,12 +466,14 @@ export const OrderCustomerCard: React.FC<OrderCustomerCardProps> = ({
                   </button>
                 )}
               </div>
-              {email && (
-                <p className="text-xs text-slate-600 flex items-center gap-1.5 mt-1 break-all">
-                  <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span>{email}</span>
-                </p>
-              )}
+              <p
+                className={`text-xs flex items-center gap-1.5 mt-1 break-all ${
+                  emailDisplay.isPlaceholder ? 'text-slate-400 italic' : 'text-slate-600'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{emailDisplay.text}</span>
+              </p>
             </div>
           </div>
 

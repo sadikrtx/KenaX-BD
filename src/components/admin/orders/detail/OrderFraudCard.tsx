@@ -35,6 +35,7 @@ import {
 
 interface OrderFraudCardProps {
   order: Order;
+  allOrders?: Order[];
   settings?: SiteSettings | null;
   fraudReport: CourierFraudReport | null;
   isChecking: boolean;
@@ -50,6 +51,7 @@ interface OrderFraudCardProps {
  */
 export const OrderFraudCard: React.FC<OrderFraudCardProps> = ({
   order,
+  allOrders,
   settings,
   fraudReport,
   isChecking,
@@ -71,11 +73,13 @@ export const OrderFraudCard: React.FC<OrderFraudCardProps> = ({
   const customerPhone =
     order.deliveryMobile || order.customerMobile || order.phone || '';
 
-  // Build effective report from live report or stored courierCheckSummary
+  // Build effective report ONLY from a genuine completed check (never a failed/fabricated fallback)
   const effectiveReport = useMemo<CourierFraudReport | null>(() => {
-    if (fraudReport) return fraudReport;
+    if (fraudReport && !fraudReport.checkFailed && Boolean(fraudReport.checkedAt)) {
+      return fraudReport;
+    }
     const stored = order.courierCheckSummary;
-    if (!stored) return null;
+    if (!stored || !stored.checkedAt) return null;
     const total = Number(stored.totalOrders || 0);
     const delivered = Number(stored.deliveredOrders || 0);
     const cancelled = Number(stored.cancelledOrders ?? stored.returnedOrders ?? 0);
@@ -88,7 +92,7 @@ export const OrderFraudCard: React.FC<OrderFraudCardProps> = ({
       successRate: Number(stored.successRate || 0),
       cancelledRate: total > 0 ? Math.round((cancelled / total) * 100) : 0,
       riskLevel: (stored.riskLevel as any) || 'no_data',
-      courierSource: 'SteadFast',
+      courierSource: order.courierName || 'SteadFast',
       checkedAt: stored.checkedAt,
     };
   }, [fraudReport, order, customerPhone]);
@@ -100,9 +104,10 @@ export const OrderFraudCard: React.FC<OrderFraudCardProps> = ({
             registeredCouriers,
             hubStatusMap,
             settings,
+            orders: allOrders,
           })
         : null,
-    [effectiveReport, threshold, advanceFee, registeredCouriers, hubStatusMap, settings]
+    [effectiveReport, threshold, advanceFee, registeredCouriers, hubStatusMap, settings, allOrders]
   );
 
   const contactActions = useMemo(
@@ -166,7 +171,10 @@ export const OrderFraudCard: React.FC<OrderFraudCardProps> = ({
     };
   }, [evaluation]);
 
-  const checkedAt = fraudReport?.checkedAt || order.courierCheckSummary?.checkedAt;
+  const checkedAt =
+    effectiveReport && !effectiveReport.checkFailed && effectiveReport.checkedAt
+      ? effectiveReport.checkedAt
+      : undefined;
   const hasAnyHubConfigured = Object.values(hubStatusMap).some(
     (entry) => entry.status === 'connected' && !entry.disconnected
   );

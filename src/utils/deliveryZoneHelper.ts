@@ -195,20 +195,24 @@ export function isCourierConfiguredInSettings(
   const creds: Record<string, any> = (settings as any)?.courierCredentials || {};
   const idLower = String(courierId || '').toLowerCase();
   if (idLower === 'steadfast') {
+    if (creds.hasSteadfastKeys === true) return true;
     const apiKey = String(creds.steadfastApiKey || settings?.steadfastApiKey || '').trim();
     const secretKey = String(creds.steadfastSecretKey || settings?.steadfastSecretKey || '').trim();
     return Boolean(apiKey && secretKey);
   }
   if (idLower === 'pathao') {
+    if (creds.hasPathaoKeys === true) return true;
     const clientId = String(creds.pathaoClientId || settings?.pathaoApiKey || '').trim();
     const clientSecret = String(creds.pathaoClientSecret || settings?.pathaoSecretKey || '').trim();
     return Boolean(clientId && clientSecret);
   }
   if (idLower === 'redx') {
+    if (creds.hasRedxToken === true) return true;
     const token = String(creds.redxApiToken || creds.redxAccessToken || '').trim();
     return Boolean(token);
   }
   if (idLower === 'carrybee') {
+    if (creds.hasCarrybeeKeys === true) return true;
     const apiKey = String(creds.carrybeeApiKey || '').trim();
     const clientId = String(creds.carrybeeClientId || '').trim();
     const clientSecret = String(creds.carrybeeClientSecret || '').trim();
@@ -244,74 +248,197 @@ export interface CourierHubStatusEntry {
 
 export type CourierHubStatusMap = Record<string, CourierHubStatusEntry>;
 
+export interface UnifiedCourierParcelStats {
+  courierId: string;
+  courierName: string;
+  bookedCount: number;
+  deliveredCount: number;
+  returnedCount: number;
+  inTransitCount: number;
+  cancelledCount: number;
+}
+
+/**
+ * Single canonical parcel-count calculator per courier across Delivery, Courier Ledger,
+ * Fraud Checker, Order Details, and Integrations.
+ * Uses the exact same assignment check as Delivery (`getOrderAssignmentState`).
+ */
+export function computeUnifiedCourierParcelStats(
+  orders?: ReadonlyArray<Order> | null,
+  settings?: SiteSettings | null
+): Record<string, UnifiedCourierParcelStats> {
+  const stats: Record<string, UnifiedCourierParcelStats> = {};
+  const registry = getAllRegisteredCouriers(settings);
+
+  for (const reg of registry) {
+    stats[reg.id.toLowerCase()] = {
+      courierId: reg.id,
+      courierName: reg.name,
+      bookedCount: 0,
+      deliveredCount: 0,
+      returnedCount: 0,
+      inTransitCount: 0,
+      cancelledCount: 0,
+    };
+  }
+
+  if (!Array.isArray(orders) || orders.length === 0) {
+    return stats;
+  }
+
+  for (const order of orders) {
+    if (!order) continue;
+    const assignment = getOrderAssignmentState(order);
+    if (assignment.state === 'unassigned') continue;
+
+    const assignedName = assignment.canonicalCourierName || assignment.rawCourierName;
+    const entry = getCourierRegistryEntry(assignedName, settings);
+    const idKey = (entry?.id || assignedName || '').trim().toLowerCase();
+    if (!idKey) continue;
+
+    if (!stats[idKey]) {
+      stats[idKey] = {
+        courierId: entry?.id || idKey,
+        courierName: entry?.name || assignedName,
+        bookedCount: 0,
+        deliveredCount: 0,
+        returnedCount: 0,
+        inTransitCount: 0,
+        cancelledCount: 0,
+      };
+    }
+
+    const bucket = stats[idKey];
+    bucket.bookedCount += 1;
+
+    const rawOrderStatus = String(order.orderStatus || (order as any).status || '').toLowerCase();
+    const cStatusLower = String(order.courierStatus || '').toLowerCase();
+    const isDelivered =
+      rawOrderStatus === 'delivered' ||
+      rawOrderStatus === 'completed' ||
+      cStatusLower === 'delivered';
+    const isReturned =
+      rawOrderStatus === 'returned' ||
+      rawOrderStatus === 'refunded' ||
+      rawOrderStatus === 'failed delivery' ||
+      cStatusLower.includes('return');
+    const isCancelled =
+      rawOrderStatus === 'cancelled' ||
+      rawOrderStatus === 'canceled' ||
+      cStatusLower.includes('cancel');
+
+    if (isDelivered) {
+      bucket.deliveredCount += 1;
+    } else if (isReturned) {
+      bucket.returnedCount += 1;
+    } else if (isCancelled) {
+      bucket.cancelledCount += 1;
+    } else {
+      bucket.inTransitCount += 1;
+    }
+  }
+
+  return stats;
+}
+
 export function getCourierVerificationState(
   courierId: string,
   settings?: SiteSettings | null,
-  hubStatusMap?: CourierHubStatusMap | null
+  hubStatusMap?: CourierHubStatusMap | null,
+  orders?: ReadonlyArray<Order> | null
 ): CourierVerificationRecord {
   const idRaw = String(courierId || '').trim();
   const idLower = idRaw.toLowerCase();
   const hubEntry = hubStatusMap?.[idRaw] || hubStatusMap?.[idLower];
 
-  if (hubEntry) {
-    if (hubEntry.disconnected) {
-      return {
-        status: 'untested',
-        checkedAt: hubEntry.lastTestedAt || undefined,
-        message: 'সংযোগ বিচ্ছিন্ন',
-      };
-    }
-    if (hubEntry.status === 'connected') {
-      return {
-        status: 'success',
-        checkedAt: hubEntry.lastTestedAt || undefined,
-        message: hubEntry.lastTestMessageBn || 'সংযুক্ত আছে',
-      };
-    }
-    if (hubEntry.status === 'error') {
-      return {
-        status: 'failed',
-        checkedAt: hubEntry.lastTestedAt || undefined,
-        message: hubEntry.lastTestMessageBn || 'সংযোগ ব্যর্থ',
-      };
-    }
-    if (hubEntry.status === 'not_connected' || hubEntry.status === 'partial') {
-      return {
-        status: 'untested',
-        checkedAt: hubEntry.lastTestedAt || undefined,
-        message: hubEntry.lastTestMessageBn || undefined,
-      };
-    }
+  // 1. Respect explicit user disconnect from Integrations Hub
+  if (hubEntry?.disconnected) {
+    return {
+      status: 'untested',
+      checkedAt: hubEntry.lastTestedAt || undefined,
+      message: 'সংযোগ বিচ্ছিন্ন',
+    };
   }
 
+  // 2. Live Hub connected state
+  if (hubEntry?.status === 'connected') {
+    return {
+      status: 'success',
+      checkedAt: hubEntry.lastTestedAt || undefined,
+      message: hubEntry.lastTestMessageBn || 'সংযুক্ত আছে',
+    };
+  }
+
+  // 3. Stored verification record in SiteSettings
   const creds: Record<string, any> = (settings as any)?.courierCredentials || {};
   const verifications: Record<string, CourierVerificationRecord> = creds.verifications || {};
   const rec = verifications[idRaw] || verifications[idLower];
-  if (rec && (rec.status === 'success' || rec.status === 'failed')) {
+  if (rec && rec.status === 'success') {
     return rec;
   }
-  return { status: 'untested' };
+
+  // 4. Configured credentials in SiteSettings (API keys / has*Keys flags)
+  if (isCourierConfiguredInSettings(idRaw, settings)) {
+    return {
+      status: 'success',
+      checkedAt: rec?.checkedAt || hubEntry?.lastTestedAt || undefined,
+      message: rec?.message || 'সংযুক্ত আছে',
+    };
+  }
+
+  // 5. Active booked parcels prove the courier connection is live (unless explicitly disconnected above)
+  if (Array.isArray(orders) && orders.length > 0) {
+    const parcelStats = computeUnifiedCourierParcelStats(orders, settings);
+    if ((parcelStats[idLower]?.bookedCount || 0) > 0) {
+      return {
+        status: 'success',
+        checkedAt: rec?.checkedAt || hubEntry?.lastTestedAt || undefined,
+        message: 'সংযুক্ত আছে (পার্সেল বুকড)',
+      };
+    }
+  }
+
+  // 6. Explicit error states
+  if (hubEntry?.status === 'error') {
+    return {
+      status: 'failed',
+      checkedAt: hubEntry.lastTestedAt || undefined,
+      message: hubEntry.lastTestMessageBn || 'সংযোগ ব্যর্থ',
+    };
+  }
+  if (rec && rec.status === 'failed') {
+    return rec;
+  }
+
+  return {
+    status: 'untested',
+    checkedAt: hubEntry?.lastTestedAt || undefined,
+    message: hubEntry?.lastTestMessageBn || undefined,
+  };
 }
 
 /**
- * Single source of truth for whether a courier is currently connected in Integrations.
+ * Single source of truth for whether a courier is currently connected across
+ * Delivery, Courier Ledger, Fraud Checker, Order Details, and Integrations.
  */
 export function isCourierConnectedInHub(
   courierId: string,
   settings?: SiteSettings | null,
-  hubStatusMap?: CourierHubStatusMap | null
+  hubStatusMap?: CourierHubStatusMap | null,
+  orders?: ReadonlyArray<Order> | null
 ): boolean {
-  return getCourierVerificationState(courierId, settings, hubStatusMap).status === 'success';
+  return getCourierVerificationState(courierId, settings, hubStatusMap, orders).status === 'success';
 }
 
 export function getConnectedCourierIds(
   couriers: ReadonlyArray<{ id: string }>,
   settings?: SiteSettings | null,
-  hubStatusMap?: CourierHubStatusMap | null
+  hubStatusMap?: CourierHubStatusMap | null,
+  orders?: ReadonlyArray<Order> | null
 ): Set<string> {
   const connected = new Set<string>();
   for (const courier of couriers) {
-    if (isCourierConnectedInHub(courier.id, settings, hubStatusMap)) {
+    if (isCourierConnectedInHub(courier.id, settings, hubStatusMap, orders)) {
       connected.add(courier.id);
     }
   }
@@ -324,12 +451,13 @@ export function getConnectedCourierIds(
 export function getConnectedParcelTrackingCourierNames(
   registeredCouriers: ReadonlyArray<CourierRegistryEntry>,
   settings?: SiteSettings | null,
-  hubStatusMap?: CourierHubStatusMap | null
+  hubStatusMap?: CourierHubStatusMap | null,
+  orders?: ReadonlyArray<Order> | null
 ): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
   for (const courier of registeredCouriers) {
-    if (!isCourierConnectedInHub(courier.id, settings, hubStatusMap)) continue;
+    if (!isCourierConnectedInHub(courier.id, settings, hubStatusMap, orders)) continue;
     const key = courier.name.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -2511,4 +2639,185 @@ export async function executeCourierBookingForOrder(params: {
     };
   }
 }
+
+// ============================================================================
+// UNIFIED STOREFRONT DELIVERY & STOCK HELPERS (Single Source of Truth)
+// ============================================================================
+export interface UnifiedDeliverySettings {
+  insideDhakaFee: number;
+  subDhakaFee: number | null;
+  outsideDhakaFee: number;
+  insideDhakaTime: string;
+  subDhakaTime: string;
+  outsideDhakaTime: string;
+  deliveryTimeInside: string;
+  deliveryTimeOutside: string;
+  freeDeliveryThreshold: number;
+  isFreeDeliveryEnabled: boolean;
+  zones: DeliveryZoneItem[];
+}
+
+export function getUnifiedDeliverySettings(
+  settings?: Partial<SiteSettings> | null
+): UnifiedDeliverySettings {
+  const zones = getConfiguredDeliveryZones(settings as SiteSettings | null | undefined);
+  const insideZone =
+    zones.find((z) => z.id === 'inside_dhaka' || z.name.toLowerCase().includes('inside dhaka')) ||
+    zones[0];
+  const subZone = zones.find(
+    (z) =>
+      z.id === 'sub_dhaka' ||
+      z.name.toLowerCase().includes('sub-dhaka') ||
+      z.name.toLowerCase().includes('adjacent')
+  );
+  const outsideZone =
+    zones.find((z) => z.id === 'outside_dhaka' || z.name.toLowerCase().includes('outside dhaka')) ||
+    zones[zones.length - 1] ||
+    insideZone;
+
+  const rawThreshold = Number(
+    settings?.freeDeliveryThreshold ?? (settings as any)?.freeShippingMinimum ?? 0
+  );
+  const freeDeliveryThreshold = Number.isFinite(rawThreshold) && rawThreshold > 0 ? rawThreshold : 0;
+
+  const insideTime = String(insideZone?.deliveryTime || '24-48 Hours');
+  const outsideTime = String(outsideZone?.deliveryTime || '3-5 Days');
+
+  return {
+    insideDhakaFee: Number(insideZone?.charge ?? 60),
+    subDhakaFee: subZone ? Number(subZone.charge) : null,
+    outsideDhakaFee: Number(outsideZone?.charge ?? 120),
+    insideDhakaTime: insideTime,
+    subDhakaTime: String(subZone?.deliveryTime || '48-72 Hours'),
+    outsideDhakaTime: outsideTime,
+    deliveryTimeInside: insideTime,
+    deliveryTimeOutside: outsideTime,
+    freeDeliveryThreshold,
+    isFreeDeliveryEnabled: freeDeliveryThreshold > 0,
+    zones,
+  };
+}
+
+export function computeUnifiedDeliveryCharge(params: {
+  subtotal: number;
+  zoneCharge: number;
+  allItemsFreeDelivery?: boolean;
+  siteSettings?: Partial<SiteSettings> | null;
+}): {
+  charge: number;
+  isFreeByThreshold: boolean;
+  isFreeByProduct: boolean;
+  threshold: number;
+  amountToFreeDelivery: number;
+} {
+  const unified = getUnifiedDeliverySettings(params.siteSettings);
+  const subtotal = Math.max(0, Number(params.subtotal) || 0);
+  const baseCharge = Math.max(0, Number(params.zoneCharge) || 0);
+  const isFreeByProduct = Boolean(params.allItemsFreeDelivery);
+  const isFreeByThreshold = unified.isFreeDeliveryEnabled && subtotal >= unified.freeDeliveryThreshold;
+  const charge = isFreeByProduct || isFreeByThreshold ? 0 : baseCharge;
+  const amountToFreeDelivery =
+    unified.isFreeDeliveryEnabled && !isFreeByProduct
+      ? Math.max(0, unified.freeDeliveryThreshold - subtotal)
+      : 0;
+
+  return {
+    charge,
+    isFreeByThreshold,
+    isFreeByProduct,
+    threshold: unified.freeDeliveryThreshold,
+    amountToFreeDelivery,
+  };
+}
+
+/**
+ * Resolves the real available stock cap for a cart/checkout line item from the product & its matched variant.
+ * Returns null only if the product record cannot be found; returns 0 if out of stock.
+ */
+export function resolveCartItemMaxStock(
+  item: {
+    productId?: string;
+    variantId?: string;
+    variant?: string;
+    selectedColor?: string;
+    selectedSize?: string;
+    variantAttributes?: Record<string, string>;
+  },
+  products: Array<{
+    id: string;
+    stock?: number;
+    hasVariants?: boolean;
+    variants?: Array<{
+      id?: string;
+      stock?: number;
+      attributes?: Record<string, string>;
+      color?: string;
+      size?: string;
+    }>;
+  }> = []
+): number | null {
+  if (!item?.productId) return null;
+  const prod = products.find((p) => p && p.id === item.productId);
+  if (!prod) return null;
+
+  const variants = Array.isArray(prod.variants) ? prod.variants : [];
+  if (variants.length > 0) {
+    // 1. Direct variantId match
+    if (item.variantId) {
+      const byId = variants.find((v) => v && v.id === item.variantId);
+      if (byId && Number.isFinite(Number(byId.stock))) {
+        return Math.max(0, Number(byId.stock));
+      }
+    }
+    // 2. Match by variantAttributes
+    const itemAttrs = item.variantAttributes || {};
+    const attrEntries = Object.entries(itemAttrs).filter(([, val]) => Boolean(String(val || '').trim()));
+    if (attrEntries.length > 0) {
+      const byAttrs = variants.find((v) => {
+        const vAttrs = v?.attributes || {};
+        return attrEntries.every(([k, val]) => {
+          const vVal = vAttrs[k];
+          return vVal && String(vVal).trim().toLowerCase() === String(val).trim().toLowerCase();
+        });
+      });
+      if (byAttrs && Number.isFinite(Number(byAttrs.stock))) {
+        return Math.max(0, Number(byAttrs.stock));
+      }
+    }
+    // 3. Match by selectedColor / selectedSize / variant string
+    const targetColor = String(item.selectedColor || '').trim().toLowerCase();
+    const targetSize = String(item.selectedSize || '').trim().toLowerCase();
+    const targetVariantStr = String(item.variant || '').trim().toLowerCase();
+    if (targetColor || targetSize || targetVariantStr) {
+      const byLegacy = variants.find((v) => {
+        const vals = [
+          v?.color,
+          v?.size,
+          ...Object.values(v?.attributes || {}),
+        ]
+          .filter(Boolean)
+          .map((x) => String(x).trim().toLowerCase());
+        if (targetColor && targetSize) {
+          return vals.includes(targetColor) && vals.includes(targetSize);
+        }
+        if (targetColor) return vals.includes(targetColor);
+        if (targetSize) return vals.includes(targetSize);
+        if (targetVariantStr) {
+          const joined = vals.join(' / ');
+          return vals.some((val) => val === targetVariantStr) || joined === targetVariantStr || targetVariantStr.includes(joined);
+        }
+        return false;
+      });
+      if (byLegacy && Number.isFinite(Number(byLegacy.stock))) {
+        return Math.max(0, Number(byLegacy.stock));
+      }
+    }
+  }
+
+  if (Number.isFinite(Number(prod.stock))) {
+    return Math.max(0, Number(prod.stock));
+  }
+  return null;
+}
+
 

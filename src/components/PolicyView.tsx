@@ -17,6 +17,8 @@ import type { FAQItem, SiteSettings, StorePolicy } from '../types/index.ts';
 import {
   DEFAULT_STORE_POLICIES,
   DEFAULT_FAQS,
+  getDynamicDefaultFaqs,
+  sanitizeStorefrontPolicyText,
 } from '../data/defaultPolicies.ts';
 import { getStoreContactInfo } from '../utils/storefrontHelpers.ts';
 import {
@@ -152,11 +154,15 @@ export const PolicyView: React.FC<PolicyViewProps> = ({
     );
   }, [activeSlug, effectivePolicies, isFaqPage]);
 
-  // Prepare sanitised HTML for single-column reading
+  // Prepare sanitised HTML for single-column reading (with live delivery/contact normalization)
   const preparedPolicy = useMemo(() => {
     if (!activePolicy) return { html: '', toc: [] };
-    return preparePolicyStorefrontHtml(activePolicy.content || '');
-  }, [activePolicy]);
+    const normalizedContent = sanitizeStorefrontPolicyText(
+      activePolicy.content || '',
+      siteSettings
+    );
+    return preparePolicyStorefrontHtml(normalizedContent);
+  }, [activePolicy, siteSettings]);
 
   const handleSwitchPolicy = (targetSlug: string) => {
     const clean = (targetSlug || '').trim();
@@ -185,7 +191,15 @@ export const PolicyView: React.FC<PolicyViewProps> = ({
   // SEPARATE FAQ PAGE (when user explicitly visits /?view=faq)
   // ============================================================================
   if (isFaqPage) {
-    const safeFaqs = Array.isArray(faqs) && faqs.length > 0 ? faqs : DEFAULT_FAQS;
+    const rawFaqs =
+      Array.isArray(faqs) && faqs.length > 0 && faqs !== DEFAULT_FAQS
+        ? faqs
+        : getDynamicDefaultFaqs(siteSettings);
+    const safeFaqs = rawFaqs.map((item) => ({
+      ...item,
+      question: sanitizeStorefrontPolicyText(item.question, siteSettings),
+      answer: sanitizeStorefrontPolicyText(item.answer, siteSettings),
+    }));
     const faqCategories = [
       'All',
       ...Array.from(new Set(safeFaqs.map((f) => f.category))),

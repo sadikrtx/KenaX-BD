@@ -37,6 +37,12 @@ import {
   resolveWhatsAppConnectionState,
   type WhatsAppConfigStatusPayload,
 } from '../../lib/whatsappAutomationHelpers';
+import {
+  dispatchIntegrationsUpdated,
+  INTEGRATIONS_UPDATED_EVENT,
+  isJsonApiResponse,
+} from '../../lib/integrationsApiClient';
+import { resolveCanonicalAlertChannels } from '../../lib/notificationChannelsResolver';
 import { WhatsAppInboxPanel } from './whatsapp/WhatsAppInboxPanel';
 import { WhatsAppWebhookLogsPanel, type WebhookLogEntry } from './whatsapp/WhatsAppWebhookLogsPanel';
 import { WhatsAppTemplatesPanel } from './whatsapp/WhatsAppTemplatesPanel';
@@ -90,23 +96,43 @@ export const AdminWhatsAppAutomation: React.FC<AdminWhatsAppAutomationProps> = (
   const fetchSnapshot = useCallback(async () => {
     try {
       const res = await fetch('/api/whatsapp/messages');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.messages)) {
-        setLiveMessages(data.messages);
-      }
-      if (Array.isArray(data.webhooks)) {
-        setLiveWebhooks(data.webhooks);
-      }
-      if (data.webhookRetention) {
-        setWebhookRetention(data.webhookRetention);
-      }
-      if (data.configStatus) {
-        setConfigStatus(data.configStatus);
+      if (res.ok && isJsonApiResponse(res)) {
+        const data = await res.json();
+        if (Array.isArray(data.messages)) {
+          setLiveMessages(data.messages);
+        }
+        if (Array.isArray(data.webhooks)) {
+          setLiveWebhooks(data.webhooks);
+        }
+        if (data.webhookRetention) {
+          setWebhookRetention(data.webhookRetention);
+        }
+        if (data.configStatus) {
+          setConfigStatus(data.configStatus);
+        }
+        return;
       }
     } catch {
-      // Silent network retry on next poll
+      // Fall back to canonical channel state below
     }
+
+    try {
+      const channelsRes = await resolveCanonicalAlertChannels().catch(() => null);
+      const waCh = channelsRes?.channels?.find((c) => c.channel === 'WhatsApp');
+      if (waCh) {
+        setConfigStatus({
+          isConfigured: Boolean(waCh.connected || waCh.status === 'partial'),
+          hasAccessToken: Boolean(waCh.secretMeta?.accessToken?.configured),
+          hasPhoneNumberId: Boolean(waCh.publicConfig?.phoneNumberId),
+          isDisconnected: waCh.status === 'not_connected' && !waCh.connected,
+          lastTestOk: waCh.lastTestOk,
+          lastTestedAt: waCh.lastTestedAt,
+          lastTestMessageBn: waCh.lastTestMessageBn,
+          lastActivityAt: null,
+          lastActivitySummary: null,
+        });
+      }
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -153,9 +179,12 @@ export const AdminWhatsAppAutomation: React.FC<AdminWhatsAppAutomationProps> = (
     });
 
     fetchSnapshot();
+    const onIntegSync = () => fetchSnapshot();
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, onIntegSync);
 
     return () => {
       mounted = false;
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, onIntegSync);
       unsubSettings();
       unsubMessages();
       unsubPinned();
@@ -211,6 +240,7 @@ export const AdminWhatsAppAutomation: React.FC<AdminWhatsAppAutomationProps> = (
     const payload = override || settings;
     try {
       await saveWhatsAppSettingsToDB(payload);
+      dispatchIntegrationsUpdated();
       setSaveSuccess(true);
       onRecordAudit?.(
         'WhatsApp টেমপ্লেট ও ম্যাপিং সংরক্ষণ',

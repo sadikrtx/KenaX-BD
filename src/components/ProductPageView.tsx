@@ -49,7 +49,12 @@ import { HighlightIcon } from './HighlightIcon';
 import { DEFAULT_PRODUCT_HIGHLIGHTS } from '../utils/highlightConstants';
 import { useLanguage } from '../context/LanguageContext';
 import { trackPixelViewContent } from '../utils/pixelTracker';
-import { getStoreContactInfo, isProductPublished } from '../utils/storefrontHelpers';
+import {
+  getStoreContactInfo,
+  isProductPublished,
+  computeProductDiscountPercent,
+} from '../utils/storefrontHelpers';
+import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
 import { getRecentlyViewedProductIds, recordRecentlyViewedProduct } from '../utils/recentlyViewed';
 import {
   DEFAULT_VARIANT_TYPES,
@@ -154,8 +159,18 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 }) => {
   const { t, language } = useLanguage();
   const storeContact = useMemo(() => getStoreContactInfo(siteSettings), [siteSettings]);
-  const safeInsideDhaka = (typeof insideDhakaFee === 'number' && !isNaN(insideDhakaFee)) ? insideDhakaFee : storeContact.insideDhakaCharge;
-  const safeOutsideDhaka = (typeof outsideDhakaFee === 'number' && !isNaN(outsideDhakaFee)) ? outsideDhakaFee : storeContact.outsideDhakaCharge;
+  const unifiedDelivery = useMemo(() => getUnifiedDeliverySettings(siteSettings), [siteSettings]);
+  const safeInsideDhaka = Number.isFinite(unifiedDelivery.insideDhakaFee)
+    ? unifiedDelivery.insideDhakaFee
+    : typeof insideDhakaFee === 'number' && !isNaN(insideDhakaFee)
+      ? insideDhakaFee
+      : storeContact.insideDhakaCharge;
+  const safeOutsideDhaka = Number.isFinite(unifiedDelivery.outsideDhakaFee)
+    ? unifiedDelivery.outsideDhakaFee
+    : typeof outsideDhakaFee === 'number' && !isNaN(outsideDhakaFee)
+      ? outsideDhakaFee
+      : storeContact.outsideDhakaCharge;
+  const safeSubDhaka = unifiedDelivery.subDhakaFee;
 
   // Contact Phone and WhatsApp computations
   const effectiveCallPhone = (helplinePhone || storeContact.phone).trim();
@@ -228,6 +243,27 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   const selectedSizeAxis = axes.find((ax) => isSizeAxis(ax));
   const selectedColor = selectedColorAxis ? selectedAxes[selectedColorAxis.typeName] || '' : '';
   const selectedSize = selectedSizeAxis ? selectedAxes[selectedSizeAxis.typeName] || '' : '';
+
+  // Real available stock cap for currently selected variant (or base product if no variants)
+  const effectiveMaxStock = useMemo(() => {
+    if (axes.length > 0 && allRequiredAxesSelected) {
+      return Math.max(0, Number(matchedVariant ? activeStock : 0));
+    }
+    const raw = axes.length > 0 ? activeStock : product.stock;
+    return Math.max(0, Number(raw ?? product.stock ?? 0));
+  }, [axes.length, allRequiredAxesSelected, matchedVariant, activeStock, product.stock]);
+
+  // Keep quantity clamped whenever the active variant or stock changes
+  useEffect(() => {
+    if (effectiveMaxStock > 0 && quantity > effectiveMaxStock) {
+      setQuantity(effectiveMaxStock);
+    }
+  }, [effectiveMaxStock, quantity]);
+
+  const computedDiscountPct = useMemo(
+    () => computeProductDiscountPercent(activeUnitPrice, activeOriginalPrice),
+    [activeUnitPrice, activeOriginalPrice]
+  );
 
   const galleryMapping = useMemo(
     () => buildGalleryAndColorMap(product, variantTypes),
@@ -665,7 +701,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     el.scrollBy({ left: direction === 'prev' ? -180 : 180, behavior: 'smooth' });
   };
 
-  // Auto-Slide with 4-second hold on initial load / manual interaction, and 3-second interval; syncs colour with image.
+  // Auto-Slide gallery images only; NEVER mutates selected variant/colour axes (image follows selection, not reverse).
   useEffect(() => {
     if (isPaused || totalSlides <= 1) return;
 
@@ -683,10 +719,6 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
       });
       setSelectedImageIndex(slideRes.nextIndex);
       setActiveColorImage(slideRes.nextActiveColorImage);
-      if (slideRes.didChangeColor) {
-        setSelectedAxes(slideRes.nextSelectedAxes);
-        setVariationError(null);
-      }
     }, delay);
 
     return () => window.clearTimeout(timer);
@@ -773,10 +805,6 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     });
     setSelectedImageIndex(slideRes.nextIndex);
     setActiveColorImage(slideRes.nextActiveColorImage);
-    if (slideRes.didChangeColor) {
-      setSelectedAxes(slideRes.nextSelectedAxes);
-      setVariationError(null);
-    }
     setHoldUntil(Date.now() + 4000);
     setManualInteractionTick((t) => t + 1);
   };
@@ -839,6 +867,22 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
       (!matchedVariant || activeStock <= 0)
     ) {
       setVariationError(t('এই ভ্যারিয়েন্টটি স্টকে নেই।', 'This variant is out of stock.'));
+      return false;
+    }
+
+    if (effectiveMaxStock <= 0) {
+      setVariationError(t('এই পণ্যটি বর্তমানে স্টকে নেই।', 'This item is currently out of stock.'));
+      return false;
+    }
+
+    if (quantity > effectiveMaxStock) {
+      setQuantity(effectiveMaxStock);
+      setVariationError(
+        t(
+          `স্টকে মাত্র ${effectiveMaxStock}টি আছে। পরিমাণ সমন্বয় করা হয়েছে।`,
+          `Only ${effectiveMaxStock} available in stock. Quantity adjusted.`
+        )
+      );
       return false;
     }
 
@@ -1643,15 +1687,27 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
         <ul className="space-y-2 text-xs sm:text-sm break-words">
           <li>
             • <strong className="text-[#1B1B1B]">{t('ঢাকার ভেতরে:', 'Inside Dhaka:')}</strong>{' '}
-            {t('২৪–৪৮ ঘণ্টা', '24–48 Hours')} (৳{safeInsideDhaka})
+            {unifiedDelivery.insideDhakaTime} (৳{safeInsideDhaka})
           </li>
+          {safeSubDhaka !== null && (
+            <li>
+              • <strong className="text-[#1B1B1B]">{t('সাব-ঢাকা:', 'Sub-Dhaka:')}</strong>{' '}
+              {unifiedDelivery.subDhakaTime} (৳{safeSubDhaka})
+            </li>
+          )}
           <li>
             • <strong className="text-[#1B1B1B]">{t('ঢাকার বাইরে:', 'Outside Dhaka:')}</strong>{' '}
-            {t('২–৩ কর্মদিবস', '2–3 Business Days')} (৳{safeOutsideDhaka})
+            {unifiedDelivery.outsideDhakaTime} (৳{safeOutsideDhaka})
           </li>
-          <li>
-            • <strong className="text-[#1B1B1B]">{t('কুরিয়ার:', 'Courier:')}</strong> Steadfast & Pathao Logistics
-          </li>
+          {unifiedDelivery.isFreeDeliveryEnabled && (
+            <li>
+              • <strong className="text-[#1B1B1B]">{t('ফ্রি ডেলিভারি:', 'Free Delivery:')}</strong>{' '}
+              {t(
+                `৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')}+ অর্ডারে ফ্রি ডেলিভারি`,
+                `Free on orders of ৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')}+`
+              )}
+            </li>
+          )}
           <li>
             • <strong className="text-[#1B1B1B]">{t('হেল্পলাইন:', 'Helpline:')}</strong> {storeContact.phone}
           </li>
@@ -2178,15 +2234,11 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         ৳ {(activeOriginalPrice * quantity).toLocaleString('en-BD')}
                       </span>
                     )}
-                    {product.discountPercent && product.discountPercent > 0 ? (
+                    {computedDiscountPct > 0 && (
                       <span className="px-2.5 py-0.5 rounded-lg bg-[#E9A426] text-[#1B1B1B] text-xs font-bold">
-                        -{product.discountPercent}% {t('ছাড়', 'OFF')}
+                        -{computedDiscountPct}% {t('ছাড়', 'OFF')}
                       </span>
-                    ) : product.discountType === 'flat' && product.discountValue ? (
-                      <span className="px-2.5 py-0.5 rounded-lg bg-[#E9A426] text-[#1B1B1B] text-xs font-bold">
-                        ৳{(product.discountValue * quantity).toLocaleString('en-BD')} {t('ছাড়', 'OFF')}
-                      </span>
-                    ) : null}
+                    )}
                     {quantity > 1 && (
                       <span className="text-xs text-[#5C5A57] font-medium">
                         (৳{activeUnitPrice.toLocaleString('en-BD')} × {quantity})
@@ -2389,25 +2441,27 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            setQuantity((prev) => Math.min(Math.max(1, activeStock || product.stock || 99), prev + 1))
+                            setQuantity((prev) =>
+                              effectiveMaxStock > 0 ? Math.min(effectiveMaxStock, prev + 1) : prev
+                            )
                           }
-                          disabled={activeStock > 0 && quantity >= activeStock}
-                          className="w-8 h-8 flex items-center justify-center text-[#1B1B1B] hover:bg-white disabled:opacity-40 rounded-lg font-bold text-sm transition-colors cursor-pointer"
+                          disabled={effectiveMaxStock <= 0 || quantity >= effectiveMaxStock}
+                          className="w-8 h-8 flex items-center justify-center text-[#1B1B1B] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed rounded-lg font-bold text-sm transition-colors cursor-pointer"
                           aria-label="Increase quantity"
                         >
                           +
                         </button>
                       </div>
-                      {axes.length > 0 && allRequiredAxesSelected && matchedVariant && (
+                      {(axes.length === 0 || (allRequiredAxesSelected && matchedVariant)) && (
                         <span
                           className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
-                            activeStock > 0
+                            effectiveMaxStock > 0
                               ? 'bg-[#ECF5F3] text-[#0E6B5C]'
                               : 'bg-rose-50 text-[#B91C1C]'
                           }`}
                         >
-                          {activeStock > 0
-                            ? t(`স্টকে আছে: ${activeStock}টি`, `In Stock: ${activeStock}`)
+                          {effectiveMaxStock > 0
+                            ? t(`স্টকে আছে: ${effectiveMaxStock}টি`, `In Stock: ${effectiveMaxStock}`)
                             : t('স্টক নেই', 'Out of stock')}
                         </span>
                       )}
@@ -2554,8 +2608,8 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                     <Truck className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-0.5 sm:mt-0" />
                     <span className="leading-snug">
                       {t(
-                        `ক্যাশ অন ডেলিভারি — ঢাকায় ৳${safeInsideDhaka}, ঢাকার বাইরে ৳${safeOutsideDhaka}`,
-                        `Cash on Delivery — Inside Dhaka ৳${safeInsideDhaka}, Outside Dhaka ৳${safeOutsideDhaka}`
+                        `ক্যাশ অন ডেলিভারি — ঢাকায় ৳${safeInsideDhaka}${safeSubDhaka !== null ? `, সাব-ঢাকা ৳${safeSubDhaka}` : ''}, ঢাকার বাইরে ৳${safeOutsideDhaka}${unifiedDelivery.isFreeDeliveryEnabled ? ` (৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')}+ অর্ডারে ফ্রি)` : ''}`,
+                        `Cash on Delivery — Inside Dhaka ৳${safeInsideDhaka}${safeSubDhaka !== null ? `, Sub-Dhaka ৳${safeSubDhaka}` : ''}, Outside Dhaka ৳${safeOutsideDhaka}${unifiedDelivery.isFreeDeliveryEnabled ? ` (Free over ৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')})` : ''}`
                       )}
                     </span>
                   </div>

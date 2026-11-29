@@ -690,6 +690,11 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       .filter((p): p is Product => Boolean(p));
   }, [page.similarProducts, allProducts]);
 
+  const [protectionModal, setProtectionModal] = useState<{
+    isOpen: boolean;
+    evaluation: OrderProtectionEvaluation | null;
+  }>({ isOpen: false, evaluation: null });
+
   // If closed / draft / missing -> render honest non-orderable Bangla unavailable page
   if (unavailableState || !product) {
     return (
@@ -755,11 +760,6 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     const el = document.getElementById('landing-checkout-form');
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-
-  const [protectionModal, setProtectionModal] = useState<{
-    isOpen: boolean;
-    evaluation: OrderProtectionEvaluation | null;
-  }>({ isOpen: false, evaluation: null });
 
   const handleOrderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

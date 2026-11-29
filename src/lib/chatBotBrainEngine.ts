@@ -11,6 +11,8 @@ import type {
   SiteSettings,
 } from '../types/index.ts';
 import { normalizeRuleText } from './chatBotRuleMatcher.ts';
+import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper.ts';
+import { isUnifiedTestOrder } from '../utils/salesAnalytics.ts';
 
 // ============================================================================
 // DEFAULT CONFIGURATIONS (Bangla-first, honest, editable by owner)
@@ -48,12 +50,7 @@ export const DEFAULT_RETENTION_CONFIG: ChatBotRetentionConfig = {
 // ============================================================================
 
 export function isTestOrderRecord(order: Partial<Order> | Record<string, any> | null | undefined): boolean {
-  if (!order) return false;
-  return Boolean(
-    (order as any).isTest === true ||
-      (order as any).isTestOrder === true ||
-      (order as any).dataMode === 'test'
-  );
+  return isUnifiedTestOrder(order as Order | null | undefined);
 }
 
 // ============================================================================
@@ -73,6 +70,7 @@ export interface StoreProfileSupportChannels {
 
 export function resolveStoreProfileChannels(settings?: Partial<SiteSettings> | null): StoreProfileSupportChannels {
   const s = settings || {};
+  const delivery = getUnifiedDeliverySettings(s);
   const primaryWhatsapp =
     String(s.whatsappNumber || s.phone || (Array.isArray(s.helplines) ? s.helplines[0] : '') || s.officialWhatsAppAgentNumber || '01887713212').trim();
   const primaryPhone =
@@ -81,8 +79,8 @@ export function resolveStoreProfileChannels(settings?: Partial<SiteSettings> | n
   const telegramBotUsername = String(s.telegramBotUsername || 'kenaxbd_bot').replace(/^@/, '').trim();
   const email = String(s.email || (Array.isArray(s.officialEmails) ? s.officialEmails[0] : '') || 'kenaxbd@gmail.com').trim();
   const supportHours = String(s.supportHours || 'সকাল ৯:০০ – রাত ১১:০০').trim();
-  const deliveryChargeInsideDhaka = Number(s.deliveryChargeInsideDhaka ?? 60) || 60;
-  const deliveryChargeOutsideDhaka = Number(s.deliveryChargeOutsideDhaka ?? 120) || 120;
+  const deliveryChargeInsideDhaka = delivery.insideDhakaFee;
+  const deliveryChargeOutsideDhaka = delivery.outsideDhakaFee;
 
   return {
     whatsappNumber: primaryWhatsapp,
@@ -98,7 +96,7 @@ export function resolveStoreProfileChannels(settings?: Partial<SiteSettings> | n
 
 export function buildWhatsAppUrl(phone: string): string {
   const digits = String(phone || '').replace(/[^0-9]/g, '');
-  if (!digits) return 'https://wa.me/8801719143897';
+  if (!digits) return 'https://wa.me/8801887713212';
   if (digits.startsWith('880')) return `https://wa.me/${digits}`;
   if (digits.startsWith('0')) return `https://wa.me/88${digits}`;
   return `https://wa.me/880${digits}`;

@@ -126,13 +126,17 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
 
     return (
       <div className={`inline-flex items-center justify-center select-none ${className}`} title="KenaX BD">
+        <span className="sr-only">KenaX BD</span>
         <svg
+          role="img"
+          aria-label="KenaX BD"
           viewBox="0 0 100 100"
           className={`${emblemSizes} transition-transform duration-200 hover:scale-105`}
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
           shapeRendering="geometricPrecision"
         >
+          <title>KenaX BD</title>
           <defs>
             <linearGradient id={`emblemXGrad-${themeKey}`} x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stopColor="#0066FF" />
@@ -187,7 +191,10 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
 
   return (
     <div className={`inline-flex items-center select-none ${className}`} title="KenaX BD - Smart Shopping">
+      <span className="sr-only">KenaX BD</span>
       <svg
+        role="img"
+        aria-label="KenaX BD"
         viewBox="0 0 250 105"
         className={`${heightClasses} w-auto max-w-full transition-transform duration-200 hover:scale-[1.02]`}
         fill="none"
@@ -195,6 +202,7 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
         shapeRendering="geometricPrecision"
         textRendering="geometricPrecision"
       >
+        <title>KenaX BD</title>
         <defs>
           {/* Vibrant Blue-to-Cyan electric gradient for X */}
           <linearGradient id={`kenaxXGrad-${themeKey}`} x1="0%" y1="0%" x2="100%" y2="100%">
@@ -238,6 +246,7 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
         <g transform="translate(24, 73)">
           {/* "Kena" text in bold crisp white (Night Mode) or deep navy (Light Mode) */}
           <text
+            aria-hidden="true"
             x="0"
             y="0"
             fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Montserrat', 'Helvetica Neue', Arial, sans-serif"
@@ -276,6 +285,7 @@ export const KenaXLogo: React.FC<KenaXLogoProps> = ({
 
           {/* "BD" text in matching bright cyan */}
           <text
+            aria-hidden="true"
             x="125"
             y="3.5"
             textAnchor="middle"

@@ -54,6 +54,7 @@ import {
   toSafeStaffKeyDocId,
 } from '../../lib/firebase';
 import { dispatchAlertRule } from '../../lib/integrationsApiClient';
+import { formatActivityLogAction, formatActivityLogDetails } from '../../utils/activityLogFormatter';
 import {
   AggregatedPerfStaffMember,
   buildEarliestActivityByDateForMember,
@@ -190,60 +191,11 @@ function formatRoleLabel(role: UserRole | string, isBn: boolean): string {
 }
 
 function translateAuditAction(action: string, isBn: boolean): string {
-  if (!isBn) return action;
-  const clean = String(action || '').trim();
-  const lower = clean.toLowerCase();
-  const exactMap: Record<string, string> = {
-    'muse custom permission added': 'Muse কাস্টম পারমিশন যুক্ত',
-    'muse custom permission updated': 'Muse কাস্টম পারমিশন আপডেট',
-    'muse custom permission deleted': 'Muse কাস্টম পারমিশন মুছে ফেলা',
-    'muse permission updated': 'Muse পারমিশন আপডেট',
-    'muse permissions updated': 'Muse পারমিশন আপডেট',
-    'order confirmed': 'অর্ডার নিশ্চিত করা হয়েছে',
-    'order created': 'নতুন অর্ডার তৈরি',
-    'order updated': 'অর্ডার আপডেট',
-    'order status updated': 'অর্ডার স্ট্যাটাস পরিবর্তন',
-    'order cancelled': 'অর্ডার বাতিল',
-    'order delivered': 'অর্ডার ডেলিভার্ড',
-    'order returned': 'অর্ডার ফেরত',
-    'product created': 'নতুন পণ্য যুক্ত',
-    'product updated': 'পণ্য আপডেট',
-    'product deleted': 'পণ্য মুছে ফেলা',
-    'settings updated': 'সেটিংস আপডেট',
-    'alert settings updated': 'অ্যালার্ট সেটিংস আপডেট',
-    'alert rule updated': 'অ্যালার্ট রুল আপডেট',
-    'alert rule created': 'নতুন অ্যালার্ট রুল তৈরি',
-    'staff created': 'নতুন স্টাফ যুক্ত',
-    'staff updated': 'স্টাফ তথ্য আপডেট',
-    'staff login': 'স্টাফ লগইন',
-    'admin login': 'অ্যাডমিন লগইন',
-    'login': 'লগইন',
-    'logout': 'লগআউট',
-    'review approved': 'রিভিউ অনুমোদিত',
-    'review rejected': 'রিভিউ প্রত্যাখ্যাত',
-    'coupon created': 'কুপন তৈরি',
-    'coupon updated': 'কুপন আপডেট',
-    'expense added': 'খরচ যুক্ত',
-  };
-  if (exactMap[lower]) return exactMap[lower];
-  if (lower.includes('permission') && lower.includes('added')) return 'কাস্টম পারমিশন যুক্ত';
-  if (lower.includes('permission') && lower.includes('updated')) return 'পারমিশন আপডেট';
-  if (lower.includes('permission') && lower.includes('deleted')) return 'পারমিশন মুছে ফেলা';
-  if (lower.includes('order') && lower.includes('status')) return 'অর্ডার স্ট্যাটাস আপডেট';
-  if (lower.includes('order') && lower.includes('confirm')) return 'অর্ডার নিশ্চিত';
-  if (lower.includes('setting')) return 'সেটিংস আপডেট';
-  if (lower.includes('login')) return 'লগইন';
-  return clean;
+  return formatActivityLogAction(action, isBn);
 }
 
-function extractActivitySpecificDetail(log: ActivityLog): string {
-  const details = String(log.details || '').trim();
-  const target = String(log.targetId || '').trim();
-  if (details) return details;
-  if (log.orderId) return `Order #${log.orderId}`;
-  if (log.fromStatus && log.toStatus) return `${log.fromStatus} → ${log.toStatus}`;
-  if (target) return target;
-  return '';
+function extractActivitySpecificDetail(log: ActivityLog, isBn = true): string {
+  return formatActivityLogDetails(log, isBn);
 }
 
 function groupConsecutiveLogs(logs: ActivityLog[]): GroupedActivityItem[] {
@@ -861,6 +813,13 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
       cancelled += met.cancelledCount;
     }
 
+    if (includeUnattributedInTable) {
+      delivered += unattributedSummary.deliveredCount;
+      processing += unattributedSummary.processingCount;
+      returned += unattributedSummary.returnedCount;
+      cancelled += unattributedSummary.cancelledCount;
+    }
+
     return [
       {
         key: 'delivered',
@@ -887,11 +846,15 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
         color: PERF_PALETTE.statusCancelled,
       },
     ];
-  }, [visibleTeam, analyticsByKey, isBn]);
+  }, [visibleTeam, analyticsByKey, includeUnattributedInTable, unattributedSummary, isBn]);
 
   const c2TotalConfirmed = useMemo(() => {
-    return visibleTeam.reduce((sum, m) => sum + (analyticsByKey.get(m.key)?.confirmedCount || 0), 0);
-  }, [visibleTeam, analyticsByKey]);
+    const teamSum = visibleTeam.reduce(
+      (sum, m) => sum + (analyticsByKey.get(m.key)?.confirmedCount || 0),
+      0
+    );
+    return teamSum + (includeUnattributedInTable ? unattributedSummary.confirmedCount : 0);
+  }, [visibleTeam, analyticsByKey, includeUnattributedInTable, unattributedSummary.confirmedCount]);
 
   const c3DailyData = useMemo<DailyOrdersPoint[]>(() => {
     const uniqueConfirmed = new Map<string, Order>();
@@ -899,6 +862,12 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
       const met = analyticsByKey.get(m.key);
       if (!met) continue;
       for (const o of met.handledOrders) {
+        const key = o.id || `${o.createdAt}-${o.totalAmount}`;
+        if (!uniqueConfirmed.has(key)) uniqueConfirmed.set(key, o);
+      }
+    }
+    if (includeUnattributedInTable) {
+      for (const o of unattributedSummary.handledOrders || []) {
         const key = o.id || `${o.createdAt}-${o.totalAmount}`;
         if (!uniqueConfirmed.has(key)) uniqueConfirmed.set(key, o);
       }
@@ -1943,6 +1912,13 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
               </div>
             </div>
 
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed mb-3.5 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80">
+              {t(
+                'হিসাবের নিয়ম: সফলতার হার = ডেলিভারি ÷ (ডেলিভারি + ফেরত + বাতিল) · রিটার্ন হার = ফেরত ÷ (ডেলিভারি + ফেরত) · লেজার, চার্ট ও হার একই অর্ডার সেট থেকে গণনা করা হয়েছে।',
+                'Rate definitions: Delivery Success = Delivered ÷ (Delivered + Returned + Cancelled) · Return Rate = Returned ÷ (Delivered + Returned) · Ledger counts, charts, and rates all read from the same order set.'
+              )}
+            </p>
+
             {/* Mobile 360px Tappable Staff Cards */}
             <div className="md:hidden space-y-3">
               {sortedVisibleTeam.map((member) => {
@@ -2332,7 +2308,16 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
                     );
                   })}
 
-                  {includeUnattributedInTable && (
+                  {includeUnattributedInTable && (() => {
+                    const uSucc =
+                      unattributedSummary.confirmedCount > 0
+                        ? (unattributedSummary.deliveredCount / unattributedSummary.confirmedCount) * 100
+                        : null;
+                    const uRet =
+                      unattributedSummary.confirmedCount > 0
+                        ? (unattributedSummary.returnedCount / unattributedSummary.confirmedCount) * 100
+                        : null;
+                    return (
                     <tr className="bg-[#FFF9EC]/40 dark:bg-slate-800/30 text-slate-600 dark:text-slate-300">
                       <td className="py-2.5 px-3.5">
                         <div className="font-bold text-slate-700 dark:text-slate-200">
@@ -2357,8 +2342,22 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
                       <td className="py-2.5 px-2.5 text-center">
                         {formatPerfNumber(unattributedSummary.returnedCount, isBn)}
                       </td>
-                      <td className="py-2.5 px-2.5 text-center text-slate-400">—</td>
-                      <td className="py-2.5 px-2.5 text-center text-slate-400">—</td>
+                      <td className="py-2.5 px-2.5 text-center font-bold">
+                        {uSucc === null ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          `${fmtDigits(uSucc.toFixed(1))}%`
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-center font-bold">
+                        {uRet === null ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <span className={uRet > 0 ? 'text-[#B45309] dark:text-amber-400' : ''}>
+                            {fmtDigits(uRet.toFixed(1))}%
+                          </span>
+                        )}
+                      </td>
                       <td className="py-2.5 px-2.5 text-center text-slate-400">—</td>
                       <td
                         className={`py-2.5 px-3.5 text-right whitespace-nowrap font-bold ${
@@ -2370,7 +2369,8 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
                         {formatPerfTaka(unattributedSummary.deliveredRevenue, isBn)}
                       </td>
                     </tr>
-                  )}
+                    );
+                  })()}
 
                   {sortedVisibleTeam.length === 0 && (
                     <tr>
@@ -2578,7 +2578,7 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
                           const groupStateKey = `${member.key}::${group.id}`;
                           const isExpanded = Boolean(expandedGroups[groupStateKey]);
                           const firstEntry = group.entries[0];
-                          const firstDetail = extractActivitySpecificDetail(firstEntry);
+                          const firstDetail = extractActivitySpecificDetail(firstEntry, isBn);
                           const translatedAction = translateAuditAction(group.action, isBn);
 
                           return (
@@ -2652,7 +2652,7 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
                                   {isExpanded && (
                                     <div className="mt-2 space-y-1.5 border-l-2 border-[#EAE0C8] dark:border-slate-700 pl-3">
                                       {group.entries.map((entry, idx) => {
-                                        const entryDetail = extractActivitySpecificDetail(entry);
+                                        const entryDetail = extractActivitySpecificDetail(entry, isBn);
                                         return (
                                           <div
                                             key={entry.id || `${groupStateKey}-${idx}`}

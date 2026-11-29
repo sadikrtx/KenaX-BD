@@ -180,7 +180,6 @@ export function createInitialFormState(options: {
   const isDuplicate = !editingProduct && !!duplicateSource;
 
   if (!source) {
-    const defaultCat = categories[0]?.name || '';
     const existingSkus = getAllExistingSkus(existingProducts);
     const prefilledSupplierId =
       defaultSupplierPreFill && defaultSupplierPreFill.id !== 'own-stock'
@@ -191,7 +190,7 @@ export function createInitialFormState(options: {
       englishName: '',
       slug: '',
       slugManuallyEdited: false,
-      category: defaultCat,
+      category: '',
       subcategory: '',
       subSubcategory: '',
       brand: '',
@@ -203,7 +202,7 @@ export function createInitialFormState(options: {
       price: '',
       originalPrice: '',
       costPrice: '',
-      sku: generateUniqueSku(defaultCat || 'KX', '', existingSkus),
+      sku: generateUniqueSku('KX', '', existingSkus),
       skuManuallyEdited: false,
       stock: '10',
       lowStockThreshold: String(defaultLowStockThreshold || 5),
@@ -319,7 +318,7 @@ export function createInitialFormState(options: {
     englishName,
     slug: resolvedSlug,
     slugManuallyEdited: !isDuplicate && !!source.slug,
-    category: source.category || categories[0]?.name || '',
+    category: source.category || '',
     subcategory: source.subcategory || '',
     subSubcategory: source.subSubcategory || source.childSubcategory || '',
     brand: source.brand || '',

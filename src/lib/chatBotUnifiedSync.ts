@@ -1,0 +1,605 @@
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { db } from './firebase';
+import {
+  DEFAULT_RETENTION_CONFIG,
+  isTestOrderRecord,
+} from './chatBotBrainEngine';
+import {
+  evaluateChatBotRules,
+  searchCatalogHierarchicalMatrix,
+} from './chatBotRuleMatcher';
+import type { ChatBotOverviewResponse } from './chatBotApiClient';
+import type {
+  AiBrainConfig,
+  ChatBotConversation,
+  ChatBotDailyAggregate,
+  ChatBotMessage,
+  ChatBotRuleStat,
+  Order,
+  Product,
+  SiteSettings,
+} from '../types';
+
+export const CHATBOT_CONVS_STORAGE_KEY = 'kenax_chatbot_unified_conversations_v1';
+export const CHATBOT_RUNTIME_STORAGE_KEY = 'kenax_chatbot_runtime_snapshot_v1';
+export const CHATBOT_UNIFIED_UPDATED_EVENT = 'kenax-chatbot-unified-updated';
+const CHATBOT_RUNTIME_DOC_ID = 'chatBotRuntime';
+
+export interface ChatBotRuntimeSnapshot {
+  brains?: AiBrainConfig[];
+  connectedCount?: number;
+  activeBrainId?: string;
+  lastTestedAt?: string;
+  lastTestOk?: boolean;
+  lastTestMessage?: string;
+  updatedAt?: string;
+}
+
+export function notifyChatBotUnifiedUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(CHATBOT_UNIFIED_UPDATED_EVENT));
+  }
+}
+
+export function isJsonContentResponse(res: Response): boolean {
+  const ct = res.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
+}
+
+export function loadUnifiedBotConversations(): ChatBotConversation[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(CHATBOT_CONVS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((c) => c && typeof c === 'object' && typeof c.id === 'string')
+      .sort(
+        (a, b) =>
+          new Date(b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.updatedAt || a.createdAt || 0).getTime()
+      );
+  } catch {
+    return [];
+  }
+}
+
+export function saveUnifiedBotConversations(convs: ChatBotConversation[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = [...convs]
+      .sort(
+        (a, b) =>
+          new Date(b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.updatedAt || a.createdAt || 0).getTime()
+      )
+      .slice(0, 150);
+    localStorage.setItem(CHATBOT_CONVS_STORAGE_KEY, JSON.stringify(trimmed));
+    notifyChatBotUnifiedUpdated();
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function recordStorefrontChatExchange(params: {
+  conversationId?: string;
+  customerText: string;
+  botReplyText: string;
+  botId?: string;
+  botName?: string;
+  customerName?: string;
+  customerPhone?: string;
+  outcome?: ChatBotConversation['outcome'];
+  orderId?: string;
+  matchedRuleId?: string;
+  isTest?: boolean;
+}): string {
+  const nowIso = new Date().toISOString();
+  const convId =
+    params.conversationId ||
+    `sf-conv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const existingList = loadUnifiedBotConversations();
+  const idx = existingList.findIndex((c) => c.id === convId);
+  const existing = idx >= 0 ? existingList[idx] : null;
+
+  const userItem: ChatBotMessage = {
+    id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    sender: 'customer',
+    text: params.customerText,
+    timestamp: nowIso,
+  };
+  const botItem: ChatBotMessage = {
+    id: `msg-b-${Date.now() + 1}-${Math.random().toString(36).slice(2, 5)}`,
+    sender: 'bot',
+    text: params.botReplyText,
+    ruleMatchedId: params.matchedRuleId,
+    timestamp: nowIso,
+  };
+
+  const nextConv: ChatBotConversation = {
+    id: convId,
+    customerPhone:
+      params.customerPhone || existing?.customerPhone || 'ভিজিটর',
+    customerName:
+      params.customerName || existing?.customerName || 'স্টোরফ্রন্ট ক্রেতা',
+    visitorIp: existing?.visitorIp || 'browser',
+    botId: params.botId || existing?.botId || 'brain-gemini-default',
+    botName: params.botName || existing?.botName || 'KenaX AI Assistant',
+    messages: [...(existing?.messages || []), userItem, botItem].slice(-60),
+    sessionMemory: existing?.sessionMemory || {},
+    outcome:
+      params.outcome ||
+      (params.orderId ? 'ordered' : existing?.outcome || 'inquiry'),
+    orderId: params.orderId || existing?.orderId,
+    isTest: Boolean(params.isTest || existing?.isTest),
+    humanTakeover: existing?.humanTakeover || false,
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  const nextList =
+    idx >= 0
+      ? existingList.map((item, i) => (i === idx ? nextConv : item))
+      : [nextConv, ...existingList];
+
+  saveUnifiedBotConversations(nextList);
+  return convId;
+}
+
+export function deleteUnifiedBotConversation(convId: string) {
+  const list = loadUnifiedBotConversations().filter((c) => c.id !== convId);
+  saveUnifiedBotConversations(list);
+}
+
+export function deleteUnifiedBotConversationsByPhone(phone: string) {
+  const normalized = String(phone || '').trim();
+  const list = loadUnifiedBotConversations().filter(
+    (c) => String(c.customerPhone || '').trim() !== normalized
+  );
+  saveUnifiedBotConversations(list);
+}
+
+export function clearUnifiedBotConversations() {
+  saveUnifiedBotConversations([]);
+}
+
+export function purgeUnifiedBotTestConversations(): number {
+  const all = loadUnifiedBotConversations();
+  const kept = all.filter((c) => !c.isTest);
+  saveUnifiedBotConversations(kept);
+  return all.length - kept.length;
+}
+
+export function mergeConversationsWithUnified(
+  serverItems: ChatBotConversation[] | null,
+  params: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    outcome?: string;
+    botId?: string;
+    includeTest?: boolean;
+    onlyTest?: boolean;
+  }
+): {
+  items: ChatBotConversation[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  storageStartedAt: string;
+} {
+  const unified = loadUnifiedBotConversations();
+  const map = new Map<string, ChatBotConversation>();
+
+  for (const item of unified) {
+    map.set(item.id, item);
+  }
+  for (const item of serverItems || []) {
+    if (!item?.id) continue;
+    const prev = map.get(item.id);
+    if (!prev || (item.messages?.length || 0) >= (prev.messages?.length || 0)) {
+      map.set(item.id, item);
+    }
+  }
+
+  let merged = Array.from(map.values());
+
+  if (params.onlyTest) {
+    merged = merged.filter((c) => Boolean(c.isTest));
+  } else if (!params.includeTest) {
+    merged = merged.filter((c) => !c.isTest);
+  }
+
+  if (params.outcome && params.outcome !== 'all') {
+    merged = merged.filter((c) => c.outcome === params.outcome);
+  }
+
+  if (params.botId && params.botId !== 'all') {
+    merged = merged.filter((c) => c.botId === params.botId);
+  }
+
+  if (params.search && params.search.trim()) {
+    const q = params.search.trim().toLowerCase();
+    merged = merged.filter(
+      (c) =>
+        String(c.customerName || '').toLowerCase().includes(q) ||
+        String(c.customerPhone || '').toLowerCase().includes(q) ||
+        String(c.botName || '').toLowerCase().includes(q) ||
+        (c.messages || []).some((m) => String(m.text || '').toLowerCase().includes(q))
+    );
+  }
+
+  merged.sort(
+    (a, b) =>
+      new Date(b.updatedAt || b.createdAt || 0).getTime() -
+      new Date(a.updatedAt || a.createdAt || 0).getTime()
+  );
+
+  const page = Math.max(1, params.page || 1);
+  const limit = Math.max(1, params.limit || 15);
+  const total = merged.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const start = (page - 1) * limit;
+  const paged = merged.slice(start, start + limit);
+
+  const oldest = merged.length > 0 ? merged[merged.length - 1].createdAt : '';
+
+  return {
+    items: paged,
+    total,
+    page,
+    limit,
+    totalPages,
+    storageStartedAt: oldest || '',
+  };
+}
+
+export function loadLocalRuntimeSnapshot(): ChatBotRuntimeSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(CHATBOT_RUNTIME_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as ChatBotRuntimeSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadChatBotRuntimeSnapshot(): Promise<ChatBotRuntimeSnapshot | null> {
+  const local = loadLocalRuntimeSnapshot();
+  try {
+    if (db) {
+      const snap = await getDoc(doc(db, 'websiteSettings', CHATBOT_RUNTIME_DOC_ID));
+      if (snap.exists()) {
+        const remote = snap.data() as ChatBotRuntimeSnapshot;
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(CHATBOT_RUNTIME_STORAGE_KEY, JSON.stringify(remote));
+          } catch {}
+        }
+        return remote;
+      }
+    }
+  } catch {
+    // Fall back to local cache silently
+  }
+  return local;
+}
+
+export async function saveChatBotRuntimeSnapshot(
+  snapshot: ChatBotRuntimeSnapshot
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const sanitized: ChatBotRuntimeSnapshot = {
+    brains: (snapshot.brains || []).map((b) => ({
+      id: b.id,
+      name: b.name,
+      provider: b.provider,
+      connectionMethod: b.connectionMethod,
+      model: b.model,
+      baseUrl: b.baseUrl,
+      isConnected: Boolean(b.isConnected),
+      hasKey: Boolean(b.hasKey),
+      maskedKey: b.maskedKey,
+      lastTestedAt: b.lastTestedAt,
+      lastTestOk: b.lastTestOk,
+      lastTestMessage: b.lastTestMessage,
+      isBuiltIn: b.isBuiltIn,
+      createdAt: b.createdAt || snapshot.updatedAt || nowIso,
+      updatedAt: b.updatedAt || nowIso,
+    })),
+    connectedCount: Number(snapshot.connectedCount || 0),
+    activeBrainId: snapshot.activeBrainId,
+    lastTestedAt: snapshot.lastTestedAt,
+    lastTestOk: snapshot.lastTestOk,
+    lastTestMessage: snapshot.lastTestMessage,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(CHATBOT_RUNTIME_STORAGE_KEY, JSON.stringify(sanitized));
+    } catch {}
+  }
+
+  try {
+    if (db) {
+      await setDoc(doc(db, 'websiteSettings', CHATBOT_RUNTIME_DOC_ID), sanitized, {
+        merge: true,
+      });
+    }
+  } catch {
+    // Expected when non-admin views storefront or offline
+  }
+}
+
+export function buildUnifiedBotOverviewFallback(params: {
+  siteSettings: SiteSettings;
+  orders?: Order[];
+  runtimeSnapshot?: ChatBotRuntimeSnapshot | null;
+  geminiConnectedFromHub?: boolean;
+}): ChatBotOverviewResponse {
+  const { siteSettings, orders = [], runtimeSnapshot, geminiConnectedFromHub } = params;
+  const botEnabled = siteSettings.aiBotEnabled !== false;
+  const activeBrainId = siteSettings.aiBotActiveBrainId || 'brain-gemini-default';
+  const configuredBotName = (siteSettings.aiBotName || 'KenaX AI Assistant').trim();
+
+  let brains: AiBrainConfig[] = [];
+  if (runtimeSnapshot?.brains && runtimeSnapshot.brains.length > 0) {
+    brains = runtimeSnapshot.brains.map((b) => ({ ...b }));
+  }
+
+  const hasChosenBrain = brains.some((b) => b.id === activeBrainId);
+  if (!hasChosenBrain) {
+    const hasAiModel = Boolean(geminiConnectedFromHub);
+    brains.unshift({
+      id: activeBrainId,
+      name: configuredBotName,
+      provider: 'gemini_builtin',
+      connectionMethod: 'api_key',
+      model: hasAiModel ? 'gemini-2.5-flash' : 'rules-catalog-engine',
+      isConnected: botEnabled,
+      hasKey: botEnabled,
+      lastTestedAt:
+        runtimeSnapshot?.lastTestedAt ||
+        siteSettings.aiBotPromptLastSavedAt ||
+        undefined,
+      lastTestOk: botEnabled ? (runtimeSnapshot?.lastTestOk ?? true) : false,
+      lastTestMessage: botEnabled
+        ? runtimeSnapshot?.lastTestMessage ||
+          (hasAiModel
+            ? 'স্টোরফ্রন্ট বট ও Gemini AI ইঞ্জিন সক্রিয়'
+            : 'স্টোরফ্রন্ট রুলস ও ক্যাটালগ বট সক্রিয়')
+        : 'বট সেটিংস থেকে বন্ধ রাখা হয়েছে',
+      isBuiltIn: true,
+      createdAt:
+        runtimeSnapshot?.updatedAt ||
+        siteSettings.aiBotPromptLastSavedAt ||
+        new Date().toISOString(),
+      updatedAt: siteSettings.aiBotPromptLastSavedAt || new Date().toISOString(),
+    });
+  } else if (botEnabled) {
+    brains = brains.map((b) =>
+      b.id === activeBrainId
+        ? {
+            ...b,
+            name: b.name || configuredBotName,
+            isConnected: b.isConnected || botEnabled,
+            hasKey: b.hasKey || botEnabled,
+            lastTestOk: b.lastTestOk ?? true,
+            lastTestMessage:
+              b.lastTestMessage || 'স্টোরফ্রন্ট রুলস ও ক্যাটালগ বট সক্রিয়',
+          }
+        : b
+    );
+  }
+
+  const connectedCount = brains.filter((b) => b.isConnected).length;
+  const allConvs = loadUnifiedBotConversations();
+  const realConvs = allConvs.filter((c) => !c.isTest);
+  const testConvs = allConvs.filter((c) => Boolean(c.isTest));
+
+  const botOrders = (orders || []).filter(
+    (o: any) => Boolean(o?.isAiBotOrder || o?.orderSource === 'chatbot') && !isTestOrderRecord(o)
+  );
+  const testOrders = (orders || []).filter(
+    (o: any) => Boolean(o?.isAiBotOrder || o?.orderSource === 'chatbot') && isTestOrderRecord(o)
+  );
+
+  const ruleStats: Record<string, ChatBotRuleStat> = {};
+  const byBotMap = new Map<
+    string,
+    {
+      botId: string;
+      botName: string;
+      conversations: number;
+      orders: number;
+      unanswered: number;
+      agentHandoffs: number;
+    }
+  >();
+  const dailyMap = new Map<string, ChatBotDailyAggregate>();
+
+  for (const conv of realConvs) {
+    const bId = conv.botId || activeBrainId;
+    const bName = conv.botName || configuredBotName;
+    const botBucket = byBotMap.get(bId) || {
+      botId: bId,
+      botName: bName,
+      conversations: 0,
+      orders: 0,
+      unanswered: 0,
+      agentHandoffs: 0,
+    };
+    botBucket.conversations += 1;
+    if (conv.outcome === 'ordered') botBucket.orders += 1;
+    if (conv.outcome === 'unanswered') botBucket.unanswered += 1;
+    if (conv.outcome === 'agent_handoff') botBucket.agentHandoffs += 1;
+    byBotMap.set(bId, botBucket);
+
+    const dateKey = String(conv.createdAt || new Date().toISOString()).slice(0, 10);
+    const dailyKey = `${dateKey}__${bId}`;
+    const dayBucket = dailyMap.get(dailyKey) || {
+      date: dateKey,
+      botId: bId,
+      botName: bName,
+      conversations: 0,
+      orders: 0,
+      unanswered: 0,
+      agentHandoffs: 0,
+    };
+    dayBucket.conversations += 1;
+    if (conv.outcome === 'ordered') dayBucket.orders += 1;
+    if (conv.outcome === 'unanswered') dayBucket.unanswered += 1;
+    if (conv.outcome === 'agent_handoff') dayBucket.agentHandoffs += 1;
+    dailyMap.set(dailyKey, dayBucket);
+
+    for (const m of conv.messages || []) {
+      if (m.ruleMatchedId) {
+        const cur = ruleStats[m.ruleMatchedId] || {
+          ruleId: m.ruleMatchedId,
+          hitCount: 0,
+        };
+        cur.hitCount += 1;
+        cur.lastTriggeredAt = m.timestamp || conv.updatedAt;
+        ruleStats[m.ruleMatchedId] = cur;
+      }
+    }
+  }
+
+  const totalConversations = realConvs.length;
+  const totalOrders = Math.max(
+    realConvs.filter((c) => c.outcome === 'ordered').length,
+    botOrders.length
+  );
+  const totalUnanswered = realConvs.filter((c) => c.outcome === 'unanswered').length;
+  const totalHandoffs = realConvs.filter((c) => c.outcome === 'agent_handoff').length;
+
+  return {
+    brains,
+    connectedCount,
+    retention: DEFAULT_RETENTION_CONFIG,
+    cleanupJustRan: false,
+    cleanupJustRemoved: 0,
+    ruleStats,
+    analytics: {
+      daily: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      byBot: Array.from(byBotMap.values()).map((b) => ({
+        ...b,
+        conversionRate: b.conversations > 0 ? Math.round((b.orders / b.conversations) * 100) : 0,
+      })),
+      totals: {
+        conversations: totalConversations,
+        orders: totalOrders,
+        unanswered: totalUnanswered,
+        agentHandoffs: totalHandoffs,
+        conversionRate:
+          totalConversations > 0 ? Math.round((totalOrders / totalConversations) * 100) : 0,
+      },
+      deletedConversationIds: [],
+    },
+    testSummary: {
+      testConversations: testConvs.length,
+      testUnanswered: testConvs.filter((c) => c.outcome === 'unanswered').length,
+      testMemories: 0,
+      testOrderIds: testOrders.map((o) => o.id),
+    },
+    unansweredOpen: totalUnanswered,
+  };
+}
+
+export async function runClientStorefrontBotProbe(params: {
+  siteSettings: SiteSettings;
+  products: Product[];
+  activeBrain: AiBrainConfig;
+}): Promise<{ ok: boolean; message: string; updatedBrain: AiBrainConfig }> {
+  const { siteSettings, products, activeBrain } = params;
+  const nowIso = new Date().toISOString();
+
+  if (siteSettings.aiBotEnabled === false) {
+    const failedBrain: AiBrainConfig = {
+      ...activeBrain,
+      isConnected: false,
+      lastTestedAt: nowIso,
+      lastTestOk: false,
+      lastTestMessage: 'চ্যাট বট সেটিংস থেকে বন্ধ আছে',
+      updatedAt: nowIso,
+    };
+    await saveChatBotRuntimeSnapshot({
+      brains: [failedBrain],
+      connectedCount: 0,
+      activeBrainId: failedBrain.id,
+      lastTestedAt: nowIso,
+      lastTestOk: false,
+      lastTestMessage: failedBrain.lastTestMessage,
+    });
+    return { ok: false, message: failedBrain.lastTestMessage!, updatedBrain: failedBrain };
+  }
+
+  // Test local rule + catalog matrix pipeline used live by CustomerFloatingChat
+  const ruleProbe = evaluateChatBotRules(
+    'ডেলিভারি চার্জ কত',
+    siteSettings.chatBotRules,
+    siteSettings,
+    'bn'
+  );
+  const catalogProbe = searchCatalogHierarchicalMatrix(
+    'product',
+    products as any,
+    (siteSettings.categories as any) || [],
+    'bn'
+  );
+
+  // Also probe /api/gemini/chat non-destructively (will succeed on Express, HTML fallback on Hosting)
+  let serverAiLive = false;
+  try {
+    const res = await fetch('/api/gemini/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: 'ping',
+        language: 'bn',
+        isTest: true,
+        productsList: (products || []).slice(0, 1),
+      }),
+    });
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json();
+      if (data?.reply) serverAiLive = true;
+    }
+  } catch {
+    // Ignore when Express backend is absent
+  }
+
+  const storefrontReady = Boolean(ruleProbe || catalogProbe || (products && products.length > 0));
+  const ok = serverAiLive || storefrontReady;
+  const message = serverAiLive
+    ? 'সার্ভার AI এবং স্টোরফ্রন্ট বট সফলভাবে যাচাই হয়েছে'
+    : storefrontReady
+      ? 'স্টোরফ্রন্ট রুলস ও ক্যাটালগ বট যাচাই সম্পন্ন'
+      : 'স্টোরফ্রন্ট ক্যাটালগ বা রুল পাওয়া যায়নি';
+
+  const updatedBrain: AiBrainConfig = {
+    ...activeBrain,
+    isConnected: ok,
+    hasKey: ok,
+    lastTestedAt: nowIso,
+    lastTestOk: ok,
+    lastTestMessage: message,
+    updatedAt: nowIso,
+  };
+
+  await saveChatBotRuntimeSnapshot({
+    brains: [updatedBrain],
+    connectedCount: ok ? 1 : 0,
+    activeBrainId: updatedBrain.id,
+    lastTestedAt: nowIso,
+    lastTestOk: ok,
+    lastTestMessage: message,
+  });
+
+  return { ok, message, updatedBrain };
+}

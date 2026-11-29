@@ -63,6 +63,7 @@ import {
   MEASUREMENT_UNITS,
   formatVariantValueDisplay,
   generateVariantCombinations,
+  mergeVariantLibraryWithProducts,
   normalizeTypeAliasKey,
   resolveVariantColorHex,
   sortMeasurementValuesNaturally,
@@ -195,8 +196,8 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
     const map = new Map<string, VariantLibraryType>();
     baseList.forEach((vt) => map.set(vt.id, vt));
     localAddedTypes.forEach((vt) => map.set(vt.id, vt));
-    return Array.from(map.values()).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
-  }, [passedVariantTypes, localAddedTypes]);
+    return mergeVariantLibraryWithProducts(Array.from(map.values()), products);
+  }, [passedVariantTypes, localAddedTypes, products]);
 
   const [localAddedBrands, setLocalAddedBrands] = useState<BrandRecord[]>([]);
   const [isBrandModalOpen, setIsBrandModalOpen] = useState(false);
@@ -1298,6 +1299,60 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
         payload.brandId = undefined;
       }
 
+      // Ensure any variant values selected on this product are registered in the shared Variant Library
+      if (onSaveVariantType && Array.isArray(payload.variationAxes) && payload.variationAxes.length > 0) {
+        const persistedBase =
+          passedVariantTypes && passedVariantTypes.length > 0
+            ? passedVariantTypes
+            : DEFAULT_VARIANT_TYPES;
+        for (const ax of payload.variationAxes) {
+          if (!ax?.typeName || !Array.isArray(ax.values) || ax.values.length === 0) continue;
+          const existingLib = effectiveVariantTypes.find((lt) => lt.id === ax.typeId)
+            || persistedBase.find((lt) => lt.id === ax.typeId);
+          if (!existingLib) continue;
+          const persistedLib = persistedBase.find((lt) => lt.id === existingLib.id);
+          const mergedVals = [...existingLib.values];
+          let changed = !persistedLib;
+          for (const axVal of ax.values) {
+            const disp = formatVariantValueDisplay(axVal, existingLib.unit, existingLib.kind).toLowerCase();
+            if (!disp) continue;
+            const inMerged = mergedVals.some(
+              (v) => formatVariantValueDisplay(v, existingLib.unit, existingLib.kind).toLowerCase() === disp
+            );
+            const inPersisted = persistedLib
+              ? persistedLib.values.some(
+                  (v) => formatVariantValueDisplay(v, persistedLib.unit, persistedLib.kind).toLowerCase() === disp
+                )
+              : false;
+            if (!inMerged) {
+              mergedVals.push({
+                id: `vtv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                label: axVal.label,
+                ...(axVal.unit ? { unit: axVal.unit } : {}),
+                ...(existingLib.kind === 'color'
+                  ? { colorHex: axVal.colorHex || resolveVariantColorHex(axVal.label) }
+                  : {}),
+                order: mergedVals.length + 1,
+              });
+              changed = true;
+            } else if (!inPersisted) {
+              changed = true;
+            }
+          }
+          if (changed) {
+            const syncedVt: VariantLibraryType = {
+              ...existingLib,
+              values:
+                existingLib.kind === 'measurement'
+                  ? sortMeasurementValuesNaturally(mergedVals, existingLib.unit)
+                  : mergedVals.map((v, idx) => ({ ...v, order: idx + 1 })),
+              updatedAt: new Date().toISOString(),
+            };
+            await Promise.resolve(onSaveVariantType(syncedVt)).catch(() => {});
+          }
+        }
+      }
+
       await Promise.resolve(onSaveProduct(payload, !isEditing));
 
       // Clear local draft & calculator return flag on successful save
@@ -1818,7 +1873,7 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                     errors.category ? 'border-red-500 ring-2 ring-red-100' : 'border-slate-200'
                   }`}
                 >
-                  <option value="">{isBn ? 'ক্যাটাগরি নির্বাচন করুন' : 'Select category'}</option>
+                  <option value="">{isBn ? 'ক্যাটাগরি বেছে নিন' : 'Select category'}</option>
                   {categories.map((cat) => (
                     <option key={cat.id || cat.name} value={cat.name}>
                       {cat.name}

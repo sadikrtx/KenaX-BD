@@ -17,6 +17,8 @@ import type { Order, Product } from '../../types';
 import {
   DEFAULT_SALES_POP_CONFIG,
   formatMinutesAgoBn,
+  isEligibleRealSalesPopOrder,
+  sanitizeSalesPopConfig,
   type SalesPopConfig,
   type SalesPopCuratedEntry,
   type SalesPopPosition,
@@ -63,11 +65,33 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
   orders,
   onRecordAudit,
 }) => {
-  const [config, setConfig] = useState<SalesPopConfig>({
-    ...DEFAULT_SALES_POP_CONFIG,
-    entries: [],
-  });
-  const [eligibleRealCount, setEligibleRealCount] = useState<number>(0);
+  const [rawConfig, setConfigState] = useState<SalesPopConfig>(() =>
+    sanitizeSalesPopConfig(DEFAULT_SALES_POP_CONFIG)
+  );
+  const config = useMemo(() => sanitizeSalesPopConfig(rawConfig), [rawConfig]);
+  const setConfig = useCallback(
+    (
+      next:
+        | Partial<SalesPopConfig>
+        | ((prev: SalesPopConfig) => Partial<SalesPopConfig>)
+        | null
+        | undefined
+    ) => {
+      setConfigState((prev) => {
+        const resolved =
+          typeof next === 'function' ? next(sanitizeSalesPopConfig(prev)) : next;
+        return sanitizeSalesPopConfig(resolved);
+      });
+    },
+    []
+  );
+  const localEligibleRealCount = useMemo(
+    () => (orders || []).filter((o) => o && isEligibleRealSalesPopOrder(o)).length,
+    [orders]
+  );
+  const [serverEligibleRealCount, setServerEligibleRealCount] = useState<number | null>(null);
+  const eligibleRealCount =
+    serverEligibleRealCount !== null ? serverEligibleRealCount : localEligibleRealCount;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -116,18 +140,24 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
       setErrorMsg('');
       try {
         if (withOrderSync && Array.isArray(orders) && orders.length > 0) {
-          await syncOrdersForOrderProtection(orders);
+          await syncOrdersForOrderProtection(orders).catch(() => {});
         }
         const data = await fetchAdminSalesPopConfig();
-        setConfig(data.config);
-        setEligibleRealCount(data.eligibleRealOrdersCount);
+        setConfig(data?.config);
+        if (data?.source === 'api') {
+          setServerEligibleRealCount(Math.max(0, Number(data.eligibleRealOrdersCount || 0) || 0));
+        } else {
+          setServerEligibleRealCount(null);
+        }
       } catch (err: any) {
+        setConfig((prev) => prev);
+        setServerEligibleRealCount(null);
         setErrorMsg(err?.message || 'তথ্য লোড করা যায়নি');
       } finally {
         setLoading(false);
       }
     },
-    [orders]
+    [orders, setConfig]
   );
 
   useEffect(() => {
@@ -143,9 +173,13 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
     setSaving(true);
     setErrorMsg('');
     try {
-      const saved = await saveAdminSalesPopConfig(nextConfig);
-      setConfig(saved.config);
-      setEligibleRealCount(saved.eligibleRealOrdersCount);
+      const saved = await saveAdminSalesPopConfig(sanitizeSalesPopConfig(nextConfig));
+      setConfig(saved?.config);
+      if (saved?.source === 'api') {
+        setServerEligibleRealCount(Math.max(0, Number(saved.eligibleRealOrdersCount || 0) || 0));
+      } else {
+        setServerEligibleRealCount(null);
+      }
       onRecordAudit?.('ক্রয় নোটিফিকেশন আপডেট', 'Sales Pop', 'settings', auditDetail);
       showToast(successToast);
     } catch (err: any) {
@@ -236,8 +270,8 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
     };
 
     const nextEntries = entryForm.id
-      ? config.entries.map((item) => (item.id === entryForm.id ? nextEntry : item))
-      : [nextEntry, ...config.entries];
+      ? (config?.entries || []).map((item) => (item.id === entryForm.id ? nextEntry : item))
+      : [nextEntry, ...(config?.entries || [])];
 
     const nextConfig: SalesPopConfig = { ...config, entries: nextEntries };
     setEntryModalOpen(false);
@@ -251,7 +285,7 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
   };
 
   const handleDeleteEntry = async (entry: SalesPopCuratedEntry) => {
-    const nextEntries = config.entries.filter((e) => e.id !== entry.id);
+    const nextEntries = (config?.entries || []).filter((e) => e.id !== entry.id);
     const nextConfig: SalesPopConfig = { ...config, entries: nextEntries };
     await persistConfig(
       nextConfig,
@@ -262,7 +296,7 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
 
   // Sample preview item
   const previewSample = useMemo(() => {
-    const firstEntry = config.entries[0];
+    const firstEntry = (config?.entries || [])[0];
     if (firstEntry) {
       const prod = productMap.get(firstEntry.productId);
       const img =
@@ -289,7 +323,7 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
         '',
       timeAgoBn: '৫ মিনিট আগে',
     };
-  }, [config.entries, config.curatedMinMinutes, productMap, products]);
+  }, [config?.entries, config.curatedMinMinutes, productMap, products]);
 
   const showCuratedSection =
     config.sourceMode === 'curated' || config.sourceMode === 'both';
@@ -659,7 +693,7 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
         <section className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
           <div className="px-4 sm:px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
             <h2 className="text-base font-bold text-slate-900">
-              সাজানো তালিকা ({config.entries.length})
+              সাজানো তালিকা ({(config?.entries || []).length})
             </h2>
             <button
               type="button"
@@ -672,7 +706,7 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
           </div>
 
           <div className="p-4 sm:p-5">
-            {config.entries.length === 0 ? (
+            {(config?.entries || []).length === 0 ? (
               <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 space-y-3">
                 <div className="text-sm font-semibold text-slate-700">
                   এখনো কোনো সাজানো এন্ট্রি যোগ করা হয়নি
@@ -688,7 +722,7 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                {config.entries.map((entry) => {
+                {(config?.entries || []).map((entry) => {
                   const prod = productMap.get(entry.productId);
                   const prodName = prod?.name || entry.productNameSnapshot || 'পণ্য';
                   const prodImg =

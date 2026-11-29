@@ -3299,25 +3299,57 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     const pub = store.getAllPublicStates();
     const findInt = (id: string) => pub.integrations.find((x) => x.id === id);
 
-    // 1. Email (Existing Resend Worker or Resend API or Gmail SMTP)
+    // 1. Email (Resend API, Gmail SMTP, or configured Worker URL — never assumed connected without credentials)
     const resendInt = findInt('resend');
     const gmailInt = findInt('gmail');
     const emailCfg = store.getAlertChannelConfig('Email');
-    const hasEnvResend = Boolean(process.env.RESEND_API_KEY);
-    const resendReady = Boolean(resendInt && !resendInt.disconnected && resendInt.status === 'connected');
-    const gmailReady = Boolean(gmailInt && !gmailInt.disconnected && gmailInt.status === 'connected');
+    const hasEnvResend = Boolean(process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim());
+    const hasAlertResendKey = Boolean(store.getSecret('alert_channel_email', 'resendApiKey'));
+    const hasConfiguredWorkerUrl = Boolean(
+      emailCfg?.publicConfig?.workerUrl && String(emailCfg.publicConfig.workerUrl).trim()
+    );
+    const resendReady = Boolean(
+      resendInt &&
+        !resendInt.disconnected &&
+        resendInt.status === 'connected' &&
+        (resendInt.secretMeta?.apiKey?.configured || hasEnvResend)
+    );
+    const gmailSmtpReady = Boolean(
+      gmailInt &&
+        !gmailInt.disconnected &&
+        gmailInt.status === 'connected' &&
+        (gmailInt.secretMeta?.smtpPass?.configured || gmailInt.secretMeta?.appPassword?.configured)
+    );
+    const gmailPartial = Boolean(
+      gmailInt && !gmailInt.disconnected && (gmailInt.status === 'partial' || gmailInt.status === 'connected')
+    );
+
     const emailConnected =
       resendReady ||
-      gmailReady ||
+      gmailSmtpReady ||
       hasEnvResend ||
-      Boolean(store.getSecret('alert_channel_email', 'resendApiKey')) ||
-      Boolean(emailCfg?.publicConfig?.workerActive !== false); // Existing Resend Worker is live by default
+      hasAlertResendKey ||
+      hasConfiguredWorkerUrl;
 
-    const emailProviderLabel = resendReady || hasEnvResend || Boolean(store.getSecret('alert_channel_email', 'resendApiKey'))
-      ? 'Resend ইমেইল সার্ভিস'
-      : gmailReady
-      ? 'Gmail SMTP'
-      : 'Resend Worker (বিদ্যমান)';
+    const emailProviderLabel =
+      resendReady || hasEnvResend || hasAlertResendKey
+        ? 'Resend ইমেইল সার্ভিস'
+        : gmailSmtpReady
+        ? 'Gmail SMTP'
+        : hasConfiguredWorkerUrl
+        ? 'Resend Worker'
+        : gmailPartial
+        ? 'Gmail (আংশিক সেটআপ)'
+        : 'সংযুক্ত নয়';
+
+    const emailStatus: AlertChannelPublicState['status'] =
+      emailCfg?.lastTestOk === false
+        ? 'error'
+        : emailConnected
+        ? 'connected'
+        : gmailPartial
+        ? 'partial'
+        : 'not_connected';
 
     // 2. WhatsApp (Meta WhatsApp Cloud API)
     const waInt = findInt('whatsapp');
@@ -3332,7 +3364,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     const waTemplateName = String(
       waCfg?.publicConfig?.templateName || 'kenax_alert_notice'
     ).trim();
-    const waConnected = Boolean(waPhoneNumberId && waAccessToken);
+    const waConnected = Boolean(waPhoneNumberId && waAccessToken && !waInt?.disconnected);
     const waLastFailed = waCfg?.lastTestOk === false;
 
     // 3. Telegram (Bot API)
@@ -3345,7 +3377,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     const tgChatId = String(
       tgCfg?.publicConfig?.chatId || tgInt?.publicConfig?.superAdminChatId || process.env.TELEGRAM_OWNER_CHAT_ID || ''
     ).trim();
-    const tgConnected = Boolean(tgBotToken && tgChatId);
+    const tgConnected = Boolean(tgBotToken && tgChatId && !tgInt?.disconnected);
     const tgLastFailed = tgCfg?.lastTestOk === false;
 
     // 4. SMS (BD SMS Gateway)
@@ -3361,7 +3393,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     const smsSenderId = String(
       smsCfg?.publicConfig?.senderId || smsInt?.publicConfig?.senderId || ''
     ).trim();
-    const smsConnected = Boolean(smsApiKey && smsProvider);
+    const smsConnected = Boolean(smsApiKey && smsProvider && !smsInt?.disconnected);
     const smsLastFailed = smsCfg?.lastTestOk === false;
 
     return [
@@ -3370,11 +3402,11 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         nameBn: 'ইমেইল (Email)',
         providerLabelBn: emailProviderLabel,
         connected: emailConnected,
-        enabled: emailCfg ? Boolean(emailCfg.enabled) : true,
-        status: emailCfg?.lastTestOk === false ? 'error' : emailConnected ? 'connected' : 'not_connected',
+        enabled: Boolean(emailConnected && (emailCfg ? emailCfg.enabled : true)),
+        status: emailStatus,
         publicConfig: {
           recipientEmail: emailCfg?.publicConfig?.recipientEmail || '',
-          fromEmail: emailCfg?.publicConfig?.fromEmail || resendInt?.publicConfig?.fromEmail || 'alerts@kenaxbd.com',
+          fromEmail: emailCfg?.publicConfig?.fromEmail || resendInt?.publicConfig?.fromEmail || gmailInt?.publicConfig?.senderEmail || '',
           workerUrl: emailCfg?.publicConfig?.workerUrl || '',
         },
         secretMeta: {
@@ -3385,9 +3417,15 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
               ''
           ),
         },
-        lastTestedAt: emailCfg?.lastTestedAt || resendInt?.lastTestedAt || null,
-        lastTestOk: emailCfg?.lastTestOk ?? resendInt?.lastTestOk ?? null,
-        lastTestMessageBn: emailCfg?.lastTestMessageBn || (emailConnected ? 'Resend Worker সংযুক্ত আছে' : null),
+        lastTestedAt: emailCfg?.lastTestedAt || resendInt?.lastTestedAt || gmailInt?.lastTestedAt || null,
+        lastTestOk: emailCfg?.lastTestOk ?? resendInt?.lastTestOk ?? gmailInt?.lastTestOk ?? null,
+        lastTestMessageBn:
+          emailCfg?.lastTestMessageBn ||
+          (emailConnected
+            ? `${emailProviderLabel} সংযুক্ত আছে`
+            : gmailPartial
+            ? gmailInt?.lastTestMessageBn || 'আংশিক সেটআপ — SMTP App Password বাকি'
+            : 'সংযোগ বাকি — Resend API Key বা Gmail SMTP দিন'),
       },
       {
         channel: 'WhatsApp',

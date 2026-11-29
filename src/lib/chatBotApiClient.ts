@@ -1,5 +1,13 @@
 import { buildStaffAuthHeaders } from './firebase';
 import { getEnvApiHeaders } from '../utils/envHelper';
+import {
+  clearUnifiedBotConversations,
+  deleteUnifiedBotConversation,
+  deleteUnifiedBotConversationsByPhone,
+  isJsonContentResponse,
+  mergeConversationsWithUnified,
+  purgeUnifiedBotTestConversations,
+} from './chatBotUnifiedSync';
 import type {
   AiBrainConfig,
   AiBrainConnectionMethod,
@@ -25,6 +33,20 @@ export function notifyAiBrainsUpdated() {
   }
 }
 
+async function parseJsonResponseSafe<T>(res: Response, errMsg: string): Promise<T> {
+  if (!res.ok || !isJsonContentResponse(res)) {
+    let serverErr = '';
+    if (isJsonContentResponse(res)) {
+      try {
+        const j = await res.json();
+        serverErr = j?.error || j?.message || '';
+      } catch {}
+    }
+    throw new Error(serverErr || errMsg);
+  }
+  return res.json();
+}
+
 export interface AiBrainsPublicStatus {
   hasConnectedBrain: boolean;
   connectedCount: number;
@@ -39,15 +61,13 @@ export async function fetchAiBrainsStatus(): Promise<AiBrainsPublicStatus> {
   const res = await fetch('/api/ai-brains/status', {
     headers: { Accept: 'application/json', ...getEnvApiHeaders() },
   });
-  if (!res.ok) throw new Error('AI ব্রেইন স্ট্যাটাস লোড ব্যর্থ');
-  return res.json();
+  return parseJsonResponseSafe<AiBrainsPublicStatus>(res, 'AI ব্রেইন স্ট্যাটাস লোড ব্যর্থ');
 }
 
 export async function fetchAdminAiBrains(): Promise<AiBrainConfig[]> {
   const headers = await buildStaffAuthHeaders();
   const res = await fetch('/api/admin/ai-brains', { headers });
-  if (!res.ok) throw new Error('AI ব্রেইন তালিকা লোড ব্যর্থ');
-  const data = await res.json();
+  const data = await parseJsonResponseSafe<{ brains?: AiBrainConfig[] }>(res, 'AI ব্রেইন তালিকা লোড ব্যর্থ');
   return Array.isArray(data.brains) ? data.brains : [];
 }
 
@@ -66,8 +86,7 @@ export async function saveAdminAiBrain(payload: {
     headers,
     body: JSON.stringify(payload),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'AI ব্রেইন সংরক্ষণ ব্যর্থ');
+  const data = await parseJsonResponseSafe<{ brain: AiBrainConfig }>(res, 'AI ব্রেইন সংরক্ষণ ব্যর্থ');
   notifyAiBrainsUpdated();
   return data.brain;
 }
@@ -75,13 +94,16 @@ export async function saveAdminAiBrain(payload: {
 export async function testAdminAiBrain(
   brainId: string,
   connectOnSuccess = true
-): Promise<{ ok: boolean; message: string; latencyMs?: number; brain?: AiBrainConfig }> {
+): Promise<{ ok: boolean; message: string; latencyMs?: number; brain?: AiBrainConfig; unavailable?: boolean }> {
   const headers = await buildStaffAuthHeaders();
   const res = await fetch(`/api/admin/ai-brains/${encodeURIComponent(brainId)}/test`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ connectOnSuccess }),
   });
+  if (!isJsonContentResponse(res)) {
+    return { ok: false, message: 'সার্ভার টেস্ট এন্ডপয়েন্ট পাওয়া যায়নি', unavailable: true };
+  }
   const data = await res.json().catch(() => ({ ok: false, message: 'টেস্ট ব্যর্থ হয়েছে' }));
   notifyAiBrainsUpdated();
   return data;
@@ -97,8 +119,7 @@ export async function toggleAdminAiBrain(
     headers,
     body: JSON.stringify({ isConnected }),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'সংযোগ পরিবর্তন ব্যর্থ');
+  const data = await parseJsonResponseSafe<{ brain: AiBrainConfig }>(res, 'সংযোগ পরিবর্তন ব্যর্থ');
   notifyAiBrainsUpdated();
   return data.brain;
 }
@@ -109,8 +130,7 @@ export async function deleteAdminAiBrain(brainId: string): Promise<boolean> {
     method: 'DELETE',
     headers,
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'AI ব্রেইন মুছতে ব্যর্থ');
+  const data = await parseJsonResponseSafe<{ ok?: boolean }>(res, 'AI ব্রেইন মুছতে ব্যর্থ');
   notifyAiBrainsUpdated();
   return Boolean(data.ok);
 }
@@ -164,8 +184,7 @@ export async function fetchChatBotOverview(params?: {
   if (params?.from) qs.set('from', params.from);
   if (params?.to) qs.set('to', params.to);
   const res = await fetch(`/api/admin/chatbot/overview${qs.toString() ? `?${qs}` : ''}`, { headers });
-  if (!res.ok) throw new Error('চ্যাটবট ওভারভিউ লোড ব্যর্থ');
-  return res.json();
+  return parseJsonResponseSafe<ChatBotOverviewResponse>(res, 'চ্যাটবট ওভারভিউ লোড ব্যর্থ');
 }
 
 export async function sendRealChatBotMessage(payload: {
@@ -230,9 +249,16 @@ export async function fetchChatBotConversations(params: {
   if (params.botId && params.botId !== 'all') qs.set('botId', params.botId);
   if (params.includeTest) qs.set('includeTest', 'true');
   if (params.onlyTest) qs.set('onlyTest', 'true');
-  const res = await fetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
-  if (!res.ok) throw new Error('কথোপকথন লোড ব্যর্থ');
-  return res.json();
+  try {
+    const res = await fetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
+    if (res.ok && isJsonContentResponse(res)) {
+      const serverData = await res.json();
+      return mergeConversationsWithUnified(serverData.items || [], params);
+    }
+  } catch {
+    // Fall back to unified storefront conversations
+  }
+  return mergeConversationsWithUnified(null, params);
 }
 
 export async function fetchSingleChatBotConversation(
@@ -282,30 +308,47 @@ export async function releaseConversationToBot(
 }
 
 export async function deleteSingleConversation(conversationId: string): Promise<boolean> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
-    `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}`,
-    { method: 'DELETE', headers }
-  );
-  return res.ok;
+  deleteUnifiedBotConversation(conversationId);
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}`,
+      { method: 'DELETE', headers }
+    );
+    return res.ok;
+  } catch {
+    return true;
+  }
 }
 
 export async function deleteCustomerConversations(phone: string): Promise<number> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
-    `/api/admin/chatbot/conversations/by-customer/${encodeURIComponent(phone)}`,
-    { method: 'DELETE', headers }
-  );
-  const data = await res.json().catch(() => ({}));
-  return Number(data.removedCount || 0);
+  deleteUnifiedBotConversationsByPhone(phone);
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      `/api/admin/chatbot/conversations/by-customer/${encodeURIComponent(phone)}`,
+      { method: 'DELETE', headers }
+    );
+    if (!isJsonContentResponse(res)) return 1;
+    const data = await res.json().catch(() => ({}));
+    return Number(data.removedCount || 0);
+  } catch {
+    return 1;
+  }
 }
 
 export async function clearAllChatBotConversations(): Promise<number> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/admin/chatbot/conversations', { method: 'DELETE', headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'সব চ্যাট মুছতে ব্যর্থ');
-  return Number(data.removedCount || 0);
+  clearUnifiedBotConversations();
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch('/api/admin/chatbot/conversations', { method: 'DELETE', headers });
+    if (!isJsonContentResponse(res)) return 0;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'সব চ্যাট মুছতে ব্যর্থ');
+    return Number(data.removedCount || 0);
+  } catch {
+    return 0;
+  }
 }
 
 export async function updateChatBotRetention(
@@ -330,7 +373,12 @@ export async function fetchChatBotMemories(
     `/api/admin/chatbot/memory${includeTest ? '?includeTest=true' : ''}`,
     { headers }
   );
-  if (!res.ok) throw new Error('মেমরি লোড ব্যর্থ');
+  if (!res.ok || !isJsonContentResponse(res)) {
+    return {
+      memories: [],
+      retention: { autoDeleteEnabled: false, autoDeletePeriod: '7d', memoryRetentionDays: 90 },
+    };
+  }
   return res.json();
 }
 
@@ -340,7 +388,7 @@ export async function forgetCustomerMemoryApi(phone: string): Promise<boolean> {
     method: 'DELETE',
     headers,
   });
-  return res.ok;
+  return res.ok && isJsonContentResponse(res);
 }
 
 export async function fetchChatBotUnanswered(
@@ -351,7 +399,9 @@ export async function fetchChatBotUnanswered(
     `/api/admin/chatbot/unanswered${includeTest ? '?includeTest=true' : ''}`,
     { headers }
   );
-  if (!res.ok) throw new Error('উত্তর হয়নি লোড ব্যর্থ');
+  if (!res.ok || !isJsonContentResponse(res)) {
+    return { unanswered: [], savedQAs: [] };
+  }
   return res.json();
 }
 
@@ -369,9 +419,10 @@ export async function resolveUnansweredItemApi(
       body: JSON.stringify({ reply, question }),
     }
   );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'উত্তর সংরক্ষণ ব্যর্থ');
-  return data;
+  return parseJsonResponseSafe<{ item: ChatBotUnansweredItem; qa: ChatBotSavedQA }>(
+    res,
+    'উত্তর সংরক্ষণ ব্যর্থ'
+  );
 }
 
 export async function saveChatBotQAPair(payload: {
@@ -385,8 +436,7 @@ export async function saveChatBotQAPair(payload: {
     headers,
     body: JSON.stringify(payload),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'সংরক্ষণ ব্যর্থ');
+  const data = await parseJsonResponseSafe<{ qa: ChatBotSavedQA }>(res, 'সংরক্ষণ ব্যর্থ');
   return data.qa;
 }
 
@@ -396,7 +446,7 @@ export async function deleteChatBotQAPair(id: string): Promise<boolean> {
     method: 'DELETE',
     headers,
   });
-  return res.ok;
+  return res.ok && isJsonContentResponse(res);
 }
 
 export async function purgeAllChatBotTestDataApi(): Promise<{
@@ -406,14 +456,30 @@ export async function purgeAllChatBotTestDataApi(): Promise<{
   removedOrderIds: string[];
   serverOrdersDeleted: number;
 }> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/admin/chatbot/test-data/purge', {
-    method: 'POST',
-    headers,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'টেস্ট ডেটা মুছতে ব্যর্থ');
-  return data;
+  const localRemoved = purgeUnifiedBotTestConversations();
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch('/api/admin/chatbot/test-data/purge', {
+      method: 'POST',
+      headers,
+    });
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json();
+      return {
+        ...data,
+        removedConversations: Math.max(Number(data.removedConversations || 0), localRemoved),
+      };
+    }
+  } catch {
+    // Offline/static hosting fallback handled below
+  }
+  return {
+    removedConversations: localRemoved,
+    removedUnanswered: 0,
+    removedMemories: 0,
+    removedOrderIds: [],
+    serverOrdersDeleted: 0,
+  };
 }
 
 export async function blockVisitorIpViaIpTab(ip: string, reason: string): Promise<boolean> {

@@ -33,7 +33,8 @@ export const LAST_TRACKED_STORAGE_KEY = 'kenax_last_tracked_order';
 
 export interface LastTrackedOrderRef {
   id: string;
-  phone: string;
+  status?: string;
+  updatedAt?: string;
 }
 
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
@@ -256,14 +257,19 @@ export function readLastTrackedOrder(): LastTrackedOrderRef | null {
     const raw = window.localStorage.getItem(LAST_TRACKED_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed.id === 'string' &&
-      parsed.id.trim() &&
-      typeof parsed.phone === 'string' &&
-      parsed.phone.trim()
-    ) {
-      return { id: parsed.id.trim(), phone: parsed.phone.trim() };
+    if (parsed && typeof parsed.id === 'string' && parsed.id.trim()) {
+      const sanitized: LastTrackedOrderRef = {
+        id: parsed.id.trim().toUpperCase(),
+        status: typeof parsed.status === 'string' ? parsed.status : undefined,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+      };
+      // Scrub legacy stored phone number immediately from localStorage if present
+      if ('phone' in parsed) {
+        try {
+          window.localStorage.setItem(LAST_TRACKED_STORAGE_KEY, JSON.stringify(sanitized));
+        } catch {}
+      }
+      return sanitized;
     }
     return null;
   } catch {
@@ -273,11 +279,15 @@ export function readLastTrackedOrder(): LastTrackedOrderRef | null {
 
 export function saveLastTrackedOrder(ref: LastTrackedOrderRef): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
-  const id = String(ref.id || '').trim();
-  const phone = String(ref.phone || '').trim();
-  if (!id || !phone) return;
+  const id = String(ref.id || '').trim().toUpperCase();
+  if (!id) return;
+  const sanitized: LastTrackedOrderRef = {
+    id,
+    status: ref.status ? String(ref.status) : undefined,
+    updatedAt: ref.updatedAt ? String(ref.updatedAt) : undefined,
+  };
   try {
-    window.localStorage.setItem(LAST_TRACKED_STORAGE_KEY, JSON.stringify({ id, phone }));
+    window.localStorage.setItem(LAST_TRACKED_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
     // ignore storage quota errors
   }

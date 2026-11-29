@@ -38,6 +38,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { db, auth, logActivityToDB, OperationType } from '../../lib/firebase';
+import { useLanguage } from '../../context/LanguageContext';
 import { StaffUser, UserRole, SiteSettings } from '../../types';
 import type {
   AlertChannelId,
@@ -48,12 +49,17 @@ import {
   fetchAlertWarnings,
   resolveAlertWarning,
   deleteAlertWarning,
-  fetchAlertChannels,
   configureAlertChannel,
   toggleAlertChannel,
   testAlertChannel,
   dispatchAlertRule,
+  INTEGRATIONS_UPDATED_EVENT,
 } from '../../lib/integrationsApiClient';
+import { GMAIL_CONNECTION_UPDATED_EVENT } from '../../lib/emailService';
+import {
+  getChannelStatusLabelBn,
+  resolveCanonicalAlertChannels,
+} from '../../lib/notificationChannelsResolver';
 
 // ============================================================================
 // TYPES & CONSTANTS (Backward-compatible with existing Email Alert Rules)
@@ -751,8 +757,11 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   const [togglingChannel, setTogglingChannel] = useState<AlertChannel | null>(null);
   const [configModalChannel, setConfigModalChannel] = useState<AlertChannel | null>(null);
 
-  // System Warnings state (Part 1 + Part 3 failures)
+  const { t } = useLanguage();
+
+  // System Warnings state (Part 1 + Part 3 failures, synced across Express API + Firestore)
   const [warnings, setWarnings] = useState<AlertWarningEntry[]>([]);
+  const [firestoreWarnings, setFirestoreWarnings] = useState<AlertWarningEntry[]>([]);
   const [busyWarningId, setBusyWarningId] = useState<string | null>(null);
 
   // Rule Add/Edit Modal state
@@ -799,11 +808,11 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   const actorLabel =
     firebaseUser?.email || currentStaff?.email || currentStaff?.name || 'Super Admin';
 
-  // Load Channels + System Warnings from Server API
+  // Load Channels + System Warnings from Single Canonical Source
   const loadChannelsAndWarnings = useCallback(async () => {
     try {
       const [chRes, warnRes] = await Promise.all([
-        fetchAlertChannels().catch(() => null),
+        resolveCanonicalAlertChannels().catch(() => null),
         fetchAlertWarnings().catch(() => null),
       ]);
       if (chRes?.ok && Array.isArray(chRes.channels)) {
@@ -821,6 +830,13 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   useEffect(() => {
     if (!isStrictSuperAdmin) return;
     loadChannelsAndWarnings();
+    const onSync = () => loadChannelsAndWarnings();
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
+    window.addEventListener(GMAIL_CONNECTION_UPDATED_EVENT, onSync);
+    return () => {
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
+      window.removeEventListener(GMAIL_CONNECTION_UPDATED_EVENT, onSync);
+    };
   }, [isStrictSuperAdmin, loadChannelsAndWarnings]);
 
   // Real-time Firestore subscriptions for settings/alertSettings and alertRules
@@ -932,9 +948,46 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
       }
     );
 
+    const warningsCol = collection(db, 'alertWarnings');
+    const unsubWarnings = onSnapshot(
+      warningsCol,
+      (snap) => {
+        const list: AlertWarningEntry[] = [];
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() || {};
+          if (!d.messageBn && !d.integrationName) return;
+          list.push({
+            id: String(d.id || docSnap.id),
+            integrationId: String(d.integrationId || ''),
+            integrationName: String(d.integrationName || 'ইন্টিগ্রেশন'),
+            kind: (d.kind || 'communication') as AlertWarningEntry['kind'],
+            messageBn: String(d.messageBn || ''),
+            details: typeof d.details === 'string' ? d.details : undefined,
+            createdAt:
+              typeof d.createdAt === 'string'
+                ? d.createdAt
+                : typeof d.createdAt?.toDate === 'function'
+                ? d.createdAt.toDate().toISOString()
+                : new Date().toISOString(),
+            resolved: Boolean(d.resolved),
+            resolvedAt: typeof d.resolvedAt === 'string' ? d.resolvedAt : null,
+            actor: typeof d.actor === 'string' ? d.actor : undefined,
+          });
+        });
+        list.sort(
+          (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        );
+        setFirestoreWarnings(list);
+      },
+      () => {
+        // Non-blocking: Express /api/admin/alert-warnings remains primary when running
+      }
+    );
+
     return () => {
       unsubSettings();
       unsubRules();
+      unsubWarnings();
     };
   }, [isStrictSuperAdmin, authReady, firebaseUser, actorLabel]);
 
@@ -947,8 +1000,7 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   const isChannelConnected = useCallback(
     (ch: AlertChannel): boolean => {
       const state = channelMap[ch];
-      if (!state) return ch === 'Email'; // Existing Resend Worker is connected by default
-      return Boolean(state.connected);
+      return Boolean(state?.connected);
     },
     [channelMap]
   );
@@ -1285,13 +1337,27 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
     }
   };
 
-  // System Warnings Actions
+  // System Warnings Actions (Express API + Firestore fallback)
   const handleResolveWarning = async (id: string) => {
     if (busyWarningId) return;
     setBusyWarningId(id);
+    const now = new Date().toISOString();
     try {
-      const res = await resolveAlertWarning(id);
-      if (res.ok) setWarnings(res.warnings);
+      const res = await resolveAlertWarning(id).catch(() => null);
+      if (res?.ok && Array.isArray(res.warnings)) {
+        setWarnings(res.warnings);
+      } else {
+        setWarnings((prev) =>
+          prev.map((w) => (w.id === id ? { ...w, resolved: true, resolvedAt: now } : w))
+        );
+      }
+      if (firebaseUser) {
+        await setDoc(
+          doc(db, 'alertWarnings', id),
+          { resolved: true, resolvedAt: now },
+          { merge: true }
+        ).catch(() => {});
+      }
     } finally {
       setBusyWarningId(null);
     }
@@ -1301,12 +1367,188 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
     if (busyWarningId) return;
     setBusyWarningId(id);
     try {
-      const res = await deleteAlertWarning(id);
-      if (res.ok) setWarnings(res.warnings);
+      const res = await deleteAlertWarning(id).catch(() => null);
+      if (res?.ok && Array.isArray(res.warnings)) {
+        setWarnings(res.warnings);
+      } else {
+        setWarnings((prev) => prev.filter((w) => w.id !== id));
+      }
+      if (firebaseUser) {
+        await deleteDoc(doc(db, 'alertWarnings', id)).catch(() => {});
+      }
     } finally {
       setBusyWarningId(null);
     }
   };
+
+  const mergedWarnings = React.useMemo(() => {
+    const byId = new Map<string, AlertWarningEntry>();
+    for (const w of firestoreWarnings) {
+      if (w?.id) byId.set(w.id, w);
+    }
+    for (const w of warnings) {
+      if (w?.id) byId.set(w.id, w);
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+  }, [warnings, firestoreWarnings]);
+
+  interface AlertHealthIssue {
+    id: string;
+    severity: 'error' | 'warning';
+    channel?: AlertChannel;
+    titleBn: string;
+    titleEn: string;
+    detailBn: string;
+    detailEn: string;
+    actionType: 'configure_channel' | 'enable_channel' | 'enable_master' | 'go_integrations';
+  }
+
+  const healthIssues = React.useMemo<AlertHealthIssue[]>(() => {
+    if (channelsLoading || rulesLoading || settingsLoading) return [];
+    const issues: AlertHealthIssue[] = [];
+    const channelsWithRuleIssue = new Set<AlertChannel>();
+
+    const enabledRules = rules.filter((r) => r.enabled);
+    for (const rule of enabledRules) {
+      const ruleChs = getRuleChannels(rule);
+      for (const ch of ruleChs) {
+        const chState = channelMap[ch];
+        const chLabelBn = getChannelLabelBn(ch);
+
+        if (!chState || !chState.connected || chState.status === 'not_connected') {
+          channelsWithRuleIssue.add(ch);
+          issues.push({
+            id: `rule-${rule.id}-${ch}-unconnected`,
+            severity: 'error',
+            channel: ch,
+            titleBn: `সক্রিয় রুল "${rule.name}" — ${chLabelBn} সংযুক্ত নয়`,
+            titleEn: `Active rule "${rule.name}" — ${ch} is not connected`,
+            detailBn: `${chLabelBn} চ্যানেল কনফিগার না থাকায় এই রুলটি অ্যালার্ট পাঠাতে পারবে না।`,
+            detailEn: `${ch} is not configured, so this enabled rule cannot deliver alerts.`,
+            actionType: 'configure_channel',
+          });
+        } else if (chState.status === 'error' || chState.lastTestOk === false) {
+          channelsWithRuleIssue.add(ch);
+          issues.push({
+            id: `rule-${rule.id}-${ch}-error`,
+            severity: 'error',
+            channel: ch,
+            titleBn: `সক্রিয় রুল "${rule.name}" — ${chLabelBn} চ্যানেলে ত্রুটি`,
+            titleEn: `Active rule "${rule.name}" — ${ch} channel error`,
+            detailBn:
+              chState.lastTestMessageBn ||
+              `${chLabelBn} চ্যানেলের শেষ টেস্ট ব্যর্থ হয়েছে — সেটিংস যাচাই করুন।`,
+            detailEn: chState.lastTestMessageBn || `${ch} last test failed — verify credentials.`,
+            actionType: 'configure_channel',
+          });
+        } else if (chState.status === 'partial') {
+          channelsWithRuleIssue.add(ch);
+          issues.push({
+            id: `rule-${rule.id}-${ch}-partial`,
+            severity: 'warning',
+            channel: ch,
+            titleBn: `সক্রিয় রুল "${rule.name}" — ${chLabelBn} আংশিক সেটআপ`,
+            titleEn: `Active rule "${rule.name}" — ${ch} setup incomplete`,
+            detailBn:
+              chState.lastTestMessageBn ||
+              `${chLabelBn} চ্যানেলের প্রয়োজনীয় তথ্য সম্পূর্ণ নয়।`,
+            detailEn: chState.lastTestMessageBn || `${ch} setup is incomplete.`,
+            actionType: 'configure_channel',
+          });
+        } else if (chState.status === 'unverified') {
+          channelsWithRuleIssue.add(ch);
+          issues.push({
+            id: `rule-${rule.id}-${ch}-unverified`,
+            severity: 'warning',
+            channel: ch,
+            titleBn: `সক্রিয় রুল "${rule.name}" — ${chLabelBn} যাচাই হয়নি`,
+            titleEn: `Active rule "${rule.name}" — ${ch} is unverified`,
+            detailBn: `${chLabelBn} এখনো লাইভ টেস্ট দ্বারা যাচাই হয়নি — একটি টেস্ট পাঠিয়ে নিশ্চিত করুন।`,
+            detailEn: `${ch} has not passed a live test yet — send a test message to verify.`,
+            actionType: 'configure_channel',
+          });
+        } else if (!chState.enabled) {
+          channelsWithRuleIssue.add(ch);
+          issues.push({
+            id: `rule-${rule.id}-${ch}-disabled`,
+            severity: 'warning',
+            channel: ch,
+            titleBn: `সক্রিয় রুল "${rule.name}" — ${chLabelBn} চ্যানেল বন্ধ আছে`,
+            titleEn: `Active rule "${rule.name}" — ${ch} channel is disabled`,
+            detailBn: `চ্যানেলটি সংযুক্ত থাকলেও টগল সুইচ বন্ধ রয়েছে, তাই অ্যালার্ট যাবে না।`,
+            detailEn: `${ch} is connected but toggled OFF, so notifications are paused.`,
+            actionType: 'enable_channel',
+          });
+        }
+
+        if (ch === 'Email' && alertSettings && alertSettings.sendEmailAlerts === false) {
+          issues.push({
+            id: `rule-${rule.id}-email-master-off`,
+            severity: 'warning',
+            channel: 'Email',
+            titleBn: `সক্রিয় রুল "${rule.name}" — মাস্টার ইমেইল সুইচ বন্ধ`,
+            titleEn: `Active rule "${rule.name}" — Email Master Switch is OFF`,
+            detailBn: `ইমেইল রুল চালু থাকলেও মাস্টার অ্যালার্ট সুইচ বন্ধ থাকায় কোনো ইমেইল যাবে না।`,
+            detailEn: `The Email rule is enabled, but the Master Alert Switch is turned OFF.`,
+            actionType: 'enable_master',
+          });
+        }
+      }
+    }
+
+    for (const chState of channels) {
+      if (channelsWithRuleIssue.has(chState.channel)) continue;
+      const chLabelBn = getChannelLabelBn(chState.channel);
+      if (chState.status === 'error' || (chState.connected && chState.lastTestOk === false)) {
+        issues.push({
+          id: `channel-${chState.channel}-error`,
+          severity: 'error',
+          channel: chState.channel,
+          titleBn: `${chLabelBn} চ্যানেলে ত্রুটি রয়েছে`,
+          titleEn: `${chState.channel} channel has an error`,
+          detailBn:
+            chState.lastTestMessageBn || `${chLabelBn} কানেকশন টেস্ট ব্যর্থ হয়েছে।`,
+          detailEn: chState.lastTestMessageBn || `${chState.channel} connection test failed.`,
+          actionType: 'configure_channel',
+        });
+      } else if (chState.status === 'partial') {
+        issues.push({
+          id: `channel-${chState.channel}-partial`,
+          severity: 'warning',
+          channel: chState.channel,
+          titleBn: `${chLabelBn} চ্যানেল আংশিক সেটআপ`,
+          titleEn: `${chState.channel} setup incomplete`,
+          detailBn:
+            chState.lastTestMessageBn || `${chLabelBn} কনফিগারেশন সম্পন্ন করা বাকি।`,
+          detailEn: chState.lastTestMessageBn || `${chState.channel} setup is incomplete.`,
+          actionType: 'configure_channel',
+        });
+      } else if (chState.status === 'unverified') {
+        issues.push({
+          id: `channel-${chState.channel}-unverified`,
+          severity: 'warning',
+          channel: chState.channel,
+          titleBn: `${chLabelBn} চ্যানেল যাচাই হয়নি`,
+          titleEn: `${chState.channel} channel is unverified`,
+          detailBn: `${chLabelBn} কনফিগার করা আছে, কিন্তু এখনো টেস্ট করে যাচাই করা হয়নি।`,
+          detailEn: `${chState.channel} is configured but has not been verified with a test.`,
+          actionType: 'configure_channel',
+        });
+      }
+    }
+
+    return issues;
+  }, [
+    channelsLoading,
+    rulesLoading,
+    settingsLoading,
+    rules,
+    channelMap,
+    channels,
+    alertSettings,
+  ]);
 
   if (!isStrictSuperAdmin) {
     return (
@@ -1319,7 +1561,8 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   const activeConfigChannelState = configModalChannel
     ? channels.find((c) => c.channel === configModalChannel) || null
     : null;
-  const unresolvedWarningsCount = warnings.filter((w) => !w.resolved).length;
+  const unresolvedWarningsCount = mergedWarnings.filter((w) => !w.resolved).length;
+  const totalAttentionCount = unresolvedWarningsCount + healthIssues.length;
 
   return (
     <div className="w-full max-w-6xl mx-auto pb-12">
@@ -1418,10 +1661,10 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
               : ALL_CHANNELS.map((ch) => ({
                   channel: ch,
                   nameBn: getChannelLabelBn(ch),
-                  providerLabelBn: ch === 'Email' ? 'Resend Worker' : 'কনফিগার বাকি',
-                  connected: ch === 'Email',
-                  enabled: ch === 'Email',
-                  status: (ch === 'Email' ? 'connected' : 'not_connected') as any,
+                  providerLabelBn: 'কনফিগার বাকি',
+                  connected: false,
+                  enabled: false,
+                  status: 'not_connected' as any,
                   publicConfig: {},
                   secretMeta: {},
                   lastTestedAt: null,
@@ -1433,6 +1676,8 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
               const statusBadge =
                 chState.status === 'error'
                   ? { label: 'সমস্যা আছে', cls: 'bg-rose-50 text-rose-800 border-rose-200' }
+                  : chState.status === 'partial' || chState.status === 'unverified'
+                  ? { label: getChannelStatusLabelBn(chState.status), cls: 'bg-amber-50 text-amber-900 border-amber-200' }
                   : chState.connected
                   ? { label: 'সংযুক্ত', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' }
                   : { label: 'সংযোগ বাকি', cls: 'bg-amber-50 text-amber-900 border-amber-200' };
@@ -1628,7 +1873,13 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
             <div className="space-y-2.5">
               {rules.map((rule) => {
                 const ruleChs = getRuleChannels(rule);
-                const hasUnconnected = ruleChs.some((c) => !isChannelConnected(c));
+                const ruleChannelGaps = ruleChs.filter((c) => {
+                  const st = channelMap[c];
+                  if (!st || !st.connected || st.status !== 'connected' || !st.enabled) return true;
+                  if (c === 'Email' && alertSettings && alertSettings.sendEmailAlerts === false) return true;
+                  return false;
+                });
+                const hasRuleGap = ruleChannelGaps.length > 0;
                 return (
                   <div
                     key={rule.id}
@@ -1647,24 +1898,44 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         {ruleChs.map((ch) => {
-                          const conn = isChannelConnected(ch);
+                          const st = channelMap[ch];
+                          const conn = Boolean(st?.connected);
+                          const masterOff =
+                            ch === 'Email' && Boolean(alertSettings && alertSettings.sendEmailAlerts === false);
+                          const healthy =
+                            conn && st?.enabled && st?.status === 'connected' && !masterOff;
+                          const suffix = !conn
+                            ? ` (${t('সংযোগ বাকি', 'Not Connected')})`
+                            : st?.status === 'error' || st?.lastTestOk === false
+                            ? ` (${t('সমস্যা আছে', 'Error')})`
+                            : st?.status === 'partial'
+                            ? ` (${t('আংশিক সেটআপ', 'Partial')})`
+                            : st?.status === 'unverified'
+                            ? ` (${t('যাচাই হয়নি', 'Unverified')})`
+                            : !st?.enabled
+                            ? ` (${t('বন্ধ আছে', 'Disabled')})`
+                            : masterOff
+                            ? ` (${t('মাস্টার সুইচ বন্ধ', 'Master Off')})`
+                            : '';
                           return (
                             <span
                               key={ch}
                               className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${
-                                conn
+                                healthy
                                   ? 'bg-teal-50 text-[#0F766E] border-teal-200'
+                                  : st?.status === 'error' || st?.lastTestOk === false
+                                  ? 'bg-rose-50 text-rose-800 border-rose-200'
                                   : 'bg-amber-50 text-amber-900 border-amber-300'
                               }`}
                             >
                               {getChannelLabelBn(ch)}
-                              {!conn && ' (সংযোগ বাকি)'}
+                              {suffix}
                             </span>
                           );
                         })}
-                        {hasUnconnected && (
+                        {hasRuleGap && (
                           <span className="text-[11px] font-semibold text-amber-800">
-                            — সংযুক্ত না করা পর্যন্ত রুলটি চালু থাকবে না
+                            — {t('চ্যানেল সম্পূর্ণ সক্রিয় না হওয়া পর্যন্ত নির্ভরযোগ্য অ্যালার্ট যাবে না', 'Alerts will not deliver reliably until all channels are connected & enabled')}
                           </span>
                         )}
                       </div>
@@ -1729,18 +2000,18 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 4. SYSTEM WARNINGS LIST (Integration & Channel Failures)          */}
+        {/* 4. SYSTEM WARNINGS & HEALTH CARD (Rule + Channel Parity)          */}
         {/* ================================================================= */}
         <section className="space-y-3 pt-2 border-t border-[#EAE0C8]" data-testid="system-warnings-section">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-[#F2A007]" />
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                সিস্টেম সতর্কতা
+                {t('সিস্টেম সতর্কতা ও চ্যানেল স্বাস্থ্য', 'System Warnings & Channel Health')}
               </h2>
-              {unresolvedWarningsCount > 0 && (
+              {totalAttentionCount > 0 && (
                 <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 text-xs font-extrabold tabular-nums">
-                  {toBn(unresolvedWarningsCount)}টি অমীমাংসিত
+                  {toBn(totalAttentionCount)}{t('টি মনোযোগ প্রয়োজন', ' attention needed')}
                 </span>
               )}
             </div>
@@ -1750,19 +2021,107 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
                 onClick={onNavigateToIntegration}
                 className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
               >
-                ইন্টিগ্রেশন ট্যাবে যান →
+                {t('ইন্টিগ্রেশন ট্যাবে যান →', 'Go to Integrations →')}
               </button>
             )}
           </div>
 
-          {warnings.length === 0 ? (
+          {channelsLoading || rulesLoading || settingsLoading ? (
+            <div className="rounded-2xl bg-white border border-[#EAE0C8] p-4 text-xs font-semibold text-slate-600 flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-[#0F766E] shrink-0" />
+              <span>{t('চ্যানেল ও রুল স্বাস্থ্য যাচাই করা হচ্ছে...', 'Checking channel and rule health...')}</span>
+            </div>
+          ) : firestoreError ? (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs font-semibold text-amber-900 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {t(
+                  'ফায়ারবেস রুল অ্যাক্সেস না থাকায় সিস্টেম স্বাস্থ্য সম্পূর্ণ যাচাই করা যায়নি।',
+                  'Cannot fully verify system health without Firestore rule access.'
+                )}
+              </span>
+            </div>
+          ) : healthIssues.length === 0 && mergedWarnings.length === 0 ? (
             <div className="rounded-2xl bg-white border border-[#EAE0C8] p-4 text-xs font-semibold text-emerald-800 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>কোনো ইন্টিগ্রেশন বা চ্যানেল ত্রুটি নেই।</span>
+              <span>{t('কোনো ইন্টিগ্রেশন বা চ্যানেল ত্রুটি নেই।', 'No integration or channel errors.')}</span>
             </div>
           ) : (
             <div className="space-y-2.5">
-              {warnings.map((w) => (
+              {healthIssues.map((issue) => (
+                <div
+                  key={issue.id}
+                  data-testid={`alert-health-issue-${issue.id}`}
+                  className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    issue.severity === 'error'
+                      ? 'bg-rose-50/70 border-rose-200'
+                      : 'bg-amber-50/80 border-amber-200'
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                          issue.severity === 'error'
+                            ? 'bg-rose-100 text-rose-800 border-rose-200'
+                            : 'bg-amber-100 text-amber-900 border-amber-300'
+                        }`}
+                      >
+                        {issue.severity === 'error' ? t('ত্রুটি', 'Error') : t('সতর্কতা', 'Warning')}
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold text-slate-900">
+                        {t(issue.titleBn, issue.titleEn)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-700 font-medium break-words">
+                      {t(issue.detailBn, issue.detailEn)}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {issue.actionType === 'enable_master' && (
+                      <button
+                        type="button"
+                        disabled={savingMasterToggle}
+                        onClick={handleToggleMasterEmail}
+                        className="min-h-[34px] px-3 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold cursor-pointer"
+                      >
+                        {t('মাস্টার সুইচ চালু করুন', 'Enable Master Switch')}
+                      </button>
+                    )}
+                    {issue.actionType === 'enable_channel' && issue.channel && channelMap[issue.channel] && (
+                      <button
+                        type="button"
+                        disabled={togglingChannel === issue.channel}
+                        onClick={() => handleToggleChannel(channelMap[issue.channel])}
+                        className="min-h-[34px] px-3 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold cursor-pointer"
+                      >
+                        {t('চ্যানেল চালু করুন', 'Enable Channel')}
+                      </button>
+                    )}
+                    {issue.actionType === 'configure_channel' && issue.channel && (
+                      <button
+                        type="button"
+                        onClick={() => setConfigModalChannel(issue.channel!)}
+                        className="min-h-[34px] px-3 rounded-xl bg-white border border-[#EAE0C8] hover:border-[#0F766E] text-[#0F766E] text-xs font-bold cursor-pointer"
+                      >
+                        {t('চ্যানেল সেটআপ', 'Setup Channel')}
+                      </button>
+                    )}
+                    {onNavigateToIntegration && (
+                      <button
+                        type="button"
+                        onClick={onNavigateToIntegration}
+                        className="min-h-[34px] px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                      >
+                        {t('ইন্টিগ্রেশন', 'Integrations')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+
+              {mergedWarnings.map((w) => (
                 <div
                   key={w.id}
                   className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${

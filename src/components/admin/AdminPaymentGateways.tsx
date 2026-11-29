@@ -150,6 +150,26 @@ const PRESET_METHODS = [
   },
 ];
 
+const DEFAULT_PAYMENT_NOTICE_EN =
+  'Please verify all transaction details and send correct amount to avoid order delays.';
+const DEFAULT_PAYMENT_NOTICE_BN =
+  'অর্ডার প্রসেসিংয়ে দেরি এড়াতে অনুগ্রহ করে সঠিক পরিমাণ ও লেনদেনের তথ্য যাচাই করে পাঠান।';
+
+function resolveLocalizedDefaultPaymentNotice(
+  raw: string | undefined,
+  isBn: boolean
+): string {
+  const trimmed = String(raw || '').trim();
+  if (
+    !trimmed ||
+    trimmed === DEFAULT_PAYMENT_NOTICE_EN ||
+    trimmed === DEFAULT_PAYMENT_NOTICE_BN
+  ) {
+    return isBn ? DEFAULT_PAYMENT_NOTICE_BN : DEFAULT_PAYMENT_NOTICE_EN;
+  }
+  return raw as string;
+}
+
 function formatSavedTimestamp(iso: string | undefined, isBn: boolean): string | null {
   if (!iso) return null;
   const dt = new Date(iso);
@@ -201,9 +221,8 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   const [enableDeliveryOnlyPayment, setEnableDeliveryOnlyPayment] = useState<boolean>(
     initialMasterOptions.enableDeliveryOnlyPayment
   );
-  const [paymentNotice, setPaymentNotice] = useState<string>(
-    settings.paymentInstructionsNotice ??
-      'Please verify all transaction details and send correct amount to avoid order delays.'
+  const [paymentNotice, setPaymentNotice] = useState<string>(() =>
+    resolveLocalizedDefaultPaymentNotice(settings.paymentInstructionsNotice, isBn)
   );
   const [lastSavedAt, setLastSavedAt] = useState<string | undefined>(
     settings.paymentGatewaysUpdatedAt
@@ -217,13 +236,14 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     setEnableCod(resolvedMaster.enableCod);
     setEnableFullPayment(resolvedMaster.enableFullPayment);
     setEnableDeliveryOnlyPayment(resolvedMaster.enableDeliveryOnlyPayment);
-    if (settings.paymentInstructionsNotice !== undefined) {
-      setPaymentNotice(settings.paymentInstructionsNotice);
-    }
+    setPaymentNotice(
+      resolveLocalizedDefaultPaymentNotice(settings.paymentInstructionsNotice, isBn)
+    );
     if (settings.paymentGatewaysUpdatedAt !== undefined) {
       setLastSavedAt(settings.paymentGatewaysUpdatedAt);
     }
   }, [
+    isBn,
     settings.paymentGateways,
     settings.enableCod,
     settings.enableCOD,
@@ -388,7 +408,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           'settings',
           'payment-gateways',
           `Staff updated payment methods: ${customGateways
-            .map((g) => `${g.name}: ${g.accountNumber} (${g.accountType})`)
+            .map((g) => `${g.name}: ${maskGatewayAccountNumber(g.accountNumber)} (${g.accountType})`)
             .join(', ')}.`
         );
       }
@@ -1691,15 +1711,23 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
 
         {/* Global checkout notice (Fix 8: dark slate readable contrast) */}
         <div className="pt-1">
-          <label
-            htmlFor="general-payment-notice-input"
-            className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5"
-          >
-            {t(
-              'সাধারণ পেমেন্ট নোটিশ ও নির্দেশনা ব্যানার',
-              'General Payment Notice / Instructions Banner'
-            )}
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <label
+              htmlFor="general-payment-notice-input"
+              className="block text-xs font-bold text-slate-800 dark:text-slate-100"
+            >
+              {t(
+                'ক্রেতাদের চেকআউট পেমেন্ট নোটিশ ও নির্দেশনা ব্যানার',
+                'Customer Checkout Payment Notice / Instructions Banner'
+              )}
+            </label>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              {t(
+                'চেকআউট পেজে ক্রেতাদের দেখানো হয়',
+                'Shown to buyers on checkout page'
+              )}
+            </span>
+          </div>
           <input
             id="general-payment-notice-input"
             type="text"

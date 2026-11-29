@@ -20,11 +20,11 @@ import {
 import { CustomerRecord, StaffUser } from '../types';
 import { KenaXLogo } from './KenaXLogo';
 import {
-  saveCustomerToDB,
-  getCustomersFromDB,
-  fetchCustomerRecordFromDB,
   fetchCustomerOrdersFromDB,
-  normalizePhoneNumber,
+  loginCustomerViaServer,
+  registerCustomerViaServer,
+  claimGuestAccountViaServer,
+  resetCustomerPasswordViaServer,
 } from '../lib/firebase';
 import { triggerUserRegistrationWorkflow } from '../lib/emailService';
 import { triggerTelegramUserRegistration } from '../lib/telegramBotService';
@@ -82,13 +82,25 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
   useHistoryModal(isForgotModalOpen, () => setIsForgotModalOpen(false), 'auth-forgot-modal');
   const [forgotIdentifier, setForgotIdentifier] = useState('');
-  const [forgotStatus, setForgotStatus] = useState<'idle' | 'submitting' | 'sent'>('idle');
+  const [forgotVerifyMobile, setForgotVerifyMobile] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotStatus, setForgotStatus] = useState<'idle' | 'submitting' | 'sent' | 'error'>('idle');
   const [forgotFeedback, setForgotFeedback] = useState<string | null>(null);
+
+  const [isClaimModalOpen, setIsClaimModalOpen] = useState(false);
+  useHistoryModal(isClaimModalOpen, () => setIsClaimModalOpen(false), 'auth-claim-modal');
+  const [claimMobile, setClaimMobile] = useState('');
+  const [claimOrderId, setClaimOrderId] = useState('');
+  const [claimPassword, setClaimPassword] = useState('');
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [claimLoading, setClaimLoading] = useState(false);
+  const [showClaimPrompt, setShowClaimPrompt] = useState(false);
 
   const handleTabSwitch = (tab: 'login' | 'register') => {
     setActiveTab(tab);
     setErrorMessage(null);
     setSuccessMessage(null);
+    setShowClaimPrompt(false);
     try {
       const url = new URL(window.location.href);
       url.searchParams.set('view', tab);
@@ -100,14 +112,12 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    setShowClaimPrompt(false);
     setIsLoading(true);
 
     try {
       const rawInput = emailOrPhone.trim();
-      const cleanInput = rawInput.toLowerCase();
-      const cleanDigits = normalizePhoneNumber(rawInput);
-
-      if (!cleanInput) {
+      if (!rawInput) {
         setErrorMessage(t('অনুগ্রহ করে ইমেইল বা ফোন নম্বর দিন।', 'Please enter your email or phone number.'));
         setIsLoading(false);
         return;
@@ -133,42 +143,24 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         }
       }
 
-      let allCustomers: CustomerRecord[] = [];
-      try {
-        allCustomers = await getCustomersFromDB();
-      } catch (err) {
-        console.warn('[AuthPageView] Customer lookup from Firestore failed:', err);
-      }
-
-      const existingCustomer = allCustomers.find((c) => {
-        const emailMatch = Boolean(c.email && c.email.trim().toLowerCase() === cleanInput);
-        const custDigits = normalizePhoneNumber(c.mobile);
-        const phoneMatch = Boolean(
-          cleanDigits.length >= 7 &&
-            (custDigits === cleanDigits ||
-              (cleanDigits.length >= 10 && custDigits.endsWith(cleanDigits.slice(-10))) ||
-              (custDigits.length >= 10 && cleanDigits.endsWith(custDigits.slice(-10))))
-        );
-        return emailMatch || phoneMatch;
-      });
-
-      if (!existingCustomer) {
-        if (cleanInput.includes('@')) {
-          setEmail(cleanInput);
-        } else if (cleanDigits.length >= 7) {
-          setMobile(rawInput);
+      const res = await loginCustomerViaServer({ identifier: rawInput, password });
+      if (!res.ok || !res.customer) {
+        if (res.error === 'account_unclaimed' || res.canClaim) {
+          setClaimMobile(res.mobile || cleanBDPhoneNumber(rawInput));
+          setShowClaimPrompt(true);
         }
-        setErrorMessage(
-          t(
-            'আপনার তথ্যে কোনো সক্রিয় অ্যাকাউন্ট পাওয়া যায়নি। দয়া করে নতুন অ্যাকাউন্ট তৈরি করুন।',
-            'No active account found with these credentials. Please register a new account.'
-          )
-        );
-        handleTabSwitch('register');
+        if (res.error === 'wrong_password') {
+          setErrorMessage(t('পাসওয়ার্ড ভুল হয়েছে', 'Incorrect password'));
+        } else if (res.error === 'account_not_found') {
+          setErrorMessage(t('এই ইমেইল/মোবাইল দিয়ে কোনো অ্যাকাউন্ট নেই', 'No account exists with this email or mobile number'));
+        } else {
+          setErrorMessage(res.message || t('লগইন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to sign in. Please try again.'));
+        }
         setIsLoading(false);
         return;
       }
 
+      const existingCustomer = res.customer;
       if (existingCustomer.isBlocked) {
         setErrorMessage(
           t(
@@ -176,12 +168,6 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
             `This account has been restricted. Reason: ${existingCustomer.blockReason || 'Manual restriction'}`
           )
         );
-        setIsLoading(false);
-        return;
-      }
-
-      if (existingCustomer.password && existingCustomer.password !== password) {
-        setErrorMessage(t('পাসওয়ার্ডটি সঠিক নয়। দয়া করে আবার চেষ্টা করুন।', 'Incorrect password. Please try again.'));
         setIsLoading(false);
         return;
       }
@@ -195,8 +181,6 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
       setIsLoading(false);
       setSuccessMessage(t('স্বাগতম! সফলভাবে লগইন হয়েছে।', 'Welcome back! Signed in successfully.'));
       onCustomerLogin(existingCustomer);
-
-      fetchCustomerRecordFromDB(existingCustomer.id).catch(() => {});
       fetchCustomerOrdersFromDB(existingCustomer).catch(() => {});
     } catch (err) {
       console.error('Sign in error:', err);
@@ -230,8 +214,8 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
       return;
     }
 
-    if (!password || password.length < 8) {
-      setErrorMessage(t('পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।', 'Password must be at least 8 characters.'));
+    if (!password || password.length < 6) {
+      setErrorMessage(t('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।', 'Password must be at least 6 characters.'));
       return;
     }
 
@@ -259,86 +243,26 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
     }
     try {
       const cleanEmail = email.trim().toLowerCase();
-
-      let allCustomers: CustomerRecord[] = [];
-      try {
-        allCustomers = await getCustomersFromDB();
-      } catch (err) {
-        console.warn('[AuthPageView] Customer DB fetch during registration failed:', err);
-      }
-
-      const duplicateEmail = allCustomers.find(
-        (c) => c.email && c.email.trim().toLowerCase() === cleanEmail
-      );
-      if (duplicateEmail) {
-        setErrorMessage(
-          t('এই ইমেইল ঠিকানা দিয়ে ইতোমধ্যে একটি অ্যাকাউন্ট তৈরি করা হয়েছে।', 'An account with this email address already exists.')
-        );
-        setIsLoading(false);
-        return;
-      }
-
-      const duplicatePhone = allCustomers.find((c) => {
-        const custDigits = (c.mobile || '').replace(/[^0-9]/g, '');
-        if (!custDigits || !cleanMobileDigits) return false;
-        return (
-          custDigits === cleanMobileDigits ||
-          (cleanMobileDigits.length >= 10 && custDigits.endsWith(cleanMobileDigits.slice(-10))) ||
-          (custDigits.length >= 10 && cleanMobileDigits.endsWith(custDigits.slice(-10)))
-        );
-      });
-      if (duplicatePhone) {
-        setErrorMessage(
-          t('এই মোবাইল নম্বর দিয়ে ইতোমধ্যে একটি অ্যাকাউন্ট তৈরি করা হয়েছে।', 'An account with this mobile number already exists.')
-        );
-        setIsLoading(false);
-        return;
-      }
-
-      const localCart = (() => {
-        try {
-          const s = localStorage.getItem('kenax_cart');
-          return s ? JSON.parse(s) : [];
-        } catch {
-          return [];
-        }
-      })();
-      const localWishlist = (() => {
-        try {
-          const s = localStorage.getItem('kenax_wishlist');
-          return s ? JSON.parse(s) : [];
-        } catch {
-          return [];
-        }
-      })();
-      const localAddrs = (() => {
-        try {
-          const s = localStorage.getItem('kenax_saved_addresses');
-          return s ? JSON.parse(s) : [];
-        } catch {
-          return [];
-        }
-      })();
-
-      const newCustomer: CustomerRecord = {
-        id: `cust-${Date.now()}`,
+      const res = await registerCustomerViaServer({
         name: name.trim(),
         email: cleanEmail,
-        mobile: mobile.trim(),
+        mobile: cleanMobileDigits,
         password,
-        cart: localCart,
-        wishlist: localWishlist,
-        addresses: localAddrs,
-        savedAddresses: localAddrs,
-        orderIds: [],
-        totalOrders: 0,
-        totalSpent: 0,
-        isBlocked: false,
-        registeredAt: new Date().toISOString(),
-        isV2Account: true,
-      };
+      });
 
-      await saveCustomerToDB(newCustomer, { isNewRegistration: true });
+      if (!res.ok || !res.customer) {
+        if (res.error === 'duplicate_account') {
+          setErrorMessage(
+            t('এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে', 'An account already exists with this email or mobile number')
+          );
+        } else {
+          setErrorMessage(res.message || t('অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to create account. Please try again.'));
+        }
+        setIsLoading(false);
+        return;
+      }
+
+      const newCustomer = res.customer;
       localStorage.setItem('kenax_current_customer', JSON.stringify(newCustomer));
 
       triggerUserRegistrationWorkflow(newCustomer).catch(() => {});
@@ -364,23 +288,69 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
     }
   };
 
-  const handleForgotPasswordSubmit = (e: React.FormEvent) => {
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = forgotIdentifier.trim();
     if (!clean) {
       setForgotFeedback(t('দয়া করে আপনার নিবন্ধিত ইমেইল বা ফোন নম্বর দিন।', 'Please enter your registered email or phone number.'));
+      setForgotStatus('error');
+      return;
+    }
+    if (!forgotNewPassword || forgotNewPassword.length < 6) {
+      setForgotFeedback(t('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।', 'New password must be at least 6 characters.'));
+      setForgotStatus('error');
       return;
     }
     setForgotStatus('submitting');
-    setTimeout(() => {
+    setForgotFeedback(null);
+    const res = await resetCustomerPasswordViaServer({
+      identifier: clean,
+      verifyMobile: forgotVerifyMobile.trim() || undefined,
+      newPassword: forgotNewPassword,
+    });
+    if (res.ok) {
       setForgotStatus('sent');
       setForgotFeedback(
         t(
-          `পাসওয়ার্ড রিসেট নির্দেশিকা (${clean}) এ পাঠানো হয়েছে। যেকোনো সহায়তায় আমাদের হেল্পলাইনে যোগাযোগ করুন।`,
-          `Password reset instructions sent to (${clean}). Contact our helpline for immediate assistance.`
+          'পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে! এখন নতুন পাসওয়ার্ড দিয়ে লগইন করুন।',
+          'Password updated successfully! You can now sign in with your new password.'
         )
       );
-    }, 600);
+      setEmailOrPhone(clean);
+      setPassword('');
+    } else {
+      setForgotStatus('error');
+      setForgotFeedback(res.message);
+    }
+  };
+
+  const handleClaimGuestSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClaimError(null);
+    const digits = cleanBDPhoneNumber(claimMobile);
+    if (!digits || !isValidBDMobileNumber(digits)) {
+      setClaimError(t('অনুগ্রহ করে অর্ডারে ব্যবহৃত সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।', 'Please enter the valid 11-digit mobile number used in your order.'));
+      return;
+    }
+    if (!claimPassword || claimPassword.length < 6) {
+      setClaimError(t('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।', 'Password must be at least 6 characters.'));
+      return;
+    }
+    setClaimLoading(true);
+    const res = await claimGuestAccountViaServer({
+      mobile: digits,
+      orderId: claimOrderId.trim() || undefined,
+      newPassword: claimPassword,
+    });
+    setClaimLoading(false);
+    if (!res.ok || !res.customer) {
+      setClaimError(res.message || t('অ্যাকাউন্ট চালু করতে সমস্যা হয়েছে।', 'Could not claim guest account.'));
+      return;
+    }
+    localStorage.setItem('kenax_current_customer', JSON.stringify(res.customer));
+    setIsClaimModalOpen(false);
+    onCustomerLogin(res.customer);
+    fetchCustomerOrdersFromDB(res.customer).catch(() => {});
   };
 
   return (
@@ -458,9 +428,25 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
               </div>
 
               {errorMessage && (
-                <div className="p-3.5 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/50 text-[#1B1B1B] text-xs flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9A6708]" />
-                  <span>{errorMessage}</span>
+                <div className="p-3.5 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/50 text-[#1B1B1B] text-xs space-y-2">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9A6708]" />
+                    <span>{errorMessage}</span>
+                  </div>
+                  {showClaimPrompt && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClaimError(null);
+                        setClaimPassword('');
+                        setIsClaimModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0E6B5C] text-white font-semibold text-xs hover:bg-[#0B564A] cursor-pointer"
+                    >
+                      <span>{t('অর্ডার করা মোবাইল দিয়ে পাসওয়ার্ড সেট করুন', 'Set Password Using Order Mobile')}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -536,13 +522,6 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                     resetSignal={turnstileReset}
                   />
 
-                  <TurnstileWidget
-                    purpose="register"
-                    onTokenChange={setTurnstileToken}
-                    onRequiredChange={setTurnstileRequired}
-                    resetSignal={turnstileReset}
-                  />
-
                   <button
                     type="submit"
                     disabled={isLoading}
@@ -557,6 +536,22 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                       </>
                     )}
                   </button>
+
+                  <div className="pt-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClaimMobile(cleanBDPhoneNumber(emailOrPhone));
+                        setClaimOrderId('');
+                        setClaimPassword('');
+                        setClaimError(null);
+                        setIsClaimModalOpen(true);
+                      }}
+                      className="text-xs font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
+                    >
+                      {t('অতিথি হিসেবে অর্ডার করেছেন? মোবাইল দিয়ে পাসওয়ার্ড সেট করুন', 'Ordered as a guest? Set a password using your order mobile')}
+                    </button>
+                  </div>
                 </form>
               ) : (
                 <form onSubmit={handleRegister} className="space-y-4">
@@ -624,10 +619,10 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                       <input
                         type={showPassword ? 'text' : 'password'}
                         required
-                        minLength={8}
+                        minLength={6}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder={t('কমপক্ষে ৮ অক্ষর', 'Minimum 8 characters')}
+                        placeholder={t('কমপক্ষে ৬ অক্ষর', 'Minimum 6 characters')}
                         className="w-full pl-10 pr-10 py-3 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
                       />
                       <button
@@ -706,7 +701,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         </div>
       </div>
 
-      {/* Inline Forgot Password Modal */}
+      {/* Inline Forgot Password Modal (Real Account Store Reset) */}
       {isForgotModalOpen && (
         <div className="fixed inset-0 z-50 bg-[#1B1B1B]/45 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl border border-[#EDE7DD] space-y-4">
@@ -727,43 +722,169 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
             </div>
 
             <p className="text-xs text-[#5C5A57] leading-relaxed">
-              {t('আপনার নিবন্ধিত ইমেইল বা ফোন নম্বর দিন।', 'Enter your registered email or phone number to receive reset instructions.')}
+              {t('আপনার নিবন্ধিত ইমেইল বা মোবাইল নম্বর এবং নতুন পাসওয়ার্ড লিখুন।', 'Enter your registered email or mobile number and choose a new password.')}
             </p>
 
             {forgotFeedback && (
-              <div className="p-3 rounded-xl bg-[#ECF5F3] border border-[#0E6B5C]/30 text-[#0E6B5C] text-xs leading-relaxed">
+              <div
+                className={`p-3 rounded-xl text-xs leading-relaxed border ${
+                  forgotStatus === 'sent'
+                    ? 'bg-[#ECF5F3] border-[#0E6B5C]/30 text-[#0E6B5C]'
+                    : 'bg-[#FDF5E4] border-[#E9A426]/50 text-[#1B1B1B]'
+                }`}
+              >
                 {forgotFeedback}
               </div>
             )}
 
             {forgotStatus !== 'sent' ? (
               <form onSubmit={handleForgotPasswordSubmit} className="space-y-3">
-                <input
-                  type="text"
-                  required
-                  value={forgotIdentifier}
-                  onChange={(e) => setForgotIdentifier(e.target.value)}
-                  placeholder={t('017XXXXXXXX বা ইমেইল', '017XXXXXXXX or Email')}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
-                />
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#1B1B1B] mb-1">
+                    {t('ইমেইল বা মোবাইল নম্বর', 'Email or Mobile')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={forgotIdentifier}
+                    onChange={(e) => setForgotIdentifier(e.target.value)}
+                    placeholder={t('017XXXXXXXX বা ইমেইল', '017XXXXXXXX or Email')}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                  />
+                </div>
+                {forgotIdentifier.includes('@') && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#1B1B1B] mb-1">
+                      {t('নিবন্ধিত মোবাইল নম্বর (যাচাইয়ের জন্য)', 'Registered Mobile (for verification)')}
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={11}
+                      value={forgotVerifyMobile}
+                      onChange={(e) => setForgotVerifyMobile(cleanBDPhoneNumber(e.target.value))}
+                      placeholder="017XXXXXXXX"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#1B1B1B] mb-1">
+                    {t('নতুন পাসওয়ার্ড', 'New Password')}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={forgotNewPassword}
+                    onChange={(e) => setForgotNewPassword(e.target.value)}
+                    placeholder={t('কমপক্ষে ৬ অক্ষর', 'Minimum 6 characters')}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                  />
+                </div>
                 <button
                   type="submit"
                   disabled={forgotStatus === 'submitting'}
                   className="w-full py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{forgotStatus === 'submitting' ? t('পাঠানো হচ্ছে...', 'Sending...') : t('রিসেট লিঙ্ক পাঠান', 'Send Reset Link')}</span>
+                  <span>{forgotStatus === 'submitting' ? t('আপডেট হচ্ছে...', 'Updating...') : t('পাসওয়ার্ড পরিবর্তন করুন', 'Update Password')}</span>
                 </button>
               </form>
             ) : (
               <button
                 type="button"
-                onClick={() => setIsForgotModalOpen(false)}
-                className="w-full py-2.5 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] font-semibold text-xs cursor-pointer"
+                onClick={() => {
+                  setIsForgotModalOpen(false);
+                  setForgotNewPassword('');
+                }}
+                className="w-full py-2.5 rounded-xl bg-[#0E6B5C] text-white font-semibold text-xs cursor-pointer"
               >
-                {t('ঠিক আছে', 'Close')}
+                {t('লগইনে ফিরে যান', 'Back to Sign In')}
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Claim Guest Order Account Modal */}
+      {isClaimModalOpen && (
+        <div className="fixed inset-0 z-50 bg-[#1B1B1B]/45 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl border border-[#EDE7DD] space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="sf-serif text-base font-bold text-[#1B1B1B]">
+                {t('অতিথি অ্যাকাউন্ট চালু করুন', 'Claim Guest Order Account')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsClaimModalOpen(false)}
+                className="p-1 text-[#9A968F] hover:text-[#1B1B1B] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#5C5A57] leading-relaxed">
+              {t(
+                'অর্ডার করার সময় ব্যবহৃত মোবাইল নম্বর দিয়ে একটি পাসওয়ার্ড সেট করুন — আপনার সব অর্ডার ড্যাশবোর্ডে দেখাবে।',
+                'Set a password using the mobile number from your order to access all your orders in your dashboard.'
+              )}
+            </p>
+            {claimError && (
+              <div className="p-3 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/50 text-[#1B1B1B] text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9A6708]" />
+                <span>{claimError}</span>
+              </div>
+            )}
+            <form onSubmit={handleClaimGuestSubmit} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#1B1B1B] mb-1">
+                  {t('অর্ডারের মোবাইল নম্বর', 'Order Mobile Number')}
+                </label>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={11}
+                  required
+                  value={claimMobile}
+                  onChange={(e) => setClaimMobile(cleanBDPhoneNumber(e.target.value))}
+                  placeholder="017XXXXXXXX"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#1B1B1B] mb-1">
+                  {t('অর্ডার আইডি (ঐচ্ছিক)', 'Order ID (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  value={claimOrderId}
+                  onChange={(e) => setClaimOrderId(e.target.value)}
+                  placeholder="KB-XXXXXX"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#1B1B1B] mb-1">
+                  {t('নতুন পাসওয়ার্ড সেট করুন', 'Set New Password')}
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={claimPassword}
+                  onChange={(e) => setClaimPassword(e.target.value)}
+                  placeholder={t('কমপক্ষে ৬ অক্ষর', 'Minimum 6 characters')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={claimLoading}
+                className="w-full py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <span>{claimLoading ? t('চালু হচ্ছে...', 'Activating...') : t('অ্যাকাউন্ট চালু করে লগইন করুন', 'Activate & Sign In')}</span>
+              </button>
+            </form>
           </div>
         </div>
       )}

@@ -940,6 +940,7 @@ async function startServer() {
       if (!matched) {
         return res.status(404).json({ ok: false, error: 'order_not_found', message: 'No matching order found.' });
       }
+      const deliveryAmt = Number(matched.deliveryCharge ?? matched.deliveryFee ?? 0);
       return res.json({
         ok: true,
         order: {
@@ -959,7 +960,8 @@ async function startServer() {
           city: matched.city || '',
           division: matched.division || '',
           subtotal: Number(matched.subtotal || 0),
-          deliveryFee: Number(matched.deliveryFee || 0),
+          deliveryFee: deliveryAmt,
+          deliveryCharge: deliveryAmt,
           discount: Number(matched.discount || 0),
           totalAmount: Number(matched.totalAmount || 0),
           paidAmount: Number(matched.paidAmount || 0),
@@ -971,6 +973,484 @@ async function startServer() {
       });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: 'track_order_failed', message: err?.message || 'Failed to track order.' });
+    }
+  });
+
+  // ============================================================================
+  // CUSTOMER AUTH & ORDERS API (/api/staff-auth/customer/*)
+  // ============================================================================
+  const CUSTOMER_SECRET_FILE = path.join(process.cwd(), 'data', 'customer_token_secret.key');
+  const getCustomerTokenSecret = (): string => {
+    if (process.env.CUSTOMER_TOKEN_SECRET) return process.env.CUSTOMER_TOKEN_SECRET;
+    try {
+      if (fs.existsSync(CUSTOMER_SECRET_FILE)) {
+        const val = fs.readFileSync(CUSTOMER_SECRET_FILE, 'utf-8').trim();
+        if (val.length >= 32) return val;
+      }
+      const dir = path.dirname(CUSTOMER_SECRET_FILE);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const generated = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(CUSTOMER_SECRET_FILE, generated, { mode: 0o600 });
+      return generated;
+    } catch {
+      return crypto.createHash('sha256').update(process.cwd() + ':kenax-customer-secret').digest('hex');
+    }
+  };
+
+  const sanitizeCustomerResp = (cust: any) => {
+    if (!cust) return null;
+    const copy = { ...cust };
+    delete copy.password;
+    delete copy.passwordHash;
+    return copy;
+  };
+
+  const customerPhonesMatch = (a: any, b: any): boolean => {
+    const da = normalizePhoneNumber(String(a || ''));
+    const db = normalizePhoneNumber(String(b || ''));
+    if (da.length < 10 || db.length < 10) return false;
+    return da === db || da.slice(-10) === db.slice(-10);
+  };
+
+  const isRegisteredCustomer = (c: any): boolean => {
+    if (!c) return false;
+    return Boolean(
+      (typeof c.passwordHash === 'string' && c.passwordHash.trim().length > 0) ||
+      (typeof c.password === 'string' && c.password.trim().length > 0 && c.password !== '1234' && !c.isGuestAccount)
+    );
+  };
+
+  const signCustomerTokenServer = (customer: any): string => {
+    const payload = {
+      sub: customer.id,
+      email: String(customer.email || '').trim().toLowerCase(),
+      mobile: normalizePhoneNumber(String(customer.mobile || '')),
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    };
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', getCustomerTokenSecret()).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  };
+
+  const verifyCustomerTokenServer = (token: string): any | null => {
+    try {
+      const parts = String(token || '').split('.');
+      if (parts.length !== 2) return null;
+      const [encoded, sig] = parts;
+      const expected = crypto.createHmac('sha256', getCustomerTokenSecret()).update(encoded).digest('base64url');
+      const a = Buffer.from(sig, 'utf8');
+      const b = Buffer.from(expected, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      if (!payload?.sub || (payload.exp && Date.now() > payload.exp)) return null;
+      return payload;
+    } catch {
+      return null;
+    }
+  };
+
+  const extractCustomerBearer = (req: any): string => {
+    const h = String(req.headers?.authorization || '');
+    return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  };
+
+  app.post("/api/staff-auth/customer/register", async (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const name = String(req.body?.name || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const rawMobile = String(req.body?.mobile || '').trim();
+      const mobileDigits = normalizePhoneNumber(rawMobile);
+      const password = String(req.body?.password || '');
+
+      if (!name || name.length < 2) {
+        return res.status(400).json({ ok: false, error: 'invalid_name', message: 'অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন।' });
+      }
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ ok: false, error: 'invalid_email', message: 'সঠিক ইমেইল অ্যাড্রেস লিখুন।' });
+      }
+      if (mobileDigits.length < 10) {
+        return res.status(400).json({ ok: false, error: 'invalid_mobile', message: 'সঠিক ১১ সংখ্যার মোবাইল নম্বর লিখুন।' });
+      }
+      if (password.length < 6) {
+        return res.status(400).json({ ok: false, error: 'weak_password', message: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      }
+
+      const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
+      const duplicate = allCustomers.find((c: any) => {
+        const emailHit = c.email && String(c.email).trim().toLowerCase() === email;
+        const phoneHit = c.mobile && customerPhonesMatch(c.mobile, mobileDigits);
+        return (emailHit || phoneHit) && isRegisteredCustomer(c);
+      });
+
+      if (duplicate) {
+        return res.status(409).json({
+          ok: false,
+          error: 'duplicate_account',
+          message: 'এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে',
+        });
+      }
+
+      const existingGuest = allCustomers.find(
+        (c: any) => c.mobile && customerPhonesMatch(c.mobile, mobileDigits) && !isRegisteredCustomer(c)
+      );
+
+      const nowIso = new Date().toISOString();
+      const customerId = existingGuest?.id || `cust-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
+      const newCustomer: any = {
+        ...(existingGuest || {}),
+        id: customerId,
+        name,
+        email,
+        mobile: local11,
+        passwordHash: hashPasswordScrypt(password),
+        isGuestAccount: false,
+        addresses: Array.isArray(existingGuest?.addresses) ? existingGuest.addresses : [],
+        wishlist: Array.isArray(existingGuest?.wishlist) ? existingGuest.wishlist : [],
+        cart: Array.isArray(existingGuest?.cart) ? existingGuest.cart : [],
+        orderIds: Array.isArray(existingGuest?.orderIds) ? existingGuest.orderIds : [],
+        createdAt: existingGuest?.createdAt || nowIso,
+        updatedAt: nowIso,
+        isV2Account: true,
+      };
+      delete newCustomer.password;
+
+      saveCustomerToStore(newCustomer, isEnvPreview);
+      writeCustomerToFirestore(newCustomer, isEnvPreview).catch(() => {});
+
+      const sanitized = sanitizeCustomerResp(newCustomer);
+      const token = signCustomerTokenServer(sanitized);
+      return res.status(201).json({ ok: true, customer: sanitized, token, now: nowIso });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'customer_register_failed', message: err?.message || 'অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে।' });
+    }
+  });
+
+  app.post("/api/staff-auth/customer/login", async (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const identifier = String(req.body?.identifier || req.body?.email || req.body?.mobile || '').trim();
+      const password = String(req.body?.password || '');
+      if (!identifier || !password) {
+        return res.status(400).json({ ok: false, error: 'missing_credentials', message: 'ইমেইল/মোবাইল এবং পাসওয়ার্ড উভয়ই প্রয়োজন।' });
+      }
+
+      const lowerId = identifier.toLowerCase();
+      const phoneId = normalizePhoneNumber(identifier);
+      const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
+      const matches = allCustomers.filter((c: any) => {
+        const emailHit = c.email && String(c.email).trim().toLowerCase() === lowerId;
+        const phoneHit = phoneId.length >= 10 && c.mobile && customerPhonesMatch(c.mobile, phoneId);
+        return emailHit || phoneHit;
+      });
+
+      if (matches.length === 0) {
+        return res.status(404).json({
+          ok: false,
+          error: 'account_not_found',
+          message: 'এই ইমেইল/মোবাইল দিয়ে কোনো অ্যাকাউন্ট নেই',
+        });
+      }
+
+      const target: any = matches.find((c: any) => isRegisteredCustomer(c)) || matches[0];
+      if (!isRegisteredCustomer(target)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'account_unclaimed',
+          canClaim: true,
+          mobile: target.mobile || '',
+          message: 'এই মোবাইল নম্বরে অতিথি অর্ডার আছে — অনুগ্রহ করে পাসওয়ার্ড সেট করে অ্যাকাউন্ট চালু করুন।',
+        });
+      }
+
+      const storedHash = target.passwordHash || '';
+      const legacyPlain = typeof target.password === 'string' ? target.password : '';
+      let valid = false;
+      let needsUpgrade = false;
+      if (storedHash) {
+        const resCheck = verifyPasswordAgainstHash(password, storedHash);
+        valid = resCheck.valid;
+        needsUpgrade = resCheck.needsUpgrade;
+      } else if (legacyPlain) {
+        valid = legacyPlain === password;
+        needsUpgrade = valid;
+      }
+
+      if (!valid) {
+        return res.status(401).json({
+          ok: false,
+          error: 'wrong_password',
+          message: 'পাসওয়ার্ড ভুল হয়েছে',
+        });
+      }
+
+      if (needsUpgrade || (!target.passwordHash && legacyPlain)) {
+        const upgraded = { ...target, passwordHash: hashPasswordScrypt(password), isGuestAccount: false, updatedAt: new Date().toISOString() };
+        delete upgraded.password;
+        saveCustomerToStore(upgraded, isEnvPreview);
+        writeCustomerToFirestore(upgraded, isEnvPreview).catch(() => {});
+      }
+
+      const sanitized = sanitizeCustomerResp({ ...target, isGuestAccount: false });
+      const token = signCustomerTokenServer(sanitized);
+      return res.json({ ok: true, customer: sanitized, token, now: new Date().toISOString() });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'customer_login_failed', message: err?.message || 'লগইন করতে সমস্যা হয়েছে।' });
+    }
+  });
+
+  app.post("/api/staff-auth/customer/claim", async (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const rawMobile = String(req.body?.mobile || '').trim();
+      const mobileDigits = normalizePhoneNumber(rawMobile);
+      const newPassword = String(req.body?.newPassword || req.body?.password || '');
+      const optionalName = String(req.body?.name || '').trim();
+      const optionalEmail = String(req.body?.email || '').trim().toLowerCase();
+      const optionalOrderId = String(req.body?.orderId || '').trim().toUpperCase();
+
+      if (mobileDigits.length < 10) {
+        return res.status(400).json({ ok: false, error: 'invalid_mobile', message: 'সঠিক মোবাইল নম্বর লিখুন।' });
+      }
+      if (newPassword.length < 6) {
+        return res.status(400).json({ ok: false, error: 'weak_password', message: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      }
+
+      const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
+      const registeredConflict = allCustomers.find((c: any) => {
+        const phoneHit = c.mobile && customerPhonesMatch(c.mobile, mobileDigits);
+        const emailHit = optionalEmail && c.email && String(c.email).trim().toLowerCase() === optionalEmail;
+        return (phoneHit || emailHit) && isRegisteredCustomer(c);
+      });
+      if (registeredConflict) {
+        return res.status(409).json({
+          ok: false,
+          error: 'duplicate_account',
+          message: 'এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে',
+        });
+      }
+
+      const guestRecord = allCustomers.find(
+        (c: any) => c.mobile && customerPhonesMatch(c.mobile, mobileDigits) && !isRegisteredCustomer(c)
+      );
+      const allOrders = getAllOrdersFromStore(isEnvPreview) || [];
+      const matchingOrders = allOrders.filter(
+        (o: any) => customerPhonesMatch(o.customerMobile, mobileDigits) || customerPhonesMatch(o.deliveryMobile, mobileDigits)
+      );
+
+      if (optionalOrderId) {
+        const orderMatches = matchingOrders.some((o: any) => {
+          const oid = String(o.id || '').toUpperCase();
+          return oid === optionalOrderId || oid === `KB-${optionalOrderId}` || oid.replace(/^KB-/, '') === optionalOrderId.replace(/^KB-/, '');
+        });
+        if (!orderMatches) {
+          return res.status(404).json({ ok: false, error: 'order_mismatch', message: 'অর্ডার নম্বর ও মোবাইল নম্বর মিলছে না।' });
+        }
+      }
+
+      if (!guestRecord && matchingOrders.length === 0) {
+        return res.status(404).json({ ok: false, error: 'no_guest_order_found', message: 'এই মোবাইল নম্বরে কোনো অতিথি অর্ডার পাওয়া যায়নি।' });
+      }
+
+      const latestOrder = matchingOrders[0];
+      const nowIso = new Date().toISOString();
+      const customerId = guestRecord?.id || `cust-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
+      const mergedOrderIds = Array.from(
+        new Set([
+          ...(Array.isArray(guestRecord?.orderIds) ? guestRecord.orderIds : []),
+          ...matchingOrders.map((o: any) => o.id).filter(Boolean),
+        ])
+      );
+      const claimed: any = {
+        ...(guestRecord || {}),
+        id: customerId,
+        name: optionalName || guestRecord?.name || latestOrder?.customerName || 'Customer',
+        email: optionalEmail || guestRecord?.email || latestOrder?.customerEmail || '',
+        mobile: local11,
+        passwordHash: hashPasswordScrypt(newPassword),
+        isGuestAccount: false,
+        addresses: Array.isArray(guestRecord?.addresses) ? guestRecord.addresses : [],
+        wishlist: Array.isArray(guestRecord?.wishlist) ? guestRecord.wishlist : [],
+        cart: Array.isArray(guestRecord?.cart) ? guestRecord.cart : [],
+        orderIds: mergedOrderIds,
+        createdAt: guestRecord?.createdAt || nowIso,
+        updatedAt: nowIso,
+        isV2Account: true,
+      };
+      delete claimed.password;
+
+      saveCustomerToStore(claimed, isEnvPreview);
+      writeCustomerToFirestore(claimed, isEnvPreview).catch(() => {});
+
+      const sanitized = sanitizeCustomerResp(claimed);
+      const token = signCustomerTokenServer(sanitized);
+      return res.json({ ok: true, customer: sanitized, token, now: nowIso });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'customer_claim_failed', message: err?.message || 'অ্যাকাউন্ট চালু করতে সমস্যা হয়েছে।' });
+    }
+  });
+
+  app.post("/api/staff-auth/customer/reset-password", async (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const identifier = String(req.body?.identifier || req.body?.email || req.body?.mobile || '').trim();
+      const verifyMobile = String(req.body?.verifyMobile || '').trim();
+      const newPassword = String(req.body?.newPassword || req.body?.password || '');
+
+      if (!identifier) {
+        return res.status(400).json({ ok: false, error: 'missing_identifier', message: 'ইমেইল বা মোবাইল নম্বর লিখুন।' });
+      }
+      if (newPassword.length < 6) {
+        return res.status(400).json({ ok: false, error: 'weak_password', message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      }
+
+      const lowerId = identifier.toLowerCase();
+      const phoneId = normalizePhoneNumber(identifier);
+      const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
+      const matches = allCustomers.filter((c: any) => {
+        const emailHit = c.email && String(c.email).trim().toLowerCase() === lowerId;
+        const phoneHit = phoneId.length >= 10 && c.mobile && customerPhonesMatch(c.mobile, phoneId);
+        return emailHit || phoneHit;
+      });
+      const target: any = matches.find((c: any) => isRegisteredCustomer(c)) || matches[0];
+      if (!target) {
+        return res.status(404).json({ ok: false, error: 'account_not_found', message: 'এই ইমেইল/মোবাইল দিয়ে কোনো অ্যাকাউন্ট নেই' });
+      }
+      if (verifyMobile && target.mobile && !customerPhonesMatch(target.mobile, verifyMobile)) {
+        return res.status(400).json({ ok: false, error: 'mobile_mismatch', message: 'এই অ্যাকাউন্টের সাথে প্রদত্ত মোবাইল নম্বর মিলছে না।' });
+      }
+
+      const updated: any = {
+        ...target,
+        passwordHash: hashPasswordScrypt(newPassword),
+        isGuestAccount: false,
+        updatedAt: new Date().toISOString(),
+      };
+      delete updated.password;
+      saveCustomerToStore(updated, isEnvPreview);
+      writeCustomerToFirestore(updated, isEnvPreview).catch(() => {});
+
+      return res.json({
+        ok: true,
+        message: 'পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে! এখন নতুন পাসওয়ার্ড দিয়ে লগইন করুন।',
+        now: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'reset_password_failed', message: err?.message || 'পাসওয়ার্ড রিসেট করতে সমস্যা হয়েছে।' });
+    }
+  });
+
+  app.post("/api/staff-auth/customer/guest-order-link", async (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const rawMobile = String(req.body?.mobile || '').trim();
+      const mobileDigits = normalizePhoneNumber(rawMobile);
+      const orderId = String(req.body?.orderId || '').trim();
+      const name = String(req.body?.name || 'Guest Customer').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const address = req.body?.address || null;
+      if (mobileDigits.length < 10) {
+        return res.status(400).json({ ok: false, error: 'invalid_mobile' });
+      }
+      const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
+      const existing: any = allCustomers.find(
+        (c: any) => (c.mobile && customerPhonesMatch(c.mobile, mobileDigits)) || (email && c.email && String(c.email).trim().toLowerCase() === email)
+      );
+      const nowIso = new Date().toISOString();
+      if (existing) {
+        const orderIds = Array.from(new Set([...(Array.isArray(existing.orderIds) ? existing.orderIds : []), ...(orderId ? [orderId] : [])]));
+        const addresses = Array.isArray(existing.addresses) ? [...existing.addresses] : [];
+        if (address && address.fullAddress && !addresses.some((a: any) => a.fullAddress === address.fullAddress)) {
+          addresses.push({ ...address, id: address.id || `addr-${Date.now()}` });
+        }
+        const updated = { ...existing, orderIds, addresses, updatedAt: nowIso };
+        saveCustomerToStore(updated, isEnvPreview);
+        writeCustomerToFirestore(updated, isEnvPreview).catch(() => {});
+        return res.json({ ok: true, customerId: existing.id, alreadyRegistered: isRegisteredCustomer(existing) });
+      }
+      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
+      const guestId = `cust-guest-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      const guestDoc: any = {
+        id: guestId,
+        name,
+        email,
+        mobile: local11,
+        isGuestAccount: true,
+        addresses: address && address.fullAddress ? [{ ...address, id: address.id || `addr-${Date.now()}`, isDefault: true }] : [],
+        wishlist: [],
+        cart: [],
+        orderIds: orderId ? [orderId] : [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        isV2Account: true,
+      };
+      saveCustomerToStore(guestDoc, isEnvPreview);
+      writeCustomerToFirestore(guestDoc, isEnvPreview).catch(() => {});
+      return res.status(201).json({ ok: true, customerId: guestId, alreadyRegistered: false });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'guest_link_failed', message: err?.message });
+    }
+  });
+
+  app.get("/api/staff-auth/customer/me", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const decoded = verifyCustomerTokenServer(extractCustomerBearer(req));
+      if (!decoded) return res.status(401).json({ ok: false, error: 'unauthorized' });
+      const cust = (getAllCustomersFromStore(isEnvPreview) || []).find((c: any) => c.id === decoded.sub);
+      if (!cust) return res.status(404).json({ ok: false, error: 'customer_not_found' });
+      return res.json({ ok: true, customer: sanitizeCustomerResp(cust) });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'customer_me_failed', message: err?.message });
+    }
+  });
+
+  app.get("/api/staff-auth/customer/orders", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const decoded = verifyCustomerTokenServer(extractCustomerBearer(req));
+      if (!decoded) return res.status(401).json({ ok: false, error: 'unauthorized', message: 'অনুগ্রহ করে পুনরায় লগইন করুন।' });
+      const cust = (getAllCustomersFromStore(isEnvPreview) || []).find((c: any) => c.id === decoded.sub);
+      const cId = cust?.id || decoded.sub;
+      const cEmail = String(cust?.email || decoded.email || '').trim().toLowerCase();
+      const cMobile = normalizePhoneNumber(String(cust?.mobile || decoded.mobile || ''));
+      const custOrderIds = new Set(Array.isArray(cust?.orderIds) ? cust.orderIds : []);
+
+      const allOrders = getAllOrdersFromStore(isEnvPreview) || [];
+      const matched = allOrders
+        .filter((ord: any) => {
+          if (!ord) return false;
+          if (custOrderIds.has(ord.id)) return true;
+          if (cId && cId !== 'cust-guest' && ord.customerId === cId) return true;
+          if (cEmail && ord.customerEmail && String(ord.customerEmail).trim().toLowerCase() === cEmail) return true;
+          if (cMobile.length >= 10) {
+            if (
+              customerPhonesMatch(ord.customerMobile, cMobile) ||
+              customerPhonesMatch(ord.deliveryMobile, cMobile) ||
+              customerPhonesMatch(ord.customerPhone, cMobile)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        })
+        .sort((a: any, b: any) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
+        .map((ord: any) => {
+          const deliveryAmt = Number(ord.deliveryCharge ?? ord.deliveryFee ?? 0);
+          return {
+            ...ord,
+            deliveryFee: deliveryAmt,
+            deliveryCharge: deliveryAmt,
+            orderStatus: ord.orderStatus || ord.status || 'Pending',
+            status: ord.status || ord.orderStatus || 'Pending',
+          };
+        });
+
+      return res.json({ ok: true, orders: matched, now: new Date().toISOString() });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'customer_orders_failed', message: err?.message || 'অর্ডার লোড করতে সমস্যা হয়েছে।' });
     }
   });
 

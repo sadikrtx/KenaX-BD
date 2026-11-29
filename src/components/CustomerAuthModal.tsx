@@ -16,11 +16,9 @@ import {
 } from 'lucide-react';
 import { CustomerRecord, StaffUser } from '../types';
 import {
-  saveCustomerToDB,
-  getCustomersFromDB,
-  fetchCustomerRecordFromDB,
   fetchCustomerOrdersFromDB,
-  normalizePhoneNumber,
+  loginCustomerViaServer,
+  registerCustomerViaServer,
 } from '../lib/firebase';
 import { triggerUserRegistrationWorkflow } from '../lib/emailService';
 import { triggerTelegramUserRegistration } from '../lib/telegramBotService';
@@ -100,45 +98,26 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
     try {
       const rawInput = email.trim();
-      const cleanInput = rawInput.toLowerCase();
-      const cleanDigits = normalizePhoneNumber(rawInput);
-
-      let allCustomers: CustomerRecord[] = [];
-      try {
-        allCustomers = await getCustomersFromDB();
-      } catch (err) {
-        console.warn('[CustomerAuthModal] Customer lookup from Firestore failed:', err);
-      }
-
-      const existingCustomer = allCustomers.find((c) => {
-        const emailMatch = Boolean(c.email && c.email.trim().toLowerCase() === cleanInput);
-        const custDigits = normalizePhoneNumber(c.mobile);
-        const phoneMatch = Boolean(
-          cleanDigits.length >= 7 &&
-            (custDigits === cleanDigits ||
-              (cleanDigits.length >= 10 && custDigits.endsWith(cleanDigits.slice(-10))) ||
-              (custDigits.length >= 10 && cleanDigits.endsWith(custDigits.slice(-10))))
-        );
-        return emailMatch || phoneMatch;
-      });
-
-      if (!existingCustomer) {
-        if (cleanInput.includes('@')) {
-          setEmail(cleanInput);
-        } else if (cleanDigits.length >= 7) {
-          setMobile(rawInput);
-        }
-        setErrorMessage(
-          t(
-            'আপনার তথ্যে কোনো সক্রিয় অ্যাকাউন্ট পাওয়া যায়নি। নতুন অ্যাকাউন্ট তৈরি করুন।',
-            'No active account found. Please create a new account.'
-          )
-        );
-        setActiveTab('register');
+      if (!rawInput || !password) {
+        setErrorMessage(t('ইমেইল/মোবাইল এবং পাসওয়ার্ড উভয়ই প্রয়োজন।', 'Email/mobile and password are required.'));
         setIsLoading(false);
         return;
       }
 
+      const res = await loginCustomerViaServer({ identifier: rawInput, password });
+      if (!res.ok || !res.customer) {
+        if (res.error === 'wrong_password') {
+          setErrorMessage(t('পাসওয়ার্ড ভুল হয়েছে', 'Incorrect password'));
+        } else if (res.error === 'account_not_found') {
+          setErrorMessage(t('এই ইমেইল/মোবাইল দিয়ে কোনো অ্যাকাউন্ট নেই', 'No account exists with this email or mobile number'));
+        } else {
+          setErrorMessage(res.message || t('লগইন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to sign in. Please try again.'));
+        }
+        setIsLoading(false);
+        return;
+      }
+
+      const existingCustomer = res.customer;
       if (existingCustomer.isBlocked) {
         setErrorMessage(
           t(
@@ -146,12 +125,6 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
             `This account has been restricted. Reason: ${existingCustomer.blockReason || 'Manual restriction'}`
           )
         );
-        setIsLoading(false);
-        return;
-      }
-
-      if (existingCustomer.password && existingCustomer.password !== password) {
-        setErrorMessage(t('পাসওয়ার্ড সঠিক নয়। আবার চেষ্টা করুন।', 'Incorrect password. Please try again.'));
         setIsLoading(false);
         return;
       }
@@ -166,8 +139,6 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       setSuccessMessage(t('স্বাগতম! সফলভাবে লগইন হয়েছে।', 'Welcome back! Signed in successfully.'));
       onCustomerLogin(existingCustomer);
       onClose();
-
-      fetchCustomerRecordFromDB(existingCustomer.id).catch(() => {});
       fetchCustomerOrdersFromDB(existingCustomer).catch(() => {});
     } catch (err) {
       console.error('Sign in error:', err);
@@ -199,8 +170,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       );
       return;
     }
-    if (!password || password.length < 8) {
-      setErrorMessage(t('পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।', 'Password must be at least 8 characters.'));
+    if (!password || password.length < 6) {
+      setErrorMessage(t('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।', 'Password must be at least 6 characters.'));
       return;
     }
     if (!acceptedTerms) {
@@ -227,83 +198,24 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     }
     try {
       const cleanEmail = email.trim().toLowerCase();
-
-      let allCustomers: CustomerRecord[] = [];
-      try {
-        allCustomers = await getCustomersFromDB();
-      } catch (err) {
-        console.warn('[CustomerAuthModal] Customer DB fetch during registration failed:', err);
-      }
-
-      const duplicateEmail = allCustomers.find(
-        (c) => c.email && c.email.trim().toLowerCase() === cleanEmail
-      );
-      if (duplicateEmail) {
-        setErrorMessage(t('এই ইমেইল দিয়ে ইতোমধ্যে অ্যাকাউন্ট তৈরি আছে।', 'An account with this email already exists.'));
-        setIsLoading(false);
-        return;
-      }
-
-      const duplicatePhone = allCustomers.find((c) => {
-        const custDigits = (c.mobile || '').replace(/[^0-9]/g, '');
-        if (!custDigits || !cleanMobileDigits) return false;
-        return (
-          custDigits === cleanMobileDigits ||
-          (cleanMobileDigits.length >= 10 && custDigits.endsWith(cleanMobileDigits.slice(-10))) ||
-          (custDigits.length >= 10 && cleanMobileDigits.endsWith(custDigits.slice(-10)))
-        );
-      });
-      if (duplicatePhone) {
-        setErrorMessage(t('এই মোবাইল নম্বর দিয়ে ইতোমধ্যে অ্যাকাউন্ট তৈরি আছে।', 'An account with this mobile number already exists.'));
-        setIsLoading(false);
-        return;
-      }
-
-      const localCart = (() => {
-        try {
-          const s = localStorage.getItem('kenax_cart');
-          return s ? JSON.parse(s) : [];
-        } catch {
-          return [];
-        }
-      })();
-      const localWishlist = (() => {
-        try {
-          const s = localStorage.getItem('kenax_wishlist');
-          return s ? JSON.parse(s) : [];
-        } catch {
-          return [];
-        }
-      })();
-      const localAddrs = (() => {
-        try {
-          const s = localStorage.getItem('kenax_saved_addresses');
-          return s ? JSON.parse(s) : [];
-        } catch {
-          return [];
-        }
-      })();
-
-      const newCustomer: CustomerRecord = {
-        id: `cust-${Date.now()}`,
+      const res = await registerCustomerViaServer({
         name: name.trim(),
         email: cleanEmail,
         mobile: cleanMobileDigits,
-        phone: cleanMobileDigits,
         password,
-        cart: localCart,
-        wishlist: localWishlist,
-        addresses: localAddrs,
-        savedAddresses: localAddrs,
-        orderIds: [],
-        totalOrders: 0,
-        totalSpent: 0,
-        isBlocked: false,
-        registeredAt: new Date().toISOString(),
-        isV2Account: true,
-      };
+      });
 
-      await saveCustomerToDB(newCustomer, { isNewRegistration: true });
+      if (!res.ok || !res.customer) {
+        if (res.error === 'duplicate_account') {
+          setErrorMessage(t('এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে', 'An account already exists with this email or mobile number'));
+        } else {
+          setErrorMessage(res.message || t('অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to create account. Please try again.'));
+        }
+        setIsLoading(false);
+        return;
+      }
+
+      const newCustomer = res.customer;
       localStorage.setItem('kenax_current_customer', JSON.stringify(newCustomer));
 
       trackPixelCompleteRegistration({
@@ -457,13 +369,6 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                 resetSignal={turnstileReset}
               />
 
-              <TurnstileWidget
-                purpose="register"
-                onTokenChange={setTurnstileToken}
-                onRequiredChange={setTurnstileRequired}
-                resetSignal={turnstileReset}
-              />
-
               <button
                 type="submit"
                 disabled={isLoading}
@@ -537,10 +442,10 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={8}
+                    minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t('কমপক্ষে ৮ অক্ষর', 'Minimum 8 characters')}
+                    placeholder={t('কমপক্ষে ৬ অক্ষর', 'Minimum 6 characters')}
                     className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
                   />
                   <button

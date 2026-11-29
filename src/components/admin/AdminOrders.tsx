@@ -52,6 +52,12 @@ import {
   resolveAreaToDeliveryZone,
   computeCourierKhataSummary,
 } from '../../utils/deliveryZoneHelper';
+import { isUnifiedTestOrder } from '../../utils/salesAnalytics';
+import { useCourierIntegrationStatus } from '../../hooks/useCourierIntegrationStatus';
+import {
+  loadCappedRecentChecks,
+  saveToCappedRecentChecks,
+} from './AdminCourierFraudChecker';
 
 import {
   type OrderTabId,
@@ -429,14 +435,11 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   );
 
   const testOrdersCount = useMemo(
-    () =>
-      (orders || []).filter(
-        (o: any) => o && (o.isTest === true || o.isTestOrder === true || o.dataMode === 'test')
-      ).length,
+    () => (orders || []).filter((o) => isUnifiedTestOrder(o)).length,
     [orders]
   );
 
-  // Scoped base orders (Reseller exclusion + Test-data separation + Moderator isolation + targeted Firestore search merge)
+  // Scoped base orders (Reseller exclusion + Test-order filter toggle + Moderator isolation + targeted Firestore search merge)
   const scopedOrders = useMemo(() => {
     const mergedInput =
       remoteSearchedOrders.length > 0 && searchQuery.trim().length >= 4
@@ -454,15 +457,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
 
     return mergedInput.filter((order) => {
       if (!order) return false;
-      const isTestOrd = Boolean(
-        (order as any).isTest === true ||
-          (order as any).isTestOrder === true ||
-          (order as any).dataMode === 'test'
-      );
-      if (showTestOrdersOnly) {
-        if (!isTestOrd) return false;
-      } else {
-        if (isTestOrd) return false;
+      const isTestOrd = isUnifiedTestOrder(order);
+      if (showTestOrdersOnly && !isTestOrd) {
+        return false;
       }
 
       const isResellerOrder = Boolean(
@@ -497,7 +494,11 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     order: Order;
   } | null>(null);
 
-  const courierApiConfigured = useMemo(() => hasConfiguredCourierApi(settings), [settings]);
+  const { hubStatusMap: courierHubStatusMap } = useCourierIntegrationStatus();
+  const courierApiConfigured = useMemo(
+    () => hasConfiguredCourierApi(settings, courierHubStatusMap, orders),
+    [settings, courierHubStatusMap, orders]
+  );
 
   // Toast notifications
   const [toastMessage, setToastMessage] = useState<{ text: string; tone?: 'success' | 'error' } | null>(null);
@@ -587,7 +588,10 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   ]);
 
   // Client computed duplicate map, status counts & filtered list (always synced with live React state)
-  const duplicateMaps = useMemo(() => computeDuplicateMaps(scopedOrders), [scopedOrders]);
+  const duplicateMaps = useMemo(
+    () => computeDuplicateMaps(scopedOrders, settings),
+    [scopedOrders, settings]
+  );
   const clientStatusCounts = useMemo(() => computeOrderStatusCounts(scopedOrders), [scopedOrders]);
 
   const filteredOrders = useMemo(() => {
@@ -705,7 +709,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           batch.map(async (normPhone) => {
             try {
               const rep = await checkCourierFraud(normPhone);
-              if (cancelled) return;
+              if (cancelled || rep.checkFailed || !rep.checkedAt) return;
               const orderIds = phoneToOrderIds.get(normPhone) || [];
               setFraudReportsByPhone((prev) =>
                 mergeFraudReportMapIfChanged(prev, { [normPhone]: rep })
@@ -718,6 +722,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 }
                 return mergeFraudReportMapIfChanged(prev, patch);
               });
+              saveToCappedRecentChecks(rep, loadCappedRecentChecks(orders));
             } catch {
               // Silent fallback: neutral grey ring remains intact
             } finally {
@@ -1276,8 +1281,19 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       const rep = await checkCourierFraud(normPhone, {
         forceFresh,
       });
+      if (rep.checkFailed || !rep.checkedAt) {
+        setSelectedFraudModalReport({ order, report: null });
+        showSaveNotification(
+          isBn
+            ? 'কুরিয়ার ফ্রড চেক API এখন সাড়া দিচ্ছে না।'
+            : 'Courier fraud check API did not respond.',
+          'error'
+        );
+        return;
+      }
       setFraudReportsByPhone((prev) => ({ ...prev, [normPhone]: rep }));
       setFraudReports((prev) => ({ ...prev, [order.id]: rep }));
+      saveToCappedRecentChecks(rep, loadCappedRecentChecks(orders));
       if (onUpdateOrder && rep.totalOrders > 0) {
         onUpdateOrder(order.id, {
           courierCheckStatus:
@@ -1293,7 +1309,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             cancelledOrders: rep.cancelledOrders,
             returnedOrders: rep.returnedOrders,
             riskLevel: rep.riskLevel,
-            checkedAt: new Date().toISOString(),
+            checkedAt: rep.checkedAt,
           },
         });
       }
@@ -1317,8 +1333,12 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       const rep = await checkCourierFraud(normPhone, {
         forceFresh,
       });
+      if (rep.checkFailed || !rep.checkedAt) {
+        return;
+      }
       setFraudReportsByPhone((prev) => ({ ...prev, [normPhone]: rep }));
       setFraudReports((prev) => ({ ...prev, [order.id]: rep }));
+      saveToCappedRecentChecks(rep, loadCappedRecentChecks(orders));
       if (onUpdateOrder && rep.totalOrders > 0) {
         onUpdateOrder(order.id, {
           courierCheckStatus:
@@ -1334,7 +1354,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             cancelledOrders: rep.cancelledOrders,
             returnedOrders: rep.returnedOrders,
             riskLevel: rep.riskLevel,
-            checkedAt: new Date().toISOString(),
+            checkedAt: rep.checkedAt,
           },
         });
       }
@@ -1734,7 +1754,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       customerId: 'cust-manual-' + Date.now(),
       customerName: custName.trim(),
       customerMobile: custMobile.trim(),
-      customerEmail: 'customer@kenaxbd.com',
+      customerEmail: '',
       deliveryName: custName.trim(),
       deliveryMobile: custMobile.trim(),
       division: custDivision,

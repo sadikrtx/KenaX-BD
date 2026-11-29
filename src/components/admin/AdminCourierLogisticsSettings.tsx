@@ -12,7 +12,7 @@ import {
   X,
   Edit3,
 } from 'lucide-react';
-import type { CustomCourierConfig, DeliveryZoneItem, SiteSettings } from '../../types/index.ts';
+import type { CustomCourierConfig, DeliveryZoneItem, Order, SiteSettings } from '../../types/index.ts';
 import {
   DEFAULT_SUB_DHAKA_AREAS,
   SINGLE_COURIER_REGISTRY,
@@ -42,6 +42,7 @@ interface AdminCourierLogisticsSettingsProps {
     details: string,
     meta?: Record<string, any>
   ) => void;
+  orders?: Order[];
   onDirtyStateChange?: (dirty: boolean) => void;
 }
 
@@ -66,6 +67,7 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
   showToast: externalShowToast,
   onNavigateToIntegration,
   onRecordAuditLog,
+  orders,
   onDirtyStateChange,
 }) => {
   const [localToast, setLocalToast] = useState<{ msg: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -201,7 +203,7 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
     const unconnected: typeof registeredCouriers = [];
     const connectedIds = new Set<string>();
     for (const courier of registeredCouriers) {
-      if (isCourierConnectedInHub(courier.id, settings, hubStatusMap)) {
+      if (isCourierConnectedInHub(courier.id, settings, hubStatusMap, orders)) {
         connected.push(courier);
         connectedIds.add(courier.id);
       } else {
@@ -213,7 +215,7 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
       unconnectedCouriers: unconnected,
       connectedCourierIdSet: connectedIds,
     };
-  }, [registeredCouriers, settings, hubStatusMap]);
+  }, [registeredCouriers, settings, hubStatusMap, orders]);
 
   // Immediately close inline rate editing if a courier becomes disconnected
   useEffect(() => {

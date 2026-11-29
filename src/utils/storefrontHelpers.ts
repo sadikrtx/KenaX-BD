@@ -1,4 +1,5 @@
 import type { Product, WebsiteSettings } from '../types/index.ts';
+import { getUnifiedDeliverySettings } from './deliveryZoneHelper';
 
 export const DEFAULT_STORE_ADDRESS = 'Tangail, Bangladesh';
 export const DEFAULT_STORE_PHONE = '+880 1887-713212';
@@ -21,7 +22,7 @@ export interface StoreContactInfo {
   freeDeliveryThreshold: number;
 }
 
-export function getStoreContactInfo(siteSettings?: WebsiteSettings | null): StoreContactInfo {
+export function getStoreContactInfo(siteSettings?: Partial<WebsiteSettings> | null): StoreContactInfo {
   const address =
     siteSettings?.address?.trim() ||
     siteSettings?.experienceCenterAddress?.trim() ||
@@ -66,21 +67,7 @@ export function getStoreContactInfo(siteSettings?: WebsiteSettings | null): Stor
     siteSettings?.supportEmail?.trim() ||
     DEFAULT_STORE_EMAIL;
 
-  const insideDhakaCharge = Number(
-    siteSettings?.insideDhakaDeliveryCharge ??
-      siteSettings?.insideDhakaDeliveryFee ??
-      siteSettings?.deliveryInsideDhaka ??
-      60
-  );
-
-  const outsideDhakaCharge = Number(
-    siteSettings?.outsideDhakaDeliveryCharge ??
-      siteSettings?.outsideDhakaDeliveryFee ??
-      siteSettings?.deliveryOutsideDhaka ??
-      120
-  );
-
-  const freeDeliveryThreshold = Number(siteSettings?.freeDeliveryThreshold ?? 5000);
+  const unifiedDelivery = getUnifiedDeliverySettings(siteSettings as any);
 
   return {
     address,
@@ -93,9 +80,9 @@ export function getStoreContactInfo(siteSettings?: WebsiteSettings | null): Stor
     whatsappNumber,
     whatsappHref,
     email,
-    insideDhakaCharge: Number.isFinite(insideDhakaCharge) ? insideDhakaCharge : 60,
-    outsideDhakaCharge: Number.isFinite(outsideDhakaCharge) ? outsideDhakaCharge : 120,
-    freeDeliveryThreshold: Number.isFinite(freeDeliveryThreshold) ? freeDeliveryThreshold : 5000,
+    insideDhakaCharge: unifiedDelivery.insideDhakaFee,
+    outsideDhakaCharge: unifiedDelivery.outsideDhakaFee,
+    freeDeliveryThreshold: unifiedDelivery.freeDeliveryThreshold,
   };
 }
 
@@ -113,19 +100,34 @@ export function hasElectronicsProducts(products?: Product[]): boolean {
   });
 }
 
+/**
+ * Authoritative discount percentage derived strictly from sale price vs regular/original price.
+ * Never trusts stale stored discountPercent / discountValue fields.
+ */
+export function computeProductDiscountPercent(
+  salePrice?: number | null,
+  regularPrice?: number | null
+): number {
+  const sale = Number(salePrice ?? 0);
+  const regular = Number(regularPrice ?? 0);
+  if (!Number.isFinite(sale) || !Number.isFinite(regular) || regular <= 0 || sale <= 0 || regular <= sale) {
+    return 0;
+  }
+  const pct = Math.round((1 - sale / regular) * 100);
+  return Math.max(0, Math.min(99, pct));
+}
+
+export function getProductComputedDiscountPercent(p?: Product | null): number {
+  if (!p) return 0;
+  return computeProductDiscountPercent(p.price, p.originalPrice);
+}
+
 export function getMaxProductDiscountPercent(products?: Product[]): number {
   if (!products || products.length === 0) return 0;
   let maxPct = 0;
   for (const p of products) {
     if (!isProductPublished(p)) continue;
-    let pct = 0;
-    const orig = Number(p.originalPrice || 0);
-    const price = Number(p.price || 0);
-    if (orig > price && orig > 0) {
-      pct = Math.round(((orig - price) / orig) * 100);
-    } else if (typeof p.discountPercent === 'number' && p.discountPercent > 0) {
-      pct = Math.round(p.discountPercent);
-    }
+    const pct = getProductComputedDiscountPercent(p);
     if (pct > maxPct) maxPct = pct;
   }
   return maxPct;
@@ -176,7 +178,7 @@ export function countProductsForTag(products: Product[] | undefined, tagName: st
     if (target === 'flash sale' && (p.isFlashSale || (p.originalPrice && p.originalPrice > p.price))) {
       return true;
     }
-    if (target === 'deals' && ((p.originalPrice && p.originalPrice > p.price) || (p.discountPercent || 0) > 0)) {
+    if (target === 'deals' && getProductComputedDiscountPercent(p) > 0) {
       return true;
     }
     if (target === 'best sellers' && (p.isBestSeller || p.featured)) return true;

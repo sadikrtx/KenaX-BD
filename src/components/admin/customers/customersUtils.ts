@@ -4,7 +4,12 @@ import type {
   NewsletterSubscriber,
   Order,
 } from '../../../types';
-import { deduplicateOrdersById } from '../../../utils/salesAnalytics';
+import {
+  deduplicateOrdersById,
+  isUnifiedTestOrder,
+  UNIFIED_TEST_DUMMY_PHONES,
+  UNIFIED_TEST_ORDER_PATTERN,
+} from '../../../utils/salesAnalytics';
 import { toBnDigits } from '../../../utils/inventoryEngine';
 import {
   getOrderPrimaryPhone,
@@ -12,6 +17,7 @@ import {
   normalizeCustomerPhone,
   type ResolvedCustomerIdentity,
 } from './customerIdentityEngine';
+import { isPlaceholderCustomerEmail } from '../../../utils/customerEmailPlaceholder';
 
 // ---------------------------------------------------------------------------
 // Palette Constants (Deep Teal / Marigold / Warm Ivory + Muted Status Tones)
@@ -104,23 +110,8 @@ export const CUSTOMER_MANUAL_TAGS: Array<{
 
 const DHAKA_TZ = 'Asia/Dhaka';
 
-// Exact test-order rules matching AdminMyDashboard.tsx
-const TEST_ORDER_PATTERN =
-  /\b(test|testing|demo|verify|verification|audit|qa|sample|dummy|fake|check)\b|টেস্ট|পরীক্ষা|ভেরিফিকেশন|ডেমো/i;
-
-const DUMMY_PHONES = new Set([
-  '01700000000',
-  '01800000000',
-  '01900000000',
-  '01600000000',
-  '01500000000',
-  '01300000000',
-  '01400000000',
-  '01111111111',
-  '01234567890',
-  '01000000000',
-  '00000000000',
-]);
+const TEST_ORDER_PATTERN = UNIFIED_TEST_ORDER_PATTERN;
+const DUMMY_PHONES = UNIFIED_TEST_DUMMY_PHONES;
 
 // ---------------------------------------------------------------------------
 // Formatting Helpers (Bangla-first digits & dates)
@@ -229,43 +220,7 @@ export function getCallLink(rawPhone?: string | null): string | null {
 // Fix 4: Test Data Detection (Exact AdminMyDashboard Rules)
 // ---------------------------------------------------------------------------
 export function isTestOrderRecord(order: Order): boolean {
-  if (!order) return false;
-  const anyOrder = order as unknown as Record<string, unknown>;
-  if (
-    anyOrder.isTestOrder === true ||
-    anyOrder.isTest === true ||
-    anyOrder.isVerificationOrder === true
-  ) {
-    return true;
-  }
-
-  const rawPhone = String(
-    order.deliveryMobile || order.customerMobile || order.customerPhone || order.phone || ''
-  ).replace(/\D/g, '');
-  const normPhone = normalizeCustomerPhone(rawPhone);
-  if (
-    (rawPhone && DUMMY_PHONES.has(rawPhone)) ||
-    (normPhone && DUMMY_PHONES.has(normPhone))
-  ) {
-    return true;
-  }
-
-  const haystack = [
-    order.id,
-    order.customerName,
-    order.deliveryName,
-    order.customerEmail,
-    order.deliveryAddress,
-    order.fullAddress,
-    order.notes,
-    order.adminNotes,
-    anyOrder.orderNote,
-    anyOrder.adminNote,
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  return TEST_ORDER_PATTERN.test(haystack);
+  return isUnifiedTestOrder(order);
 }
 
 export function isTestCustomerIdentity(idn: ResolvedCustomerIdentity): boolean {
@@ -307,9 +262,6 @@ export function computeUnlinkedOrdersCount(
   const custPhones = new Set(
     realCustomers.map((c) => normalizeCustomerPhone(c.mobile || c.phone)).filter(Boolean)
   );
-  const custEmails = new Set(
-    realCustomers.map((c) => normalizeCustomerEmail(c.email)).filter(Boolean)
-  );
 
   const uniqueOrders = deduplicateOrdersById(orders || []);
   let unlinked = 0;
@@ -318,13 +270,11 @@ export function computeUnlinkedOrdersCount(
     if (excludeTest && isTestOrderRecord(order)) continue;
     const cid = String(order.customerId || '').trim();
     const oPhone = getOrderPrimaryPhone(order);
-    const oEmail = normalizeCustomerEmail(order.customerEmail);
 
     const hasLinkedId = Boolean(cid && cid !== 'cust-guest' && custIds.has(cid));
     const hasLinkedPhone = Boolean(oPhone && custPhones.has(oPhone));
-    const hasLinkedEmail = Boolean(oEmail && custEmails.has(oEmail));
 
-    if (!hasLinkedId && !hasLinkedPhone && !hasLinkedEmail) {
+    if (!hasLinkedId && !hasLinkedPhone) {
       unlinked += 1;
     }
   }
@@ -335,18 +285,40 @@ export function computeUnlinkedOrdersCount(
 // ---------------------------------------------------------------------------
 // Customer Record Metric Accessors & Improvements
 // ---------------------------------------------------------------------------
+export function isOrderCountedInCustomerTotals(order: Order): boolean {
+  const s = String(order.orderStatus || (order as any).status || '').toLowerCase();
+  return !(
+    s.includes('cancel') ||
+    s.includes('return') ||
+    s.includes('lost') ||
+    s.includes('damage') ||
+    s.includes('fail') ||
+    s.includes('spam')
+  );
+}
+
+/**
+ * Primary order count & money total MUST cover the EXACT SAME set of orders
+ * (active + delivered orders, excluding cancelled/returned/failed).
+ */
 export function getIdentityOrdersCount(idn: ResolvedCustomerIdentity): number {
-  if (idn.orders.length > 0) return idn.orders.length;
+  if (idn.orders.length > 0) {
+    return idn.orders.filter(isOrderCountedInCustomerTotals).length;
+  }
   return Math.max(0, Number(idn.primaryAccount?.totalOrders) || 0);
+}
+
+export function getIdentityExcludedOrdersCount(idn: ResolvedCustomerIdentity): number {
+  if (idn.orders.length > 0) {
+    return idn.orders.filter((o) => !isOrderCountedInCustomerTotals(o)).length;
+  }
+  return 0;
 }
 
 export function getIdentityNetSpend(idn: ResolvedCustomerIdentity): number {
   if (idn.orders.length > 0) {
     return idn.orders.reduce((sum, o) => {
-      const s = String(o.orderStatus || (o as any).status || '').toLowerCase();
-      if (s.includes('cancel') || s.includes('return') || s.includes('lost') || s.includes('damage')) {
-        return sum;
-      }
+      if (!isOrderCountedInCustomerTotals(o)) return sum;
       return sum + Math.max(0, Number(o.totalAmount) || 0);
     }, 0);
   }
@@ -379,8 +351,9 @@ export function getIdentityLastOrderIso(idn: ResolvedCustomerIdentity): string |
 
 export function isIdentityCompleteContact(idn: ResolvedCustomerIdentity): boolean {
   const realEmail = normalizeCustomerEmail(idn.email);
-  const isPlaceholderEmail = realEmail === 'customer@kenaxbd.com';
-  return Boolean(idn.primaryPhone && realEmail && !isPlaceholderEmail && idn.primaryAddress);
+  return Boolean(
+    idn.primaryPhone && realEmail && !isPlaceholderCustomerEmail(realEmail) && idn.primaryAddress
+  );
 }
 
 export function getIdentityManualTag(idn: ResolvedCustomerIdentity): CustomerManualTag | null {

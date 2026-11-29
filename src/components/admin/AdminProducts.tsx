@@ -32,6 +32,8 @@ import {
 import { AdminProductPriorityManager } from './AdminProductPriorityManager';
 import {
   BrandRecord,
+  CartActivity,
+  Order,
   Product,
   UserRole,
   StaffUser,
@@ -57,7 +59,7 @@ import {
   extractGoogleDriveFileId,
 } from '../../utils/imageOptimizer';
 import { getProductStockStatus } from '../../utils/stockUtils';
-import { getStoredPopularityStats } from '../../utils/productPopularity';
+import { computeProductOrderAndCartCounters } from '../../utils/inventoryEngine';
 import { searchProductsInFirestore } from '../../lib/firestorePagination';
 import { adminDataCache } from '../../lib/adminCache';
 import { useLanguage } from '../../context/LanguageContext';
@@ -124,17 +126,27 @@ function getEffectiveDiscountPercent(p: Product): number {
 /* ============================================================================
  * Fix 1: Resilient Product Thumbnail with Explicit "ছবি নেই" Warning State
  * ========================================================================== */
+const INVALID_IMAGE_PLACEHOLDERS = new Set(['null', 'undefined', 'none', 'n/a', 'na', '#', 'placeholder']);
+
+function isValidProductImageRef(raw?: string): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (INVALID_IMAGE_PLACEHOLDERS.has(trimmed.toLowerCase())) return false;
+  return true;
+}
+
 const ProductListThumb: React.FC<{
   product: Product;
   isBn: boolean;
   sizeClassName?: string;
-}> = ({ product, isBn, sizeClassName = 'w-11 h-11 rounded-lg' }) => {
+  onMissingChange?: (isMissing: boolean) => void;
+}> = ({ product, isBn, sizeClassName = 'w-11 h-11 rounded-lg', onMissingChange }) => {
   const rawCandidates = useMemo(() => {
     const list: string[] = [];
     const pushIfValid = (u?: string) => {
-      if (!u || typeof u !== 'string') return;
-      const trimmed = u.trim();
-      if (!trimmed) return;
+      if (!isValidProductImageRef(u)) return;
+      const trimmed = (u as string).trim();
       if (!list.includes(trimmed)) list.push(trimmed);
     };
     (product.images || []).forEach((img) => pushIfValid(img));
@@ -205,8 +217,16 @@ const ProductListThumb: React.FC<{
   }, [rawCandidates, product.id]);
 
   const activeSrc = resolvedUrls[candidateIdx];
+  const isMissing = isResolved && !activeSrc;
+  const onMissingChangeRef = useRef(onMissingChange);
+  onMissingChangeRef.current = onMissingChange;
 
-  if (isResolved && !activeSrc) {
+  useEffect(() => {
+    if (!isResolved || !onMissingChangeRef.current) return;
+    onMissingChangeRef.current(isMissing);
+  }, [isResolved, isMissing]);
+
+  if (isMissing) {
     return (
       <div
         className={`${sizeClassName} bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex flex-col items-center justify-center text-center px-1 shrink-0`}
@@ -345,6 +365,8 @@ const ProductDiscountBandChart: React.FC<{
 
 interface AdminProductsProps {
   products: Product[];
+  orders?: Order[];
+  cartActivities?: CartActivity[];
   categories: Category[];
   brands?: BrandRecord[];
   suppliers?: Supplier[];
@@ -372,6 +394,8 @@ interface AdminProductsProps {
 
 export const AdminProducts: React.FC<AdminProductsProps> = ({
   products,
+  orders = [],
+  cartActivities = [],
   categories,
   brands: passedBrands,
   suppliers = [],
@@ -552,7 +576,26 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     };
   }, [searchQuery, effectiveCacheScope]);
 
-  const popularityStats = useMemo(() => getStoredPopularityStats(), [products]);
+  // Per-product cart & order counters computed directly from real cartActivities and orders
+  // (active & delivered orders; excluding Cancelled, Returned, Refunded, Spam, Failed Delivery, and Test orders;
+  // uncatalogued/deleted order items are safely skipped).
+  const productActivityCounters = useMemo(
+    () => computeProductOrderAndCartCounters(products, orders, cartActivities),
+    [products, orders, cartActivities]
+  );
+
+  // Track products whose thumbnails resolved to missing/broken images so rows display an explicit inline warning badge.
+  const [brokenImageMap, setBrokenImageMap] = useState<Record<string, boolean>>({});
+  const handleProductThumbMissing = (productId: string, isMissing: boolean) => {
+    setBrokenImageMap((prev) => {
+      if (Boolean(prev[productId]) === isMissing) return prev;
+      return { ...prev, [productId]: isMissing };
+    });
+  };
+  const isProductMissingImage = (product: Product): boolean => {
+    if (brokenImageMap[product.id]) return true;
+    return !(product.images || []).some((img) => isValidProductImageRef(img));
+  };
 
   // C3: Compute discount bands dynamically from product data (no hard-coded maximum discount claims)
   const discountBands = useMemo<DiscountBandDatum[]>(() => {
@@ -741,14 +784,14 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
 
     if (sortByPopularity) {
       list = [...list].sort((a, b) => {
-        const statA = popularityStats[a.id];
-        const statB = popularityStats[b.id];
-        const actionsA = (statA?.buyNowCount || 0) + (statA?.addToCartCount || 0);
-        const actionsB = (statB?.buyNowCount || 0) + (statB?.addToCartCount || 0);
+        const statA = productActivityCounters[a.id];
+        const statB = productActivityCounters[b.id];
+        const actionsA = (statA?.orderUnits || 0) + (statA?.cartCount || 0);
+        const actionsB = (statB?.orderUnits || 0) + (statB?.cartCount || 0);
         if (actionsB !== actionsA) return actionsB - actionsA;
-        const scoreA = (statA?.popularityScore || 0);
-        const scoreB = (statB?.popularityScore || 0);
-        if (scoreB !== scoreA) return scoreB - scoreA;
+        const ordersA = statA?.orderUnits || 0;
+        const ordersB = statB?.orderUnits || 0;
+        if (ordersB !== ordersA) return ordersB - ordersA;
         return (b.rating || 0) - (a.rating || 0);
       });
     }
@@ -772,7 +815,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     discountBandFilter,
     discountBands,
     sortByPopularity,
-    popularityStats,
+    productActivityCounters,
   ]);
 
   const supplierFilterOptions = useMemo(() => {
@@ -1382,7 +1425,16 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                 <th className="py-3 px-3.5 min-w-[230px]">{isBn ? 'পণ্য ও SKU' : 'Product & SKU'}</th>
                 <th className="py-3 px-3 min-w-[165px]">{isBn ? 'ক্যাটাগরি' : 'Category'}</th>
                 <th className="py-3 px-2.5 min-w-[85px]">{isBn ? 'ব্র্যান্ড' : 'Brand'}</th>
-                <th className="py-3 px-2.5 min-w-[130px]">{isBn ? 'ব্যাজ ও অ্যাক্টিভিটি' : 'Badge & Activity'}</th>
+                <th
+                  className="py-3 px-2.5 min-w-[130px]"
+                  title={
+                    isBn
+                      ? 'কার্ট = কার্ট অ্যাক্টিভিটি থেকে · অর্ডার = সক্রিয় ও ডেলিভার্ড অর্ডারের মোট ইউনিট (বাতিল/ফেরত/স্প্যাম/টেস্ট বাদে)'
+                      : 'Cart = from cart activities · Orders = total units across active & delivered orders (excluding Cancelled/Returned/Spam/Test)'
+                  }
+                >
+                  {isBn ? 'ব্যাজ ও অ্যাক্টিভিটি' : 'Badge & Activity'}
+                </th>
                 <th className="py-3 px-2.5 min-w-[115px]">{isBn ? 'মূল্য ও ডিসকাউন্ট' : 'Selling & Offer'}</th>
                 {staffCostVisible && (
                   <th className="py-3 px-2.5 min-w-[125px]">
@@ -1424,9 +1476,11 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                   const cost = product.costPrice || Math.round(product.price * 0.75);
                   const margin = product.price - cost;
                   const marginPercent = product.price > 0 ? Math.round((margin / product.price) * 100) : 0;
-                  const stat = popularityStats[product.id];
-                  const cartQty = stat?.addToCartCount || 0;
-                  const buyQty = stat?.buyNowCount || 0;
+                  const stat = productActivityCounters[product.id];
+                  const cartQty = stat?.cartCount || 0;
+                  const orderUnits = stat?.orderUnits || 0;
+                  const orderCount = stat?.orderCount || 0;
+                  const missingImg = isProductMissingImage(product);
                   const thirdLevel = (product.subSubcategory || product.childSubcategory || '').trim();
                   const secondLevel = (product.subcategory || '').trim();
                   const isExpanded = expandedDescriptionId === product.id;
@@ -1443,7 +1497,12 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                         {/* 1. Product & SKU (Fix 1 missing-image warning, Fix 8 no KenaX Verified chip) */}
                         <td className="py-3 px-3.5 align-top max-w-[270px]">
                           <div className="flex items-start gap-2.5 min-w-0">
-                            <ProductListThumb product={product} isBn={isBn} sizeClassName="w-11 h-11 rounded-lg" />
+                            <ProductListThumb
+                              product={product}
+                              isBn={isBn}
+                              sizeClassName="w-11 h-11 rounded-lg"
+                              onMissingChange={(missing) => handleProductThumbMissing(product.id, missing)}
+                            />
                             <div className="min-w-0 flex-1">
                               <p
                                 className="font-bold text-slate-900 dark:text-white group-hover:text-[#0F766E] dark:group-hover:text-teal-400 transition-colors line-clamp-2 text-xs leading-snug break-words"
@@ -1458,6 +1517,15 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                                 {(product.publishStatus === 'draft' || product.status === 'draft') && (
                                   <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                                     {isBn ? 'খসড়া' : 'Draft'}
+                                  </span>
+                                )}
+                                {missingImg && (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-[#BE123C] dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                                    title={isBn ? 'পণ্যের ছবি অনুপস্থিত বা লোড হয়নি' : 'Product image is missing or broken'}
+                                  >
+                                    <ImageOff className="w-2.5 h-2.5 shrink-0" />
+                                    <span>{isBn ? 'ছবি নেই' : 'No image'}</span>
                                   </span>
                                 )}
                                 <button
@@ -1512,20 +1580,20 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                           </span>
                         </td>
 
-                        {/* 4. Badge & Activity — Fix 5 explicit cart/order counts on EVERY row */}
+                        {/* 4. Badge & Activity — Computed directly from real cartActivities & orders */}
                         <td className="py-3 px-2.5 align-top whitespace-nowrap">
                           <div className="flex flex-col items-start gap-1.5">
                             {renderBadgePill(product)}
                             <span
                               className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-semibold border tabular-nums ${
-                                cartQty + buyQty > 0
+                                cartQty + orderUnits > 0
                                   ? 'bg-[#FFF9EC] dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 border-[#F2A007]/50'
                                   : 'bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
                               }`}
                               title={
                                 isBn
-                                  ? `কার্টে যোগ: ${formatNum(cartQty, true)} · অর্ডার: ${formatNum(buyQty, true)}`
-                                  : `Cart additions: ${cartQty} · Orders: ${buyQty}`
+                                  ? `কার্ট অ্যাক্টিভিটি: ${formatNum(cartQty, true)} ইউনিট · অর্ডার: ${formatNum(orderUnits, true)} ইউনিট (${formatNum(orderCount, true)}টি সক্রিয়/ডেলিভার্ড অর্ডার; বাতিল/ফেরত/স্প্যাম/টেস্ট বাদে)`
+                                  : `Cart activity: ${cartQty} units · Orders: ${orderUnits} units (${orderCount} active/delivered orders; excludes Cancelled/Returned/Spam/Test)`
                               }
                             >
                               <span className="inline-flex items-center gap-0.5">
@@ -1535,7 +1603,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                               <span className="opacity-40">·</span>
                               <span className="inline-flex items-center gap-0.5">
                                 <ShoppingBag className="w-2.5 h-2.5 shrink-0" />
-                                {isBn ? `অর্ডার: ${formatNum(buyQty, true)}` : `Ord: ${buyQty}`}
+                                {isBn ? `অর্ডার: ${formatNum(orderUnits, true)}` : `Ord: ${orderUnits}`}
                               </span>
                             </span>
                           </div>
@@ -1764,9 +1832,11 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
               const cost = product.costPrice || Math.round(product.price * 0.75);
               const margin = product.price - cost;
               const marginPercent = product.price > 0 ? Math.round((margin / product.price) * 100) : 0;
-              const stat = popularityStats[product.id];
-              const cartQty = stat?.addToCartCount || 0;
-              const buyQty = stat?.buyNowCount || 0;
+              const stat = productActivityCounters[product.id];
+              const cartQty = stat?.cartCount || 0;
+              const orderUnits = stat?.orderUnits || 0;
+              const orderCount = stat?.orderCount || 0;
+              const missingImg = isProductMissingImage(product);
               const secondLevel = (product.subcategory || '').trim();
               const thirdLevel = (product.subSubcategory || product.childSubcategory || '').trim();
               const isExpanded = expandedDescriptionId === product.id;
@@ -1781,7 +1851,12 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                 >
                   {/* Top: Image + Name + SKU + Category Path */}
                   <div className="flex items-start gap-2.5 min-w-0">
-                    <ProductListThumb product={product} isBn={isBn} sizeClassName="w-12 h-12 rounded-xl" />
+                    <ProductListThumb
+                      product={product}
+                      isBn={isBn}
+                      sizeClassName="w-12 h-12 rounded-xl"
+                      onMissingChange={(missing) => handleProductThumbMissing(product.id, missing)}
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="font-bold text-slate-900 dark:text-white text-xs leading-snug line-clamp-2 break-words">
                         {product.name}
@@ -1793,6 +1868,15 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                         {(product.publishStatus === 'draft' || product.status === 'draft') && (
                           <span className="px-1.5 py-0.5 rounded font-bold bg-amber-100 text-amber-900 border border-amber-300">
                             {isBn ? 'খসড়া' : 'Draft'}
+                          </span>
+                        )}
+                        {missingImg && (
+                          <span
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold bg-rose-50 dark:bg-rose-950/50 text-[#BE123C] dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                            title={isBn ? 'পণ্যের ছবি অনুপস্থিত বা লোড হয়নি' : 'Product image is missing or broken'}
+                          >
+                            <ImageOff className="w-2.5 h-2.5 shrink-0" />
+                            <span>{isBn ? 'ছবি নেই' : 'No image'}</span>
                           </span>
                         )}
                         {displayBrand !== '—' && (
@@ -1819,10 +1903,17 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {renderBadgePill(product)}
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFF9EC] dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-[#EAE0C8] dark:border-slate-700 text-[10px] font-semibold tabular-nums">
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFF9EC] dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-[#EAE0C8] dark:border-slate-700 text-[10px] font-semibold tabular-nums"
+                        title={
+                          isBn
+                            ? `কার্ট অ্যাক্টিভিটি: ${formatNum(cartQty, true)} ইউনিট · অর্ডার: ${formatNum(orderUnits, true)} ইউনিট (${formatNum(orderCount, true)}টি সক্রিয়/ডেলিভার্ড অর্ডার; বাতিল/ফেরত/স্প্যাম/টেস্ট বাদে)`
+                            : `Cart activity: ${cartQty} units · Orders: ${orderUnits} units (${orderCount} active/delivered orders; excludes Cancelled/Returned/Spam/Test)`
+                        }
+                      >
                         {isBn
-                          ? `কার্ট: ${formatNum(cartQty, true)} · অর্ডার: ${formatNum(buyQty, true)}`
-                          : `Cart: ${cartQty} · Ord: ${buyQty}`}
+                          ? `কার্ট: ${formatNum(cartQty, true)} · অর্ডার: ${formatNum(orderUnits, true)}`
+                          : `Cart: ${cartQty} · Ord: ${orderUnits}`}
                       </span>
                     </div>
                     {renderStockCell(product)}

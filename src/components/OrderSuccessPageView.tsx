@@ -10,16 +10,22 @@ import {
   MapPin,
   User,
   Phone,
+  Lock,
+  CheckCircle,
+  AlertCircle,
 } from 'lucide-react';
-import { Order } from '../types';
+import { CustomerRecord, Order } from '../types';
 import { CartItemImage } from './CartItemImage';
 import { formatOrderItemVariantLabel } from '../utils/variantSystem';
 import { useLanguage } from '../context/LanguageContext';
+import { claimGuestAccountViaServer } from '../lib/firebase';
 
 export interface OrderSuccessPageViewProps {
   order: Order | null;
   onTrackOrder: (order: Order) => void;
   onContinueShopping: () => void;
+  currentCustomer?: CustomerRecord | null;
+  onCustomerClaimed?: (customer: CustomerRecord) => void;
 }
 
 interface PetalParticle {
@@ -102,12 +108,17 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
   order,
   onTrackOrder,
   onContinueShopping,
+  currentCustomer,
+  onCustomerClaimed,
 }) => {
   const { t } = useLanguage();
   const [copiedId, setCopiedId] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [isPageVisible, setIsPageVisible] = useState(true);
+  const [claimPassword, setClaimPassword] = useState('');
+  const [claimStatus, setClaimStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
+  const [claimFeedback, setClaimFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -604,6 +615,90 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* 4b. Guest Account Activation Card (lets guest claim their account using order mobile) */}
+        {!currentCustomer && customerPhone && onCustomerClaimed && (
+          <div className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-3">
+            <div className="flex items-center gap-2.5 border-b border-[#F1ECE1] pb-2.5">
+              <Lock className="w-4 h-4 text-[#0F766E] shrink-0" />
+              <h2 className="text-base font-bold text-[#1B1B1B]">
+                {t('এক ক্লিকে অ্যাকাউন্ট চালু করুন', 'Activate Your Account in One Step')}
+              </h2>
+            </div>
+            <p className="text-xs text-[#4B5563] leading-relaxed">
+              {t(
+                `আপনার অর্ডার মোবাইল নম্বর (${customerPhone}) দিয়ে একটি পাসওয়ার্ড সেট করুন — পরবর্তী সব অর্ডার ড্যাশবোর্ডে দেখতে পারবেন।`,
+                `Set a password for your order mobile (${customerPhone}) to view and track all your orders in your dashboard.`
+              )}
+            </p>
+            {claimFeedback && (
+              <div
+                className={`p-3 rounded-xl text-xs flex items-start gap-2 border ${
+                  claimStatus === 'success'
+                    ? 'bg-[#ECF5F3] border-[#0F766E]/30 text-[#0F766E]'
+                    : 'bg-[#FDF5E4] border-[#E9A426]/50 text-[#1B1B1B]'
+                }`}
+              >
+                {claimStatus === 'success' ? (
+                  <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9A6708]" />
+                )}
+                <span>{claimFeedback}</span>
+              </div>
+            )}
+            {claimStatus !== 'success' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!claimPassword || claimPassword.length < 6) {
+                    setClaimStatus('error');
+                    setClaimFeedback(t('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।', 'Password must be at least 6 characters.'));
+                    return;
+                  }
+                  setClaimStatus('submitting');
+                  setClaimFeedback(null);
+                  const res = await claimGuestAccountViaServer({
+                    mobile: customerPhone,
+                    orderId: order.id,
+                    name: customerName,
+                    email: order.customerEmail || '',
+                    newPassword: claimPassword,
+                  });
+                  if (res.ok && res.customer) {
+                    setClaimStatus('success');
+                    setClaimFeedback(t('অ্যাকাউন্ট সফলভাবে চালু হয়েছে!', 'Account activated successfully!'));
+                    localStorage.setItem('kenax_current_customer', JSON.stringify(res.customer));
+                    onCustomerClaimed(res.customer);
+                  } else {
+                    setClaimStatus('error');
+                    setClaimFeedback(res.message || t('অ্যাকাউন্ট চালু করতে সমস্যা হয়েছে।', 'Could not activate account.'));
+                  }
+                }}
+                className="flex flex-col sm:flex-row gap-2.5"
+              >
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={claimPassword}
+                  onChange={(e) => setClaimPassword(e.target.value)}
+                  placeholder={t('নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)', 'New password (min 6 chars)')}
+                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#EDE5D5] text-sm text-[#1B1B1B] focus:outline-none focus:border-[#0F766E]"
+                />
+                <button
+                  type="submit"
+                  disabled={claimStatus === 'submitting'}
+                  className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+                >
+                  {claimStatus === 'submitting'
+                    ? t('চালু হচ্ছে...', 'Activating...')
+                    : t('পাসওয়ার্ড সেট করুন', 'Set Password')}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
 
         {/* 5. Desktop / Tablet Action Buttons */}
         <div className="hidden sm:flex items-center gap-3 pt-1">

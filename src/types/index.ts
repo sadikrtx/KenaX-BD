@@ -2182,6 +2182,7 @@ export interface CourierFraudReport {
   courierSource?: string;
   courierBreakdown?: CourierBreakdownItem[];
   checkedAt: string;
+  checkFailed?: boolean;
   rawDetails?: any;
 }
 

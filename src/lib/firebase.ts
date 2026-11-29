@@ -1778,7 +1778,8 @@ export function subscribeToOrders(onOrdersChanged: (orders: Order[]) => void): U
   });
 }
 
-// Fetch specific Customer's Orders directly from Cloud Firestore using targeted single-field queries
+// Fetch specific Customer's Orders — reads via verified server endpoint first (same orders collection as Track Order),
+// then merges any Firestore queries when authenticated.
 export async function fetchCustomerOrdersFromDB(
   customer: Partial<CustomerRecord> | { id?: string; email?: string; mobile?: string }
 ): Promise<Order[]> {
@@ -1787,6 +1788,16 @@ export async function fetchCustomerOrdersFromDB(
   const cPhone = normalizePhoneNumber(customer.mobile);
   const custOrderIds: string[] = Array.isArray((customer as any)?.orderIds) ? (customer as any).orderIds : [];
   const candidateMap = new Map<string, Order>();
+
+  // 1. Primary authoritative source: server customer orders endpoint (works on live Hosting & local Express)
+  try {
+    const serverOrders = await fetchCustomerOrdersViaServer();
+    if (Array.isArray(serverOrders)) {
+      for (const ord of serverOrders) {
+        if (ord?.id) candidateMap.set(ord.id, ord);
+      }
+    }
+  } catch {}
 
   const matchesCustomer = (o: Order): boolean => {
     if (!o) return false;
@@ -1964,6 +1975,7 @@ export async function fetchSingleOrderFromDB(orderIdOrQuery: string): Promise<Or
  */
 export async function trackOrderViaServer(orderId: string, phone: string): Promise<Order | null> {
   try {
+    const normalizedId = orderId.trim().toUpperCase();
     const res = await fetch('/api/staff-auth/track-order', {
       method: 'POST',
       headers: {
@@ -1971,15 +1983,235 @@ export async function trackOrderViaServer(orderId: string, phone: string): Promi
         Accept: 'application/json',
         ...getEnvApiHeaders(),
       },
-      body: JSON.stringify({ orderId: orderId.trim(), phone: phone.trim() }),
+      body: JSON.stringify({ orderId: normalizedId, phone: phone.trim() }),
     });
     if (!res.ok) return null;
     const data = await res.json();
     if (data?.ok && data?.order) {
-      return normalizeOrderRecord(data.order, data.order.id || orderId);
+      return normalizeOrderRecord(data.order, data.order.id || normalizedId);
     }
   } catch {}
   return null;
+}
+
+// ============================================================================
+// CUSTOMER AUTH & ORDERS SERVER API HELPERS (Central Firestore / Express DB)
+// ============================================================================
+const CUSTOMER_TOKEN_STORAGE_KEY = 'kenax_customer_session_token';
+
+export function getCustomerSessionToken(): string {
+  try {
+    return localStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setCustomerSessionToken(token: string): void {
+  try {
+    if (token) {
+      localStorage.setItem(CUSTOMER_TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+export function clearCustomerSessionToken(): void {
+  try {
+    localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY);
+  } catch {}
+}
+
+export interface CustomerAuthResponse {
+  ok: boolean;
+  customer?: CustomerRecord;
+  token?: string;
+  error?: string;
+  message?: string;
+  canClaim?: boolean;
+  mobile?: string;
+}
+
+export async function registerCustomerViaServer(payload: {
+  name: string;
+  email: string;
+  mobile: string;
+  password: string;
+}): Promise<CustomerAuthResponse> {
+  try {
+    const res = await fetch('/api/staff-auth/customer/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getEnvApiHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok && data?.customer) {
+      if (data.token) setCustomerSessionToken(data.token);
+      return { ok: true, customer: data.customer as CustomerRecord, token: data.token };
+    }
+    return {
+      ok: false,
+      error: data?.error || 'register_failed',
+      message: data?.message || 'অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে।',
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'network_error',
+      message: 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+    };
+  }
+}
+
+export async function loginCustomerViaServer(payload: {
+  identifier: string;
+  password: string;
+}): Promise<CustomerAuthResponse> {
+  try {
+    const res = await fetch('/api/staff-auth/customer/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getEnvApiHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok && data?.customer) {
+      if (data.token) setCustomerSessionToken(data.token);
+      return { ok: true, customer: data.customer as CustomerRecord, token: data.token };
+    }
+    return {
+      ok: false,
+      error: data?.error || 'login_failed',
+      message: data?.message || 'লগইন করতে সমস্যা হয়েছে।',
+      canClaim: Boolean(data?.canClaim),
+      mobile: data?.mobile,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'network_error',
+      message: 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+    };
+  }
+}
+
+export async function claimGuestAccountViaServer(payload: {
+  mobile: string;
+  newPassword: string;
+  orderId?: string;
+  name?: string;
+  email?: string;
+}): Promise<CustomerAuthResponse> {
+  try {
+    const res = await fetch('/api/staff-auth/customer/claim', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getEnvApiHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok && data?.customer) {
+      if (data.token) setCustomerSessionToken(data.token);
+      return { ok: true, customer: data.customer as CustomerRecord, token: data.token };
+    }
+    return {
+      ok: false,
+      error: data?.error || 'claim_failed',
+      message: data?.message || 'অ্যাকাউন্ট চালু করতে সমস্যা হয়েছে।',
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'network_error',
+      message: 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না।',
+    };
+  }
+}
+
+export async function resetCustomerPasswordViaServer(payload: {
+  identifier: string;
+  newPassword: string;
+  verifyMobile?: string;
+}): Promise<{ ok: boolean; error?: string; message: string }> {
+  try {
+    const res = await fetch('/api/staff-auth/customer/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getEnvApiHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      return { ok: true, message: data.message || 'পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে!' };
+    }
+    return {
+      ok: false,
+      error: data?.error || 'reset_failed',
+      message: data?.message || 'পাসওয়ার্ড রিসেট করতে সমস্যা হয়েছে।',
+    };
+  } catch {
+    return { ok: false, error: 'network_error', message: 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না।' };
+  }
+}
+
+export async function syncGuestCustomerViaServer(payload: {
+  mobile: string;
+  orderId?: string;
+  name?: string;
+  email?: string;
+  address?: any;
+}): Promise<{ ok: boolean; customerId?: string; alreadyRegistered?: boolean }> {
+  try {
+    const res = await fetch('/api/staff-auth/customer/guest-order-link', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getEnvApiHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      return { ok: true, customerId: data.customerId, alreadyRegistered: Boolean(data.alreadyRegistered) };
+    }
+  } catch {}
+  return { ok: false };
+}
+
+export async function fetchCustomerOrdersViaServer(): Promise<Order[]> {
+  const token = getCustomerSessionToken();
+  if (!token) return [];
+  try {
+    const res = await fetch('/api/staff-auth/customer/orders', {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...getEnvApiHeaders(),
+      },
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    if (data?.ok && Array.isArray(data.orders)) {
+      return data.orders.map((ord: any) => normalizeOrderRecord(ord, ord.id));
+    }
+  } catch {}
+  return [];
 }
 
 // Update Order status and tracking directly in Cloud Firestore with serverTimestamp()

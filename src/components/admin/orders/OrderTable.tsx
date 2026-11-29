@@ -37,20 +37,21 @@ import { normalizePhoneForCourier } from '../../../lib/courierFraudService';
 import { CourierCheckDonut } from './CourierCheckDonut';
 import {
   type OrderColumnId,
+  type OrderDuplicateMaps,
   SELECTABLE_ORDER_STATUSES,
   getOrderStatusPillStyle,
   resolveFulfillmentStatus,
   getStaffInitials,
   formatExactDateTime,
-  normalizePhoneKey,
   exportOrdersToCsv,
 } from './orderHelpers';
+import { isUnifiedTestOrder } from '../../../utils/salesAnalytics';
 
 interface OrderTableProps {
   orders: Order[];
   settings?: SiteSettings | null;
   allOrdersForCustomerCount?: Order[];
-  duplicateMaps: { phoneCounts: Record<string, number>; ipCounts: Record<string, number> };
+  duplicateMaps: OrderDuplicateMaps;
   visibleColumns: OrderColumnId[];
   selectedOrderIds: string[];
   onToggleSelectAll: () => void;
@@ -389,10 +390,16 @@ export const OrderTable: React.FC<OrderTableProps> = ({
             const phone = order.deliveryMobile || order.customerMobile || order.phone || '';
             const normalizedCourierPhone = normalizePhoneForCourier(phone);
             const customerName = order.deliveryName || order.customerName || 'Guest Customer';
-            const phoneKey = normalizePhoneKey(phone);
-            const isDupPhone = phoneKey.length >= 8 && (duplicateMaps.phoneCounts[phoneKey] || 0) > 1;
+            const dupMatch = duplicateMaps.orderDuplicates?.[order.id] || null;
             const fulfillment = resolveFulfillmentStatus(order);
-            const staffName = order.handledByStaffName || '';
+            const matchedRealStaff = staffList.find(
+              (st) =>
+                !st.isRemoved &&
+                ((order.handledByStaffId && st.id === order.handledByStaffId) ||
+                  (order.handledByStaffName &&
+                    st.name.trim().toLowerCase() === order.handledByStaffName.trim().toLowerCase()))
+            );
+            const staffName = matchedRealStaff ? matchedRealStaff.name : '';
             const staffInitials = getStaffInitials(staffName);
 
             const fraudRep =
@@ -454,11 +461,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                       order.orderSource === 'ai_bot' ||
                       getOrderSourceInfo(order).sourceKey === 'chatbot'
                   );
-                  const isTestOrd = Boolean(
-                    (order as any).isTest === true ||
-                      (order as any).isTestOrder === true ||
-                      (order as any).dataMode === 'test'
-                  );
+                  const isTestOrd = isUnifiedTestOrder(order);
                   const isLandingOrder =
                     getOrderSourceInfo(order).sourceKey === 'landing_page';
                   const botSourceTooltip = order.botName
@@ -549,12 +552,18 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                           <span className="font-medium text-slate-900 dark:text-white truncate max-w-[165px]">
                             {customerName}
                           </span>
-                          {isDupPhone && (
+                          {dupMatch && (
                             <span
-                              title="Multiple orders found with this phone number"
-                              className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold"
+                              title={isBn ? dupMatch.reasonBn : dupMatch.reasonEn}
+                              className="group/dup relative inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300/70 text-[10px] font-bold cursor-help"
                             >
                               Dup
+                              <span
+                                role="tooltip"
+                                className="pointer-events-none opacity-0 group-hover/dup:opacity-100 transition-opacity duration-150 absolute left-0 bottom-full mb-1.5 z-40 w-64 whitespace-normal rounded-lg bg-slate-900 text-white text-[11px] font-medium leading-snug px-2.5 py-2 shadow-lg"
+                              >
+                                {isBn ? dupMatch.reasonBn : dupMatch.reasonEn}
+                              </span>
                             </span>
                           )}
                         </div>

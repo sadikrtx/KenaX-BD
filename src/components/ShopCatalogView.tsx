@@ -15,7 +15,7 @@ import {
   HomeSliderSectionsSettings,
 } from '../types';
 import { ProductCard, type ProductReviewStats } from './ProductCard';
-import { resolveTrueColorHex } from '../utils/storefrontHelpers';
+import { getProductComputedDiscountPercent } from '../utils/storefrontHelpers';
 import {
   doesProductMatchHomeCollection,
   getHomeCollectionLabel,
@@ -82,6 +82,7 @@ export interface ShopCatalogViewProps {
   homeSliderSections?: HomeSliderSectionsSettings;
   reviewStatsByProductId?: Record<string, ProductReviewStats>;
   lowStockThreshold?: number;
+  isLoading?: boolean;
 }
 
 const SIZE_ORDER: Record<string, number> = {
@@ -218,7 +219,8 @@ export function extractProductColors(
     const name = String(rawName || '').trim();
     if (!name) return;
     const key = name.toLowerCase();
-    const validHex = resolveTrueColorHex(name, rawHex);
+    const cleanedHex = String(rawHex || '').trim();
+    const validHex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(cleanedHex) ? cleanedHex : null;
     const existing = map.get(key);
     if (!existing) {
       map.set(key, { name, hex: validHex });
@@ -297,12 +299,7 @@ export function extractProductColors(
 }
 
 export function isProductDiscounted(product: Product): boolean {
-  const price = Number(product.price || 0);
-  const orig = Number(product.originalPrice || 0);
-  if (orig > price && price > 0) return true;
-  if (typeof product.discountPercent === 'number' && product.discountPercent > 0) return true;
-  if (product.discountType === 'flat' && Number(product.discountValue || 0) > 0) return true;
-  return false;
+  return getProductComputedDiscountPercent(product) > 0;
 }
 
 export function isProductInStock(product: Product): boolean {
@@ -487,6 +484,7 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
   homeSliderSections,
   reviewStatsByProductId,
   lowStockThreshold = 5,
+  isLoading = false,
 }) => {
   const { language, t } = useLanguage();
   const isBn = language === 'bn';
@@ -520,8 +518,8 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
   const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false);
   useHistoryModal(isMobileFilterOpen, () => setIsMobileFilterOpen(false), 'shop-mobile-filter-sheet');
 
-  // Desktop sidebar open state (default open on desktop)
-  const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
+  // Desktop sidebar open state (collapsed by default — opens when user clicks Filters)
+  const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(false);
 
   // Track which dual-slider thumb was last touched so handles never lock together
   const [activePriceThumb, setActivePriceThumb] = useState<'min' | 'max'>('max');
@@ -661,14 +659,6 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
       if (!hasMatch) return false;
     }
 
-    if (omitFacet !== 'color' && filterState.selectedColors.length > 0) {
-      const pColors = extractProductColors(p, variantTypes).map((c) => c.name.toLowerCase());
-      const hasMatch = filterState.selectedColors.some((sel) =>
-        pColors.includes(sel.toLowerCase())
-      );
-      if (!hasMatch) return false;
-    }
-
     if (omitFacet !== 'inStock' && filterState.inStockOnly) {
       if (!isProductInStock(p)) return false;
     }
@@ -714,49 +704,6 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
       )
       .sort((a, b) => sortSizeLabelsNaturally(a.label, b.label));
   }, [baseListingProducts, filterState, effectiveMinPrice, effectiveMaxPrice, variantTypes]);
-
-  // 4. Available Colors with TRUE stored color hex (or null if genuinely unstored) and product counts
-  const availableColors = useMemo(() => {
-    const pool = baseListingProducts.filter((p) => matchesFilters(p, 'color'));
-    const colorMap = new Map<string, { name: string; hex: string | null; count: number }>();
-
-    baseListingProducts.forEach((p) => {
-      extractProductColors(p, variantTypes).forEach((c) => {
-        const key = c.name.toLowerCase();
-        const existing = colorMap.get(key);
-        if (!existing) {
-          colorMap.set(key, { name: c.name, hex: c.hex, count: 0 });
-        } else if (!existing.hex && c.hex) {
-          existing.hex = c.hex;
-        }
-      });
-    });
-
-    pool.forEach((p) => {
-      const seen = new Set<string>();
-      extractProductColors(p, variantTypes).forEach((c) => {
-        const key = c.name.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          const entry = colorMap.get(key);
-          if (entry) entry.count += 1;
-        }
-      });
-    });
-
-    return Array.from(colorMap.values()).filter(
-      (item) =>
-        item.count > 0 ||
-        filterState.selectedColors.some((c) => c.toLowerCase() === item.name.toLowerCase())
-    );
-  }, [baseListingProducts, filterState, effectiveMinPrice, effectiveMaxPrice, variantTypes]);
-
-  // Map color name (lowercase) -> true stored hex for Active Filter Chips
-  const colorHexLookup = useMemo(() => {
-    const lookup = new Map<string, string | null>();
-    availableColors.forEach((c) => lookup.set(c.name.toLowerCase(), c.hex));
-    return lookup;
-  }, [availableColors]);
 
   // 5. Categories & Sub-categories derived from real products (hide 0-match categories unless selected)
   const sidebarCategories = useMemo(() => {
@@ -904,16 +851,6 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
     onChangeFilterState({ ...filterState, selectedSizes: nextSizes });
   };
 
-  const handleToggleColor = (colorName: string) => {
-    const exists = filterState.selectedColors.some(
-      (c) => c.toLowerCase() === colorName.toLowerCase()
-    );
-    const nextColors = exists
-      ? filterState.selectedColors.filter((c) => c.toLowerCase() !== colorName.toLowerCase())
-      : [...filterState.selectedColors, colorName];
-    onChangeFilterState({ ...filterState, selectedColors: nextColors });
-  };
-
   const handleMinPriceChange = (val: number) => {
     const clamped = Math.max(priceBounds.min, Math.min(Math.round(val), effectiveMaxPrice));
     onChangeFilterState({
@@ -1026,15 +963,6 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
       });
     });
 
-    filterState.selectedColors.forEach((col) => {
-      chips.push({
-        id: `color_${col}`,
-        label: `${t('রং', 'Color')}: ${col}`,
-        swatchHex: colorHexLookup.get(col.toLowerCase()) ?? null,
-        onRemove: () => handleToggleColor(col),
-      });
-    });
-
     if (filterState.inStockOnly) {
       chips.push({
         id: 'in_stock',
@@ -1070,7 +998,6 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
     effectiveMinPrice,
     effectiveMaxPrice,
     filterState,
-    colorHexLookup,
     homeSliderSections,
     language,
     isBn,
@@ -1287,56 +1214,7 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
         </section>
       )}
 
-      {/* 3. রং / Color — Real Colour Swatches (true stored colour) or Named Chip if unstored */}
-      {availableColors.length > 0 && (
-        <section className="pt-4 border-t border-[#EDE7DD] space-y-2.5">
-          <h3 className="text-sm font-extrabold text-[#1B1B1B]">{t('রং', 'Color')}</h3>
-          <div className="flex flex-wrap gap-2">
-            {availableColors.map((col) => {
-              const isSelected = filterState.selectedColors.some(
-                (c) => c.toLowerCase() === col.name.toLowerCase()
-              );
-              const lightSwatch = col.hex ? isLightCssColor(col.hex) : false;
-              return (
-                <button
-                  key={col.name}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => handleToggleColor(col.name)}
-                  className={`min-h-[36px] inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-colors cursor-pointer border ${
-                    isSelected
-                      ? 'bg-[#ECF5F3] border-[#0E6B5C] text-[#0E6B5C] font-extrabold ring-1 ring-[#0E6B5C]'
-                      : 'bg-white border-[#DDD6CA] text-[#1B1B1B] hover:border-[#0E6B5C] font-semibold'
-                  }`}
-                >
-                  {col.hex ? (
-                    <span
-                      className="w-4 h-4 rounded-full border border-[#1B1B1B]/25 shrink-0 flex items-center justify-center shadow-2xs"
-                      style={{ backgroundColor: col.hex }}
-                      aria-hidden="true"
-                    >
-                      {isSelected && (
-                        <Check
-                          className={`w-2.5 h-2.5 ${
-                            lightSwatch ? 'text-[#1B1B1B]' : 'text-white'
-                          }`}
-                          strokeWidth={3}
-                        />
-                      )}
-                    </span>
-                  ) : null}
-                  <span className="truncate max-w-[130px]">{col.name}</span>
-                  <span className="text-[11px] text-[#5C5A57] font-bold tabular-nums">
-                    ({fmtNum(col.count)})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* 4. ক্যাটাগরি / Category — Real categories & subcategories with product counts */}
+      {/* 3. ক্যাটাগরি / Category — Real categories & subcategories with product counts */}
       {sidebarCategories.items.length > 0 && (
         <section className="pt-4 border-t border-[#EDE7DD] space-y-2.5">
           <h3 className="text-sm font-extrabold text-[#1B1B1B]">{t('ক্যাটাগরি', 'Category')}</h3>
@@ -1606,9 +1484,11 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
                       ? getHomeCollectionLabel(filterState.collection, homeSliderSections)
                       : t('সব পণ্য', 'All Products')}
           </h1>
-          <span className="text-xs sm:text-sm font-semibold text-[#5C5A57] tabular-nums">
-            · {fmtNum(filteredAndSortedProducts.length)} {t('টি পণ্য', 'Products')}
-          </span>
+          {!(isLoading && products.length === 0) && (
+            <span className="text-xs sm:text-sm font-semibold text-[#5C5A57] tabular-nums">
+              · {fmtNum(filteredAndSortedProducts.length)} {t('টি পণ্য', 'Products')}
+            </span>
+          )}
         </div>
       </div>
 
@@ -1832,7 +1712,23 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
 
         {/* Product Grid Area */}
         <div className="flex-1 w-full min-w-0">
-          {filteredAndSortedProducts.length === 0 ? (
+          {isLoading && products.length === 0 ? (
+            <div className={productGridClass}>
+              {Array.from({ length: 8 }).map((_, idx) => (
+                <div
+                  key={`shop-skel-${idx}`}
+                  className="bg-white rounded-xl border border-[#EDE7DD] overflow-hidden animate-pulse"
+                >
+                  <div className="aspect-square bg-[#F3EEE6]" />
+                  <div className="p-3 space-y-2">
+                    <div className="h-3.5 bg-[#EDE7DD] rounded w-3/4" />
+                    <div className="h-3 bg-[#F3EEE6] rounded w-1/2" />
+                    <div className="h-8 bg-[#EDE7DD] rounded-lg w-full mt-2" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : filteredAndSortedProducts.length === 0 ? (
             <div className="py-12 px-4 text-center max-w-md mx-auto space-y-4">
               <p className="sf-serif text-lg font-bold text-[#1B1B1B]">
                 {searchQuery.trim()

@@ -42,11 +42,12 @@ import type {
 } from '../../lib/integrationCatalogue';
 import {
   createCustomPermissionSection,
-  fetchIntegrationsHub,
   fetchPermissionsOverview,
   INTEGRATIONS_UPDATED_EVENT,
   PERMISSIONS_UPDATED_EVENT,
 } from '../../lib/integrationsApiClient';
+import { GMAIL_CONNECTION_UPDATED_EVENT } from '../../lib/emailService';
+import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver';
 
 // ============================================================================
 // 1. SIDEBAR SECTION & DASHBOARD TAB HIERARCHY (Mirrors AdminSidebar + Settings)
@@ -1342,7 +1343,7 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
   const loadPermissionsMetaState = useCallback(async () => {
     try {
       const [hubRes, overviewRes] = await Promise.all([
-        fetchIntegrationsHub().catch(() => null),
+        resolveCanonicalIntegrationsHub().catch(() => null),
         fetchPermissionsOverview().catch(() => null),
       ]);
 
@@ -1398,9 +1399,11 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
     const onSync = () => loadPermissionsMetaState();
     window.addEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
     window.addEventListener(PERMISSIONS_UPDATED_EVENT, onSync);
+    window.addEventListener(GMAIL_CONNECTION_UPDATED_EVENT, onSync);
     return () => {
       window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
       window.removeEventListener(PERMISSIONS_UPDATED_EVENT, onSync);
+      window.removeEventListener(GMAIL_CONNECTION_UPDATED_EVENT, onSync);
     };
   }, [loadPermissionsMetaState]);
 

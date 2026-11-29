@@ -96,6 +96,75 @@ export function isNonRevenueOrder(order: Order | any): boolean {
   return bucket === 'cancelled' || bucket === 'spam' || bucket === 'returned' || bucket === 'failed_delivery';
 }
 
+export const UNIFIED_TEST_ORDER_PATTERN =
+  /\b(test|testing|demo|verify|verification|audit|qa|sample|dummy|fake|check)\b|টেস্ট|পরীক্ষা|ভেরিফিকেশন|ডেমো/i;
+
+export const UNIFIED_TEST_DUMMY_PHONES = new Set([
+  '01700000000',
+  '01800000000',
+  '01900000000',
+  '01600000000',
+  '01500000000',
+  '01300000000',
+  '01400000000',
+  '01111111111',
+  '01234567890',
+  '01000000000',
+  '00000000000',
+]);
+
+/**
+ * Single canonical test-order rule shared across Orders, Order Details, My Dashboard,
+ * Customers, Dashboard Overview, and Reports.
+ */
+export function isUnifiedTestOrder(order: Order | null | undefined | any): boolean {
+  if (!order) return false;
+  if (
+    order.isTestOrder === true ||
+    order.isTest === true ||
+    order.isVerificationOrder === true ||
+    order.dataMode === 'test' ||
+    order.isDemo === true
+  ) {
+    return true;
+  }
+
+  const rawPhone = String(
+    order.deliveryMobile || order.customerMobile || order.customerPhone || order.phone || ''
+  ).replace(/\D/g, '');
+  const normPhone =
+    rawPhone.startsWith('880') && rawPhone.length === 13
+      ? `0${rawPhone.slice(3)}`
+      : rawPhone.length === 10 && rawPhone.startsWith('1')
+      ? `0${rawPhone}`
+      : rawPhone;
+
+  if (
+    (rawPhone && UNIFIED_TEST_DUMMY_PHONES.has(rawPhone)) ||
+    (normPhone && UNIFIED_TEST_DUMMY_PHONES.has(normPhone))
+  ) {
+    return true;
+  }
+
+  const haystack = [
+    order.id,
+    order.siteOrderNumber,
+    order.customerName,
+    order.deliveryName,
+    order.customerEmail,
+    order.deliveryAddress,
+    order.fullAddress,
+    order.notes,
+    order.adminNotes,
+    order.orderNote,
+    order.adminNote,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return UNIFIED_TEST_ORDER_PATTERN.test(haystack);
+}
+
 /**
  * Deduplicate orders by canonical ID (keeping the entry with the most recent `updatedAt` or `createdAt`)
  * so duplicate imports or concurrent snapshots never double-count revenue or reserved inventory.
@@ -248,13 +317,7 @@ export function computeStoreSalesSummary(
   const liveOrders = (orders || []).filter((o: any) => {
     if (!o) return false;
     if (includeTest) return true;
-    return (
-      o.isTest !== true &&
-      o.isTestOrder !== true &&
-      o.isVerificationOrder !== true &&
-      o.dataMode !== 'test' &&
-      o.isDemo !== true
-    );
+    return !isUnifiedTestOrder(o);
   });
   const uniqueOrders = deduplicateOrdersById(liveOrders);
 

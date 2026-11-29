@@ -316,14 +316,10 @@ export function extractDiscountPercentagesFromText(text?: string | null): number
 export function getSingleProductDiscountPercent(p: Product): number {
   const orig = Number(p.originalPrice || 0);
   const price = Number(p.price || 0);
-  let pct = 0;
-  if (orig > price && orig > 0 && price >= 0) {
-    pct = Math.round(((orig - price) / orig) * 100);
-  } else if (typeof p.discountPercent === 'number' && p.discountPercent > 0) {
-    pct = Math.round(p.discountPercent);
-  } else if (typeof p.discount === 'number' && p.discount > 0 && p.discount <= 100) {
-    pct = Math.round(p.discount);
+  if (!Number.isFinite(orig) || !Number.isFinite(price) || orig <= price || orig <= 0 || price <= 0) {
+    return 0;
   }
+  const pct = Math.round(((orig - price) / orig) * 100);
   return Math.max(0, Math.min(99, pct));
 }
 

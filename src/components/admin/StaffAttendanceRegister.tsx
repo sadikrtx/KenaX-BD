@@ -81,6 +81,7 @@ const SHORT_CODE_EN: Record<string, string> = {
   absent: 'A',
   leave: 'L',
   weekly_off: 'W',
+  scheduled: 'S',
   not_yet: '—',
 };
 
@@ -90,6 +91,7 @@ const LABEL_EN: Record<string, string> = {
   absent: 'Absent',
   leave: 'Leave',
   weekly_off: 'Weekly Off',
+  scheduled: 'Scheduled (Upcoming)',
   not_yet: '—',
 };
 
@@ -162,16 +164,29 @@ export const StaffAttendanceRegister: React.FC<StaffAttendanceRegisterProps> = (
     setSelectedMonthKey(`${yy}-${mm}`);
   };
 
+  const isDayEditable = (day: ResolvedDayAttendance): boolean => {
+    if (!isSuperAdmin) return false;
+    if (day.dateKey > todayKey) return false;
+    if (day.labelBn === 'যোগদানের পূর্বে') return false;
+    return true;
+  };
+
   const handleOpenCellEdit = (member: AggregatedPerfStaffMember, day: ResolvedDayAttendance) => {
-    if (!isSuperAdmin) return;
+    if (!isDayEditable(day)) return;
     setEditingCell({ member, day });
-    setEditStatus(day.status === 'not_yet' ? 'present' : day.status);
+    setEditStatus(
+      day.status === 'not_yet' || day.status === 'scheduled' ? 'present' : day.status
+    );
     setEditLate(day.isLate);
     setEditNote(day.note || '');
   };
 
   const handleConfirmCellSave = async () => {
     if (!editingCell || savingCell) return;
+    if (editingCell.day.dateKey > todayKey) {
+      setEditingCell(null);
+      return;
+    }
     setSavingCell(true);
     try {
       await onSaveAttendanceOverride({
@@ -257,6 +272,8 @@ export const StaffAttendanceRegister: React.FC<StaffAttendanceRegisterProps> = (
         return 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700';
       case 'absent':
         return 'bg-rose-50 text-[#BE123C] border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800';
+      case 'scheduled':
+        return 'bg-indigo-50 text-indigo-700 border-indigo-200 border-dashed dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-700';
       default:
         return 'bg-slate-50 text-slate-400 border-slate-200/70 dark:bg-slate-800/40 dark:text-slate-500 dark:border-slate-700/60';
     }
@@ -336,6 +353,9 @@ export const StaffAttendanceRegister: React.FC<StaffAttendanceRegisterProps> = (
         <span className="px-2 py-0.5 rounded border bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
           {t('সা = সাপ্তাহিক ছুটি', 'W = Weekly Off')}
         </span>
+        <span className="px-2 py-0.5 rounded border border-dashed bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-700">
+          {t('নি = নির্ধারিত (আসন্ন)', 'S = Scheduled')}
+        </span>
         <span className="px-2 py-0.5 rounded border bg-amber-50 text-amber-900 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-700">
           {t(
             `হলুদ = দেরি (${settings.workStartTime}-এর পরে)`,
@@ -390,11 +410,12 @@ export const StaffAttendanceRegister: React.FC<StaffAttendanceRegisterProps> = (
                   {(sum?.days || []).map((day) => {
                     const code = isBn ? day.shortCodeBn : SHORT_CODE_EN[day.status] || '—';
                     const lbl = isBn ? day.labelBn : LABEL_EN[day.status] || '—';
+                    const canEdit = isDayEditable(day);
                     return (
                       <td key={day.dateKey} className="p-1 text-center">
                         <button
                           type="button"
-                          disabled={!isSuperAdmin}
+                          disabled={!canEdit}
                           onClick={() => handleOpenCellEdit(member, day)}
                           title={`${day.dateKey}: ${lbl}${
                             day.source === 'owner_override'
@@ -405,7 +426,7 @@ export const StaffAttendanceRegister: React.FC<StaffAttendanceRegisterProps> = (
                           }`}
                           className={`w-6 h-6 rounded-md border text-[10px] font-extrabold inline-flex items-center justify-center transition-transform ${renderBadgeClass(
                             day
-                          )} ${isSuperAdmin ? 'hover:scale-110 cursor-pointer' : 'cursor-default'}`}
+                          )} ${canEdit ? 'hover:scale-110 cursor-pointer' : 'cursor-default opacity-80'}`}
                         >
                           {code}
                         </button>
@@ -463,15 +484,16 @@ export const StaffAttendanceRegister: React.FC<StaffAttendanceRegisterProps> = (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                 {(sum?.days || []).map((day, idx) => {
                   const code = isBn ? day.shortCodeBn : SHORT_CODE_EN[day.status] || '—';
+                  const canEdit = isDayEditable(day);
                   return (
                     <button
                       key={day.dateKey}
                       type="button"
-                      disabled={!isSuperAdmin}
+                      disabled={!canEdit}
                       onClick={() => handleOpenCellEdit(member, day)}
                       className={`shrink-0 flex flex-col items-center justify-center w-9 py-1 rounded-xl border text-[10px] font-extrabold tabular-nums ${renderBadgeClass(
                         day
-                      )} ${isSuperAdmin ? 'cursor-pointer' : 'cursor-default'}`}
+                      )} ${canEdit ? 'cursor-pointer' : 'cursor-default opacity-80'}`}
                     >
                       <span className="text-[9px] opacity-70">{fmtDigits(idx + 1)}</span>
                       <span>{code}</span>

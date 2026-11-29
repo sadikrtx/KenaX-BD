@@ -1,6 +1,10 @@
-import type { Order, OrderStatus, CourierFraudReport, UserRole } from '../../../types/index.ts';
+import type { Order, OrderStatus, CourierFraudReport, SiteSettings, UserRole } from '../../../types/index.ts';
 import { getOrderSourceInfo } from '../../../utils/orderSourceTimeUtils';
-import { validateOrderStatusTransition } from '../../../utils/orderStatusMachine.ts';
+import {
+  findDuplicateOrderMatch,
+  validateOrderStatusTransition,
+  type OrderDuplicateMatchInfo,
+} from '../../../utils/orderStatusMachine.ts';
 
 export type OrderTabId =
   | 'all'
@@ -268,12 +272,19 @@ export function normalizePhoneKey(phone?: string): string {
   return digits;
 }
 
-export function computeDuplicateMaps(orders: Order[]): {
+export interface OrderDuplicateMaps {
   phoneCounts: Record<string, number>;
   ipCounts: Record<string, number>;
-} {
+  orderDuplicates: Record<string, OrderDuplicateMatchInfo>;
+}
+
+export function computeDuplicateMaps(
+  orders: Order[],
+  settings?: SiteSettings | null
+): OrderDuplicateMaps {
   const phoneCounts: Record<string, number> = {};
   const ipCounts: Record<string, number> = {};
+  const orderDuplicates: Record<string, OrderDuplicateMatchInfo> = {};
 
   for (const o of orders) {
     const phoneKey = normalizePhoneKey(o.customerMobile || o.deliveryMobile || o.phone);
@@ -286,7 +297,17 @@ export function computeDuplicateMaps(orders: Order[]): {
     }
   }
 
-  return { phoneCounts, ipCounts };
+  for (const o of orders) {
+    const phoneKey = normalizePhoneKey(o.customerMobile || o.deliveryMobile || o.phone);
+    if (phoneKey.length >= 8 && (phoneCounts[phoneKey] || 0) > 1) {
+      const match = findDuplicateOrderMatch(o, orders, settings);
+      if (match) {
+        orderDuplicates[o.id] = match;
+      }
+    }
+  }
+
+  return { phoneCounts, ipCounts, orderDuplicates };
 }
 
 export interface OrderFiltersState {
@@ -316,7 +337,7 @@ export function applyOrderFilters(
   tab: OrderTabId,
   searchQuery: string,
   filters: OrderFiltersState,
-  duplicateMaps: { phoneCounts: Record<string, number>; ipCounts: Record<string, number> },
+  duplicateMaps: OrderDuplicateMaps,
   fraudReports: Record<string, CourierFraudReport>,
   ipFilterOverride: string = 'all'
 ): Order[] {
@@ -429,14 +450,13 @@ export function applyOrderFilters(
 
     if (filters.duplicates !== 'all') {
       const selected = filters.duplicates.split(',').filter(Boolean);
-      const pKey = normalizePhoneKey(order.customerMobile || order.deliveryMobile || order.phone);
       const ip = String(order.customerIp || '').trim();
-      const isDupPhone = pKey.length >= 8 && (duplicateMaps.phoneCounts[pKey] || 0) > 1;
+      const isDupOrder = Boolean(duplicateMaps.orderDuplicates?.[order.id]);
       const isDupIp = Boolean(ip && (duplicateMaps.ipCounts[ip] || 0) > 1);
       const matched = selected.some((val) => {
-        if (val === 'duplicate_phone') return isDupPhone;
+        if (val === 'duplicate_phone') return isDupOrder;
         if (val === 'duplicate_ip') return isDupIp;
-        if (val === 'any_duplicate') return isDupPhone || isDupIp;
+        if (val === 'any_duplicate') return isDupOrder || isDupIp;
         return false;
       });
       if (!matched) return false;

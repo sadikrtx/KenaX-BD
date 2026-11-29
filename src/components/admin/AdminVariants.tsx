@@ -36,6 +36,7 @@ import {
   formatVariantValueDisplay,
   getProductsUsingVariantType,
   getProductsUsingVariantValue,
+  mergeVariantLibraryWithProducts,
   normalizeTypeAliasKey,
   removeVariantValueFromProduct,
   resolveVariantColorHex,
@@ -105,8 +106,8 @@ export const AdminVariants: React.FC<AdminVariantsProps> = ({
     hasPermission(currentRole, staffPermissions, 'products.edit');
 
   const sortedTypes = useMemo(
-    () => [...variantTypes].sort((a, b) => (a.order ?? 999) - (b.order ?? 999)),
-    [variantTypes]
+    () => mergeVariantLibraryWithProducts(variantTypes, products),
+    [variantTypes, products]
   );
 
   // Persisted view mode (per user; defaults to Card on first visit)

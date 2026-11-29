@@ -27,6 +27,7 @@ import { getVisibleStorefrontCategories } from '../utils/categoryTaxonomy';
 import { getEffectiveNavItems } from '../data/defaultNavItems';
 import { useLanguage } from '../context/LanguageContext';
 import {
+  computeProductDiscountPercent,
   countProductsForCategory,
   getStoreContactInfo,
 } from '../utils/storefrontHelpers';
@@ -148,7 +149,6 @@ export const Header: React.FC<HeaderProps> = ({
 
   useHistoryModal(isMobileMenuOpen, () => setIsMobileMenuOpen(false), 'header-mobile-menu');
   useHistoryModal(isStyle2SearchOpen, () => setIsStyle2SearchOpen(false), 'header-style2-search');
-  useHistoryModal(isCategoryMenuOpen, () => setIsCategoryMenuOpen(false), 'header-category-menu');
   const [isHeaderScrolled, setIsHeaderScrolled] = useState(false);
   const [mobileActiveTab, setMobileActiveTab] = useState<'categories' | 'menu'>('menu');
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
@@ -166,19 +166,22 @@ export const Header: React.FC<HeaderProps> = ({
   const accountDropdownRef = useRef<HTMLDivElement>(null);
   const categoryHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const categoryHoverOpenedAtRef = useRef<number>(0);
+  const accountHoverOpenedAtRef = useRef<number>(0);
 
-  // Pick ONE real discounted product for the slim dismissible top offer bar (no fake discounts, no countdown)
+  // Close desktop dropdowns whenever route/view changes
+  useEffect(() => {
+    setIsCategoryMenuOpen(false);
+    setIsAccountDropdownOpen(false);
+  }, [currentView]);
+
+  // Pick ONE real discounted product for the slim dismissible top offer bar (computed strictly from price vs originalPrice)
   const featuredDiscountOffer = useMemo(() => {
     if (!products || products.length === 0) return null;
     let best: { product: Product; discountPercent: number } | null = null;
     for (const p of products) {
       if (!p || p.status === 'draft' || p.status === 'archived') continue;
-      let pct = 0;
-      if (p.originalPrice && p.price && p.originalPrice > p.price) {
-        pct = Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100);
-      } else if (typeof p.discountPercent === 'number' && p.discountPercent > 0) {
-        pct = Math.round(p.discountPercent);
-      }
+      const pct = computeProductDiscountPercent(p.price, p.originalPrice);
       if (pct > 0 && (!best || pct > best.discountPercent)) {
         best = { product: p, discountPercent: pct };
       }
@@ -561,7 +564,7 @@ export const Header: React.FC<HeaderProps> = ({
                           }}
                           className="flex-1 py-2.5 px-2 text-left text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer"
                         >
-                          {cat.name}
+                          {language === 'bn' ? (cat.banglaName || cat.name) : cat.name}
                         </button>
                         {subs.length > 0 && (
                           <button
@@ -835,7 +838,10 @@ export const Header: React.FC<HeaderProps> = ({
                 className="relative hidden lg:block"
                 onMouseEnter={() => {
                   if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
-                  setIsAccountDropdownOpen(true);
+                  if (!isAccountDropdownOpen) {
+                    accountHoverOpenedAtRef.current = Date.now();
+                    setIsAccountDropdownOpen(true);
+                  }
                 }}
                 onMouseLeave={() => {
                   accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
@@ -844,7 +850,12 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   data-testid="fimon-desktop-account-btn"
-                  onClick={() => setIsAccountDropdownOpen((prev) => !prev)}
+                  onClick={() => {
+                    if (isAccountDropdownOpen && Date.now() - accountHoverOpenedAtRef.current < 400) {
+                      return;
+                    }
+                    setIsAccountDropdownOpen((prev) => !prev);
+                  }}
                   className="inline-flex min-w-[40px] min-h-[40px] items-center justify-center gap-1.5 px-2 rounded-xl text-slate-800 hover:bg-slate-100 hover:text-slate-950 transition-colors cursor-pointer"
                   aria-label={t('অ্যাকাউন্ট', 'Account')}
                 >
@@ -1214,7 +1225,10 @@ export const Header: React.FC<HeaderProps> = ({
               className="relative"
               onMouseEnter={() => {
                 if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
-                setIsAccountDropdownOpen(true);
+                if (!isAccountDropdownOpen) {
+                  accountHoverOpenedAtRef.current = Date.now();
+                  setIsAccountDropdownOpen(true);
+                }
               }}
               onMouseLeave={() => {
                 accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
@@ -1222,7 +1236,12 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <button
                 type="button"
-                onClick={() => setIsAccountDropdownOpen((prev) => !prev)}
+                onClick={() => {
+                  if (isAccountDropdownOpen && Date.now() - accountHoverOpenedAtRef.current < 400) {
+                    return;
+                  }
+                  setIsAccountDropdownOpen((prev) => !prev);
+                }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#1B1B1B] text-xs font-semibold transition-colors cursor-pointer"
                 aria-label={t('অ্যাকাউন্ট', 'Account')}
               >
@@ -1377,7 +1396,10 @@ export const Header: React.FC<HeaderProps> = ({
             className="relative h-full flex items-center"
             onMouseEnter={() => {
               if (categoryHoverTimer.current) clearTimeout(categoryHoverTimer.current);
-              setIsCategoryMenuOpen(true);
+              if (!isCategoryMenuOpen) {
+                categoryHoverOpenedAtRef.current = Date.now();
+                setIsCategoryMenuOpen(true);
+              }
             }}
             onMouseLeave={() => {
               categoryHoverTimer.current = setTimeout(() => setIsCategoryMenuOpen(false), 180);
@@ -1385,7 +1407,12 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <button
               type="button"
-              onClick={() => setIsCategoryMenuOpen((prev) => !prev)}
+              onClick={() => {
+                if (isCategoryMenuOpen && Date.now() - categoryHoverOpenedAtRef.current < 400) {
+                  return;
+                }
+                setIsCategoryMenuOpen((prev) => !prev);
+              }}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <Layers className="w-4 h-4" />
@@ -1417,7 +1444,7 @@ export const Header: React.FC<HeaderProps> = ({
                             : 'text-[#1B1B1B] hover:bg-white/70 hover:text-[#0E6B5C]'
                         }`}
                       >
-                        <span className="truncate">{cat.name}</span>
+                        <span className="truncate">{language === 'bn' ? (cat.banglaName || cat.name) : cat.name}</span>
                         <span className="flex items-center gap-1 text-[11px] text-[#9A968F] shrink-0">
                           {count > 0 && <span>{count}</span>}
                           <ChevronRight className="w-3.5 h-3.5" />
@@ -1432,7 +1459,9 @@ export const Header: React.FC<HeaderProps> = ({
                   {activeHoveredCat && (
                     <div className="space-y-4">
                       <div className="flex items-center justify-between border-b border-[#EDE7DD] pb-2.5">
-                        <h3 className="sf-serif text-base font-bold text-[#1B1B1B]">{activeHoveredCat.name}</h3>
+                        <h3 className="sf-serif text-base font-bold text-[#1B1B1B]">
+                          {language === 'bn' ? (activeHoveredCat.banglaName || activeHoveredCat.name) : activeHoveredCat.name}
+                        </h3>
                         <button
                           type="button"
                           onClick={() => {

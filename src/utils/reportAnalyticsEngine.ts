@@ -1027,6 +1027,22 @@ export function buildReportAnalyticsDataset(params: {
   const grossPlacedAmount = grossSales + discountsGiven + returnedAmount + cancelledAmount;
   const grossProfitAmount = grossSales - totalCogs;
 
+  const allPlacedContributors: PnLRowContributor[] = [
+    ...activeOrders.map((o) => {
+      const total = Math.max(0, Number(o.totalAmount ?? (o as any).total ?? 0) || 0);
+      const discount = Math.max(0, Number(o.discountAmount ?? o.discount ?? 0) || 0);
+      return {
+        id: `placed-${o.id}`,
+        label: `#${o.siteOrderNumber || o.id} · ${o.customerName || 'গ্রাহক'}`,
+        sublabel: summarizeOrderItemsBn(o),
+        date: o.createdAt ? formatReportBnDate(new Date(o.createdAt), true) : '—',
+        amount: total + discount,
+      };
+    }),
+    ...returnedContributors,
+    ...cancelledContributors,
+  ];
+
   const otherProfitsAmount = filteredOtherProfits.reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const deliveryExpensesList = filteredExpenses.filter(
     (e) => e.category === 'delivery' || e.category === 'shipping'
@@ -1050,7 +1066,7 @@ export function buildReportAnalyticsDataset(params: {
       labelBn: 'মোট বিক্রয় (ছাড়, ফেরত ও বাতিলের আগে)',
       operator: 'base',
       amount: grossPlacedAmount,
-      contributors: activeContributorsGross.slice(0, 20),
+      contributors: allPlacedContributors,
     },
     {
       id: 'returned_deduction',
@@ -1898,8 +1914,9 @@ export function buildReportAnalyticsDataset(params: {
   }));
 
   // ============================================================================
-  // SECTION 9: STAFF SUMMARY
+  // SECTION 9: STAFF SUMMARY (Real staff records ONLY; unmatched -> অনির্ধারিত)
   // ============================================================================
+  const UNASSIGNED_STAFF_KEY = '__unassigned__';
   const staffMap = new Map<
     string,
     {
@@ -1911,6 +1928,8 @@ export function buildReportAnalyticsDataset(params: {
       totalSales: number;
     }
   >();
+  const staffEmailToId = new Map<string, string>();
+  const staffNameToId = new Map<string, string>();
 
   for (const st of staffList || []) {
     if (!st || st.isRemoved) continue;
@@ -1922,6 +1941,12 @@ export function buildReportAnalyticsDataset(params: {
       deliveredOrdersCount: 0,
       totalSales: 0,
     });
+    const normEmail = String(st.email || '').trim().toLowerCase();
+    if (normEmail) staffEmailToId.set(normEmail, st.id);
+    const normName = String(st.name || '').trim().toLowerCase();
+    if (normName && !staffNameToId.has(normName)) {
+      staffNameToId.set(normName, st.id);
+    }
   }
 
   let totalAttributedOrders = 0;
@@ -1941,34 +1966,35 @@ export function buildReportAnalyticsDataset(params: {
         anyOrder.createdByStaffName ||
         ''
     ).trim();
-    const actorRole = String(
-      anyOrder.handledByStaffRole ||
-        anyOrder.confirmedByStaffRole ||
-        anyOrder.createdByStaffRole ||
+    const actorEmail = String(
+      anyOrder.handledByStaffEmail ||
+        anyOrder.confirmedByStaffEmail ||
         ''
-    ).trim();
+    )
+      .trim()
+      .toLowerCase();
 
-    if (!actorId && !actorName) continue;
-
-    // Match existing staff entry by ID or case-insensitive name
+    // Match STRICTLY against real staff records in staffList (ID -> email -> exact name).
+    // Never invent a phantom staff person from a stale or unrecognized name.
     let matchedKey: string | undefined;
     if (actorId && staffMap.has(actorId)) {
       matchedKey = actorId;
+    } else if (actorEmail && staffEmailToId.has(actorEmail)) {
+      matchedKey = staffEmailToId.get(actorEmail);
     } else if (actorName) {
       const lower = actorName.toLowerCase();
-      for (const [k, v] of staffMap.entries()) {
-        if (v.name.trim().toLowerCase() === lower) {
-          matchedKey = k;
-          break;
-        }
+      if (staffEmailToId.has(lower)) {
+        matchedKey = staffEmailToId.get(lower);
+      } else if (staffNameToId.has(lower)) {
+        matchedKey = staffNameToId.get(lower);
       }
     }
 
-    const key = matchedKey || actorId || `name:${actorName.toLowerCase()}`;
+    const key = matchedKey || UNASSIGNED_STAFF_KEY;
     const entry = staffMap.get(key) || {
-      staffId: actorId || key,
-      name: actorName || actorId,
-      roleLabelBn: getStaffRoleLabelBn(actorRole),
+      staffId: UNASSIGNED_STAFF_KEY,
+      name: 'অনির্ধারিত',
+      roleLabelBn: 'নির্ধারিত নয়',
       handledOrdersCount: 0,
       deliveredOrdersCount: 0,
       totalSales: 0,
@@ -1980,15 +2006,19 @@ export function buildReportAnalyticsDataset(params: {
     if (!isNonRevenueOrder(o)) {
       const amt = Math.max(0, Number(o.totalAmount ?? anyOrder.total ?? 0) || 0);
       entry.totalSales += amt;
-      totalAttributedSales += amt;
+      if (matchedKey) totalAttributedSales += amt;
     }
-    totalAttributedOrders += 1;
+    if (matchedKey) totalAttributedOrders += 1;
     staffMap.set(key, entry);
   }
 
   const staffRowsRaw = Array.from(staffMap.values())
     .filter((s) => s.handledOrdersCount > 0)
-    .sort((a, b) => b.totalSales - a.totalSales || b.handledOrdersCount - a.handledOrdersCount);
+    .sort((a, b) => {
+      if (a.staffId === UNASSIGNED_STAFF_KEY && b.staffId !== UNASSIGNED_STAFF_KEY) return 1;
+      if (b.staffId === UNASSIGNED_STAFF_KEY && a.staffId !== UNASSIGNED_STAFF_KEY) return -1;
+      return b.totalSales - a.totalSales || b.handledOrdersCount - a.handledOrdersCount;
+    });
   const staffShares = allocateRoundedPercentages(staffRowsRaw.map((s) => s.totalSales));
   const staffRows: ReportStaffRow[] = staffRowsRaw.map((s, idx) => ({
     ...s,

@@ -29,6 +29,7 @@ import type {
   Product,
   SiteSettings,
 } from '../../../../types/index.ts';
+import { getRealCustomerEmail } from '../../../../utils/customerEmailPlaceholder.ts';
 import {
   MANUAL_ORDER_SOURCE_OPTIONS,
   checkEditItemsStockWarnings,
@@ -175,9 +176,7 @@ export const OrderEditCreateForm: React.FC<OrderEditCreateFormProps> = ({
     cleanBDPhoneNumber(seed?.deliveryMobile || seed?.customerMobile || seed?.phone || '')
   );
   const [customerEmail, setCustomerEmail] = useState(
-    seed?.customerEmail && seed.customerEmail !== 'customer@kenaxbd.com'
-      ? seed.customerEmail
-      : ''
+    getRealCustomerEmail(seed?.customerEmail)
   );
   const [fullAddress, setFullAddress] = useState(
     seed?.fullAddress || seed?.deliveryAddress || seed?.address || ''

@@ -274,6 +274,35 @@ export function resolveVariantColorHex(name?: string, explicitHex?: string): str
     silver: '#94A3B8',
     টিল: '#0F766E',
     teal: '#0F766E',
+    wine: '#722F37',
+    ওয়াইন: '#722F37',
+    ওয়াইন: '#722F37',
+    'lite perple': '#C4B5FD',
+    'light purple': '#C4B5FD',
+    'lite purple': '#C4B5FD',
+    lavender: '#C4B5FD',
+    'lite wash': '#93C5FD',
+    'light wash': '#93C5FD',
+    'dark wash': '#1E3A5F',
+    beige: '#D6C7AE',
+    cream: '#FEF3C7',
+    'off white': '#F5F5F0',
+    olive: '#556B2F',
+    sky: '#38BDF8',
+    'sky blue': '#38BDF8',
+    mint: '#6EE7B7',
+    paste: '#99F6E4',
+    peach: '#FDBA74',
+    ash: '#9CA3AF',
+    charcoal: '#374151',
+    magenta: '#DB2777',
+    mustard: '#CA8A04',
+    rust: '#B45309',
+    chocolate: '#5C3A21',
+    coffee: '#6F4E37',
+    indigo: '#4338CA',
+    cyan: '#06B6D4',
+    aqua: '#22D3EE',
   };
 
   if (lookup[clean]) return lookup[clean];
@@ -388,6 +417,41 @@ export function resolveProductVariantSchema(
         };
       });
 
+    // Also merge any product.colorVariants entries not yet present in variationAxes
+    if (Array.isArray(product.colorVariants) && product.colorVariants.length > 0) {
+      let colorAxis = normalizedAxes.find((ax) => ax.kind === 'color' || isColorAxis(ax.typeName));
+      const colorLib = findMatchingLibraryType('রং', libList, 'color');
+      const extraColorValues: ProductVariantAxisValue[] = [];
+      product.colorVariants.forEach((cv: any) => {
+        const label = String(cv?.colorName || cv?.name || '').trim();
+        if (!label) return;
+        const exists = colorAxis?.values.some(
+          (v) => v.label.trim().toLowerCase() === label.toLowerCase()
+        ) || extraColorValues.some(
+          (v) => v.label.trim().toLowerCase() === label.toLowerCase()
+        );
+        if (!exists) {
+          extraColorValues.push({
+            label,
+            colorHex: resolveVariantColorHex(label, cv?.hexCode || cv?.colorCode),
+            imageUrl: cv?.imageUrl || (Array.isArray(cv?.images) ? cv.images[0] : undefined),
+          });
+        }
+      });
+      if (extraColorValues.length > 0) {
+        if (colorAxis) {
+          colorAxis.values = [...colorAxis.values, ...extraColorValues];
+        } else {
+          normalizedAxes.push({
+            typeId: colorLib?.id || 'vt-color',
+            typeName: colorLib?.name || 'রং',
+            kind: 'color',
+            values: extraColorValues,
+          });
+        }
+      }
+    }
+
     const normalizedVariants: ProductVariant[] = rawVariants.map((v, idx) => {
       const attrs: Record<string, string> = { ...(v.attributes || {}) };
       if (Object.keys(attrs).length === 0) {
@@ -459,6 +523,20 @@ export function resolveProductVariantSchema(
         label,
         colorHex: resolveVariantColorHex(label, c.hexCode || c.colorCode),
         imageUrl: c.imageUrl,
+      });
+    });
+  }
+
+  // Color variants (`colorVariants`)
+  if (Array.isArray(product.colorVariants) && product.colorVariants.length > 0) {
+    const colorAxis = ensureAxis('রং', 'color');
+    product.colorVariants.forEach((cv: any) => {
+      const label = String(cv?.colorName || cv?.name || '').trim();
+      if (!label) return;
+      addAxisValue(colorAxis, {
+        label,
+        colorHex: resolveVariantColorHex(label, cv?.hexCode || cv?.colorCode),
+        imageUrl: cv?.imageUrl || (Array.isArray(cv?.images) ? cv.images[0] : undefined),
       });
     });
   }
@@ -746,6 +824,115 @@ export function countProductsUsingVariantValue(
   allLibraryTypes?: VariantLibraryType[]
 ): number {
   return getProductsUsingVariantValue(libraryType, libraryValue, products, allLibraryTypes).length;
+}
+
+function makeLearnedValueSlug(raw: string): string {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9\u0980-\u09ff-]/g, '');
+  return clean || 'val';
+}
+
+/**
+ * Single Source of Truth Registry Merger:
+ * Combines the stored VariantLibraryType registry with all variant axes and values
+ * actually used across the live product catalog (`products`).
+ * - Preserves all existing registry types and values (including 0-used values untouched).
+ * - Never renames or translates product values — learns them verbatim (e.g. Black, Wine, Teal,
+ *   Lite perple, lite wash) so the Variants tab shows every real value with its true used-count
+ *   and the Product Editor picker exposes the same unified registry.
+ */
+export function mergeVariantLibraryWithProducts(
+  libraryTypes: VariantLibraryType[] | undefined,
+  products: Product[] | undefined
+): VariantLibraryType[] {
+  const baseSource =
+    Array.isArray(libraryTypes) && libraryTypes.length > 0
+      ? libraryTypes
+      : DEFAULT_VARIANT_TYPES;
+
+  // Deep-clone types & values so we never mutate caller state
+  const merged: VariantLibraryType[] = baseSource.map((vt, idx) => ({
+    ...vt,
+    order: vt.order ?? idx + 1,
+    values: Array.isArray(vt.values) ? vt.values.map((v) => ({ ...v })) : [],
+  }));
+
+  if (!Array.isArray(products) || products.length === 0) {
+    return merged.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+  }
+
+  for (const product of products) {
+    if (!product || (product as any).isDeleted) continue;
+    const schema = resolveProductVariantSchema(product, merged);
+
+    for (const axis of schema.axes) {
+      if (!axis || !axis.typeName || !Array.isArray(axis.values) || axis.values.length === 0) {
+        continue;
+      }
+
+      let targetType = merged.find((lt) => doesLibraryTypeMatchAxis(lt, axis));
+      if (!targetType) {
+        const nextOrder = merged.reduce((m, t) => Math.max(m, t.order ?? 0), 0) + 1;
+        targetType = {
+          id: axis.typeId || `vt-learned-${makeLearnedValueSlug(axis.typeName)}`,
+          name: axis.typeName,
+          kind: axis.kind || (isColorAxis(axis.typeName) ? 'color' : 'text'),
+          ...(axis.unit ? { unit: axis.unit } : {}),
+          isActive: true,
+          isDefaultStarter: false,
+          order: nextOrder,
+          values: [],
+        };
+        merged.push(targetType);
+      }
+
+      for (const axVal of axis.values) {
+        const rawLabel = String(axVal?.label || '').trim();
+        if (!rawLabel) continue;
+
+        const alreadyPresent = targetType.values.some((lv) =>
+          doesValueCandidateMatchLibraryValue(axVal, axis.unit, axis.kind, lv, targetType!)
+        );
+        if (alreadyPresent) continue;
+
+        const parsedMeasurement =
+          targetType.kind === 'measurement'
+            ? splitMeasurementValueAndUnit(rawLabel, axVal.unit || axis.unit || targetType.unit)
+            : null;
+        const learnedLabel = parsedMeasurement ? parsedMeasurement.label : rawLabel;
+        const learnedUnit = parsedMeasurement?.unit || axVal.unit || undefined;
+        const learnedHex =
+          targetType.kind === 'color'
+            ? resolveVariantColorHex(learnedLabel, axVal.colorHex)
+            : undefined;
+
+        const nextValOrder = targetType.values.length + 1;
+        const baseId = `vtv-learned-${targetType.id}-${makeLearnedValueSlug(
+          learnedUnit ? `${learnedLabel}-${learnedUnit}` : learnedLabel
+        )}`;
+        const uniqueId = targetType.values.some((v) => v.id === baseId)
+          ? `${baseId}-${nextValOrder}`
+          : baseId;
+
+        targetType.values.push({
+          id: uniqueId,
+          label: learnedLabel,
+          ...(learnedUnit ? { unit: learnedUnit } : {}),
+          ...(learnedHex ? { colorHex: learnedHex } : {}),
+          order: nextValOrder,
+        });
+      }
+
+      if (targetType.kind === 'measurement') {
+        targetType.values = sortMeasurementValuesNaturally(targetType.values, targetType.unit);
+      }
+    }
+  }
+
+  return merged.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
 }
 
 /**

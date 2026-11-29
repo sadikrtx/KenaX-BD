@@ -10,13 +10,17 @@ import type {
   CustomPermissionItemDef,
 } from '../../lib/integrationCatalogue.ts';
 import {
+  deriveGmailConnectionState,
   getActiveEmailTemplates,
   getActiveGmailSettings,
   GMAIL_CONNECTION_UPDATED_EVENT,
   invalidateEmailCache,
-  isGmailIntegrationVisible,
 } from '../../lib/emailService.ts';
-import { saveGmailAlertSettingsToDB } from '../../lib/firebase.ts';
+import { getEmailLogsFromDB, saveGmailAlertSettingsToDB } from '../../lib/firebase.ts';
+import {
+  getChannelStatusTone,
+  resolveCanonicalIntegrationsHub,
+} from '../../lib/notificationChannelsResolver.ts';
 import {
   getActiveGmailPermissions,
   GMAIL_PERMISSIONS_UPDATED_EVENT,
@@ -98,15 +102,42 @@ export const GmailPermissionsSection: React.FC<GmailPermissionsSectionProps> = (
   );
   const [showNewFolderModal, setShowNewFolderModal] = useState(false);
 
+  const [statusLabel, setStatusLabel] = useState<string>('সংযুক্ত');
+  const [statusTone, setStatusTone] = useState<'connected' | 'warning' | 'error' | 'disconnected'>('connected');
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
       invalidateEmailCache();
-      const [settingsData, templatesData] = await Promise.all([
+      const [settingsData, templatesData, logsData, hubRes] = await Promise.all([
         getActiveGmailSettings(),
         getActiveEmailTemplates(),
+        getEmailLogsFromDB(60).catch(() => []),
+        resolveCanonicalIntegrationsHub().catch(() => null),
       ]);
-      const isAdded = isGmailIntegrationVisible(settingsData);
+      const gmailHubRec = hubRes?.integrations?.find((x) => x.id === 'gmail');
+      const derived = deriveGmailConnectionState(settingsData, logsData);
+      const isDisconnectedInHub = Boolean(gmailHubRec?.disconnected);
+      const isAdded = !isDisconnectedInHub && (derived.isAdded || (gmailHubRec?.status === 'connected' || gmailHubRec?.status === 'partial'));
+
+      const effectiveStatus = isDisconnectedInHub
+        ? 'disconnected'
+        : derived.status !== 'not_connected'
+        ? derived.status
+        : gmailHubRec?.status || 'not_connected';
+
+      const nextLabel = isDisconnectedInHub
+        ? 'সংযোগ বিচ্ছিন্ন'
+        : derived.status !== 'not_connected'
+        ? derived.labelBn
+        : effectiveStatus === 'connected'
+        ? 'সংযুক্ত'
+        : effectiveStatus === 'partial'
+        ? 'আংশিক সেটআপ'
+        : 'সংযুক্ত নয়';
+
+      setStatusLabel(nextLabel);
+      setStatusTone(getChannelStatusTone(effectiveStatus, isDisconnectedInHub));
       setGmailSettings(settingsData);
       setVisible(isAdded);
       setTemplates(templatesData);
@@ -423,8 +454,8 @@ export const GmailPermissionsSection: React.FC<GmailPermissionsSectionProps> = (
         sectionId="gmail"
         title="Gmail"
         iconKey="gmail"
-        statusLabel="সংযুক্ত"
-        statusTone="connected"
+        statusLabel={statusLabel}
+        statusTone={statusTone}
         isFocused={isFocused}
         loading={loading}
         searchQuery={searchQuery}

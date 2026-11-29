@@ -617,21 +617,22 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
   useEffect(() => {
     const unsubscribe = subscribeToEventLogs((logs) => {
       setBrowserLogs(
-        logs.filter(
-          (l) =>
-            l.platform === 'tiktok' ||
-            (l.platform === 'all' && Boolean(savedPixelValid && savedTikTok.enabled))
-        )
+        savedPixelValid ? logs.filter((l) => l.platform === 'tiktok') : []
       );
     });
     return unsubscribe;
-  }, [savedPixelValid, savedTikTok.enabled]);
+  }, [savedPixelValid]);
 
   const fetchServerLogs = async () => {
+    if (!savedPixelValid) {
+      setServerLogs([]);
+      return;
+    }
     setIsLoadingLogs(true);
     try {
       const res = await fetch('/api/tiktok/logs');
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.toLowerCase().includes('application/json')) {
         const data = await res.json();
         if (Array.isArray(data)) {
           setServerLogs(data);
@@ -648,10 +649,11 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
 
   useEffect(() => {
     fetchServerLogs();
-  }, []);
+  }, [savedPixelValid]);
 
-  // Merge browserLogs and serverLogs into ONE unified log
+  // Merge browserLogs and serverLogs into ONE unified log (strictly empty when disconnected)
   const unifiedLogs: UnifiedTikTokEventLog[] = useMemo(() => {
+    if (!savedPixelValid) return [];
     const map = new Map<string, UnifiedTikTokEventLog>();
 
     for (const b of browserLogs) {
@@ -722,7 +724,7 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
     return Array.from(map.values()).sort(
       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
     );
-  }, [browserLogs, serverLogs]);
+  }, [browserLogs, serverLogs, savedPixelValid]);
 
   const latestEvent = unifiedLogs.length > 0 ? unifiedLogs[0] : null;
   const last7DaysEventsCount = useMemo(() => {
@@ -1986,7 +1988,7 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
               </p>
             </div>
             <ToggleSwitch
-              checked={Boolean(draftTikTok.enabled)}
+              checked={savedPixelValid && Boolean(draftTikTok.enabled)}
               disabled={!savedPixelValid}
               onChange={(next) =>
                 setDraftTikTok((prev) => ({ ...prev, enabled: next }))
@@ -2000,16 +2002,16 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
             <div className="space-y-4">
               <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200/80 overflow-hidden">
                 {TIKTOK_EVENT_DEFINITIONS.map((ev) => {
-                  const isChecked = Boolean(
-                    (draftTikTok.events || DEFAULT_TIKTOK_EVENTS)[ev.key]
-                  );
+                  const isChecked =
+                    savedPixelValid &&
+                    Boolean((draftTikTok.events || DEFAULT_TIKTOK_EVENTS)[ev.key]);
                   const stat = perEventStats[ev.tiktokName] || {
                     total: 0,
                     browserCount: 0,
                     serverCount: 0,
                     lastTimestamp: undefined,
                   };
-                  const showSilentChip = isChecked && stat.total === 0;
+                  const showSilentChip = savedPixelValid && isChecked && stat.total === 0;
 
                   return (
                     <div
@@ -2103,7 +2105,7 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
                   </p>
                 </div>
                 <ToggleSwitch
-                  checked={Boolean(draftTikTok.enableAdvancedMatching)}
+                  checked={savedPixelValid && Boolean(draftTikTok.enableAdvancedMatching)}
                   disabled={!savedPixelValid}
                   onChange={(next) =>
                     setDraftTikTok((prev) => ({

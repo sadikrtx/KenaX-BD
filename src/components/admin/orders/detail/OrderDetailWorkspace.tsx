@@ -1750,6 +1750,7 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
             <div className="order-5 md:order-none min-w-0">
               <OrderDeliveryCard
                 order={order}
+                allOrders={allOrders}
                 settings={settings}
                 canManageDelivery={canEditOrder || canChangeStatus}
                 canChangeStatus={canChangeStatus}
@@ -1791,6 +1792,7 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
               <OrderCustomerCard
                 order={order}
                 allOrders={allOrders}
+                settings={settings}
                 isReadOnly={isReadOnly}
                 canEditCustomer={canEditOrder && !editLocked}
                 isSuperAdmin={isSuperAdmin}
@@ -1824,6 +1826,7 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
             <div className="order-4 md:order-none min-w-0">
               <OrderFraudCard
                 order={order}
+                allOrders={allOrders}
                 settings={settings}
                 fraudReport={fraudReport || null}
                 isChecking={checkingFraud}

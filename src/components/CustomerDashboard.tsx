@@ -16,6 +16,7 @@ import {
   RefreshCw,
   ArrowRight,
   AlertCircle,
+  LogOut,
 } from 'lucide-react';
 import { Order, DeliveryAddress, Product, CustomerRecord, OrderItem } from '../types';
 import { normalizePhoneNumber, fetchCustomerOrdersFromDB } from '../lib/firebase';
@@ -53,6 +54,7 @@ interface CustomerDashboardProps {
   currentCustomer?: CustomerRecord | null;
   products?: Product[];
   onOpenCustomerAuth?: () => void;
+  onLogout?: () => void;
   initialTab?: 'orders' | 'cart' | 'addresses' | 'wishlist';
   onTabChange?: (tab: 'orders' | 'cart' | 'addresses' | 'wishlist') => void;
 }
@@ -77,6 +79,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
   onToggleWishlist,
   currentCustomer,
   onOpenCustomerAuth,
+  onLogout,
   initialTab,
   onTabChange,
 }) => {
@@ -438,6 +441,16 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                 >
                   {t('উইশলিস্ট', 'Wishlist')} ({wishlist.length})
                 </button>
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border-[1.5px] border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{t('লগ আউট', 'Log Out')}</span>
+                  </button>
+                )}
               </div>
             </div>
 

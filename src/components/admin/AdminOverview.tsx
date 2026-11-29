@@ -410,10 +410,10 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     [finFilteredOrders, products, excludeTestOrders]
   );
 
-  // B1: Unified Average Order Value (`মোট বিক্রয় ÷ ওই সময়ের মোট অর্ডার`) used in BOTH Hero KPI & Trend Footer
+  // B1: Unified Average Order Value (`সক্রিয় বিক্রয় ÷ সক্রিয় অর্ডার`, বাতিল/ফেরত বাদে) — identical to Reports
   const averageOrderValue = computeUnifiedAverageOrderValue(
     finSalesSummary.grossSales,
-    finFilteredOrders.length
+    finSalesSummary.validOrdersCount
   );
 
   const lowStockProducts = useMemo(
@@ -1942,17 +1942,24 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                 </div>
               </div>
 
-              <div className="mt-3 pt-3 border-t border-[#F1E8D3] dark:border-slate-800 flex items-center justify-between gap-2 text-xs tabular-nums w-full">
-                <span className="text-slate-600 dark:text-slate-300 truncate">
-                  {isBn ? 'গড় অর্ডার মূল্য:' : 'Avg Order Value:'}{' '}
-                  <strong className="text-[#0F766E] dark:text-teal-400">
-                    {formatDashboardTaka(averageOrderValue, isBn)}
-                  </strong>
-                </span>
-                <span className="text-slate-500 dark:text-slate-400 shrink-0">
-                  {formatDashboardNumber(deliveredOrders.length, isBn)}{' '}
-                  {isBn ? 'ডেলিভার্ড' : 'delivered'}
-                </span>
+              <div className="mt-3 pt-3 border-t border-[#F1E8D3] dark:border-slate-800 space-y-1 text-xs tabular-nums w-full">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-slate-300 truncate">
+                    {isBn ? 'গড় অর্ডার মূল্য:' : 'Avg Order Value:'}{' '}
+                    <strong className="text-[#0F766E] dark:text-teal-400">
+                      {formatDashboardTaka(averageOrderValue, isBn)}
+                    </strong>
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                    {formatDashboardNumber(deliveredOrders.length, isBn)}{' '}
+                    {isBn ? 'ডেলিভার্ড' : 'delivered'}
+                  </span>
+                </div>
+                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                  {isBn
+                    ? 'সক্রিয় বিক্রয় ÷ সক্রিয় অর্ডার (বাতিল/ফেরত বাদে)'
+                    : 'Active sales ÷ active orders (excl. cancelled/returned)'}
+                </p>
               </div>
             </button>
           )}
@@ -2456,6 +2463,9 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                 <p className="text-sm font-extrabold text-[#0F766E] dark:text-teal-400 mt-0.5">
                   {formatDashboardTaka(averageOrderValue, isBn)}
                 </p>
+                <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5">
+                  {isBn ? 'সক্রিয় বিক্রয় ÷ সক্রিয় অর্ডার' : 'Active sales ÷ active orders'}
+                </span>
               </div>
               <div>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 block">

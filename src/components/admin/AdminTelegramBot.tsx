@@ -32,7 +32,12 @@ import {
   type TelegramIntegrationDestinations,
   type TelegramLogFigures,
 } from '../../lib/telegramAutomationHelpers.ts';
-import { INTEGRATIONS_UPDATED_EVENT } from '../../lib/integrationsApiClient.ts';
+import {
+  dispatchIntegrationsUpdated,
+  INTEGRATIONS_UPDATED_EVENT,
+  isJsonApiResponse,
+} from '../../lib/integrationsApiClient.ts';
+import { resolveCanonicalAlertChannels } from '../../lib/notificationChannelsResolver.ts';
 import { toBanglaDigits } from '../../utils/orderStatusMachine.ts';
 import { TelegramTriggersTemplatesPanel } from './telegram/TelegramTriggersTemplatesPanel.tsx';
 import { TelegramBroadcastAndCommandsPanel } from './telegram/TelegramBroadcastAndCommandsPanel.tsx';
@@ -113,7 +118,7 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
   const loadIntegrationStatus = useCallback(async () => {
     try {
       const resp = await fetch('/api/telegram/status', { credentials: 'include' });
-      const data = await resp.json().catch(() => ({}));
+      const data = isJsonApiResponse(resp) ? await resp.json().catch(() => ({})) : null;
       if (resp.ok && data?.success) {
         setDestinations({
           connected: Boolean(data.connected),
@@ -128,7 +133,6 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
           consecutiveFailures: Number(data.health?.consecutiveFailures || 0),
           quietQueueCount: Number(data.quietQueueCount || 0),
         });
-        // Keep single-source botUsername cached for WhatsApp {{telegramBotUrl}}
         try {
           if (data.botUsername) {
             localStorage.setItem('kenax_telegram_bot_username', String(data.botUsername));
@@ -136,13 +140,39 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
             localStorage.removeItem('kenax_telegram_bot_username');
           }
         } catch {}
+        return;
       }
+    } catch {}
+
+    // Fallback: canonical channel resolver + Firestore settings
+    try {
+      const [channelsRes, tgDb] = await Promise.all([
+        resolveCanonicalAlertChannels().catch(() => null),
+        getTelegramSettingsFromDB().catch(() => null),
+      ]);
+      const tgCh = channelsRes?.channels?.find((c) => c.channel === 'Telegram');
+      const botUsername = String(tgCh?.publicConfig?.botUsername || tgDb?.botUsername || '');
+      const superAdminChatId = String(tgCh?.publicConfig?.chatId || tgDb?.superAdminChatId || '');
+      setDestinations({
+        connected: Boolean(tgCh?.connected),
+        botUsername,
+        botUrl: botUsername ? `https://t.me/${botUsername.replace(/^@/, '')}` : '',
+        superAdminChatId,
+        adminChatIds: Array.isArray(tgDb?.adminChatIds) ? tgDb!.adminChatIds! : [],
+        moderatorChatIds: Array.isArray(tgDb?.moderatorChatIds) ? tgDb!.moderatorChatIds! : [],
+        channelId: String(tgDb?.channelId || ''),
+        lastTestedAt: tgCh?.lastTestedAt || null,
+        lastTestMessageBn: tgCh?.lastTestMessageBn || null,
+        consecutiveFailures: 0,
+        quietQueueCount: 0,
+      });
     } catch {}
   }, []);
 
   const loadLogsAndSummary = useCallback(async () => {
     try {
       const resp = await fetch('/api/telegram/logs/summary', { credentials: 'include' });
+      if (!isJsonApiResponse(resp)) return;
       const data = await resp.json().catch(() => ({}));
       if (resp.ok && data?.success) {
         const fetchedLogs = Array.isArray(data.logs) ? data.logs : [];
@@ -157,6 +187,7 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
   const loadBroadcasts = useCallback(async () => {
     try {
       const resp = await fetch('/api/telegram/broadcasts', { credentials: 'include' });
+      if (!isJsonApiResponse(resp)) return;
       const data = await resp.json().catch(() => ({}));
       if (resp.ok && data?.success && Array.isArray(data.broadcasts)) {
         setBroadcasts(data.broadcasts);
@@ -209,6 +240,7 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
       };
       await saveTelegramSettingsToDB(sanitized);
       setSettings(sanitized);
+      dispatchIntegrationsUpdated();
       onRecordAudit?.(
         'Telegram Settings Updated',
         'Telegram Bot',

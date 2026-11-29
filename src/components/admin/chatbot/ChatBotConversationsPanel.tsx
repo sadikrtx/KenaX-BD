@@ -32,6 +32,7 @@ import {
   sendStaffHumanReply,
   updateChatBotRetention,
 } from '../../../lib/chatBotApiClient';
+import { CHATBOT_UNIFIED_UPDATED_EVENT } from '../../../lib/chatBotUnifiedSync';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -143,6 +144,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   useEffect(() => {
     loadList();
+  }, [loadList]);
+
+  useEffect(() => {
+    const onUnifiedUpdated = () => {
+      loadList();
+    };
+    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUnifiedUpdated);
+    return () => window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUnifiedUpdated);
   }, [loadList]);
 
   const handleStaffSend = async (e: React.FormEvent) => {

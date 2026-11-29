@@ -180,10 +180,14 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
       setOrderIdInput(initialOrder.id);
       if (cleanPhone) {
         setPhoneInput(cleanPhone);
-        const ref = { id: initialOrder.id, phone: cleanPhone };
-        saveLastTrackedOrder(ref);
-        setLastTracked(ref);
       }
+      const ref: LastTrackedOrderRef = {
+        id: initialOrder.id,
+        status: initialOrder.orderStatus || (initialOrder as any).status,
+        updatedAt: initialOrder.updatedAt || initialOrder.createdAt,
+      };
+      saveLastTrackedOrder(ref);
+      setLastTracked(ref);
       setNotFound(false);
       setOrderIdError('');
       setPhoneError('');
@@ -258,11 +262,11 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
 
       if (!matchedOrder) {
         try {
-          const verifiedServerOrder = await trackOrderViaServer(rawOrderId, rawPhone);
+          const verifiedServerOrder = await trackOrderViaServer(cleanQuery, rawPhone);
           if (verifiedServerOrder) {
             matchedOrder = verifiedServerOrder;
           } else {
-            const cloudOrder = await fetchSingleOrderFromDB(rawOrderId);
+            const cloudOrder = await fetchSingleOrderFromDB(cleanQuery);
             if (
               cloudOrder &&
               isOrderMatchingTrackingPhone(cloudOrder, rawPhone, customerRecords, currentCustomer)
@@ -281,7 +285,11 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
         setSearchedOrder(matchedOrder);
         setNotFound(false);
         onSelectTrackOrder?.(matchedOrder);
-        const ref: LastTrackedOrderRef = { id: matchedOrder.id, phone: rawPhone };
+        const ref: LastTrackedOrderRef = {
+          id: matchedOrder.id,
+          status: matchedOrder.orderStatus || (matchedOrder as any).status,
+          updatedAt: matchedOrder.updatedAt || matchedOrder.createdAt,
+        };
         saveLastTrackedOrder(ref);
         setLastTracked(ref);
       } else {
@@ -300,8 +308,19 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
   const handleQuickLastTracked = () => {
     if (!lastTracked || isSearching) return;
     setOrderIdInput(lastTracked.id);
-    setPhoneInput(lastTracked.phone);
-    executeLookup(lastTracked.id, lastTracked.phone);
+    setPhoneInput('');
+    setSearchedOrder(null);
+    setNotFound(false);
+    setOrderIdError('');
+    setPhoneError(
+      t(
+        'নিরাপত্তার জন্য অর্ডারের মোবাইল নম্বরটি আবার দিন',
+        'For your privacy, please re-enter the order mobile number'
+      )
+    );
+    window.setTimeout(() => {
+      document.getElementById('track-order-phone')?.focus();
+    }, 30);
   };
 
   const handleCopyTracking = (code: string) => {
@@ -347,6 +366,7 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
   const getStepLabel = (key: string, labelBn: string) => {
     if (isBn) return labelBn;
     switch (key) {
+      case 'ordered':
       case 'placed': return 'Order Placed';
       case 'confirmed': return 'Confirmed';
       case 'shipped': return 'Handed to Courier';

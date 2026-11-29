@@ -39,6 +39,14 @@ import {
   testAdminAiBrain,
   type ChatBotOverviewResponse,
 } from '../../lib/chatBotApiClient';
+import {
+  buildUnifiedBotOverviewFallback,
+  CHATBOT_UNIFIED_UPDATED_EVENT,
+  loadChatBotRuntimeSnapshot,
+  runClientStorefrontBotProbe,
+  saveChatBotRuntimeSnapshot,
+} from '../../lib/chatBotUnifiedSync';
+import { fetchIntegrationsSummary } from '../../lib/integrationsApiClient';
 import { ChatBotHeaderCard } from './chatbot/ChatBotHeaderCard';
 import { ChatBotSettingsPanel } from './chatbot/ChatBotSettingsPanel';
 import { ChatBotRuleMatrixPanel } from './chatbot/ChatBotRuleMatrixPanel';
@@ -209,12 +217,41 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     try {
       const data = await fetchChatBotOverview({ from: dateFrom, to: dateTo });
       setOverview(data);
+      const chosen =
+        data.brains.find((b) => b.id === siteSettings.aiBotActiveBrainId) ||
+        data.brains.find((b) => b.isConnected) ||
+        data.brains[0];
+      saveChatBotRuntimeSnapshot({
+        brains: data.brains,
+        connectedCount: data.connectedCount,
+        activeBrainId: chosen?.id,
+        lastTestedAt: chosen?.lastTestedAt,
+        lastTestOk: chosen?.lastTestOk,
+        lastTestMessage: chosen?.lastTestMessage,
+      }).catch(() => {});
     } catch {
-      // keep previous overview if transient network issue
+      const [runtimeSnapshot, intSummary] = await Promise.all([
+        loadChatBotRuntimeSnapshot(),
+        fetchIntegrationsSummary().catch(() => null),
+      ]);
+      const geminiItem = intSummary?.integrations?.find((i) => i.id === 'gemini');
+      const geminiConnectedFromHub = Boolean(
+        geminiItem &&
+          !geminiItem.disconnected &&
+          (geminiItem.status === 'connected' || geminiItem.secretMeta?.apiKey?.configured)
+      );
+      setOverview(
+        buildUnifiedBotOverviewFallback({
+          siteSettings,
+          orders,
+          runtimeSnapshot,
+          geminiConnectedFromHub,
+        })
+      );
     } finally {
       setLoadingOverview(false);
     }
-  }, [dateFrom, dateTo]);
+  }, [dateFrom, dateTo, siteSettings, orders]);
 
   useEffect(() => {
     loadOverview();
@@ -225,7 +262,11 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       loadOverview();
     };
     window.addEventListener(AI_BRAINS_UPDATED_EVENT, onUpdated);
-    return () => window.removeEventListener(AI_BRAINS_UPDATED_EVENT, onUpdated);
+    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+    return () => {
+      window.removeEventListener(AI_BRAINS_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+    };
   }, [loadOverview]);
 
   const brains: AiBrainConfig[] = overview?.brains || [];
@@ -258,17 +299,32 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     };
   }, [overview, clientTestOrders]);
 
-  // §2 Real live connection test
+  // §2 Real live connection test (server AI brain + storefront client rule/catalog fallback probe)
   const handleRunConnectionTest = async () => {
     if (!activeBrain) return;
     setTestingConnection(true);
     try {
       const res = await testAdminAiBrain(activeBrain.id, true);
+      if (!res.unavailable) {
+        await loadOverview();
+        if (res.ok) {
+          flashBanner('ok', `${activeBrain.name}: ${res.message}`);
+        } else {
+          flashBanner('err', `${activeBrain.name}: ${res.message}`);
+        }
+        return;
+      }
+
+      const probeRes = await runClientStorefrontBotProbe({
+        siteSettings,
+        products,
+        activeBrain,
+      });
       await loadOverview();
-      if (res.ok) {
-        flashBanner('ok', `${activeBrain.name}: ${res.message}`);
+      if (probeRes.ok) {
+        flashBanner('ok', `${activeBrain.name}: ${probeRes.message}`);
       } else {
-        flashBanner('err', `${activeBrain.name}: ${res.message}`);
+        flashBanner('err', `${activeBrain.name}: ${probeRes.message}`);
       }
     } catch (err: any) {
       flashBanner('err', err?.message || 'কানেকশন টেস্ট ব্যর্থ হয়েছে');

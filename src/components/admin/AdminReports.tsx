@@ -770,6 +770,7 @@ export const AdminReports: React.FC<AdminReportsProps> = ({
                 value: formatReportTaka(summaryStrip.averageOrderValue),
                 delta: summaryStrip.deltas?.averageOrderValue,
                 accent: 'text-slate-900 dark:text-white',
+                definition: 'সক্রিয় বিক্রয় ÷ সক্রিয় অর্ডার (বাতিল/ফেরত বাদে)',
               },
             ].map((cell) => (
               <div
@@ -782,6 +783,11 @@ export const AdminReports: React.FC<AdminReportsProps> = ({
                 <p className={`text-base sm:text-lg font-extrabold mt-1 ${cell.accent}`}>
                   {cell.value}
                 </p>
+                {'definition' in cell && cell.definition && (
+                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    {cell.definition}
+                  </p>
+                )}
                 {cell.delta && (
                   <p
                     className={`text-[11px] font-bold mt-0.5 ${

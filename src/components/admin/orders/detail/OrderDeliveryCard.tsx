@@ -42,6 +42,7 @@ import {
 
 interface OrderDeliveryCardProps {
   order: Order;
+  allOrders?: Order[];
   settings?: SiteSettings | null;
   canManageDelivery: boolean;
   canChangeStatus: boolean;
@@ -64,6 +65,7 @@ interface OrderDeliveryCardProps {
  */
 export const OrderDeliveryCard: React.FC<OrderDeliveryCardProps> = ({
   order,
+  allOrders,
   settings,
   canManageDelivery,
   canChangeStatus,
@@ -136,9 +138,9 @@ export const OrderDeliveryCard: React.FC<OrderDeliveryCardProps> = ({
   const trackingId = (order.trackingNumber || order.courierConsignmentId || '').trim();
   const trackingUrl = (order.trackingUrl || order.courierTrackingUrl || '').trim();
   const verification = courierEntry
-    ? getCourierVerificationState(courierEntry.id, settings, hubStatusMap)
+    ? getCourierVerificationState(courierEntry.id, settings, hubStatusMap, allOrders)
     : hubCustomMatch
-    ? getCourierVerificationState(hubCustomMatch.id, settings, hubStatusMap)
+    ? getCourierVerificationState(hubCustomMatch.id, settings, hubStatusMap, allOrders)
     : { status: 'untested' as const };
   const isCourierVerified = Boolean((courierEntry || hubCustomMatch) && verification.status === 'success');
   const whatsappDraftHref = useMemo(

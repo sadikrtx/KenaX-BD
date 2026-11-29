@@ -1689,14 +1689,22 @@ export function deriveGmailConnectionState(
   settings: Partial<GmailAlertSettings> | null | undefined,
   logs: EmailLog[] = []
 ): GmailConnectionStatusInfo {
-  const s = settings || {};
+  const s = (settings || {}) as Partial<GmailAlertSettings> & {
+    hasWebhookUrl?: boolean;
+    hasSmtpPass?: boolean;
+    hasConfiguredSender?: boolean;
+  };
+  const hasWebhook = Boolean(s.hasWebhookUrl || (s.webhookUrl && s.webhookUrl.trim().length > 0));
+  const hasSmtpPass = Boolean(s.hasSmtpPass || (s.smtpPass && s.smtpPass.trim().length > 0));
+  const rawSenderText = (s.smtpUser || s.senderEmail || '').trim();
+  const hasSenderEmail =
+    s.hasConfiguredSender === false
+      ? false
+      : Boolean(rawSenderText.length > 0);
+
   const method: GmailConnectionMethod =
     s.connectionMethod ||
-    (!s.smtpPass?.trim() && s.webhookUrl?.trim() ? 'smtp' : s.webhookUrl?.trim() ? 'webhook' : 'smtp');
-
-  const hasWebhook = Boolean(s.webhookUrl && s.webhookUrl.trim().length > 0);
-  const hasSmtpPass = Boolean(s.smtpPass && s.smtpPass.trim().length > 0);
-  const hasSenderEmail = Boolean((s.smtpUser || s.senderEmail || '').trim().length > 0);
+    (!hasSmtpPass && hasWebhook ? 'webhook' : 'smtp');
 
   // Latest success / error from logs or settings metadata
   const sortedLogs = [...logs].sort(
@@ -1727,7 +1735,6 @@ export function deriveGmailConnectionState(
     method === 'smtp' ? hasSenderEmail && hasSmtpPass : hasWebhook;
 
   if (!isConfiguredForMethod) {
-    // Today's exact state: webhookUrl or senderEmail exists, SMTP App Password missing -> আংশিক সেটআপ
     return {
       status: 'partial',
       labelBn: 'আংশিক সেটআপ',
@@ -1973,14 +1980,27 @@ export async function getActiveEmailTemplates(): Promise<Record<EmailTemplateTyp
 }
 
 export async function getActiveGmailSettings(): Promise<GmailAlertSettings> {
-  let settings: GmailAlertSettings = DEFAULT_GMAIL_SETTINGS;
+  let settings: GmailAlertSettings & { hasConfiguredSender?: boolean } = {
+    ...DEFAULT_GMAIL_SETTINGS,
+    hasConfiguredSender: false,
+  };
   if (cachedSettings) {
-    settings = cachedSettings;
+    settings = cachedSettings as GmailAlertSettings & { hasConfiguredSender?: boolean };
   } else {
     try {
       const fromDB = await getGmailAlertSettingsFromDB();
       if (fromDB) {
-        settings = { ...DEFAULT_GMAIL_SETTINGS, ...fromDB };
+        const rawSenderConfigured = Boolean(
+          (fromDB.smtpUser && fromDB.smtpUser.trim()) ||
+            (fromDB.senderEmail && fromDB.senderEmail.trim()) ||
+            (fromDB as any).hasSmtpPass ||
+            (fromDB as any).hasWebhookUrl
+        );
+        settings = {
+          ...DEFAULT_GMAIL_SETTINGS,
+          ...fromDB,
+          hasConfiguredSender: rawSenderConfigured,
+        };
       }
     } catch (err) {
       console.warn('[EmailService] Failed to load settings from DB:', err);

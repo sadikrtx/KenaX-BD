@@ -4,6 +4,13 @@ import type {
   ActivityLogRetentionDays,
   StaffUser,
 } from '../../../types';
+import {
+  formatActivityLogAction,
+  formatActivityLogDetails,
+  humanizeFieldKey,
+  maskSensitiveLogText,
+} from '../../../utils/activityLogFormatter';
+import { maskGatewayAccountNumber } from '../../../utils/paymentGatewaysHelpers';
 
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 
@@ -13,6 +20,14 @@ export function toBnNumber(val: number | string): string {
       ? Math.round(val).toLocaleString('en-US')
       : String(val);
   return formatted.replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
+}
+
+export function formatCount(val: number | string, isBn = true): string {
+  if (isBn) return toBnNumber(val);
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.round(val).toLocaleString('en-US');
+  }
+  return String(val);
 }
 
 export const MODULE_LABELS_BN: Record<string, string> = {
@@ -74,6 +89,29 @@ export const CHART_FALLBACK_PALETTE = [
   '#64748B',
 ];
 
+export const MODULE_LABELS_EN: Record<string, string> = {
+  orders: 'Orders',
+  products: 'Products',
+  inventory: 'Inventory',
+  staff: 'Staff',
+  roles: 'Roles & Permissions',
+  permissions: 'Permissions',
+  settings: 'Settings',
+  auth: 'Login & Security',
+  accounting: 'Accounting',
+  costs: 'Expenses & Profit',
+  payments: 'Payments',
+  integration: 'Integrations',
+  maintenance: 'Maintenance',
+  coupons: 'Coupons',
+  customers: 'Customers',
+  reviews: 'Reviews',
+  delivery: 'Delivery',
+  'courier khata': 'Courier Ledger',
+  system: 'System',
+  other: 'Other',
+};
+
 export function normalizeModuleKey(raw?: string | null): string {
   const v = String(raw || 'other').trim().toLowerCase();
   return v || 'other';
@@ -84,6 +122,14 @@ export function getModuleLabelBn(raw?: string | null): string {
   return MODULE_LABELS_BN[key] || (raw ? String(raw) : 'অন্যান্য');
 }
 
+export function getModuleLabel(raw?: string | null, isBn = true): string {
+  const key = normalizeModuleKey(raw);
+  if (isBn) {
+    return MODULE_LABELS_BN[key] || (raw ? String(raw) : 'অন্যান্য');
+  }
+  return MODULE_LABELS_EN[key] || (raw ? String(raw) : 'Other');
+}
+
 export function getModuleColor(raw: string, fallbackIndex = 0): string {
   const key = normalizeModuleKey(raw);
   return MODULE_COLORS[key] || CHART_FALLBACK_PALETTE[fallbackIndex % CHART_FALLBACK_PALETTE.length];
@@ -92,33 +138,43 @@ export function getModuleColor(raw: string, fallbackIndex = 0): string {
 export interface ActionCategoryInfo {
   key: string;
   labelBn: string;
+  labelEn: string;
+  label: string;
   color: string;
 }
 
-export function classifyActionType(log: ActivityLog): ActionCategoryInfo {
+export function classifyActionType(log: ActivityLog, isBn = true): ActionCategoryInfo {
+  const mk = (key: string, labelBn: string, labelEn: string, color: string): ActionCategoryInfo => ({
+    key,
+    labelBn,
+    labelEn,
+    label: isBn ? labelBn : labelEn,
+    color,
+  });
+
   if (log.isTombstone) {
-    return { key: 'cleanup', labelBn: 'লগ মুছে ফেলা (টুম্বস্টোন)', color: '#334155' };
+    return mk('cleanup', 'লগ মুছে ফেলা (টুম্বস্টোন)', 'Log Cleanup (Tombstone)', '#334155');
   }
   const action = String(log.action || '').toLowerCase();
   const mod = normalizeModuleKey(log.module);
 
   if (action.includes('failed login') || action.includes('login failed')) {
-    return { key: 'failed_login', labelBn: 'ব্যর্থ লগইন', color: '#DC2626' };
+    return mk('failed_login', 'ব্যর্থ লগইন', 'Failed Login', '#DC2626');
   }
   if (action.includes('logged in') || action.includes('login') || mod === 'auth') {
-    return { key: 'login', labelBn: 'লগইন', color: '#0284C7' };
+    return mk('login', 'লগইন', 'Login', '#0284C7');
   }
   if (action.includes('permission') || mod === 'permissions' || mod === 'roles') {
-    return { key: 'permission', labelBn: 'পারমিশন পরিবর্তন', color: '#0F766E' };
+    return mk('permission', 'পারমিশন পরিবর্তন', 'Permission Change', '#0F766E');
   }
   if (action.includes('maintenance') || mod === 'maintenance') {
-    return { key: 'maintenance', labelBn: 'মেইনটেন্যান্স', color: '#EA580C' };
+    return mk('maintenance', 'মেইনটেন্যান্স', 'Maintenance', '#EA580C');
   }
   if (action.includes('delete') || action.includes('removed') || action.includes('purge')) {
-    return { key: 'delete', labelBn: 'মুছে ফেলা', color: '#B91C1C' };
+    return mk('delete', 'মুছে ফেলা', 'Deletion', '#B91C1C');
   }
   if (action.includes('suspend') || action.includes('block')) {
-    return { key: 'suspend', labelBn: 'স্থগিত / ব্লক', color: '#D97706' };
+    return mk('suspend', 'স্থগিত / ব্লক', 'Suspend / Block', '#D97706');
   }
   if (
     mod === 'accounting' ||
@@ -128,49 +184,54 @@ export function classifyActionType(log: ActivityLog): ActionCategoryInfo {
     action.includes('profit') ||
     action.includes('payment')
   ) {
-    return { key: 'money', labelBn: 'আর্থিক কাজ', color: '#F2A007' };
+    return mk('money', 'আর্থিক কাজ', 'Financial Action', '#F2A007');
   }
   if (mod === 'integration' || action.includes('integration') || action.includes('webhook') || action.includes('smtp')) {
-    return { key: 'integration', labelBn: 'ইন্টিগ্রেশন', color: '#0E7490' };
+    return mk('integration', 'ইন্টিগ্রেশন', 'Integration', '#0E7490');
   }
   if (mod === 'orders' || action.includes('order')) {
-    return { key: 'order', labelBn: 'অর্ডার কাজ', color: '#0F766E' };
+    return mk('order', 'অর্ডার কাজ', 'Order Action', '#0F766E');
   }
   if (mod === 'products' || mod === 'inventory' || action.includes('product') || action.includes('stock')) {
-    return { key: 'product', labelBn: 'পণ্য ও স্টক', color: '#115E59' };
+    return mk('product', 'পণ্য ও স্টক', 'Products & Stock', '#115E59');
   }
   if (mod === 'staff' || action.includes('staff')) {
-    return { key: 'staff', labelBn: 'স্টাফ ব্যবস্থাপনা', color: '#14B8A6' };
+    return mk('staff', 'স্টাফ ব্যবস্থাপনা', 'Staff Management', '#14B8A6');
   }
   if (mod === 'settings' || action.includes('setting')) {
-    return { key: 'settings', labelBn: 'সেটিংস পরিবর্তন', color: '#475569' };
+    return mk('settings', 'সেটিংস পরিবর্তন', 'Settings Change', '#475569');
   }
   if (mod === 'coupons' || action.includes('coupon')) {
-    return { key: 'coupon', labelBn: 'কুপন', color: '#B45309' };
+    return mk('coupon', 'কুপন', 'Coupon', '#B45309');
   }
-  return { key: 'other', labelBn: 'অন্যান্য কাজ', color: '#64748B' };
+  return mk('other', 'অন্যান্য কাজ', 'Other Action', '#64748B');
 }
 
 export interface ActorIdentity {
   key: string;
   label: string;
   roleLabelBn: string;
+  roleLabel: string;
   isMuse: boolean;
 }
 
 export function getRoleLabelBn(role?: string): string {
-  const r = String(role || '').trim().toLowerCase().replace(/\s+/g, '_');
-  if (r === 'super_admin') return 'সুপার অ্যাডমিন';
-  if (r === 'admin') return 'অ্যাডমিন';
-  if (r === 'manager') return 'ম্যানেজার';
-  if (r === 'moderator') return 'মডারেটর';
-  if (r === 'integration') return 'Muse AI';
-  if (r === 'system') return 'সিস্টেম';
-  if (r === 'unknown') return 'অপরিচিত';
-  return role || 'স্টাফ';
+  return getRoleLabel(role, true);
 }
 
-export function getActorIdentity(log: ActivityLog): ActorIdentity {
+export function getRoleLabel(role?: string, isBn = true): string {
+  const r = String(role || '').trim().toLowerCase().replace(/\s+/g, '_');
+  if (r === 'super_admin') return isBn ? 'সুপার অ্যাডমিন' : 'Super Admin';
+  if (r === 'admin') return isBn ? 'অ্যাডমিন' : 'Admin';
+  if (r === 'manager') return isBn ? 'ম্যানেজার' : 'Manager';
+  if (r === 'moderator') return isBn ? 'মডারেটর' : 'Moderator';
+  if (r === 'integration') return 'Muse AI';
+  if (r === 'system') return isBn ? 'সিস্টেম' : 'System';
+  if (r === 'unknown') return isBn ? 'অপরিচিত' : 'Unknown';
+  return role || (isBn ? 'স্টাফ' : 'Staff');
+}
+
+export function getActorIdentity(log: ActivityLog, isBn = true): ActorIdentity {
   const roleLow = String(log.staffRole || '').toLowerCase();
   const nameRaw = String(log.staffName || 'System').trim();
   const nameLow = nameRaw.toLowerCase();
@@ -185,16 +246,19 @@ export function getActorIdentity(log: ActivityLog): ActorIdentity {
       key: 'muse_ai',
       label: 'Muse AI',
       roleLabelBn: 'Muse AI',
+      roleLabel: 'Muse AI',
       isMuse: true,
     };
   }
 
   const emailNorm = String(log.staffEmail || '').trim().toLowerCase();
   const key = emailNorm || `name:${nameLow}`;
+  const roleLabel = getRoleLabel(log.staffRole, isBn);
   return {
     key,
     label: nameRaw || emailNorm || 'System',
-    roleLabelBn: getRoleLabelBn(log.staffRole),
+    roleLabelBn: getRoleLabel(log.staffRole, true),
+    roleLabel,
     isMuse: false,
   };
 }
@@ -244,11 +308,11 @@ export function getDhakaHour(ts: string): number {
   return Number.isFinite(h) ? h % 24 : -1;
 }
 
-export function formatDhakaAbsolute(ts: string): string {
+export function formatDhakaAbsolute(ts: string, isBn = true): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return '—';
   try {
-    return new Intl.DateTimeFormat('bn-BD', {
+    return new Intl.DateTimeFormat(isBn ? 'bn-BD' : 'en-GB', {
       timeZone: 'Asia/Dhaka',
       day: '2-digit',
       month: 'short',
@@ -262,12 +326,12 @@ export function formatDhakaAbsolute(ts: string): string {
   }
 }
 
-export function formatDhakaShortDate(tsOrYmd: string): string {
+export function formatDhakaShortDate(tsOrYmd: string, isBn = true): string {
   const raw = /^\d{4}-\d{2}-\d{2}$/.test(tsOrYmd) ? `${tsOrYmd}T12:00:00+06:00` : tsOrYmd;
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) return tsOrYmd;
   try {
-    return new Intl.DateTimeFormat('bn-BD', {
+    return new Intl.DateTimeFormat(isBn ? 'bn-BD' : 'en-GB', {
       timeZone: 'Asia/Dhaka',
       day: '2-digit',
       month: 'short',
@@ -277,12 +341,12 @@ export function formatDhakaShortDate(tsOrYmd: string): string {
   }
 }
 
-export function formatDhakaFullDate(tsOrYmd: string): string {
+export function formatDhakaFullDate(tsOrYmd: string, isBn = true): string {
   const raw = /^\d{4}-\d{2}-\d{2}$/.test(tsOrYmd) ? `${tsOrYmd}T12:00:00+06:00` : tsOrYmd;
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) return tsOrYmd;
   try {
-    return new Intl.DateTimeFormat('bn-BD', {
+    return new Intl.DateTimeFormat(isBn ? 'bn-BD' : 'en-GB', {
       timeZone: 'Asia/Dhaka',
       day: '2-digit',
       month: 'short',
@@ -293,20 +357,25 @@ export function formatDhakaFullDate(tsOrYmd: string): string {
   }
 }
 
-export function formatRelativeBn(ts: string, nowMs: number = Date.now()): string {
+export function formatRelativeTime(ts: string, isBn = true, nowMs: number = Date.now()): string {
   const t = Date.parse(ts);
   if (Number.isNaN(t)) return '';
   const diffSec = Math.floor((nowMs - t) / 1000);
-  if (diffSec < 45) return 'এইমাত্র';
+  if (diffSec < 45) return isBn ? 'এইমাত্র' : 'Just now';
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${toBnNumber(diffMin)} মিনিট আগে`;
+  if (diffMin < 60) return isBn ? `${toBnNumber(diffMin)} মিনিট আগে` : `${diffMin}m ago`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${toBnNumber(diffHr)} ঘণ্টা আগে`;
+  if (diffHr < 24) return isBn ? `${toBnNumber(diffHr)} ঘণ্টা আগে` : `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 30) return `${toBnNumber(diffDay)} দিন আগে`;
+  if (diffDay < 30) return isBn ? `${toBnNumber(diffDay)} দিন আগে` : `${diffDay}d ago`;
   const diffMonth = Math.floor(diffDay / 30);
-  if (diffMonth < 12) return `${toBnNumber(diffMonth)} মাস আগে`;
-  return `${toBnNumber(Math.floor(diffDay / 365))} বছর আগে`;
+  if (diffMonth < 12) return isBn ? `${toBnNumber(diffMonth)} মাস আগে` : `${diffMonth}mo ago`;
+  const years = Math.floor(diffDay / 365);
+  return isBn ? `${toBnNumber(years)} বছর আগে` : `${years}y ago`;
+}
+
+export function formatRelativeBn(ts: string, nowMs: number = Date.now()): string {
+  return formatRelativeTime(ts, true, nowMs);
 }
 
 // ============================================================================
@@ -316,8 +385,9 @@ export function formatRelativeBn(ts: string, nowMs: number = Date.now()): string
 export function computeWeeklySummary(
   logs: ActivityLog[],
   currentStaff?: StaffUser | null,
-  nowMs: number = Date.now()
-): { selfCount: number; museCount: number; otherStaffCount: number; totalWeek: number; textBn: string } {
+  nowMs: number = Date.now(),
+  isBn = true
+): { selfCount: number; museCount: number; otherStaffCount: number; totalWeek: number; textBn: string; text: string } {
   const cutoff = nowMs - 7 * 24 * 60 * 60 * 1000;
   let selfCount = 0;
   let museCount = 0;
@@ -327,7 +397,7 @@ export function computeWeeklySummary(
     if (log.isTombstone) continue;
     const t = Date.parse(log.timestamp);
     if (Number.isNaN(t) || t < cutoff) continue;
-    const actor = getActorIdentity(log);
+    const actor = getActorIdentity(log, isBn);
     if (actor.isMuse) {
       museCount += 1;
     } else if (isCurrentUserLog(log, currentStaff)) {
@@ -338,12 +408,15 @@ export function computeWeeklySummary(
   }
 
   const totalWeek = selfCount + museCount + otherStaffCount;
+  const textBn = `গত ৭ দিনে — আপনি ${toBnNumber(selfCount)} টি কাজ · Muse AI ${toBnNumber(museCount)} টি · অন্যান্য সদস্য ${toBnNumber(otherStaffCount)} টি (সপ্তাহে মোট ${toBnNumber(totalWeek)} টি)`;
+  const textEn = `Last 7 days — You ${selfCount} · Muse AI ${museCount} · Other members ${otherStaffCount} (Total ${totalWeek})`;
   return {
     selfCount,
     museCount,
     otherStaffCount,
     totalWeek,
-    textBn: `এই সপ্তাহে — তুমি ${toBnNumber(selfCount)} টি কাজ · Muse AI ${toBnNumber(museCount)} টি · অন্য staff ${toBnNumber(otherStaffCount)} টি`,
+    textBn,
+    text: isBn ? textBn : textEn,
   };
 }
 
@@ -359,7 +432,22 @@ export const WIRED_COVERAGE_POINTS_BN: string[] = [
   'মেইনটেন্যান্স',
 ];
 
-export function computeEntryDateBounds(logs: ActivityLog[]): { firstDate: string | null; lastDate: string | null } {
+export const WIRED_COVERAGE_POINTS_EN: string[] = [
+  'Order status & edits',
+  'Product create/edit/delete',
+  'Staff add/suspend/roles',
+  'Logins & failed attempts',
+  'Settings',
+  'Permissions',
+  'Accounting & expenses',
+  'Integrations & tests',
+  'Maintenance',
+];
+
+export function computeEntryDateBounds(
+  logs: ActivityLog[],
+  isBn = true
+): { firstDate: string | null; lastDate: string | null } {
   let minMs = Infinity;
   let maxMs = -Infinity;
   let minTs: string | null = null;
@@ -379,8 +467,8 @@ export function computeEntryDateBounds(logs: ActivityLog[]): { firstDate: string
   }
 
   return {
-    firstDate: minTs ? formatDhakaFullDate(minTs) : null,
-    lastDate: maxTs ? formatDhakaFullDate(maxTs) : null,
+    firstDate: minTs ? formatDhakaFullDate(minTs, isBn) : null,
+    lastDate: maxTs ? formatDhakaFullDate(maxTs, isBn) : null,
   };
 }
 
@@ -388,9 +476,13 @@ export function computeEntryDateBounds(logs: ActivityLog[]): { firstDate: string
 // SENSITIVE & SUSPICIOUS ("নজর দিন") DETECTION
 // ============================================================================
 
-export function isSensitiveActivity(log: ActivityLog): { sensitive: boolean; tagBn?: string } {
+export function isSensitiveActivity(
+  log: ActivityLog,
+  isBn = true
+): { sensitive: boolean; tagBn?: string; tag?: string } {
+  const mk = (bn: string, en: string) => ({ sensitive: true, tagBn: bn, tag: isBn ? bn : en });
   if (log.isTombstone) {
-    return { sensitive: true, tagBn: 'লগ মুছা হয়েছে' };
+    return mk('লগ মুছা হয়েছে', 'Logs Cleaned');
   }
   const action = String(log.action || '').toLowerCase();
   const details = String(log.details || '').toLowerCase();
@@ -402,13 +494,13 @@ export function isSensitiveActivity(log: ActivityLog): { sensitive: boolean; tag
     action.includes('purge') ||
     action.includes('wipe')
   ) {
-    return { sensitive: true, tagBn: 'মুছে ফেলা' };
+    return mk('মুছে ফেলা', 'Deletion');
   }
   if (action.includes('suspend') || action.includes('block')) {
-    return { sensitive: true, tagBn: 'স্থগিত/ব্লক' };
+    return mk('স্থগিত/ব্লক', 'Suspended/Blocked');
   }
   if (action.includes('failed login') || action.includes('login failed')) {
-    return { sensitive: true, tagBn: 'ব্যর্থ লগইন' };
+    return mk('ব্যর্থ লগইন', 'Failed Login');
   }
   if (
     mod === 'accounting' ||
@@ -420,7 +512,7 @@ export function isSensitiveActivity(log: ActivityLog): { sensitive: boolean; tag
     action.includes('payment') ||
     action.includes('refund')
   ) {
-    return { sensitive: true, tagBn: 'আর্থিক' };
+    return mk('আর্থিক', 'Financial');
   }
   if (
     (action.includes('permission') || mod === 'permissions' || mod === 'roles') &&
@@ -435,10 +527,10 @@ export function isSensitiveActivity(log: ActivityLog): { sensitive: boolean; tag
       details.includes('turned off') ||
       details.includes('revoked'))
   ) {
-    return { sensitive: true, tagBn: 'পারমিশন বন্ধ' };
+    return mk('পারমিশন বন্ধ', 'Permission Revoked');
   }
   if (mod === 'maintenance' && (action.includes('enabled') || details.includes('→ on'))) {
-    return { sensitive: true, tagBn: 'মেইনটেন্যান্স চালু' };
+    return mk('মেইনটেন্যান্স চালু', 'Maintenance Enabled');
   }
   return { sensitive: false };
 }
@@ -523,20 +615,28 @@ export interface BeforeAfterItem {
   after: string;
 }
 
-function formatDiffVal(v: any): string {
+function formatDiffVal(key: string, v: any, isBn = true): string {
   if (v === undefined || v === null || v === '') return '—';
-  if (typeof v === 'boolean') return v ? 'চালু (ON)' : 'বন্ধ (OFF)';
+  if (typeof v === 'boolean') {
+    return v ? (isBn ? 'চালু (সক্রিয়)' : 'ON') : isBn ? 'বন্ধ (নিষ্ক্রিয়)' : 'OFF';
+  }
+  if (/apikey|secret|password|token|webhookurl|storekey|smtppass/i.test(key)) {
+    return isBn ? 'গোপন তথ্য (লুকানো)' : 'Hidden secret';
+  }
+  if (/accountnumber|bkashnumber|nagadnumber|rocketnumber/i.test(key) && typeof v === 'string') {
+    return maskGatewayAccountNumber(v);
+  }
   if (typeof v === 'object') {
     try {
-      return JSON.stringify(v);
+      return maskSensitiveLogText(JSON.stringify(v));
     } catch {
-      return String(v);
+      return maskSensitiveLogText(String(v));
     }
   }
-  return String(v);
+  return maskSensitiveLogText(String(v));
 }
 
-export function extractBeforeAfterDiff(log: ActivityLog): BeforeAfterItem[] {
+export function extractBeforeAfterDiff(log: ActivityLog, isBn = true): BeforeAfterItem[] {
   const items: BeforeAfterItem[] = [];
 
   const beforeObj = log.before !== undefined ? log.before : log.previousData;
@@ -552,8 +652,8 @@ export function extractBeforeAfterDiff(log: ActivityLog): BeforeAfterItem[] {
   ) {
     const keys = Array.from(new Set([...Object.keys(beforeObj), ...Object.keys(afterObj)]));
     for (const k of keys) {
-      const bv = formatDiffVal(beforeObj[k]);
-      const av = formatDiffVal(afterObj[k]);
+      const bv = formatDiffVal(k, beforeObj[k], isBn);
+      const av = formatDiffVal(k, afterObj[k], isBn);
       if (bv !== av) {
         items.push({ field: k, before: bv, after: av });
       }
@@ -562,19 +662,23 @@ export function extractBeforeAfterDiff(log: ActivityLog): BeforeAfterItem[] {
   } else if (beforeObj !== undefined || afterObj !== undefined) {
     if (beforeObj && typeof beforeObj === 'object' && !Array.isArray(beforeObj) && afterObj === undefined) {
       for (const [k, v] of Object.entries(beforeObj)) {
-        items.push({ field: k, before: formatDiffVal(v), after: 'মুছে ফেলা হয়েছে' });
+        items.push({
+          field: k,
+          before: formatDiffVal(k, v, isBn),
+          after: isBn ? 'মুছে ফেলা হয়েছে' : 'Deleted',
+        });
       }
       if (items.length > 0) return items;
     } else if (afterObj && typeof afterObj === 'object' && !Array.isArray(afterObj) && beforeObj === undefined) {
       for (const [k, v] of Object.entries(afterObj)) {
-        items.push({ field: k, before: '—', after: formatDiffVal(v) });
+        items.push({ field: k, before: '—', after: formatDiffVal(k, v, isBn) });
       }
       if (items.length > 0) return items;
     } else {
       items.push({
-        field: 'মান',
-        before: formatDiffVal(beforeObj),
-        after: formatDiffVal(afterObj),
+        field: isBn ? 'মান' : 'Value',
+        before: formatDiffVal('value', beforeObj, isBn),
+        after: formatDiffVal('value', afterObj, isBn),
       });
       return items;
     }
@@ -582,7 +686,7 @@ export function extractBeforeAfterDiff(log: ActivityLog): BeforeAfterItem[] {
 
   if (log.fromStatus || log.toStatus) {
     items.push({
-      field: 'স্ট্যাটাস',
+      field: isBn ? 'স্ট্যাটাস' : 'Status',
       before: log.fromStatus || '—',
       after: log.toStatus || '—',
     });
@@ -590,14 +694,15 @@ export function extractBeforeAfterDiff(log: ActivityLog): BeforeAfterItem[] {
   }
 
   // Fallback read-only parsing of legacy detail strings containing "A → B" or "A -> B"
-  const rawDetails = String(log.details || '');
+  const rawDetails = maskSensitiveLogText(String(log.details || ''));
   const arrowSegments = rawDetails.split(/[|,]/).map((s) => s.trim());
   for (const seg of arrowSegments) {
     const match = seg.match(/^(?:([^:]{1,40}):\s*)?(.+?)\s*(?:→|->)\s*(.+)$/);
     if (match) {
-      const field = (match[1] || 'পরিবর্তন').trim();
-      const before = match[2].trim();
-      const after = match[3].trim();
+      const rawField = (match[1] || (isBn ? 'পরিবর্তন' : 'Change')).trim();
+      const field = humanizeFieldKey(rawField, isBn);
+      const before = maskSensitiveLogText(match[2].trim());
+      const after = maskSensitiveLogText(match[3].trim());
       if (before && after && before !== after) {
         items.push({ field, before, after });
       }
@@ -615,52 +720,96 @@ export interface EntityJumpTarget {
   entityType: ActivityLogEntityType;
   entityId: string;
   labelBn: string;
+  label: string;
 }
 
-export function resolveEntityJumpTarget(log: ActivityLog): EntityJumpTarget | null {
+export function resolveEntityJumpTarget(log: ActivityLog, isBn = true): EntityJumpTarget | null {
   if (log.isTombstone) return null;
   const mod = normalizeModuleKey(log.module);
 
   if (log.entityType === 'order' || log.orderId || mod === 'orders') {
     const id = log.orderId || log.entityId || log.targetId;
-    if (id) return { entityType: 'order', entityId: id, labelBn: `অর্ডার দেখুন (${id})` };
+    if (id) {
+      const bn = `অর্ডার দেখুন (${id})`;
+      return { entityType: 'order', entityId: id, labelBn: bn, label: isBn ? bn : `View Order (${id})` };
+    }
   }
   if (log.entityType === 'product' || log.productId || mod === 'products' || mod === 'inventory') {
     const id = log.productId || log.entityId || log.targetId;
-    if (id) return { entityType: 'product', entityId: id, labelBn: `পণ্য দেখুন (${id})` };
+    if (id) {
+      const bn = `পণ্য দেখুন (${id})`;
+      return { entityType: 'product', entityId: id, labelBn: bn, label: isBn ? bn : `View Product (${id})` };
+    }
   }
   if (log.entityType === 'staff' || mod === 'staff') {
     const id = log.entityId || log.targetId;
-    if (id) return { entityType: 'staff', entityId: id, labelBn: 'স্টাফ প্রোফাইল দেখুন' };
+    if (id) {
+      const bn = 'স্টাফ প্রোফাইল দেখুন';
+      return { entityType: 'staff', entityId: id, labelBn: bn, label: isBn ? bn : 'View Staff Profile' };
+    }
   }
   if (log.entityType === 'money' || mod === 'accounting' || mod === 'costs') {
+    const bn = 'হিসাবখাতা খুলুন';
     return {
       entityType: 'money',
       entityId: 'accounting',
-      labelBn: 'হিসাবখাতা খুলুন',
+      labelBn: bn,
+      label: isBn ? bn : 'Open Accounting',
     };
   }
   if (log.entityType === 'permission' || mod === 'permissions' || mod === 'roles') {
+    const bn = 'পারমিশন সেকশন খুলুন';
     return {
       entityType: 'permission',
       entityId: log.targetId || 'roles',
-      labelBn: 'পারমিশন সেকশন খুলুন',
+      labelBn: bn,
+      label: isBn ? bn : 'Open Permissions',
     };
   }
   if (log.entityType === 'maintenance' || mod === 'maintenance') {
-    return { entityType: 'maintenance', entityId: 'system-maintenance', labelBn: 'মেইনটেন্যান্স খুলুন' };
+    const bn = 'মেইনটেন্যান্স খুলুন';
+    return {
+      entityType: 'maintenance',
+      entityId: 'system-maintenance',
+      labelBn: bn,
+      label: isBn ? bn : 'Open Maintenance',
+    };
   }
   if (log.entityType === 'setting' || mod === 'settings') {
-    return { entityType: 'setting', entityId: log.targetId || 'settings', labelBn: 'সেটিংস খুলুন' };
+    const bn = 'সেটিংস খুলুন';
+    return {
+      entityType: 'setting',
+      entityId: log.targetId || 'settings',
+      labelBn: bn,
+      label: isBn ? bn : 'Open Settings',
+    };
   }
   if (log.entityType === 'coupon' || mod === 'coupons') {
-    return { entityType: 'coupon', entityId: log.targetId || 'coupons', labelBn: 'কুপন খুলুন' };
+    const bn = 'কুপন খুলুন';
+    return {
+      entityType: 'coupon',
+      entityId: log.targetId || 'coupons',
+      labelBn: bn,
+      label: isBn ? bn : 'Open Coupons',
+    };
   }
   if (log.entityType === 'customer' || mod === 'customers') {
-    return { entityType: 'customer', entityId: log.targetId || 'customers', labelBn: 'কাস্টমার খুলুন' };
+    const bn = 'কাস্টমার খুলুন';
+    return {
+      entityType: 'customer',
+      entityId: log.targetId || 'customers',
+      labelBn: bn,
+      label: isBn ? bn : 'Open Customers',
+    };
   }
   if (log.entityType === 'integration' || mod === 'integration') {
-    return { entityType: 'integration', entityId: log.targetId || 'integration', labelBn: 'ইন্টিগ্রেশন খুলুন' };
+    const bn = 'ইন্টিগ্রেশন খুলুন';
+    return {
+      entityType: 'integration',
+      entityId: log.targetId || 'integration',
+      labelBn: bn,
+      label: isBn ? bn : 'Open Integrations',
+    };
   }
   return null;
 }
@@ -826,7 +975,7 @@ function escapeCsvCell(val: any): string {
   return `"${s}"`;
 }
 
-export function buildActivityLogsCsv(logs: ActivityLog[]): string {
+export function buildActivityLogsCsv(logs: ActivityLog[], isBn = true): string {
   const headers = [
     'Entry ID',
     'Timestamp (Asia/Dhaka)',
@@ -845,14 +994,14 @@ export function buildActivityLogsCsv(logs: ActivityLog[]): string {
 
   const rows = logs.map((l) => [
     escapeCsvCell(l.id),
-    escapeCsvCell(formatDhakaAbsolute(l.timestamp)),
+    escapeCsvCell(formatDhakaAbsolute(l.timestamp, isBn)),
     escapeCsvCell(l.timestamp),
     escapeCsvCell(l.staffName || ''),
     escapeCsvCell(l.staffEmail || ''),
-    escapeCsvCell(l.staffRole || ''),
-    escapeCsvCell(l.module || ''),
-    escapeCsvCell(l.action || ''),
-    escapeCsvCell(l.details || ''),
+    escapeCsvCell(getRoleLabel(l.staffRole, isBn)),
+    escapeCsvCell(getModuleLabel(l.module, isBn)),
+    escapeCsvCell(formatActivityLogAction(l.action, isBn)),
+    escapeCsvCell(formatActivityLogDetails(l, isBn) || maskSensitiveLogText(l.details || '')),
     escapeCsvCell(l.targetId || ''),
     escapeCsvCell(l.ipAddress || l.ip || ''),
     escapeCsvCell(l.device || ''),
@@ -884,34 +1033,38 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#039;');
 }
 
-export function printDayActivityLogs(logs: ActivityLog[], dhakaDateYmd: string): void {
+export function printDayActivityLogs(logs: ActivityLog[], dhakaDateYmd: string, isBn = true): void {
   if (typeof document === 'undefined') return;
   const dayLogs = logs.filter((l) => getDhakaDateKey(l.timestamp) === dhakaDateYmd);
-  const formattedDay = formatDhakaFullDate(dhakaDateYmd);
+  const formattedDay = formatDhakaFullDate(dhakaDateYmd, isBn);
 
   const rowsHtml =
     dayLogs.length === 0
-      ? `<tr><td colspan="6" style="padding:20px;text-align:center;color:#64748b;">এই তারিখে কোনো লগ এন্ট্রি নেই।</td></tr>`
+      ? `<tr><td colspan="6" style="padding:20px;text-align:center;color:#64748b;">${escapeHtml(
+          isBn ? 'এই তারিখে কোনো লগ এন্ট্রি নেই।' : 'No activity log entries for this date.'
+        )}</td></tr>`
       : dayLogs
-          .map(
-            (l) => `
+          .map((l) => {
+            const safeDetails = formatActivityLogDetails(l, isBn) || maskSensitiveLogText(l.details || '');
+            const safeAction = formatActivityLogAction(l.action, isBn);
+            return `
             <tr>
-              <td style="white-space:nowrap;">${escapeHtml(formatDhakaAbsolute(l.timestamp))}<div style="font-size:10px;color:#64748b;font-family:monospace;">${escapeHtml(l.id)}</div></td>
-              <td><strong>${escapeHtml(l.staffName)}</strong><div style="font-size:10px;color:#64748b;">${escapeHtml(getRoleLabelBn(l.staffRole))}${l.staffEmail ? ' · ' + escapeHtml(l.staffEmail) : ''}</div></td>
-              <td>${escapeHtml(getModuleLabelBn(l.module))}</td>
-              <td><strong>${escapeHtml(l.action)}</strong></td>
-              <td>${escapeHtml(l.details)}${l.targetId ? `<div style="font-size:10px;color:#64748b;font-family:monospace;">Ref: ${escapeHtml(l.targetId)}</div>` : ''}</td>
+              <td style="white-space:nowrap;">${escapeHtml(formatDhakaAbsolute(l.timestamp, isBn))}<div style="font-size:10px;color:#64748b;font-family:monospace;">${escapeHtml(l.id)}</div></td>
+              <td><strong>${escapeHtml(l.staffName)}</strong><div style="font-size:10px;color:#64748b;">${escapeHtml(getRoleLabel(l.staffRole, isBn))}${l.staffEmail ? ' · ' + escapeHtml(l.staffEmail) : ''}</div></td>
+              <td>${escapeHtml(getModuleLabel(l.module, isBn))}</td>
+              <td><strong>${escapeHtml(safeAction)}</strong></td>
+              <td>${escapeHtml(safeDetails)}${l.targetId ? `<div style="font-size:10px;color:#64748b;font-family:monospace;">Ref: ${escapeHtml(l.targetId)}</div>` : ''}</td>
               <td style="font-family:monospace;font-size:11px;">${escapeHtml(l.ipAddress || l.ip || '—')}${l.device ? `<div style="font-family:sans-serif;font-size:10px;color:#64748b;">${escapeHtml(l.device)}</div>` : ''}</td>
             </tr>
-          `
-          )
+          `;
+          })
           .join('');
 
   const html = `<!DOCTYPE html>
-<html lang="bn">
+<html lang="${isBn ? 'bn' : 'en'}">
 <head>
   <meta charset="utf-8" />
-  <title>KenaX BD — Activity Logs (${escapeHtml(dhakaDateYmd)})</title>
+  <title>KenaX BD — ${escapeHtml(isBn ? 'অ্যাক্টিভিটি লগ' : 'Activity Logs')} (${escapeHtml(dhakaDateYmd)})</title>
   <style>
     @page { size: A4 landscape; margin: 12mm; }
     body { font-family: system-ui, -apple-system, 'Noto Sans Bengali', sans-serif; color: #0f172a; margin: 0; font-size: 12px; }
@@ -925,18 +1078,18 @@ export function printDayActivityLogs(logs: ActivityLog[], dhakaDateYmd: string):
 </head>
 <body>
   <div class="hdr">
-    <h1>KenaX BD — অ্যাক্টিভিটি লগ (${escapeHtml(formattedDay)})</h1>
-    <div class="meta">মোট এন্ট্রি: ${escapeHtml(toBnNumber(dayLogs.length))} · সময় অঞ্চল: Asia/Dhaka</div>
+    <h1>KenaX BD — ${escapeHtml(isBn ? 'অ্যাক্টিভিটি লগ' : 'Activity Logs')} (${escapeHtml(formattedDay)})</h1>
+    <div class="meta">${escapeHtml(isBn ? 'মোট এন্ট্রি' : 'Total Entries')}: ${escapeHtml(formatCount(dayLogs.length, isBn))} · ${escapeHtml(isBn ? 'সময় অঞ্চল' : 'Timezone')}: Asia/Dhaka</div>
   </div>
   <table>
     <thead>
       <tr>
-        <th>সময় ও আইডি</th>
-        <th>স্টাফ</th>
-        <th>মডিউল</th>
-        <th>কাজ</th>
-        <th>বিস্তারিত</th>
-        <th>IP ও ডিভাইস</th>
+        <th>${escapeHtml(isBn ? 'সময় ও আইডি' : 'Time & ID')}</th>
+        <th>${escapeHtml(isBn ? 'স্টাফ' : 'Staff')}</th>
+        <th>${escapeHtml(isBn ? 'মডিউল' : 'Module')}</th>
+        <th>${escapeHtml(isBn ? 'কাজ' : 'Action')}</th>
+        <th>${escapeHtml(isBn ? 'বিস্তারিত' : 'Details')}</th>
+        <th>${escapeHtml(isBn ? 'আইপি ও ডিভাইস' : 'IP & Device')}</th>
       </tr>
     </thead>
     <tbody>${rowsHtml}</tbody>

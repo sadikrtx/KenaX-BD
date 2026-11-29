@@ -50,6 +50,8 @@ const SellingPriceCalculator = lazyWithRetry(() => import('./admin/SellingPriceC
 import type { CategoryFilterTarget } from '../utils/categoryTaxonomy';
 import type { OrderTabId } from './admin/orders/orderHelpers';
 import { buildSyncedAdminNotifications } from '../utils/dashboardOverviewHelpers';
+import { formatOrderUpdateSummary } from '../utils/activityLogFormatter';
+import { sanitizeCustomerEmailForStorage } from '../utils/customerEmailPlaceholder';
 
 const AdminLandingPages = lazyWithRetry(() => import('./admin/AdminLandingPages').then(m => ({ default: m.AdminLandingPages })));
 const AdminIncompleteOrders = lazyWithRetry(() => import('./admin/AdminIncompleteOrders').then(m => ({ default: m.AdminIncompleteOrders })));
@@ -982,7 +984,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       id: newOrderId,
       customerId: cart.userId || `cust-${Date.now()}`,
       customerName: cart.customerName || 'Customer',
-      customerEmail: cart.customerEmail || 'support@kenax.com.bd',
+      customerEmail: sanitizeCustomerEmailForStorage(cart.customerEmail),
       customerMobile: cart.customerPhone || '01700000000',
       deliveryName: cart.customerName || 'Customer',
       deliveryMobile: cart.customerPhone || '01700000000',
@@ -3631,14 +3633,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     afterMap[k] = nextVal ?? '—';
                   }
                 }
-                const changedFields = Object.keys(afterMap).join(', ') || keys.slice(0, 6).join(', ');
+                const humanDetails = formatOrderUpdateSummary({
+                  orderId,
+                  before: beforeMap,
+                  after: afterMap,
+                  changedKeys: keys,
+                  isBn: true,
+                });
                 recordAuditLog(
                   'Order Updated',
                   'Orders',
                   orderId,
-                  changedFields
-                    ? `Updated order ${orderId} (${changedFields})`
-                    : `Updated details for order ${orderId}`,
+                  humanDetails,
                   {
                     orderId,
                     entityType: 'order',
@@ -3792,6 +3798,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           {currentTab === 'products' && (
             <AdminProducts
               products={products}
+              orders={orders}
+              cartActivities={activeCartsList}
               categories={categories}
               brands={brands}
               onUpdateProduct={(p) => {
@@ -4993,6 +5001,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           {currentTab === 'integration-settings' && activeRole === 'super_admin' && (
             <AdminIntegrationSettings
               settings={settings}
+              orders={orders}
               onUpdateSettings={onUpdateSettings}
               currentUserRole={activeRole}
               currentStaff={currentStaff}

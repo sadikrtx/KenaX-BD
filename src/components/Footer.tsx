@@ -18,6 +18,7 @@ import { Category, Product, SiteSettings } from '../types';
 import { saveNewsletterSubscriber } from '../lib/firebase';
 import { useLanguage } from '../context/LanguageContext';
 import { countProductsForCategory } from '../utils/storefrontHelpers';
+import { getVisibleStorefrontCategories } from '../utils/categoryTaxonomy';
 import { DEFAULT_STORE_POLICIES } from '../data/defaultPolicies';
 import { getStorefrontFooterPolicies } from '../utils/policyRichTextEngine';
 import { OfficialSocialIcons } from './OfficialSocialIcons';
@@ -129,13 +130,32 @@ export const Footer: React.FC<FooterProps> = React.memo(({
 
   const visibleCategories = React.useMemo(() => {
     const sourceCats =
-      categories && categories.length > 0 ? categories.filter((c) => !c.hidden) : [];
+      categories && categories.length > 0 ? getVisibleStorefrontCategories(categories) : [];
     const filtered =
       products && products.length > 0
         ? sourceCats.filter((c) => countProductsForCategory(products, c.name) > 0)
         : sourceCats;
     return filtered.slice(0, 6);
   }, [categories, products]);
+
+  const getLocalizedPolicyTitle = (pol: { slug?: string; title?: string; titleBn?: string }) => {
+    const slug = (pol.slug || '').toLowerCase();
+    if (language === 'bn') {
+      if (pol.titleBn && pol.titleBn.trim()) return pol.titleBn;
+      if (slug === 'return') return 'রিটার্ন নীতিমালা';
+      if (slug === 'exchange') return 'এক্সচেঞ্জ নীতিমালা';
+      if (slug === 'privacy') return 'গোপনীয়তা নীতিমালা';
+      if (slug === 'terms') return 'সেবার শর্তাবলী';
+      if (slug === 'refund') return 'রিফান্ড নীতিমালা';
+      return pol.title || '';
+    }
+    if (slug === 'return') return 'Return Policy';
+    if (slug === 'exchange') return 'Exchange Policy';
+    if (slug === 'privacy') return 'Privacy Policy';
+    if (slug === 'terms') return 'Terms of Service';
+    if (slug === 'refund') return 'Refund Policy';
+    return pol.title || pol.titleBn || '';
+  };
 
   const scrollTopNavigate = (view: string) => {
     onNavigate(view);
@@ -223,7 +243,7 @@ export const Footer: React.FC<FooterProps> = React.memo(({
                   onClick={() => scrollTopNavigate('about')}
                   className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] hover:text-[#0B554F] transition-colors cursor-pointer"
                 >
-                  <span>আরও পড়ুন</span>
+                  <span>{t('আরও পড়ুন', 'Read More')}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
@@ -237,11 +257,11 @@ export const Footer: React.FC<FooterProps> = React.memo(({
               >
                 {trustPoints.map((tp) => {
                   const Icon = TRUST_ICON_MAP[tp.key];
-                  const enTitles: Record<string, string> = {
+                  const enTitles: Record<TrustPointKey, string> = {
                     authentic: '100% Authentic Products',
-                    fast_delivery: 'Fast Nationwide Delivery',
-                    easy_return: 'Easy Return Facility',
-                    cod_payment: 'Cash on Delivery & Online Pay',
+                    cod: 'Cash on Delivery',
+                    nationwide: 'Nationwide Delivery',
+                    return_exchange: '7-Day Easy Return & Exchange',
                   };
                   return (
                     <div
@@ -318,7 +338,13 @@ export const Footer: React.FC<FooterProps> = React.memo(({
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <div className="flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
-                    <span>{facts.openingHours || openStatusEval.todayScheduleTextBn}</span>
+                    <span>
+                      {language === 'bn'
+                        ? (facts.openingHours || openStatusEval.todayScheduleTextBn)
+                        : (facts.openingHours && !/[\u0980-\u09FF]/.test(facts.openingHours)
+                            ? facts.openingHours
+                            : '9:00 AM – 10:00 PM (Daily)')}
+                    </span>
                   </div>
                   <span
                     data-testid="footer-open-status-badge"
@@ -441,7 +467,7 @@ export const Footer: React.FC<FooterProps> = React.memo(({
                         }}
                         className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left truncate max-w-full leading-snug"
                       >
-                        {cat.banglaName || cat.name}
+                        {language === 'bn' ? (cat.banglaName || cat.name) : cat.name}
                       </button>
                     </li>
                   ))
@@ -465,7 +491,7 @@ export const Footer: React.FC<FooterProps> = React.memo(({
                       }}
                       className="text-[#5C5A57] hover:text-[#0F766E] transition-colors cursor-pointer text-left leading-snug"
                     >
-                      {pol.title}
+                      {getLocalizedPolicyTitle(pol)}
                     </button>
                   </li>
                 ))}

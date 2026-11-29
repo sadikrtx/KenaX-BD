@@ -63,6 +63,7 @@ import {
   getIdentityManualTag,
   getIdentityNetSpend,
   getIdentityOrdersCount,
+  getIdentityExcludedOrdersCount,
   getIdentityRegisteredDateIso,
   getIdentityWishlistCount,
   getWhatsAppLink,
@@ -100,6 +101,7 @@ import {
   saveRouteStateFallback,
   useHistoryModal,
 } from '../../utils/navigationHistory';
+import { formatCustomerEmailDisplay } from '../../utils/customerEmailPlaceholder';
 
 interface AdminCustomersProps {
   customers: CustomerRecord[];
@@ -611,10 +613,8 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
     { id: 'blocked', bn: 'ব্লক করা', en: 'Blocked' },
   ];
 
-  const totalBadgeAllCustomers = Math.max(
-    testScopedIdentities.length,
-    excludeTest ? 0 : firestoreTotalCustomers ?? 0
-  );
+  // Single source of truth: total = shown + excluded ALWAYS derived from allIdentities
+  const totalIdentitiesCount = allIdentities.length;
 
   return (
     <div className="bg-[#FFF9EC] -m-3 sm:-m-6 p-3 sm:p-6 min-h-full space-y-5">
@@ -624,12 +624,7 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
           {
             id: 'total',
             label: isBn ? 'মোট কাস্টমার' : 'Total Customers',
-            value: formatCustNum(
-              chipFilter === 'all' && specialFilter === 'all' && dateRange === 'all' && !searchQuery
-                ? totalBadgeAllCustomers
-                : scopeMetrics.totalCount,
-              isBn
-            ),
+            value: formatCustNum(scopeMetrics.totalCount, isBn),
             icon: Users,
             active: chipFilter === 'all' && specialFilter === 'all',
             onClick: () => {
@@ -742,11 +737,11 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
               <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-[#B45309] text-[10.5px] tabular-nums">
                 {excludeTest
                   ? isBn
-                    ? `বাদ: ${formatCustNum(testExcludedCount, true)}`
-                    : `Excluded: ${testExcludedCount}`
+                    ? `বাদ: ${formatCustNum(testExcludedCount, true)} / মোট ${formatCustNum(totalIdentitiesCount, true)}`
+                    : `Excluded: ${testExcludedCount} / ${totalIdentitiesCount}`
                   : isBn
-                  ? `মোট টেস্ট: ${formatCustNum(testKeySet.size, true)}`
-                  : `Test: ${testKeySet.size}`}
+                  ? `টেস্ট: ${formatCustNum(testKeySet.size, true)} / মোট ${formatCustNum(totalIdentitiesCount, true)}`
+                  : `Test: ${testKeySet.size} / ${totalIdentitiesCount}`}
               </span>
             )}
           </label>
@@ -1040,6 +1035,7 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                   paginatedIdentities.map((idn) => {
                     const c = idn.primaryAccount;
                     const ordersCount = getIdentityOrdersCount(idn);
+                    const excludedOrdersCount = getIdentityExcludedOrdersCount(idn);
                     const totalSpent = getIdentityNetSpend(idn);
                     const wishlistCount = getIdentityWishlistCount(idn);
                     const lastOrderIso = getIdentityLastOrderIso(idn);
@@ -1049,9 +1045,11 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                     const manualTag = getIdentityManualTag(idn);
                     const tagMeta = CUSTOMER_MANUAL_TAGS.find((t) => t.value === manualTag);
                     const completeContact = isIdentityCompleteContact(idn);
+                    const emailDisplay = formatCustomerEmailDisplay(idn.email, isBn);
                     const waHref = getWhatsAppLink(idn.primaryPhone);
                     const telHref = getCallLink(idn.primaryPhone);
                     const initial = (idn.displayName || '?').charAt(0).toUpperCase();
+                    const aliasList = idn.namesUsed.slice(1);
 
                     return (
                       <tr
@@ -1072,16 +1070,22 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                                   <BadgeCheck className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
                                 )}
                               </div>
-                              {idn.namesUsed.length > 1 && (
-                                <p className="text-[11px] text-slate-500 truncate max-w-[190px]">
-                                  {idn.namesUsed.slice(1).join(', ')}
+                              {aliasList.length > 0 && (
+                                <p
+                                  title={`${isBn ? 'আরও নাম:' : 'Also known as:'} ${aliasList.join(', ')}`}
+                                  className="text-[11px] text-slate-500 truncate max-w-[210px]"
+                                >
+                                  <span className="font-semibold text-slate-600">
+                                    {isBn ? 'আরও নাম:' : 'Also known as:'}
+                                  </span>{' '}
+                                  {aliasList.join(', ')}
                                 </p>
                               )}
                             </div>
                           </div>
                         </td>
 
-                        {/* Contact Info (Fix 3 Masked Mobile + Email + Completeness Indicator) */}
+                        {/* Contact Info (Fix 3 Masked Mobile + Unified Email Placeholder + Completeness) */}
                         <td className="py-3.5 px-4">
                           <div className="space-y-0.5">
                             <p className="font-mono font-semibold text-slate-800 flex items-center gap-1">
@@ -1094,12 +1098,16 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                                 {maskCustomerPhone(idn.alternatePhones[0])}
                               </p>
                             )}
-                            {idn.email && (
-                              <p className="text-[11px] text-slate-500 flex items-center gap-1 truncate max-w-[190px]">
-                                <Mail className="w-3 h-3 text-slate-400 shrink-0" />
-                                <span className="truncate">{idn.email}</span>
-                              </p>
-                            )}
+                            <p
+                              className={`text-[11px] flex items-center gap-1 truncate max-w-[190px] ${
+                                emailDisplay.isPlaceholder
+                                  ? 'text-slate-400 italic'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              <Mail className="w-3 h-3 text-slate-400 shrink-0" />
+                              <span className="truncate">{emailDisplay.text}</span>
+                            </p>
                             <span
                               className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                                 completeContact
@@ -1176,12 +1184,19 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                           </span>
                         </td>
 
-                        {/* Orders Count */}
+                        {/* Orders Count (same valid order set as Total Spent) */}
                         <td className="py-3.5 px-4 text-center font-bold text-slate-900 tabular-nums">
-                          {formatCustNum(ordersCount, isBn)}
+                          <div>{formatCustNum(ordersCount, isBn)}</div>
+                          {excludedOrdersCount > 0 && (
+                            <div className="text-[10px] font-normal text-slate-400 whitespace-nowrap">
+                              {isBn
+                                ? `(+${formatCustNum(excludedOrdersCount, true)} বাতিল/ফেরত)`
+                                : `(+${excludedOrdersCount} cancel/ret)`}
+                            </div>
+                          )}
                         </td>
 
-                        {/* Total Spent */}
+                        {/* Total Spent (exact same order set as Orders Count) */}
                         <td className="py-3.5 px-4 text-right font-bold text-slate-900 whitespace-nowrap tabular-nums">
                           {formatCustTaka(totalSpent, isBn)}
                         </td>
@@ -1323,6 +1338,7 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
               paginatedIdentities.map((idn) => {
                 const c = idn.primaryAccount;
                 const ordersCount = getIdentityOrdersCount(idn);
+                const excludedOrdersCount = getIdentityExcludedOrdersCount(idn);
                 const totalSpent = getIdentityNetSpend(idn);
                 const wishlistCount = getIdentityWishlistCount(idn);
                 const lastOrderIso = getIdentityLastOrderIso(idn);
@@ -1332,9 +1348,11 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                 const manualTag = getIdentityManualTag(idn);
                 const tagMeta = CUSTOMER_MANUAL_TAGS.find((t) => t.value === manualTag);
                 const completeContact = isIdentityCompleteContact(idn);
+                const emailDisplay = formatCustomerEmailDisplay(idn.email, isBn);
                 const waHref = getWhatsAppLink(idn.primaryPhone);
                 const telHref = getCallLink(idn.primaryPhone);
                 const initial = (idn.displayName || '?').charAt(0).toUpperCase();
+                const aliasList = idn.namesUsed.slice(1);
 
                 return (
                   <div
@@ -1355,9 +1373,12 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                               <BadgeCheck className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
                             )}
                           </div>
-                          {idn.namesUsed.length > 1 && (
-                            <p className="text-[10.5px] text-slate-500 truncate">
-                              {idn.namesUsed.slice(1).join(', ')}
+                          {aliasList.length > 0 && (
+                            <p className="text-[10.5px] text-slate-500 break-words">
+                              <span className="font-semibold text-slate-600">
+                                {isBn ? 'আরও নাম:' : 'Also known as:'}
+                              </span>{' '}
+                              {aliasList.join(', ')}
                             </p>
                           )}
                         </div>
@@ -1437,12 +1458,14 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                             : 'Incomplete'}
                         </span>
                       </div>
-                      {idn.email && (
-                        <p className="text-[11px] text-slate-500 flex items-center gap-1 truncate">
-                          <Mail className="w-3 h-3 text-slate-400 shrink-0" />
-                          <span className="truncate">{idn.email}</span>
-                        </p>
-                      )}
+                      <p
+                        className={`text-[11px] flex items-center gap-1 truncate ${
+                          emailDisplay.isPlaceholder ? 'text-slate-400 italic' : 'text-slate-600'
+                        }`}
+                      >
+                        <Mail className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span className="truncate">{emailDisplay.text}</span>
+                      </p>
                     </div>
 
                     {/* Metrics Grid */}
@@ -1454,6 +1477,11 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                         <span className="font-bold text-slate-900 text-xs tabular-nums">
                           {formatCustNum(ordersCount, isBn)}
                         </span>
+                        {excludedOrdersCount > 0 && (
+                          <span className="block text-[9px] text-slate-400">
+                            +{formatCustNum(excludedOrdersCount, isBn)}
+                          </span>
+                        )}
                       </div>
                       <div>
                         <span className="text-[10px] text-slate-500 block">

@@ -9,13 +9,15 @@ import {
   Search,
   ExternalLink,
 } from 'lucide-react';
-import { FAQItem } from '../types';
+import { FAQItem, SiteSettings } from '../types';
 import {
   DEFAULT_PRIVACY_POLICY,
   DEFAULT_TERMS_OF_SERVICE,
   DEFAULT_REFUND_POLICY,
-  DEFAULT_FAQS,
+  getDynamicDefaultFaqs,
+  sanitizeStorefrontPolicyText,
 } from '../data/defaultPolicies';
+import { getStoreContactInfo } from '../utils/storefrontHelpers';
 
 export type PolicyTab = 'return' | 'exchange' | 'privacy' | 'terms' | 'refund' | 'faq' | string;
 
@@ -27,6 +29,7 @@ interface PolicyModalProps {
   termsOfServiceText?: string;
   refundPolicyText?: string;
   faqs?: FAQItem[];
+  siteSettings?: SiteSettings;
 }
 
 export const PolicyModal: React.FC<PolicyModalProps> = ({
@@ -37,15 +40,32 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({
   termsOfServiceText,
   refundPolicyText,
   faqs,
+  siteSettings,
 }) => {
   const [activeTab, setActiveTab] = useState<PolicyTab>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedFaqId, setExpandedFaqId] = useState<string | null>(null);
+  const storeContact = getStoreContactInfo(siteSettings);
 
-  const effectivePrivacyText = (privacyPolicyText && privacyPolicyText.trim()) ? privacyPolicyText : DEFAULT_PRIVACY_POLICY;
-  const effectiveTermsText = (termsOfServiceText && termsOfServiceText.trim()) ? termsOfServiceText : DEFAULT_TERMS_OF_SERVICE;
-  const effectiveRefundText = (refundPolicyText && refundPolicyText.trim()) ? refundPolicyText : DEFAULT_REFUND_POLICY;
-  const effectiveFaqs = (faqs && faqs.length > 0) ? faqs : DEFAULT_FAQS;
+  const effectivePrivacyText = sanitizeStorefrontPolicyText(
+    privacyPolicyText && privacyPolicyText.trim() ? privacyPolicyText : DEFAULT_PRIVACY_POLICY,
+    siteSettings
+  );
+  const effectiveTermsText = sanitizeStorefrontPolicyText(
+    termsOfServiceText && termsOfServiceText.trim() ? termsOfServiceText : DEFAULT_TERMS_OF_SERVICE,
+    siteSettings
+  );
+  const effectiveRefundText = sanitizeStorefrontPolicyText(
+    refundPolicyText && refundPolicyText.trim() ? refundPolicyText : DEFAULT_REFUND_POLICY,
+    siteSettings
+  );
+  const effectiveFaqs = (faqs && faqs.length > 0 ? faqs : getDynamicDefaultFaqs(siteSettings)).map(
+    (item) => ({
+      ...item,
+      question: sanitizeStorefrontPolicyText(item.question, siteSettings),
+      answer: sanitizeStorefrontPolicyText(item.answer, siteSettings),
+    })
+  );
 
   // Sync initial tab when modal opens
   React.useEffect(() => {
@@ -243,7 +263,7 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({
                   KenaX BD Privacy Policy
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Last updated: 2026 • Applies to all visits, orders, and interactions on kenaxbd.com
+                  Last updated: 2026 • Applies to all visits, orders, and interactions on KenaX BD
                 </p>
               </div>
               {renderContentWithFormatting(effectivePrivacyText)}
@@ -292,7 +312,7 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({
                     Frequently Asked Questions
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Instant answers about delivery, Cash on Delivery, ordering, and warranty
+                    Instant answers about delivery, Cash on Delivery, ordering, and returns
                   </p>
                 </div>
 
@@ -369,7 +389,7 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({
                 </div>
 
                 <a
-                  href="https://wa.me/8801887713212"
+                  href={storeContact.whatsappHref || 'https://wa.me/8801887713212'}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs shrink-0 shadow-xs"

@@ -10,6 +10,7 @@ import {
   deduplicateOrdersById,
   getCanonicalOrderBucket,
   isNonRevenueOrder,
+  isUnifiedTestOrder,
 } from './salesAnalytics.ts';
 import {
   getOrderPrimaryPhone,
@@ -105,21 +106,11 @@ export function formatTimeHHMMSSBangla(date: Date, isBn = true): string {
 }
 
 /**
- * D3: Strict real-flag test-order check.
- * ONLY marks an order as a test order when the order carries an explicit test flag
- * (`isTestOrder`, `isTest`, `isVerificationOrder`, `dataMode === 'test'`, `isDemo`).
- * Never misflags real customers just because "test" or "verification" appears in a name/note.
+ * D3: Unified canonical test-order check (shared across Dashboard, Reports, Orders,
+ * Order Details, My Dashboard, and Customers).
  */
 export function isRealTestOrder(order: Order | null | undefined): boolean {
-  if (!order) return false;
-  const anyOrder = order as unknown as Record<string, unknown>;
-  return (
-    anyOrder.isTestOrder === true ||
-    anyOrder.isTest === true ||
-    anyOrder.isVerificationOrder === true ||
-    anyOrder.dataMode === 'test' ||
-    anyOrder.isDemo === true
-  );
+  return isUnifiedTestOrder(order);
 }
 
 /**

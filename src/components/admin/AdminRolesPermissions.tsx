@@ -41,6 +41,10 @@ import {
 } from '../../lib/permissions';
 import { saveRolePermissionsToDB } from '../../lib/rolePermissionsStore';
 import { useLanguage } from '../../context/LanguageContext';
+import {
+  formatActivityLogAction,
+  formatActivityLogDetails,
+} from '../../utils/activityLogFormatter';
 import type { AdminTab } from './AdminSidebar';
 import { RoleCoverageChart } from './roles/RoleCoverageChart';
 import {
@@ -1482,10 +1486,10 @@ export const AdminRolesPermissions: React.FC<AdminRolesPermissionsProps> = ({
                           : 'bg-[#0F766E]/10 text-[#0F766E]'
                       }`}
                     >
-                      {log.action}
+                      {formatActivityLogAction(log.action, isBn)}
                     </span>
                   </div>
-                  <p className="text-slate-600 break-words">{log.details}</p>
+                  <p className="text-slate-600 break-words">{formatActivityLogDetails(log, isBn)}</p>
                 </div>
                 <span className="text-[11px] font-medium text-slate-500 tabular-nums shrink-0">
                   {formatRoleAuditDateTime(log.timestamp, isBn)}

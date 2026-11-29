@@ -15,9 +15,15 @@ import { CartItemImage } from './CartItemImage';
 import { useLanguage } from '../context/LanguageContext';
 import { getOptimizedImageUrl } from '../utils/imageOptimizer';
 import { formatOrderItemVariantLabel } from '../utils/variantSystem';
-import { getConfiguredDeliveryZones } from '../utils/deliveryZoneHelper';
+import {
+  getUnifiedDeliverySettings,
+  computeUnifiedDeliveryCharge,
+  resolveCartItemMaxStock,
+} from '../utils/deliveryZoneHelper';
 import { toBanglaDigits } from '../lib/landingPageHelpers';
 import emptyCartFlatlayImg from '../assets/images/empty_cart_flatlay_1795335560566.jpg';
+
+export type CouponApplyResult = boolean | { ok: boolean; error?: string };
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -28,7 +34,7 @@ interface CartDrawerProps {
   onCheckout: () => void;
   appliedCoupon: string | null;
   discountAmount: number;
-  onApplyCoupon: (code: string) => boolean;
+  onApplyCoupon: (code: string) => CouponApplyResult;
   onRemoveCoupon: () => void;
   deliveryCharge: number;
   outsideDeliveryCharge?: number;
@@ -36,8 +42,6 @@ interface CartDrawerProps {
   products?: Product[];
   onSelectProduct?: (product: Product) => void;
 }
-
-const FREE_DELIVERY_THRESHOLD = 2000;
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
   isOpen,
@@ -88,50 +92,51 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       return Boolean(prod?.freeDelivery);
     });
 
-  // Resolve real store inside/outside delivery charges
-  const configuredZones = useMemo(() => getConfiguredDeliveryZones(siteSettings), [siteSettings]);
-  const insideFee = useMemo(() => {
-    const z = configuredZones.find(
-      (zone) => zone.id === 'inside_dhaka' || zone.name.toLowerCase().includes('inside dhaka')
-    );
-    return Number(
-      z?.charge ??
-        siteSettings?.deliveryInsideDhaka ??
-        siteSettings?.insideDhakaDeliveryFee ??
-        deliveryCharge ??
-        60
-    );
-  }, [configuredZones, siteSettings, deliveryCharge]);
+  // Resolve unified delivery settings from siteSettings (single source of truth)
+  const unifiedDelivery = useMemo(() => getUnifiedDeliverySettings(siteSettings), [siteSettings]);
+  const insideFee = Number.isFinite(unifiedDelivery.insideDhakaFee)
+    ? unifiedDelivery.insideDhakaFee
+    : Number(deliveryCharge ?? 60);
+  const outsideFee = Number.isFinite(unifiedDelivery.outsideDhakaFee)
+    ? unifiedDelivery.outsideDhakaFee
+    : Number(outsideDeliveryCharge ?? 120);
 
-  const outsideFee = useMemo(() => {
-    const z = configuredZones.find(
-      (zone) => zone.id === 'outside_dhaka' || zone.name.toLowerCase().includes('outside dhaka')
-    );
-    return Number(
-      z?.charge ??
-        siteSettings?.deliveryOutsideDhaka ??
-        siteSettings?.outsideDhakaDeliveryFee ??
-        outsideDeliveryCharge ??
-        120
-    );
-  }, [configuredZones, siteSettings, outsideDeliveryCharge]);
+  const desktopDeliveryEval = useMemo(
+    () =>
+      computeUnifiedDeliveryCharge({
+        subtotal,
+        zoneCharge: insideFee,
+        allItemsFreeDelivery,
+        siteSettings,
+      }),
+    [subtotal, insideFee, allItemsFreeDelivery, siteSettings]
+  );
 
-  const effectiveDeliveryCharge = allItemsFreeDelivery ? 0 : deliveryCharge;
+  const effectiveDeliveryCharge = desktopDeliveryEval.charge;
   const finalTotal = Math.max(0, subtotal - discountAmount + effectiveDeliveryCharge);
   const totalItemsCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
-  const freeDeliveryRemaining = allItemsFreeDelivery
-    ? 0
-    : Math.max(0, FREE_DELIVERY_THRESHOLD - subtotal);
-  const freeDeliveryProgress = allItemsFreeDelivery
-    ? 100
-    : Math.min(100, Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100));
+  const showFreeDeliveryBanner = unifiedDelivery.isFreeDeliveryEnabled || allItemsFreeDelivery;
+  const freeDeliveryRemaining = desktopDeliveryEval.amountToFreeDelivery;
+  const freeDeliveryProgress =
+    allItemsFreeDelivery || desktopDeliveryEval.isFreeByThreshold
+      ? 100
+      : unifiedDelivery.isFreeDeliveryEnabled && unifiedDelivery.freeDeliveryThreshold > 0
+        ? Math.min(100, Math.round((subtotal / unifiedDelivery.freeDeliveryThreshold) * 100))
+        : 0;
 
-  // Mobile sheet totals based on selected delivery area
-  const mobileEffectiveDeliveryCharge = allItemsFreeDelivery
-    ? 0
-    : mobileDeliveryArea === 'inside'
-      ? insideFee
-      : outsideFee;
+  // Mobile sheet totals based on selected delivery area (with unified free delivery threshold applied)
+  const mobileZoneCharge = mobileDeliveryArea === 'inside' ? insideFee : outsideFee;
+  const mobileDeliveryEval = useMemo(
+    () =>
+      computeUnifiedDeliveryCharge({
+        subtotal,
+        zoneCharge: mobileZoneCharge,
+        allItemsFreeDelivery,
+        siteSettings,
+      }),
+    [subtotal, mobileZoneCharge, allItemsFreeDelivery, siteSettings]
+  );
+  const mobileEffectiveDeliveryCharge = mobileDeliveryEval.charge;
   const mobileFinalTotal = Math.max(0, subtotal - discountAmount + mobileEffectiveDeliveryCharge);
 
   // Complete the look: 2 related products not already in cart (for desktop drawer)
@@ -155,13 +160,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const handleApplyCoupon = (e: React.FormEvent) => {
     e.preventDefault();
     if (!couponInput.trim()) return;
-    const success = onApplyCoupon(couponInput.trim());
-    if (success) {
+    const rawResult = onApplyCoupon(couponInput.trim());
+    const ok = typeof rawResult === 'boolean' ? rawResult : Boolean(rawResult?.ok);
+    const errMsg = typeof rawResult === 'object' && rawResult?.error ? rawResult.error : '';
+    if (ok) {
       setCouponError('');
       setCouponInput('');
       setShowCouponForm(false);
     } else {
-      setCouponError(t('কুপন কোডটি সঠিক নয়।', 'Invalid coupon code.'));
+      setCouponError(errMsg || t('কুপন কোডটি সঠিক নয়।', 'Invalid coupon code.'));
     }
   };
 
@@ -268,6 +275,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   const matchedProduct = products.find((p) => p.id === item.productId);
                   const variantDisplayLabel = formatOrderItemVariantLabel(item);
                   const lineTotal = item.price * item.quantity;
+                  const maxStock = resolveCartItemMaxStock(item, products);
+                  const isAtStockCap = maxStock !== null && item.quantity >= maxStock;
 
                   return (
                     <div
@@ -340,30 +349,39 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           </div>
 
                           {/* Quantity Stepper (− / +) */}
-                          <div className="inline-flex items-center rounded-xl border border-[#D8D2C7] bg-[#FAF6F0] h-8 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateQuantity(item.productId, item.quantity - 1, item.variant)
-                              }
-                              className="w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-l-xl cursor-pointer"
-                              aria-label="পরিমাণ কমান"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="px-2.5 text-xs font-extrabold text-[#1B1B1B] min-w-[26px] text-center">
-                              {toBanglaDigits(item.quantity)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateQuantity(item.productId, item.quantity + 1, item.variant)
-                              }
-                              className="w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-r-xl cursor-pointer"
-                              aria-label="পরিমাণ বাড়ান"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
+                          <div className="flex flex-col items-end gap-0.5 shrink-0">
+                            <div className="inline-flex items-center rounded-xl border border-[#D8D2C7] bg-[#FAF6F0] h-8">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateQuantity(item.productId, item.quantity - 1, item.variant)
+                                }
+                                className="w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-l-xl cursor-pointer"
+                                aria-label="পরিমাণ কমান"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="px-2.5 text-xs font-extrabold text-[#1B1B1B] min-w-[26px] text-center">
+                                {toBanglaDigits(item.quantity)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isAtStockCap}
+                                onClick={() => {
+                                  if (isAtStockCap) return;
+                                  onUpdateQuantity(item.productId, item.quantity + 1, item.variant);
+                                }}
+                                className="w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-r-xl cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                aria-label="পরিমাণ বাড়ান"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            {isAtStockCap && maxStock !== null && (
+                              <span className="text-[10px] font-semibold text-[#B45309]">
+                                {t(`সর্বোচ্চ স্টক: ${maxStock}টি`, `Max stock: ${maxStock}`)}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -392,7 +410,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           ঢাকার ভিতরে
                         </span>
                         <span className="block text-[11px] font-bold text-[#0E6B5C]">
-                          {allItemsFreeDelivery
+                          {allItemsFreeDelivery || mobileDeliveryEval.isFreeByThreshold
                             ? 'ফ্রি'
                             : `৳${toBanglaDigits(insideFee.toLocaleString('en-BD'))}`}
                         </span>
@@ -424,7 +442,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           ঢাকার বাইরে
                         </span>
                         <span className="block text-[11px] font-bold text-[#0E6B5C]">
-                          {allItemsFreeDelivery
+                          {allItemsFreeDelivery || mobileDeliveryEval.isFreeByThreshold
                             ? 'ফ্রি'
                             : `৳${toBanglaDigits(outsideFee.toLocaleString('en-BD'))}`}
                         </span>
@@ -525,8 +543,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             </button>
           </div>
 
-          {/* Thin Deep Teal Free Delivery Progress Bar */}
-          {cartItems.length > 0 && (
+          {/* Thin Deep Teal Free Delivery Progress Bar (ONLY shown when free delivery threshold is configured or product has freeDelivery) */}
+          {cartItems.length > 0 && showFreeDeliveryBanner && (
             <div className="px-5 py-3 bg-white border-b border-[#EDE7DD] space-y-1.5 shrink-0">
               <div className="flex items-center gap-2 text-xs text-[#5C5A57]">
                 <Truck className="w-4 h-4 text-[#0E6B5C] shrink-0" />
@@ -588,6 +606,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   {cartItems.map((item, index) => {
                     const matchedProduct = products.find((p) => p.id === item.productId);
                     const variantDisplayLabel = formatOrderItemVariantLabel(item);
+                    const maxStock = resolveCartItemMaxStock(item, products);
+                    const isAtStockCap = maxStock !== null && item.quantity >= maxStock;
                     return (
                       <div
                         key={`${item.productId}_${item.variantId || item.variant || ''}_${item.selectedSize || ''}_${item.selectedColor || ''}_${index}`}
@@ -643,30 +663,39 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               ৳{(item.price * item.quantity).toLocaleString('en-BD')}
                             </span>
 
-                            <div className="inline-flex items-center rounded-xl border border-[#EDE7DD] bg-[#FAF6F0]">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateQuantity(item.productId, item.quantity - 1, item.variant)
-                                }
-                                className="px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer"
-                                aria-label="Decrease quantity"
-                              >
-                                -
-                              </button>
-                              <span className="px-2.5 text-xs font-bold text-[#1B1B1B] min-w-[24px] text-center">
-                                {item.quantity}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateQuantity(item.productId, item.quantity + 1, item.variant)
-                                }
-                                className="px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer"
-                                aria-label="Increase quantity"
-                              >
-                                +
-                              </button>
+                            <div className="flex flex-col items-end gap-0.5">
+                              <div className="inline-flex items-center rounded-xl border border-[#EDE7DD] bg-[#FAF6F0]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateQuantity(item.productId, item.quantity - 1, item.variant)
+                                  }
+                                  className="px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer"
+                                  aria-label="Decrease quantity"
+                                >
+                                  -
+                                </button>
+                                <span className="px-2.5 text-xs font-bold text-[#1B1B1B] min-w-[24px] text-center">
+                                  {item.quantity}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isAtStockCap}
+                                  onClick={() => {
+                                    if (isAtStockCap) return;
+                                    onUpdateQuantity(item.productId, item.quantity + 1, item.variant);
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                  aria-label="Increase quantity"
+                                >
+                                  +
+                                </button>
+                              </div>
+                              {isAtStockCap && maxStock !== null && (
+                                <span className="text-[10px] font-semibold text-[#B45309]">
+                                  {t(`সর্বোচ্চ স্টক: ${maxStock}টি`, `Max stock: ${maxStock}`)}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>

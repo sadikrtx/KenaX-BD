@@ -15,9 +15,16 @@ import {
   deleteCustomPermissionItem,
   fetchIntegrationPermissions,
   INTEGRATIONS_UPDATED_EVENT,
+  isJsonApiResponse,
   PERMISSIONS_UPDATED_EVENT,
   updateIntegrationPermissions,
 } from '../../lib/integrationsApiClient.ts';
+import { getSMSSettingsFromDB } from '../../lib/firebase.ts';
+import {
+  getChannelStatusLabelBn,
+  getChannelStatusTone,
+  resolveCanonicalAlertChannels,
+} from '../../lib/notificationChannelsResolver.ts';
 import {
   FolderPermissionSection,
   type UnifiedPermissionFolder,
@@ -61,14 +68,19 @@ export const SmsPermissionsSection: React.FC<SmsPermissionsSectionProps> = ({
   );
   const [showNewFolderModal, setShowNewFolderModal] = useState(false);
 
+  const [statusLabel, setStatusLabel] = useState<string>('সংযুক্ত');
+  const [statusTone, setStatusTone] = useState<'connected' | 'warning' | 'error' | 'disconnected'>('connected');
+
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
       const resp = await fetch('/api/sms/permissions', { credentials: 'include' });
-      const data = await resp.json().catch(() => ({}));
+      const data = isJsonApiResponse(resp) ? await resp.json().catch(() => ({})) : null;
       if (resp.ok && data?.success) {
         const isConn = Boolean(data.connected);
         setConnected(isConn);
+        setStatusLabel(isConn ? 'সংযুক্ত' : 'সংযুক্ত নয়');
+        setStatusTone(isConn ? 'connected' : 'disconnected');
         if (data.providerNameBn) setProviderNameBn(String(data.providerNameBn));
         if (data.permissions) {
           setPermissions({ ...DEFAULT_SMS_PERMISSIONS, ...data.permissions });
@@ -83,7 +95,22 @@ export const SmsPermissionsSection: React.FC<SmsPermissionsSectionProps> = ({
         }
         setErrorMsg(null);
       } else {
-        setConnected(false);
+        const [channelsRes, smsDb] = await Promise.all([
+          resolveCanonicalAlertChannels().catch(() => null),
+          getSMSSettingsFromDB().catch(() => null),
+        ]);
+        const smsCh = channelsRes?.channels?.find((c) => c.channel === 'SMS');
+        const isVis = Boolean(smsCh && (smsCh.connected || smsCh.status === 'partial' || smsCh.status === 'unverified'));
+        setConnected(isVis);
+        if (smsCh) {
+          setStatusLabel(getChannelStatusLabelBn(smsCh.status));
+          setStatusTone(getChannelStatusTone(smsCh.status));
+          if (smsCh.providerLabelBn) setProviderNameBn(smsCh.providerLabelBn);
+        }
+        if (smsDb?.permissions) {
+          setPermissions({ ...DEFAULT_SMS_PERMISSIONS, ...smsDb.permissions });
+        }
+        setErrorMsg(null);
       }
     } catch {
       setConnected(false);
@@ -229,6 +256,9 @@ export const SmsPermissionsSection: React.FC<SmsPermissionsSectionProps> = ({
         credentials: 'include',
         body: JSON.stringify({ permissions: { [key]: nextVal }, actorName: actorLabel }),
       });
+      if (!isJsonApiResponse(resp)) {
+        throw new Error('SMS পারমিশন পরিবর্তনের জন্য Express সার্ভার সংযোগ প্রয়োজন।');
+      }
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.success) {
         throw new Error(data?.error || 'SMS পারমিশন সংরক্ষণ করা যায়নি।');
@@ -309,8 +339,8 @@ export const SmsPermissionsSection: React.FC<SmsPermissionsSectionProps> = ({
         sectionId="sms_gateway"
         title={sectionTitle}
         iconKey="sms_gateway"
-        statusLabel="সংযুক্ত"
-        statusTone="connected"
+        statusLabel={statusLabel}
+        statusTone={statusTone}
         isFocused={isFocused}
         loading={loading}
         searchQuery={searchQuery}

@@ -18,6 +18,10 @@ import { ActivityLog, Order, StaffSalaryRecord, StaffUser, UserRole } from '../.
 import { subscribeToStaffSalaryByKey } from '../../../lib/firebase';
 import { formatPerfTaka } from '../AdminPerformanceCharts';
 import {
+  formatActivityLogAction,
+  formatActivityLogDetails,
+} from '../../../utils/activityLogFormatter';
+import {
   computeStaffActivitySnapshot,
   formatNum,
   formatStaffDateOnly,
@@ -330,7 +334,7 @@ export const StaffProfileDrawer: React.FC<StaffProfileDrawerProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-slate-800 truncate">
-                            {log.action}
+                            {formatActivityLogAction(log.action, isBn)}
                           </span>
                           <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
                             {formatStaffDateTime(log.timestamp, isBn)}
@@ -338,7 +342,7 @@ export const StaffProfileDrawer: React.FC<StaffProfileDrawerProps> = ({
                         </div>
                         {log.details && (
                           <p className="text-[11px] text-slate-600 mt-0.5 break-words">
-                            {log.details}
+                            {formatActivityLogDetails(log, isBn)}
                           </p>
                         )}
                       </li>
@@ -361,7 +365,9 @@ export const StaffProfileDrawer: React.FC<StaffProfileDrawerProps> = ({
                     key={ev.id}
                     className="flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70"
                   >
-                    <span className="font-semibold text-slate-800 truncate">{ev.action}</span>
+                    <span className="font-semibold text-slate-800 truncate">
+                      {formatActivityLogAction(ev.action, isBn)}
+                    </span>
                     <span className="text-slate-500 shrink-0 tabular-nums">
                       {formatStaffDateTime(ev.timestamp, isBn)}
                     </span>

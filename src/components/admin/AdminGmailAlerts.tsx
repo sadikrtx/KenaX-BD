@@ -76,6 +76,11 @@ import {
   GMAIL_PERMISSIONS_UPDATED_EVENT,
   GMAIL_TRIGGER_DEFINITIONS,
 } from '../../lib/gmailPermissions';
+import {
+  dispatchIntegrationsUpdated,
+  INTEGRATIONS_UPDATED_EVENT,
+} from '../../lib/integrationsApiClient';
+import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver';
 
 interface AdminGmailAlertsProps {
   currentRole: UserRole;
@@ -232,16 +237,21 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
     }, 4500);
   }, []);
 
+  const [hubDisconnected, setHubDisconnected] = useState(false);
+
   const hydrateAll = useCallback(async () => {
     setLoading(true);
     try {
       invalidateEmailCache();
-      const [loadedSettings, loadedTemplates, loadedLogs] = await Promise.all([
+      const [loadedSettings, loadedTemplates, loadedLogs, hubRes] = await Promise.all([
         getActiveGmailSettings(),
         getActiveEmailTemplates(),
         getEmailLogsFromDB(250).catch(() => [] as EmailLog[]),
+        resolveCanonicalIntegrationsHub().catch(() => null),
       ]);
       const loadedPerms = await getActiveGmailPermissions(loadedSettings);
+      const gmailHub = hubRes?.integrations?.find((x) => x.id === 'gmail');
+      setHubDisconnected(Boolean(gmailHub?.disconnected));
 
       setRawDbSettings(loadedSettings);
       setSettings(loadedSettings);
@@ -298,17 +308,19 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
     };
     window.addEventListener(GMAIL_CONNECTION_UPDATED_EVENT, handleSync);
     window.addEventListener(GMAIL_PERMISSIONS_UPDATED_EVENT, handleSync);
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, handleSync);
     return () => {
       unsubLogs();
       window.removeEventListener(GMAIL_CONNECTION_UPDATED_EVENT, handleSync);
       window.removeEventListener(GMAIL_PERMISSIONS_UPDATED_EVENT, handleSync);
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, handleSync);
     };
   }, [hydrateAll]);
 
   // Visibility & Permission derivations
   const isTabActiveInIntegration = useMemo(
-    () => isGmailSidebarTabVisible(settings),
-    [settings]
+    () => !hubDisconnected && isGmailSidebarTabVisible(settings),
+    [hubDisconnected, settings]
   );
   const connectionInfo = useMemo(
     () => deriveGmailConnectionState(settings, logs),
@@ -698,6 +710,7 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
       await saveGmailAlertSettingsToDB(nextSettings);
       invalidateEmailCache();
       setSettings(nextSettings);
+      dispatchIntegrationsUpdated();
       onRecordAudit?.(
         'Gmail Master Switch Updated',
         'Gmail Alerts',

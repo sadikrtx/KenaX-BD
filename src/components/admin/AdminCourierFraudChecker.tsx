@@ -30,9 +30,9 @@ import {
 } from '../../lib/courierFraudService';
 import {
   SINGLE_COURIER_REGISTRY,
+  computeUnifiedCourierParcelStats,
   getAllRegisteredCouriers,
-  getCourierVerificationState,
-  isCourierConfiguredInSettings,
+  isCourierConnectedInHub,
   normalizeCourierBrandName,
   CourierRegistryEntry,
   CourierHubStatusMap,
@@ -202,6 +202,7 @@ export interface FraudEvaluationOptions {
   registeredCouriers?: CourierRegistryEntry[];
   hubStatusMap?: CourierHubStatusMap | null;
   settings?: SiteSettings | null;
+  orders?: ReadonlyArray<Order> | null;
   configuredCourierIds?: Set<string> | string[] | null;
 }
 
@@ -366,19 +367,12 @@ export function isCourierConfiguredForFraudCheck(
     return set.has(idRaw) || set.has(idLower);
   }
 
-  const hubMap = options?.hubStatusMap;
-  if (hubMap && Object.keys(hubMap).length > 0) {
-    const entry = hubMap[idRaw] || hubMap[idLower];
-    return Boolean(entry && entry.status === 'connected' && !entry.disconnected);
-  }
-
-  if (options?.settings) {
-    const ver = getCourierVerificationState(idRaw, options.settings, hubMap);
-    if (ver.status === 'success') return true;
-    return isCourierConfiguredInSettings(idRaw, options.settings);
-  }
-
-  return false;
+  return isCourierConnectedInHub(
+    idRaw,
+    options?.settings,
+    options?.hubStatusMap,
+    options?.orders
+  );
 }
 
 function matchCourierToRegistry(
@@ -644,22 +638,31 @@ export function selectBestConfiguredCourierId(rows: CourierRowStat[]): string | 
  * Completely separate from per-order aggregates — never modifies orders[].
  */
 export function loadCappedRecentChecks(orders?: Order[]): CourierFraudReport[] {
+  const mergedByPhone = new Map<string, CourierFraudReport>();
+
+  const considerReport = (rep: CourierFraudReport | null | undefined) => {
+    if (!rep || !rep.phone || rep.checkFailed || !rep.checkedAt) return;
+    const v = validateAndNormalizeBDPhone(rep.phone);
+    const key = v.valid ? v.normalized : rep.phone;
+    const existing = mergedByPhone.get(key);
+    const incomingTs = Date.parse(rep.checkedAt) || 0;
+    const existingTs = existing ? Date.parse(existing.checkedAt) || 0 : -1;
+    if (!existing || incomingTs >= existingTs) {
+      mergedByPhone.set(key, { ...rep, phone: key });
+    }
+  };
+
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(RECENT_CHECKS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          const valid = parsed
-            .filter(
-              (item): item is CourierFraudReport =>
-                Boolean(item && typeof item.phone === 'string')
-            )
-            .slice(0, MAX_RECENT_CHECKS);
-          if (parsed.length > MAX_RECENT_CHECKS) {
-            localStorage.setItem(RECENT_CHECKS_STORAGE_KEY, JSON.stringify(valid));
+          for (const item of parsed) {
+            if (item && typeof item.phone === 'string') {
+              considerReport(item as CourierFraudReport);
+            }
           }
-          if (valid.length > 0) return valid;
         }
       }
     }
@@ -668,35 +671,50 @@ export function loadCappedRecentChecks(orders?: Order[]): CourierFraudReport[] {
   }
 
   if (Array.isArray(orders) && orders.length > 0) {
-    const seen = new Set<string>();
-    const seeded: CourierFraudReport[] = [];
     for (const order of orders) {
-      const rep = order.courierFraudReport;
-      if (!rep || !rep.phone) continue;
-      const v = validateAndNormalizeBDPhone(rep.phone);
-      const key = v.valid ? v.normalized : rep.phone;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      seeded.push({
-        ...rep,
-        phone: key,
-        checkedAt: rep.checkedAt || order.createdAt || new Date().toISOString(),
-      });
-      if (seeded.length >= MAX_RECENT_CHECKS) break;
-    }
-    if (seeded.length > 0) {
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(RECENT_CHECKS_STORAGE_KEY, JSON.stringify(seeded));
+      if (!order) continue;
+      if (order.courierFraudReport && order.courierFraudReport.checkedAt && !order.courierFraudReport.checkFailed) {
+        considerReport(order.courierFraudReport);
+      } else if (order.courierCheckSummary && order.courierCheckSummary.checkedAt) {
+        const summary = order.courierCheckSummary;
+        const phone =
+          order.deliveryMobile || order.customerMobile || order.customerPhone || (order as any).phone || '';
+        if (phone) {
+          const total = Math.max(0, Number(summary.totalOrders || 0));
+          const delivered = Math.max(0, Number(summary.deliveredOrders || 0));
+          const cancelled = Math.max(0, Number(summary.cancelledOrders ?? summary.returnedOrders ?? 0));
+          considerReport({
+            phone,
+            totalOrders: total,
+            deliveredOrders: delivered,
+            cancelledOrders: cancelled,
+            returnedOrders: Number(summary.returnedOrders ?? cancelled),
+            successRate: Number(summary.successRate || 0),
+            cancelledRate: total > 0 ? Math.round((cancelled / total) * 100) : 0,
+            riskLevel: (summary.riskLevel as any) || 'unknown',
+            courierSource: order.courierName || 'SteadFast',
+            checkedAt: summary.checkedAt,
+          });
         }
-      } catch {
-        // Ignore
       }
-      return seeded;
     }
   }
 
-  return [];
+  const sorted = Array.from(mergedByPhone.values())
+    .sort((a, b) => (Date.parse(b.checkedAt) || 0) - (Date.parse(a.checkedAt) || 0))
+    .slice(0, MAX_RECENT_CHECKS);
+
+  if (sorted.length > 0) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(RECENT_CHECKS_STORAGE_KEY, JSON.stringify(sorted));
+      }
+    } catch {
+      // Ignore storage write error
+    }
+  }
+
+  return sorted;
 }
 
 /**
@@ -900,8 +918,9 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
       registeredCouriers,
       hubStatusMap,
       settings: siteSettings,
+      orders,
     }),
-    [registeredCouriers, hubStatusMap, siteSettings]
+    [registeredCouriers, hubStatusMap, siteSettings, orders]
   );
 
   const configuredCount = useMemo(
@@ -1747,46 +1766,27 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
       registeredCouriers,
       hubStatusMap,
       settings: siteSettings,
+      orders,
     }),
-    [registeredCouriers, hubStatusMap, siteSettings]
+    [registeredCouriers, hubStatusMap, siteSettings, orders]
   );
 
   const handleNewReport = useCallback((report: CourierFraudReport) => {
     setActiveReport(report);
-    setRecentChecks((prev) => saveToCappedRecentChecks(report, prev));
+    if (!report.checkFailed && report.checkedAt) {
+      setRecentChecks((prev) => saveToCappedRecentChecks(report, prev));
+    }
   }, []);
 
-  // SECTION 3 — Per-Courier Overview across the merged Delivery + Integration registry
+  // SECTION 3 — Per-Courier Overview across the unified courier connection & booked parcel record
   const perCourierOverview = useMemo<CourierRowStat[]>(() => {
     if (activeReport) {
       return computeFraudEvaluation(activeReport, threshold, advanceFee, evalOptions)
         .courierRows;
     }
 
-    const totalsMap = new Map<
-      string,
-      { total: number; delivered: number; cancelled: number }
-    >();
-    for (const reg of registeredCouriers) {
-      totalsMap.set(reg.id, { total: 0, delivered: 0, cancelled: 0 });
-    }
-
-    for (const rep of recentChecks) {
-      const ev = computeFraudEvaluation(rep, threshold, advanceFee, evalOptions);
-      for (const row of ev.courierRows) {
-        if (!row.isConfigured || !row.hasData) continue;
-        const prev = totalsMap.get(row.courierId) || {
-          total: 0,
-          delivered: 0,
-          cancelled: 0,
-        };
-        totalsMap.set(row.courierId, {
-          total: prev.total + row.totalOrders,
-          delivered: prev.delivered + row.deliveredOrders,
-          cancelled: prev.cancelled + row.cancelledOrders,
-        });
-      }
-    }
+    // Single source of truth for booked parcel counts (matches Delivery & Courier Ledger identically)
+    const unifiedParcelStats = computeUnifiedCourierParcelStats(orders, siteSettings);
 
     return registeredCouriers.map((reg): CourierRowStat => {
       const isConfigured = isCourierConfiguredForFraudCheck(reg.id, evalOptions);
@@ -1804,18 +1804,27 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
           state: 'not_configured',
         };
       }
-      const stat = totalsMap.get(reg.id) || { total: 0, delivered: 0, cancelled: 0 };
-      const hasData = stat.total > 0;
-      const successRate = hasData ? Math.round((stat.delivered / stat.total) * 100) : 0;
-      const cancelledRate = hasData
-        ? Math.min(100, Math.max(0, Math.round((stat.cancelled / stat.total) * 100)))
-        : 0;
+      const booked = unifiedParcelStats[reg.id.toLowerCase()] || {
+        bookedCount: 0,
+        deliveredCount: 0,
+        returnedCount: 0,
+        cancelledCount: 0,
+        inTransitCount: 0,
+      };
+      const total = booked.bookedCount;
+      const delivered = booked.deliveredCount;
+      const cancelled = booked.returnedCount + booked.cancelledCount;
+      const hasData = total > 0;
+      const completed = delivered + cancelled;
+      const successRate = completed > 0 ? Math.round((delivered / completed) * 100) : 0;
+      const cancelledRate =
+        completed > 0 ? Math.min(100, Math.max(0, Math.round((cancelled / completed) * 100))) : 0;
       return {
         courierId: reg.id,
         courierName: reg.name,
-        totalOrders: stat.total,
-        deliveredOrders: stat.delivered,
-        cancelledOrders: stat.cancelled,
+        totalOrders: total,
+        deliveredOrders: delivered,
+        cancelledOrders: cancelled,
         successRate,
         cancelledRate,
         hasData,
@@ -1823,7 +1832,7 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
         state: hasData ? 'data' : 'no_data',
       };
     });
-  }, [activeReport, recentChecks, threshold, advanceFee, registeredCouriers, evalOptions]);
+  }, [activeReport, threshold, advanceFee, registeredCouriers, evalOptions, orders, siteSettings]);
 
   // "সেরা" badge strictly when >= 2 CONFIGURED couriers have real parcel data
   const bestCourierId = useMemo(
