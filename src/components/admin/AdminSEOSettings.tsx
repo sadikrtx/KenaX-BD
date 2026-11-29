@@ -13,6 +13,7 @@ import {
   Image as ImageIcon,
   Plus,
   X,
+  Edit3,
 } from 'lucide-react';
 import { SEOSettings, WebsiteSettings } from '../../types';
 import { DEFAULT_SEO_SETTINGS } from '../../data/initialSettings';
@@ -36,32 +37,20 @@ export function toBanglaDigits(value: number | string): string {
   return String(value).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
 }
 
-function formatBanglaSaveTimestamp(iso?: string): string {
-  if (!iso) return '';
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleString('bn-BD', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '';
-  }
-}
-
 export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
   siteSettings,
   onUpdateSettings,
   canEdit = true,
 }) => {
-  const currentSeo: SEOSettings = useMemo(
-    () => ({
+  const currentSeo: SEOSettings = useMemo(() => {
+    const unifiedShareImg =
+      (siteSettings.seoSettings?.ogImage || '').trim() ||
+      (siteSettings.shareImageUrl || '').trim() ||
+      DEFAULT_SEO_SETTINGS.ogImage;
+    return {
       ...DEFAULT_SEO_SETTINGS,
       ...(siteSettings.seoSettings || {}),
+      ogImage: unifiedShareImg,
       googleSiteVerification:
         siteSettings.seoSettings?.googleSiteVerification ||
         DEFAULT_SEO_SETTINGS.googleSiteVerification,
@@ -73,9 +62,10 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
         typeof siteSettings.seoSettings?.robotsFollow === 'boolean'
           ? siteSettings.seoSettings.robotsFollow
           : DEFAULT_SEO_SETTINGS.robotsFollow,
-    }),
-    [siteSettings.seoSettings]
-  );
+    };
+  }, [siteSettings.seoSettings, siteSettings.shareImageUrl]);
+
+  const [isEditing, setIsEditing] = useState<boolean>(false);
 
   // Card 1: গুগল সার্চ
   const [metaTitle, setMetaTitle] = useState<string>(
@@ -92,7 +82,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     currentSeo.canonicalUrl ?? DEFAULT_SEO_SETTINGS.canonicalUrl
   );
 
-  // Card 2: সোশ্যাল শেয়ার
+  // Card 2: সোশ্যাল শেয়ার (ONE share/OG image for the whole store)
   const [ogTitle, setOgTitle] = useState<string>(
     currentSeo.ogTitle ?? DEFAULT_SEO_SETTINGS.ogTitle
   );
@@ -127,98 +117,44 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
   );
   const [twitterImage, setTwitterImage] = useState<string>(currentSeo.twitterImage ?? '');
 
-  // Card 4: যাচাই ও টেকনিক্যাল
+  // Card 4: যাচাই ও ইনডেক্সিং
   const [robotsIndex, setRobotsIndex] = useState<boolean>(currentSeo.robotsIndex !== false);
   const [robotsFollow, setRobotsFollow] = useState<boolean>(currentSeo.robotsFollow !== false);
 
-  const [lastSavedAt, setLastSavedAt] = useState<string | undefined>(currentSeo.updatedAt);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [savedTick, setSavedTick] = useState<boolean>(false);
 
   const ogFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Saved baseline snapshot for honest dirty-state tracking
-  const [savedSnapshot, setSavedSnapshot] = useState<string>(() =>
-    JSON.stringify({
-      metaTitle: (currentSeo.metaTitle ?? DEFAULT_SEO_SETTINGS.metaTitle).trim(),
-      metaDescription: (currentSeo.metaDescription ?? DEFAULT_SEO_SETTINGS.metaDescription).trim(),
-      metaKeywords: parseKeywordsList(
-        currentSeo.metaKeywords ?? DEFAULT_SEO_SETTINGS.metaKeywords
-      ).join(', '),
-      canonicalUrl: (currentSeo.canonicalUrl ?? DEFAULT_SEO_SETTINGS.canonicalUrl).trim(),
-      ogTitle: (currentSeo.ogTitle ?? DEFAULT_SEO_SETTINGS.ogTitle).trim(),
-      ogDescription: (currentSeo.ogDescription ?? DEFAULT_SEO_SETTINGS.ogDescription).trim(),
-      ogImage: (currentSeo.ogImage ?? DEFAULT_SEO_SETTINGS.ogImage).trim(),
-      ogType: currentSeo.ogType || 'website',
-      ogUrl: (currentSeo.ogUrl || currentSeo.canonicalUrl || DEFAULT_SEO_SETTINGS.ogUrl).trim(),
-      ogSiteName: (currentSeo.ogSiteName || DEFAULT_SEO_SETTINGS.ogSiteName || 'KenaX BD').trim(),
-      ogLocale: (currentSeo.ogLocale || DEFAULT_SEO_SETTINGS.ogLocale || 'bn_BD').trim(),
-      ogImageAlt: (
-        currentSeo.ogImageAlt ||
-        DEFAULT_SEO_SETTINGS.ogImageAlt ||
-        'KenaX BD Logo'
-      ).trim(),
-      twitterCard: currentSeo.twitterCard || 'summary_large_image',
-      twitterTitle: (currentSeo.twitterTitle ?? '').trim(),
-      twitterDescription: (currentSeo.twitterDescription ?? '').trim(),
-      twitterImage: (currentSeo.twitterImage ?? '').trim(),
-      robotsIndex: currentSeo.robotsIndex !== false,
-      robotsFollow: currentSeo.robotsFollow !== false,
-    })
-  );
+  const resetDraftFromSaved = () => {
+    setMetaTitle(currentSeo.metaTitle ?? DEFAULT_SEO_SETTINGS.metaTitle);
+    setMetaDescription(currentSeo.metaDescription ?? DEFAULT_SEO_SETTINGS.metaDescription);
+    setKeywords(parseKeywordsList(currentSeo.metaKeywords ?? DEFAULT_SEO_SETTINGS.metaKeywords));
+    setKeywordInput('');
+    setCanonicalUrl(currentSeo.canonicalUrl ?? DEFAULT_SEO_SETTINGS.canonicalUrl);
+    setOgTitle(currentSeo.ogTitle ?? DEFAULT_SEO_SETTINGS.ogTitle);
+    setOgDescription(currentSeo.ogDescription ?? DEFAULT_SEO_SETTINGS.ogDescription);
+    setOgImage(currentSeo.ogImage ?? DEFAULT_SEO_SETTINGS.ogImage);
+    setOgType(currentSeo.ogType || DEFAULT_SEO_SETTINGS.ogType || 'website');
+    setOgUrl(currentSeo.ogUrl || currentSeo.canonicalUrl || DEFAULT_SEO_SETTINGS.ogUrl);
+    setOgSiteName(currentSeo.ogSiteName || DEFAULT_SEO_SETTINGS.ogSiteName || 'KenaX BD');
+    setOgLocale(currentSeo.ogLocale || DEFAULT_SEO_SETTINGS.ogLocale || 'bn_BD');
+    setOgImageAlt(currentSeo.ogImageAlt || DEFAULT_SEO_SETTINGS.ogImageAlt || 'KenaX BD Logo');
+    setTwitterCard(currentSeo.twitterCard || DEFAULT_SEO_SETTINGS.twitterCard || 'summary_large_image');
+    setTwitterTitle(currentSeo.twitterTitle ?? '');
+    setTwitterDescription(currentSeo.twitterDescription ?? '');
+    setTwitterImage(currentSeo.twitterImage ?? '');
+    setRobotsIndex(currentSeo.robotsIndex !== false);
+    setRobotsFollow(currentSeo.robotsFollow !== false);
+  };
 
   useEffect(() => {
-    if (siteSettings.seoSettings?.updatedAt) {
-      setLastSavedAt(siteSettings.seoSettings.updatedAt);
+    if (!isEditing) {
+      resetDraftFromSaved();
     }
-  }, [siteSettings.seoSettings?.updatedAt]);
+  }, [currentSeo, isEditing]);
 
-  const serializedDraft = useMemo(
-    () =>
-      JSON.stringify({
-        metaTitle: metaTitle.trim(),
-        metaDescription: metaDescription.trim(),
-        metaKeywords: keywords.join(', '),
-        canonicalUrl: canonicalUrl.trim(),
-        ogTitle: ogTitle.trim(),
-        ogDescription: ogDescription.trim(),
-        ogImage: ogImage.trim(),
-        ogType,
-        ogUrl: ogUrl.trim(),
-        ogSiteName: ogSiteName.trim(),
-        ogLocale: ogLocale.trim(),
-        ogImageAlt: ogImageAlt.trim(),
-        twitterCard,
-        twitterTitle: twitterTitle.trim(),
-        twitterDescription: twitterDescription.trim(),
-        twitterImage: twitterImage.trim(),
-        robotsIndex,
-        robotsFollow,
-      }),
-    [
-      metaTitle,
-      metaDescription,
-      keywords,
-      canonicalUrl,
-      ogTitle,
-      ogDescription,
-      ogImage,
-      ogType,
-      ogUrl,
-      ogSiteName,
-      ogLocale,
-      ogImageAlt,
-      twitterCard,
-      twitterTitle,
-      twitterDescription,
-      twitterImage,
-      robotsIndex,
-      robotsFollow,
-    ]
-  );
-
-  const isDirty = serializedDraft !== savedSnapshot;
-
-  // Preservation of existing Google verification tag (value is never shown or altered)
+  // Preservation of existing Google verification tag
   const storedVerificationValue =
     siteSettings.seoSettings?.googleSiteVerification ||
     DEFAULT_SEO_SETTINGS.googleSiteVerification ||
@@ -270,10 +206,14 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     ]
   );
 
-  // §1 Completeness Donut ("X/Y সম্পূর্ণ")
+  // §7 Completeness as a small percent ring only (no prose)
   const completeness = useMemo(() => computeSEOCompleteness(draftSeoObject), [draftSeoObject]);
+  const completenessPercent = useMemo(() => {
+    if (completeness.total <= 0) return 100;
+    return Math.round((completeness.completed / completeness.total) * 100);
+  }, [completeness.completed, completeness.total]);
 
-  // §2 Per-chip keyword evaluation against live metaTitle and metaDescription
+  // Per-chip keyword evaluation against live metaTitle and metaDescription
   const keywordEvaluations = useMemo(
     () => evaluateAllKeywords(keywords.join(', '), metaTitle, metaDescription),
     [keywords, metaTitle, metaDescription]
@@ -307,7 +247,6 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     setKeywords((prev) => prev.filter((k) => k.toLowerCase() !== targetKw.toLowerCase()));
   };
 
-  // Existing app image upload mechanism (FileReader -> DataURL)
   const handleOgImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -322,7 +261,6 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     e.target.value = '';
   };
 
-  // Use Store Profile logo / store share asset (single source, never external stock URL)
   const storeProfileAsset =
     siteSettings.customLogo && !siteSettings.customLogo.includes('images.unsplash.com')
       ? siteSettings.customLogo
@@ -332,16 +270,27 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     setOgImage(storeProfileAsset);
   };
 
+  const handleStartEdit = () => {
+    resetDraftFromSaved();
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    resetDraftFromSaved();
+    setIsEditing(false);
+  };
+
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!canEdit || isSaving) return;
 
     setIsSaving(true);
     const nowIso = new Date().toISOString();
+    const cleanShareImage = draftSeoObject.ogImage || DEFAULT_SEO_SETTINGS.ogImage;
 
     const updatedSeo: SEOSettings = {
       ...draftSeoObject,
-      // Byte-for-byte untouched preservation of Google verification tag
+      ogImage: cleanShareImage,
       googleSiteVerification: storedVerificationValue,
       updatedAt: nowIso,
     };
@@ -349,10 +298,12 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     try {
       await onUpdateSettings({
         seoSettings: updatedSeo,
+        shareImageUrl: cleanShareImage,
       });
       applySEOMetaTags(updatedSeo);
-      setLastSavedAt(nowIso);
-      setSavedSnapshot(serializedDraft);
+      setIsEditing(false);
+      setSavedTick(true);
+      window.setTimeout(() => setSavedTick(false), 2200);
     } catch (err) {
       console.error('Failed to save SEO settings:', err);
     } finally {
@@ -360,7 +311,6 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     }
   };
 
-  // Character counter color helper: slate normally, amber near limit, red over
   const getTitleCounterClass = (len: number) => {
     if (len > 60) return 'text-rose-600 font-bold';
     if (len >= 51) return 'text-[#D97706] font-bold';
@@ -373,7 +323,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     return 'text-slate-500 font-medium';
   };
 
-  // Effective preview values (with Twitter → OG fallbacks)
+  // Effective preview values
   const previewTitle = metaTitle.trim() || DEFAULT_SEO_SETTINGS.metaTitle;
   const previewDescription = metaDescription.trim() || DEFAULT_SEO_SETTINGS.metaDescription;
   const previewCanonical = canonicalUrl.trim() || DEFAULT_SEO_SETTINGS.canonicalUrl;
@@ -395,739 +345,776 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     }
   }, [previewOgUrl]);
 
-  // SVG Donut metrics (radius 18, circumference ~113.1)
   const donutRadius = 18;
   const donutCircumference = 2 * Math.PI * donutRadius;
-  const donutProgress =
-    completeness.total > 0 ? completeness.completed / completeness.total : 0;
+  const donutProgress = completenessPercent / 100;
   const donutDashoffset = donutCircumference * (1 - donutProgress);
 
-  const formattedSaveTime = formatBanglaSaveTimestamp(lastSavedAt);
+  const robotsDirectiveString = formatRobotsDirective(robotsIndex, robotsFollow);
 
   return (
-    <form onSubmit={handleSave} className="space-y-5 pb-8">
-      {/* Top Header Strip: Title + Completeness Donut + True Save State + Save Button */}
-      <div className="bg-[#FFF9EC] dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-[#F2A007]/30 dark:border-slate-800 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          {/* Left: Heading & Completeness Donut */}
-          <div className="flex items-center justify-between sm:justify-start gap-3.5">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
-                <Globe className="w-5 h-5" />
-              </div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                এসইও ও মেটা ট্যাগ
-              </h2>
-            </div>
+    <div className="space-y-5 pb-24">
+      {/* Top Bar: Title + Small Percent Ring Only + Edit Button */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+            <Globe className="w-5 h-5" />
+          </div>
+          <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+            SEO ও শেয়ার
+          </h2>
 
-            {/* Completeness SVG Donut ("X/Y সম্পূর্ণ") */}
-            <div
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-              title={completeness.items
-                .map((i) => `${i.passed ? '✓' : '✗'} ${i.label}`)
-                .join('\n')}
-            >
-              <svg className="w-9 h-9 -rotate-90 shrink-0" viewBox="0 0 44 44">
-                <circle
-                  cx="22"
-                  cy="22"
-                  r={donutRadius}
-                  fill="none"
-                  className="stroke-[#E2E8F0] dark:stroke-[#24324A]"
-                  strokeWidth="4.5"
-                />
-                <circle
-                  cx="22"
-                  cy="22"
-                  r={donutRadius}
-                  fill="none"
-                  className={
-                    completeness.completed === completeness.total
-                      ? 'stroke-[#0F766E] dark:stroke-teal-400'
-                      : 'stroke-[#F2A007] dark:stroke-amber-400'
-                  }
-                  strokeWidth="4.5"
-                  strokeLinecap="round"
-                  strokeDasharray={donutCircumference}
-                  strokeDashoffset={donutDashoffset}
-                />
-              </svg>
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap">
-                {toBanglaDigits(completeness.completed)}/{toBanglaDigits(completeness.total)}{' '}
-                সম্পূর্ণ
-              </span>
-            </div>
+          {/* §7 Completeness as a small percent ring only (no prose) */}
+          <div
+            data-testid="seo-completeness-ring"
+            className="relative inline-flex items-center justify-center w-11 h-11 shrink-0"
+            title={completeness.items
+              .map((i) => `${i.passed ? '✓' : '✗'} ${i.label}`)
+              .join('\n')}
+          >
+            <svg className="w-11 h-11 -rotate-90" viewBox="0 0 44 44">
+              <circle
+                cx="22"
+                cy="22"
+                r={donutRadius}
+                fill="none"
+                className="stroke-slate-200 dark:stroke-slate-700"
+                strokeWidth="4"
+              />
+              <circle
+                cx="22"
+                cy="22"
+                r={donutRadius}
+                fill="none"
+                className={
+                  completenessPercent === 100
+                    ? 'stroke-[#0F766E] dark:stroke-teal-400'
+                    : 'stroke-[#F2A007] dark:stroke-amber-400'
+                }
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeDasharray={donutCircumference}
+                strokeDashoffset={donutDashoffset}
+              />
+            </svg>
+            <span className="absolute text-[10px] font-extrabold text-slate-900 dark:text-white">
+              {toBanglaDigits(completenessPercent)}%
+            </span>
           </div>
 
-          {/* Right: Honest Save State + Save Button */}
-          <div className="flex items-center justify-between sm:justify-end gap-2.5">
-            {isDirty ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#F2A007]/15 text-[#B45309] dark:text-[#F2A007] border border-[#F2A007]/40">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                সেভ করা হয়নি
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-300 border border-[#0F766E]/25">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                {formattedSaveTime ? `সর্বশেষ সেভ: ${formattedSaveTime}` : 'সংরক্ষিত'}
-              </span>
-            )}
-
-            <button
-              type="submit"
-              disabled={isSaving || !canEdit}
-              className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-xs font-bold text-white shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              {isSaving ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <Save className="w-4 h-4" />
-              )}
-              সেভ
-            </button>
-          </div>
+          {savedTick && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+              সংরক্ষিত ✓
+            </span>
+          )}
         </div>
+
+        {canEdit && !isEditing && (
+          <button
+            type="button"
+            data-testid="seo-edit-btn"
+            onClick={handleStartEdit}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            <span>সম্পাদনা</span>
+          </button>
+        )}
       </div>
 
-      {/* CARD 1: গুগল সার্চ */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-          <Search className="w-4 h-4 text-[#0F766E]" />
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">গুগল সার্চ</h3>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* মেটা টাইটেল */}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                মেটা টাইটেল
-              </label>
-              <span className={`text-xs font-mono ${getTitleCounterClass(metaTitle.length)}`}>
-                {toBanglaDigits(metaTitle.length)} / {toBanglaDigits(60)}
-              </span>
-            </div>
-            <input
-              type="text"
-              value={metaTitle}
-              disabled={!canEdit}
-              onChange={(e) => setMetaTitle(e.target.value)}
-              className={`w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
-                metaTitle.length > 60
-                  ? 'border-rose-400 focus:ring-rose-500'
-                  : 'border-slate-300 dark:border-slate-700 focus:ring-[#0F766E]'
-              }`}
-            />
-            {metaTitle.length > 60 && (
-              <p className="text-xs text-rose-600 font-medium mt-1">
-                মেটা টাইটেল ৬০ অক্ষরের বেশি হয়েছে — গুগল সার্চে কেটে যেতে পারে।
-              </p>
-            )}
-          </div>
-
-          {/* ক্যানোনিকাল URL */}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                ক্যানোনিকাল URL
-              </label>
-            </div>
-            <input
-              type="url"
-              value={canonicalUrl}
-              disabled={!canEdit}
-              onChange={(e) => setCanonicalUrl(e.target.value)}
-              className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
-                canonicalUrl.trim() && !isValidCanonicalUrl(canonicalUrl)
-                  ? 'border-rose-400 focus:ring-rose-500'
-                  : 'border-slate-300 dark:border-slate-700 focus:ring-[#0F766E]'
-              }`}
-            />
-            {canonicalUrl.trim() && !isValidCanonicalUrl(canonicalUrl) && (
-              <p className="text-xs text-rose-600 font-medium mt-1">
-                সঠিক https:// ক্যানোনিকাল URL দিন।
-              </p>
-            )}
-          </div>
-
-          {/* মেটা বর্ণনা */}
-          <div className="lg:col-span-2">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                মেটা বর্ণনা
-              </label>
-              <span
-                className={`text-xs font-mono ${getDescCounterClass(metaDescription.length)}`}
-              >
-                {toBanglaDigits(metaDescription.length)} / {toBanglaDigits(160)}
-              </span>
-            </div>
-            <textarea
-              rows={2}
-              value={metaDescription}
-              disabled={!canEdit}
-              onChange={(e) => setMetaDescription(e.target.value)}
-              className={`w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
-                metaDescription.length > 160
-                  ? 'border-rose-400 focus:ring-rose-500'
-                  : 'border-slate-300 dark:border-slate-700 focus:ring-[#0F766E]'
-              }`}
-            />
-            {metaDescription.length > 160 && (
-              <p className="text-xs text-rose-600 font-medium mt-1">
-                মেটা বর্ণনা ১৬০ অক্ষরের বেশি হয়েছে — গুগল সার্চে কেটে যেতে পারে।
-              </p>
-            )}
-          </div>
-
-          {/* কীওয়ার্ড (chips + §2 honest per-field check) */}
-          <div className="lg:col-span-2 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                কীওয়ার্ড
-              </label>
-              <span className="text-xs text-slate-500 font-medium">
-                {toBanglaDigits(keywords.length)}টি
-              </span>
-            </div>
-
-            {canEdit && (
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={keywordInput}
-                  onChange={(e) => setKeywordInput(e.target.value)}
-                  onKeyDown={handleKeywordKeyDown}
-                  placeholder="নতুন কীওয়ার্ড..."
-                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddKeywordChip}
-                  className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  যোগ
-                </button>
+      {/* LOCKED SUMMARY VIEW (Default per §2 & §7) */}
+      {!isEditing ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Summary Card 1: গুগল সার্চ */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
+              <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                <Search className="w-4 h-4 text-[#0F766E]" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">গুগল সার্চ</h3>
               </div>
-            )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {keywordEvaluations.map((item) => (
-                <div
-                  key={item.keyword}
-                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFF9EC]/70 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {item.keyword}
-                    </div>
-                    <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span
-                        className={
-                          item.inTitle
-                            ? 'text-[#0F766E] dark:text-teal-400 font-semibold'
-                            : 'text-slate-400'
-                        }
-                      >
-                        শিরোনামে {item.inTitle ? '✓' : '✗'}
-                      </span>
-                      <span className="text-slate-300 dark:text-slate-600">·</span>
-                      <span
-                        className={
-                          item.inDescription
-                            ? 'text-[#0F766E] dark:text-teal-400 font-semibold'
-                            : 'text-slate-400'
-                        }
-                      >
-                        বর্ণনায় {item.inDescription ? '✓' : '✗'}
-                      </span>
-                      <span className="text-slate-300 dark:text-slate-600">·</span>
-                      <span className="text-[#0F766E] dark:text-teal-400 font-semibold">
-                        কীওয়ার্ডে ✓
-                      </span>
-                    </div>
-                  </div>
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveKeywordChip(item.keyword)}
-                      aria-label={`Remove ${item.keyword}`}
-                      className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+              <div className="space-y-2.5 text-xs">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-slate-500 font-semibold">মেটা টাইটেল</span>
+                  <span className="font-bold text-slate-900 dark:text-white break-words">
+                    {previewTitle}
+                  </span>
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* CARD 2: সোশ্যাল শেয়ার */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
-        <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-          <Share2 className="w-4 h-4 text-[#0F766E]" />
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">সোশ্যাল শেয়ার</h3>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* OG টাইটেল */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              OG টাইটেল
-            </label>
-            <input
-              type="text"
-              value={ogTitle}
-              disabled={!canEdit}
-              onChange={(e) => setOgTitle(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-          </div>
-
-          {/* OG টাইপ */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              OG টাইপ
-            </label>
-            <select
-              value={ogType}
-              disabled={!canEdit}
-              onChange={(e) => setOgType(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            >
-              <option value="website">website</option>
-              <option value="product">product</option>
-              <option value="article">article</option>
-              <option value="store">store</option>
-            </select>
-          </div>
-
-          {/* OG বর্ণনা */}
-          <div className="lg:col-span-2">
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              OG বর্ণনা
-            </label>
-            <textarea
-              rows={2}
-              value={ogDescription}
-              disabled={!canEdit}
-              onChange={(e) => setOgDescription(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-          </div>
-
-          {/* OG ছবি (Thumbnail + Upload + Use Store Profile Image) */}
-          <div className="lg:col-span-2 space-y-2">
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-              OG ছবি
-            </label>
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 p-3 rounded-xl bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
-              <div className="w-20 h-14 rounded-lg overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                {ogImage ? (
-                  <img
-                    src={ogImage}
-                    alt={ogImageAlt || 'OG Image'}
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <ImageIcon className="w-5 h-5 text-slate-400" />
-                )}
-              </div>
-
-              <div className="flex-1 w-full space-y-2">
-                <input
-                  type="text"
-                  value={ogImage}
-                  disabled={!canEdit}
-                  onChange={(e) => setOgImage(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-                {canEdit && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      ref={ogFileInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleOgImageFileUpload}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => ogFileInputRef.current?.click()}
-                      className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      ছবি আপলোড
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleUseStoreProfileImage}
-                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-                    >
-                      স্টোর প্রোফাইল ছবি
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-            {ogImage.includes('images.unsplash.com') && (
-              <p className="text-xs text-rose-600 font-medium">
-                বাহ্যিক স্টক ছবি (Unsplash) ব্যবহার করা যাবে না — নিজস্ব স্টোর ছবি ব্যবহার করুন।
-              </p>
-            )}
-          </div>
-
-          {/* og:url, og:site_name, og:locale, og:image:alt */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              og:url
-            </label>
-            <input
-              type="url"
-              value={ogUrl}
-              disabled={!canEdit}
-              onChange={(e) => setOgUrl(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              og:site_name
-            </label>
-            <input
-              type="text"
-              value={ogSiteName}
-              disabled={!canEdit}
-              onChange={(e) => setOgSiteName(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              og:locale
-            </label>
-            <input
-              type="text"
-              value={ogLocale}
-              disabled={!canEdit}
-              onChange={(e) => setOgLocale(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              og:image:alt
-            </label>
-            <input
-              type="text"
-              value={ogImageAlt}
-              disabled={!canEdit}
-              onChange={(e) => setOgImageAlt(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-          </div>
-        </div>
-
-        {/* Twitter Card Fields */}
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              Twitter Card টাইপ
-            </label>
-            <select
-              value={twitterCard}
-              disabled={!canEdit}
-              onChange={(e) => setTwitterCard(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            >
-              <option value="summary_large_image">summary_large_image</option>
-              <option value="summary">summary</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              twitter:title
-            </label>
-            <input
-              type="text"
-              value={twitterTitle}
-              disabled={!canEdit}
-              onChange={(e) => setTwitterTitle(e.target.value)}
-              placeholder={previewOgTitle}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-            {!twitterTitle.trim() && (
-              <p className="text-[11px] text-[#0F766E] dark:text-teal-400 font-medium mt-1">
-                খালি থাকলে OG মান ব্যবহৃত হবে
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              twitter:description
-            </label>
-            <input
-              type="text"
-              value={twitterDescription}
-              disabled={!canEdit}
-              onChange={(e) => setTwitterDescription(e.target.value)}
-              placeholder={previewOgDescription}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-            {!twitterDescription.trim() && (
-              <p className="text-[11px] text-[#0F766E] dark:text-teal-400 font-medium mt-1">
-                খালি থাকলে OG মান ব্যবহৃত হবে
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-              twitter:image
-            </label>
-            <input
-              type="text"
-              value={twitterImage}
-              disabled={!canEdit}
-              onChange={(e) => setTwitterImage(e.target.value)}
-              placeholder={previewOgImage}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-            />
-            {!twitterImage.trim() && (
-              <p className="text-[11px] text-[#0F766E] dark:text-teal-400 font-medium mt-1">
-                খালি থাকলে OG মান ব্যবহৃত হবে
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* CARD 3: প্রিভিউ (Three live previews side by side on desktop, stacked on mobile) */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-          <Eye className="w-4 h-4 text-[#0F766E]" />
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">প্রিভিউ</h3>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* 1. Google Search Result Preview */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-4 flex flex-col justify-between space-y-2">
-            <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-2 border-b border-slate-200/80 dark:border-slate-800">
-              গুগল সার্চ
-            </div>
-            <div className="space-y-1.5 pt-1 flex-1">
-              <div className="flex items-center gap-2">
-                <div className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                  K
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-slate-500 font-semibold">মেটা বর্ণনা</span>
+                  <span className="text-slate-700 dark:text-slate-300 break-words">
+                    {previewDescription}
+                  </span>
                 </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate">
-                    {ogSiteName || 'KenaX BD'}
-                  </div>
-                  <div className="text-[10px] text-slate-500 font-mono truncate">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-slate-500 font-semibold">ক্যানোনিকাল URL</span>
+                  <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
                     {previewCanonical}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-slate-500 font-semibold">
+                    কীওয়ার্ড ({toBanglaDigits(keywords.length)})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {keywords.map((kw) => (
+                      <span
+                        key={kw}
+                        className="px-2.5 py-1 rounded-lg bg-[#FFF9EC] border border-[#F2A007]/30 text-slate-800 font-semibold text-[11px]"
+                      >
+                        {kw}
+                      </span>
+                    ))}
                   </div>
                 </div>
               </div>
-              <div className="text-sm font-semibold text-[#1a0dab] dark:text-blue-400 leading-snug line-clamp-2 break-words">
-                {previewTitle}
-              </div>
-              <div className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3 break-words">
-                {previewDescription}
-              </div>
             </div>
-          </div>
 
-          {/* 2. Facebook / WhatsApp Share Card Preview */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-4 flex flex-col space-y-2">
-            <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-2 border-b border-slate-200/80 dark:border-slate-800">
-              ফেসবুক / হোয়াটসঅ্যাপ
-            </div>
-            <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-1 flex flex-col">
-              <div className="h-36 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
-                {previewOgImage ? (
-                  <img
-                    src={previewOgImage}
-                    alt={ogImageAlt || 'OG Preview'}
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <ImageIcon className="w-6 h-6 text-slate-400" />
-                )}
+            {/* Summary Card 2: সোশ্যাল শেয়ার ও OG ছবি */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
+              <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                <Share2 className="w-4 h-4 text-[#0F766E]" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">সোশ্যাল শেয়ার</h3>
               </div>
-              <div className="p-3 bg-slate-100/80 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-1">
-                <div className="text-[10px] font-mono uppercase text-slate-500 truncate">
-                  {previewHostname}
-                </div>
-                <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
-                  {previewOgTitle}
-                </div>
-                <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
-                  {previewOgDescription}
-                </div>
-              </div>
-            </div>
-          </div>
 
-          {/* 3. Twitter / X Card Preview */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-4 flex flex-col space-y-2">
-            <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-2 border-b border-slate-200/80 dark:border-slate-800">
-              টুইটার / X ({twitterCard})
-            </div>
-            {twitterCard === 'summary' ? (
-              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-stretch flex-1">
-                <div className="w-24 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center shrink-0 border-r border-slate-200 dark:border-slate-800">
-                  {previewTwitterImage ? (
+              <div className="flex items-start gap-3">
+                <div className="w-24 h-16 rounded-xl overflow-hidden bg-[#FFF9EC] border border-slate-200 flex items-center justify-center shrink-0">
+                  {previewOgImage ? (
                     <img
-                      src={previewTwitterImage}
-                      alt={ogImageAlt || 'Twitter Preview'}
+                      src={previewOgImage}
+                      alt={ogImageAlt || 'OG'}
                       className="w-full h-full object-contain"
                     />
                   ) : (
                     <ImageIcon className="w-5 h-5 text-slate-400" />
                   )}
                 </div>
-                <div className="p-3 flex flex-col justify-center min-w-0 space-y-1">
-                  <div className="text-[10px] font-mono text-slate-500 truncate">
-                    {previewHostname}
+                <div className="min-w-0 flex-1 space-y-1 text-xs">
+                  <div className="font-bold text-slate-900 dark:text-white truncate">
+                    {previewOgTitle}
                   </div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
-                    {previewTwitterTitle}
+                  <div className="text-slate-600 dark:text-slate-400 line-clamp-2">
+                    {previewOgDescription}
                   </div>
-                  <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
-                    {previewTwitterDescription}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
+                      {ogType}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
+                      {ogLocale}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
+                      {twitterCard}
+                    </span>
                   </div>
                 </div>
               </div>
-            ) : (
-              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-1 flex flex-col">
-                <div className="h-36 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
-                  {previewTwitterImage ? (
-                    <img
-                      src={previewTwitterImage}
-                      alt={ogImageAlt || 'Twitter Preview'}
-                      className="w-full h-full object-contain"
+
+              {/* Technical status chips */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 text-[#0F766E] border border-teal-200 font-bold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {hasGoogleVerification ? 'গুগল যাচাই সংযুক্ত ✓' : 'গুগল যাচাই নেই'}
+                </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-mono font-bold">
+                  robots: {robotsDirectiveString}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Summary Card 3: প্রিভিউ */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <Eye className="w-4 h-4 text-[#0F766E]" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">প্রিভিউ</h3>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* 1. Google Search Result Preview */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 flex flex-col justify-between space-y-2">
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-1.5 border-b border-slate-200/80 dark:border-slate-800">
+                  গুগল সার্চ
+                </div>
+                <div className="space-y-1.5 pt-1 flex-1">
+                  <div className="flex items-center gap-2">
+                    <div className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                      K
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {ogSiteName || 'KenaX BD'}
+                      </div>
+                      <div className="text-[10px] text-slate-500 font-mono truncate">
+                        {previewCanonical}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-sm font-semibold text-[#1a0dab] dark:text-blue-400 leading-snug line-clamp-2 break-words">
+                    {previewTitle}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3 break-words">
+                    {previewDescription}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Facebook / WhatsApp Share Card Preview */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 flex flex-col space-y-2">
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-1.5 border-b border-slate-200/80 dark:border-slate-800">
+                  ফেসবুক / হোয়াটসঅ্যাপ
+                </div>
+                <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-1 flex flex-col">
+                  <div className="h-32 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
+                    {previewOgImage ? (
+                      <img
+                        src={previewOgImage}
+                        alt={ogImageAlt || 'OG Preview'}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="p-2.5 bg-slate-100/80 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-0.5">
+                    <div className="text-[10px] font-mono uppercase text-slate-500 truncate">
+                      {previewHostname}
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
+                      {previewOgTitle}
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
+                      {previewOgDescription}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Twitter / X Card Preview */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 flex flex-col space-y-2">
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-1.5 border-b border-slate-200/80 dark:border-slate-800">
+                  টুইটার / X
+                </div>
+                <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-1 flex flex-col">
+                  <div className="h-32 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
+                    {previewTwitterImage ? (
+                      <img
+                        src={previewTwitterImage}
+                        alt={ogImageAlt || 'Twitter Preview'}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="p-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-0.5">
+                    <div className="text-[10px] font-mono text-slate-500 truncate">
+                      {previewHostname}
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
+                      {previewTwitterTitle}
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
+                      {previewTwitterDescription}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* EDIT MODE (Unlocked when "সম্পাদনা" is tapped) */
+        <form onSubmit={handleSave} className="space-y-5">
+          {/* CARD 1: গুগল সার্চ */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <Search className="w-4 h-4 text-[#0F766E]" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">গুগল সার্চ</h3>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* মেটা টাইটেল */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    মেটা টাইটেল
+                  </label>
+                  <span className={`text-xs font-mono ${getTitleCounterClass(metaTitle.length)}`}>
+                    {toBanglaDigits(metaTitle.length)} / {toBanglaDigits(60)}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={metaTitle}
+                  onChange={(e) => setMetaTitle(e.target.value)}
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                    metaTitle.length > 60
+                      ? 'border-rose-400 focus:ring-rose-500'
+                      : 'border-slate-300 dark:border-slate-700 focus:ring-[#0F766E]'
+                  }`}
+                />
+                {metaTitle.length > 60 && (
+                  <p className="text-xs text-rose-600 font-medium mt-1">
+                    মেটা টাইটেল ৬০ অক্ষরের বেশি হয়েছে
+                  </p>
+                )}
+              </div>
+
+              {/* ক্যানোনিকাল URL */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    ক্যানোনিকাল URL
+                  </label>
+                </div>
+                <input
+                  type="url"
+                  value={canonicalUrl}
+                  onChange={(e) => setCanonicalUrl(e.target.value)}
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                    canonicalUrl.trim() && !isValidCanonicalUrl(canonicalUrl)
+                      ? 'border-rose-400 focus:ring-rose-500'
+                      : 'border-slate-300 dark:border-slate-700 focus:ring-[#0F766E]'
+                  }`}
+                />
+                {canonicalUrl.trim() && !isValidCanonicalUrl(canonicalUrl) && (
+                  <p className="text-xs text-rose-600 font-medium mt-1">
+                    সঠিক https:// ক্যানোনিকাল URL দিন
+                  </p>
+                )}
+              </div>
+
+              {/* মেটা বর্ণনা */}
+              <div className="lg:col-span-2">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    মেটা বর্ণনা
+                  </label>
+                  <span
+                    className={`text-xs font-mono ${getDescCounterClass(metaDescription.length)}`}
+                  >
+                    {toBanglaDigits(metaDescription.length)} / {toBanglaDigits(160)}
+                  </span>
+                </div>
+                <textarea
+                  rows={2}
+                  value={metaDescription}
+                  onChange={(e) => setMetaDescription(e.target.value)}
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                    metaDescription.length > 160
+                      ? 'border-rose-400 focus:ring-rose-500'
+                      : 'border-slate-300 dark:border-slate-700 focus:ring-[#0F766E]'
+                  }`}
+                />
+                {metaDescription.length > 160 && (
+                  <p className="text-xs text-rose-600 font-medium mt-1">
+                    মেটা বর্ণনা ১৬০ অক্ষরের বেশি হয়েছে
+                  </p>
+                )}
+              </div>
+
+              {/* কীওয়ার্ড */}
+              <div className="lg:col-span-2 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    কীওয়ার্ড
+                  </label>
+                  <span className="text-xs text-slate-500 font-medium">
+                    {toBanglaDigits(keywords.length)}টি
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={keywordInput}
+                    onChange={(e) => setKeywordInput(e.target.value)}
+                    onKeyDown={handleKeywordKeyDown}
+                    placeholder="নতুন কীওয়ার্ড..."
+                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddKeywordChip}
+                    className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    যোগ
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {keywordEvaluations.map((item) => (
+                    <div
+                      key={item.keyword}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFF9EC]/70 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {item.keyword}
+                        </div>
+                        <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span
+                            className={
+                              item.inTitle
+                                ? 'text-[#0F766E] dark:text-teal-400 font-semibold'
+                                : 'text-slate-400'
+                            }
+                          >
+                            শিরোনামে {item.inTitle ? '✓' : '✗'}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600">·</span>
+                          <span
+                            className={
+                              item.inDescription
+                                ? 'text-[#0F766E] dark:text-teal-400 font-semibold'
+                                : 'text-slate-400'
+                            }
+                          >
+                            বর্ণনায় {item.inDescription ? '✓' : '✗'}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveKeywordChip(item.keyword)}
+                        aria-label={`Remove ${item.keyword}`}
+                        className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* CARD 2: সোশ্যাল শেয়ার */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-5">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <Share2 className="w-4 h-4 text-[#0F766E]" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">সোশ্যাল শেয়ার</h3>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  OG টাইটেল
+                </label>
+                <input
+                  type="text"
+                  value={ogTitle}
+                  onChange={(e) => setOgTitle(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  OG টাইপ
+                </label>
+                <select
+                  value={ogType}
+                  onChange={(e) => setOgType(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                >
+                  <option value="website">website</option>
+                  <option value="product">product</option>
+                  <option value="article">article</option>
+                  <option value="store">store</option>
+                </select>
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  OG বর্ণনা
+                </label>
+                <textarea
+                  rows={2}
+                  value={ogDescription}
+                  onChange={(e) => setOgDescription(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              {/* ONE Share / OG Image for the whole store (§7, §8) */}
+              <div className="lg:col-span-2 space-y-2">
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  OG ছবি
+                </label>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 p-3 rounded-xl bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                  <div className="w-20 h-14 rounded-lg overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                    {ogImage ? (
+                      <img
+                        src={ogImage}
+                        alt={ogImageAlt || 'OG Image'}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <ImageIcon className="w-5 h-5 text-slate-400" />
+                    )}
+                  </div>
+
+                  <div className="flex-1 w-full space-y-2">
+                    <input
+                      type="text"
+                      value={ogImage}
+                      onChange={(e) => setOgImage(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                     />
-                  ) : (
-                    <ImageIcon className="w-6 h-6 text-slate-400" />
-                  )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={ogFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleOgImageFileUpload}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => ogFileInputRef.current?.click()}
+                        className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        ছবি আপলোড
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleUseStoreProfileImage}
+                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        স্টোর লোগো
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
-                  <div className="text-[10px] font-mono text-slate-500 truncate">
-                    {previewHostname}
-                  </div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
-                    {previewTwitterTitle}
-                  </div>
-                  <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
-                    {previewTwitterDescription}
-                  </div>
-                </div>
+                {ogImage.includes('images.unsplash.com') && (
+                  <p className="text-xs text-rose-600 font-medium">
+                    নিজস্ব স্টোর ছবি ব্যবহার করুন
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  og:url
+                </label>
+                <input
+                  type="url"
+                  value={ogUrl}
+                  onChange={(e) => setOgUrl(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  og:site_name
+                </label>
+                <input
+                  type="text"
+                  value={ogSiteName}
+                  onChange={(e) => setOgSiteName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  og:locale
+                </label>
+                <input
+                  type="text"
+                  value={ogLocale}
+                  onChange={(e) => setOgLocale(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  og:image:alt
+                </label>
+                <input
+                  type="text"
+                  value={ogImageAlt}
+                  onChange={(e) => setOgImageAlt(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+            </div>
+
+            {/* Twitter Card Fields */}
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  Twitter Card টাইপ
+                </label>
+                <select
+                  value={twitterCard}
+                  onChange={(e) => setTwitterCard(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                >
+                  <option value="summary_large_image">summary_large_image</option>
+                  <option value="summary">summary</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  twitter:title
+                </label>
+                <input
+                  type="text"
+                  value={twitterTitle}
+                  onChange={(e) => setTwitterTitle(e.target.value)}
+                  placeholder={previewOgTitle}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  twitter:description
+                </label>
+                <input
+                  type="text"
+                  value={twitterDescription}
+                  onChange={(e) => setTwitterDescription(e.target.value)}
+                  placeholder={previewOgDescription}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  twitter:image
+                </label>
+                <input
+                  type="text"
+                  value={twitterImage}
+                  onChange={(e) => setTwitterImage(e.target.value)}
+                  placeholder={previewOgImage}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* CARD 3: যাচাই ও ইনডেক্সিং */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                যাচাই ও ইনডেক্সিং
+              </h3>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* Google Verification Status */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-950 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  গুগল যাচাই ট্যাগ
+                </span>
+                {hasGoogleVerification ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-300 border border-[#0F766E]/25 text-xs font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    সংযুক্ত ✓
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-xs font-bold">
+                    সংযুক্ত নেই
+                  </span>
+                )}
+              </div>
+
+              {/* robots index switch */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-950 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  সার্চ ইনডেক্স (index)
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={robotsIndex}
+                  onClick={() => setRobotsIndex((prev) => !prev)}
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer ${
+                    robotsIndex ? 'bg-[#0F766E]' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                      robotsIndex ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* robots follow switch */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-950 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  লিংক অনুসরণ (follow)
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={robotsFollow}
+                  onClick={() => setRobotsFollow((prev) => !prev)}
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer ${
+                    robotsFollow ? 'bg-[#0F766E]' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                      robotsFollow ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {!robotsIndex && (
+              <div className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>noindex চালু থাকলে গুগল সার্চে স্টোর দেখা যাবে না</span>
               </div>
             )}
           </div>
-        </div>
-      </div>
 
-      {/* CARD 4: যাচাই ও টেকনিক্যাল */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-          <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">যাচাই ও টেকনিক্যাল</h3>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {/* Google Verification Tag — shown as "সেট আছে" / "নেই" status ONLY; raw value is never displayed */}
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
-            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              গুগল ভেরিফিকেশন ট্যাগ
-            </span>
-            {hasGoogleVerification ? (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-[#0F766E]/15 text-[#0F766E] dark:text-teal-300 border border-[#0F766E]/30">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                সেট আছে
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
-                নেই
-              </span>
-            )}
-          </div>
-
-          {/* Robots index toggle */}
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Robots Index
-              </span>
-              <span className="text-xs font-mono text-slate-500">
-                ({robotsIndex ? 'index' : 'noindex'})
-              </span>
+          {/* STICKY ACTION BAR ONLY WHILE EDITING (§2) */}
+          <div
+            data-testid="seo-sticky-save-bar"
+            className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-t border-slate-200 dark:border-slate-800 px-4 py-3 shadow-lg"
+          >
+            <div className="max-w-5xl mx-auto flex items-center justify-end gap-3">
+              <button
+                type="button"
+                data-testid="seo-cancel-btn"
+                disabled={isSaving}
+                onClick={handleCancelEdit}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                data-testid="seo-save-btn"
+                disabled={isSaving}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {isSaving ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Save className="w-4 h-4" />
+                )}
+                <span>সংরক্ষণ করুন</span>
+              </button>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={robotsIndex}
-              disabled={!canEdit}
-              onClick={() => setRobotsIndex((v) => !v)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                robotsIndex ? 'bg-[#0F766E]' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                  robotsIndex ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
           </div>
-
-          {/* Robots follow toggle */}
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Robots Follow
-              </span>
-              <span className="text-xs font-mono text-slate-500">
-                ({robotsFollow ? 'follow' : 'nofollow'})
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={robotsFollow}
-              disabled={!canEdit}
-              onClick={() => setRobotsFollow((v) => !v)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                robotsFollow ? 'bg-[#0F766E]' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                  robotsFollow ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
-          <span className="font-semibold text-slate-700 dark:text-slate-300">
-            বর্তমান রোবটস মেটা
-          </span>
-          <code className="font-mono font-bold text-[#0F766E] dark:text-teal-400">
-            {formatRobotsDirective(robotsIndex, robotsFollow)}
-          </code>
-        </div>
-      </div>
-    </form>
+        </form>
+      )}
+    </div>
   );
 };

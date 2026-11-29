@@ -81,7 +81,7 @@ export interface SearchableAdminTab extends CanonicalTabDef {
 }
 
 export interface SidebarRuntimeCounts {
-  pendingOrdersCount: number;
+  unseenOrdersCount: number;
   confirmedOrdersCount: number;
   incompleteOrdersCount: number;
   lowStockCount: number;
@@ -565,14 +565,14 @@ function getBadgeForItem(
   isBn: boolean,
   counts: SidebarRuntimeCounts
 ): { badge?: number | string; badgeColor?: string } {
-  // ONLY the live new-order count on অর্ডারসমূহ stays — no other decorative badges or pills anywhere in the sidebar.
+  // ONLY the live unseen/new-order count on অর্ডারসমূহ stays — 0 means hidden, never Pending count.
   if (tabId === 'orders') {
     return {
       badge:
-        counts.pendingOrdersCount > 0
+        counts.unseenOrdersCount > 0
           ? isBn
-            ? toBanglaDigits(counts.pendingOrdersCount)
-            : counts.pendingOrdersCount
+            ? toBanglaDigits(counts.unseenOrdersCount)
+            : counts.unseenOrdersCount
           : undefined,
       badgeColor: 'bg-amber-500 text-white',
     };

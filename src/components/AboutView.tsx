@@ -334,16 +334,6 @@ export const AboutView: React.FC<AboutViewProps> = ({
                 </div>
               </div>
             )}
-
-            {facts.openingHours && (
-              <div className="flex items-start gap-3 bg-white rounded-xl border border-[#EAE0C8] p-3.5 sm:col-span-2">
-                <Clock className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-500 mb-0.5">{t('সাপোর্ট সময়', 'Support Hours')}</div>
-                  <div className="font-semibold text-slate-900">{facts.openingHours}</div>
-                </div>
-              </div>
-            )}
           </div>
 
           <div className="pt-2 border-t border-[#EAE0C8] flex flex-wrap items-center justify-between gap-4">

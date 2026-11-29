@@ -110,7 +110,16 @@ console.warn = function (...args: any[]) {
 
 import { getAllProductsFromSQL, saveProductToSQL, deleteProductFromSQL, getDeletedProductIdsFromStore } from "./src/db/products.ts";
 import { isDemoProductId, DEMO_PRODUCT_IDS } from "./src/data/initialProducts.ts";
-import { getAllOrdersFromStore, saveOrderToStore, updateOrderInStore, getCustomerOrdersFromStore, deleteOrderFromStore } from "./src/db/orders.ts";
+import {
+  getAllOrdersFromStore,
+  saveOrderToStore,
+  updateOrderInStore,
+  getCustomerOrdersFromStore,
+  deleteOrderFromStore,
+  getStaffOrderSeenStateFromStore,
+  markOrderSeenInStore,
+  markAllOrdersSeenInStore,
+} from "./src/db/orders.ts";
 import { getAllCustomersFromStore, saveCustomerToStore, findCustomerInStore, deleteCustomerFromStore } from "./src/db/customers.ts";
 import { getAllStaffFromStore, saveStaffToStore, deleteStaffFromStore, removeStaffByIdOnly } from "./src/db/staff.ts";
 import {
@@ -2889,6 +2898,47 @@ async function startServer() {
     }
   });
 
+  // Per-staff Orders Seen State Endpoints (persisted server-side)
+  app.get("/api/orders/seen-state", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const staffId = String((req as any).verifiedStaff?.staffId || '');
+      const state = getStaffOrderSeenStateFromStore(staffId, isEnvPreview);
+      res.json({ ok: true, state });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to read seen state' });
+    }
+  });
+
+  app.post("/api/orders/seen-all", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const staffId = String((req as any).verifiedStaff?.staffId || '');
+      const upToIso = typeof req.body?.upToIso === 'string' && req.body.upToIso.trim()
+        ? req.body.upToIso.trim()
+        : new Date().toISOString();
+      const state = markAllOrdersSeenInStore(staffId, upToIso, isEnvPreview);
+      res.json({ ok: true, state });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to mark all orders seen' });
+    }
+  });
+
+  app.post("/api/orders/:id/seen", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const staffId = String((req as any).verifiedStaff?.staffId || '');
+      const orderId = String(req.params.id || '').trim();
+      if (!orderId) {
+        return res.status(400).json({ ok: false, error: 'Order ID is required' });
+      }
+      const state = markOrderSeenInStore(staffId, orderId, isEnvPreview);
+      res.json({ ok: true, state });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to mark order seen' });
+    }
+  });
+
   // Server-side Paginated, Filtered, Sorted & Counted Orders Management Endpoint
   app.get("/api/orders/manage", (req, res) => {
     try {
@@ -2908,9 +2958,10 @@ async function startServer() {
       const staffId = String(req.query.staffId || '');
       const staffName = String(req.query.staffName || '');
       const isModerator = role === 'moderator';
+      const testOnly = String(req.query.testOnly || '').toLowerCase();
 
       // Enforce reseller isolation & moderator isolation
-      const scopedOrders = normalized.filter((order: any) => {
+      let scopedOrders = normalized.filter((order: any) => {
         if (!order) return false;
         const isReseller = Boolean(
           order.resellerId ||
@@ -2927,8 +2978,56 @@ async function startServer() {
             (staffName && (order.handledByStaffName === staffName || order.createdByStaffName === staffName));
           if (bucket !== 'pending' && !isMine) return false;
         }
+
+        if (testOnly === '1' || testOnly === 'true') {
+          const isExplicitTest = Boolean(order.isTestOrder || order.testOrder);
+          const n = String(order.customerName || order.deliveryName || '').toLowerCase();
+          const m = String(order.customerMobile || order.deliveryMobile || order.phone || '').toLowerCase();
+          const note = String(order.notes || order.adminNotes || '').toLowerCase();
+          const hasTestTag = isExplicitTest || /\btest\b|audit|verify|smoke/i.test(`${n} ${m} ${note}`);
+          if (!hasTestTag) return false;
+        }
         return true;
       });
+
+      // Date range filter BEFORE counts so status tab counts reflect active date filter
+      const datePreset = String(req.query.date || 'all').toLowerCase();
+      const dateFromRaw = String(req.query.dateFrom || '').trim();
+      const dateToRaw = String(req.query.dateTo || '').trim();
+      if (datePreset !== 'all') {
+        const now = new Date();
+        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+        let rangeStart = -Infinity;
+        let rangeEnd = Infinity;
+        if (datePreset === 'today') {
+          rangeStart = startOfToday;
+          rangeEnd = endOfToday;
+        } else if (datePreset === 'yesterday') {
+          rangeStart = startOfToday - 86400000;
+          rangeEnd = startOfToday - 1;
+        } else if (datePreset === 'last_7_days') {
+          rangeStart = startOfToday - 6 * 86400000;
+          rangeEnd = endOfToday;
+        } else if (datePreset === 'last_30_days') {
+          rangeStart = startOfToday - 29 * 86400000;
+          rangeEnd = endOfToday;
+        } else if (datePreset === 'custom') {
+          if (dateFromRaw) {
+            const parsed = new Date(`${dateFromRaw}T00:00:00`).getTime();
+            if (Number.isFinite(parsed)) rangeStart = parsed;
+          }
+          if (dateToRaw) {
+            const parsed = new Date(`${dateToRaw}T23:59:59.999`).getTime();
+            if (Number.isFinite(parsed)) rangeEnd = parsed;
+          }
+        }
+        scopedOrders = scopedOrders.filter((o: any) => {
+          const ts = o.createdAt ? new Date(o.createdAt).getTime() : NaN;
+          if (!Number.isFinite(ts)) return false;
+          return ts >= rangeStart && ts <= rangeEnd;
+        });
+      }
 
       // Compute duplicate phone/IP maps on scopedOrders
       const phoneFreq: Record<string, number> = {};
@@ -2980,26 +3079,44 @@ async function startServer() {
           const itemNames = Array.isArray(o.items)
             ? o.items.map((it: any) => `${it?.productName || it?.name || ''} ${it?.sku || ''}`).join(' ').toLowerCase()
             : '';
+          const totalNum = Number(o.totalAmount || 0);
+          const normPhones = [o.customerMobile, o.deliveryMobile, o.phone]
+            .map((ph) => String(ph || '').replace(/\D/g, ''))
+            .filter(Boolean);
           const haystack = [
             o.id,
             o.siteOrderNumber,
             o.courierOrderId,
+            o.courierConsignmentId,
+            o.courierTrackingCode,
             o.trackingNumber,
             o.customerName,
             o.deliveryName,
             o.customerMobile,
             o.deliveryMobile,
             o.phone,
+            ...normPhones,
             o.customerIp,
             o.district,
             o.division,
+            o.upazila,
+            o.area,
             o.fullAddress,
+            typeof o.deliveryAddress === 'string' ? o.deliveryAddress : '',
+            typeof o.address === 'string' ? o.address : '',
+            String(totalNum),
+            totalNum.toLocaleString(),
             itemNames,
           ]
             .filter(Boolean)
             .join(' ')
             .toLowerCase();
-          if (!haystack.includes(search)) return false;
+          const searchDigits = search.replace(/\D/g, '');
+          const matchesText = haystack.includes(search);
+          const matchesPhoneDigits = Boolean(
+            searchDigits.length >= 4 && normPhones.some((np) => np.includes(searchDigits))
+          );
+          if (!matchesText && !matchesPhoneDigits) return false;
         }
 
         if (payment !== 'all') {
@@ -3126,12 +3243,16 @@ async function startServer() {
           return ((a.totalAmount || 0) - (b.totalAmount || 0)) * sortDir;
         }
         if (sortBy === 'id') {
-          return String(a.id || '').localeCompare(String(b.id || '')) * sortDir;
+          const aId = String(a.siteOrderNumber || a.id || '');
+          const bId = String(b.siteOrderNumber || b.id || '');
+          return aId.localeCompare(bId, undefined, { numeric: true, sensitivity: 'base' }) * sortDir;
         }
         const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
         const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
         if (bTime !== aTime) return (aTime - bTime) * sortDir;
-        return String(a.id || '').localeCompare(String(b.id || '')) * sortDir;
+        const aId = String(a.siteOrderNumber || a.id || '');
+        const bId = String(b.siteOrderNumber || b.id || '');
+        return aId.localeCompare(bId, undefined, { numeric: true, sensitivity: 'base' }) * sortDir;
       });
 
       const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);

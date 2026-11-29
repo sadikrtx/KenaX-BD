@@ -751,6 +751,16 @@ export async function searchOrdersInFirestore(
       })
       .catch(() => {})
   );
+  tasks.push(
+    getDocs(query(colRef, where('courierConsignmentId', '==', trimmed), limit(15)))
+      .then((snap) => {
+        snap.forEach((d) => {
+          const normalized = normalizeOrderRecord(d.data(), d.id);
+          if (normalized.id) foundMap.set(normalized.id, normalized);
+        });
+      })
+      .catch(() => {})
+  );
 
   // Mobile number exact match variants (single-field auto-index)
   const digits = trimmed.replace(/\D/g, '');

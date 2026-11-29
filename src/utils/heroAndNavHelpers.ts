@@ -801,6 +801,9 @@ export function computeNavDistinctCounts(items: NavItem[] | undefined | null): N
  * Normalizes a NavItem's badgeType ('none' | 'new' | 'hot') from stored fields without losing data.
  */
 export function getNavItemBadgeType(item: NavItem): 'none' | 'new' | 'hot' {
+  if (item.badge === 'none' || item.badge === 'new' || item.badge === 'hot') {
+    return item.badge;
+  }
   if (item.badgeType === 'none' || item.badgeType === 'new' || item.badgeType === 'hot') {
     return item.badgeType;
   }
@@ -809,6 +812,51 @@ export function getNavItemBadgeType(item: NavItem): 'none' | 'new' | 'hot' {
   if (text === 'new' || text === 'নতুন') return 'new';
   if (item.isHot && !text) return 'hot';
   return 'none';
+}
+
+export function resolveNavItemBadge(item: NavItem): 'none' | 'new' | 'hot' {
+  return getNavItemBadgeType(item);
+}
+
+export function resolveNavItemTarget(item: NavItem): string {
+  return (item.targetView || item.link || 'shop').trim();
+}
+
+/**
+ * Enforces that at most ONE navigation item has "হট" (isHot / badgeType === 'hot') active at a time.
+ */
+export function enforceSingleHotNavItems(items: NavItem[] | undefined | null): NavItem[] {
+  const list = Array.isArray(items) ? items : [];
+  let foundHot = false;
+  return list.map((item, idx) => {
+    const rawBadge = getNavItemBadgeType(item);
+    const wantsHot = Boolean(item.isHot || rawBadge === 'hot');
+    const targetView = resolveNavItemTarget(item);
+    if (wantsHot && !foundHot) {
+      foundHot = true;
+      return {
+        ...item,
+        targetView,
+        link: item.link || targetView,
+        priority: typeof item.priority === 'number' ? item.priority : idx + 1,
+        order: typeof item.order === 'number' ? item.order : idx + 1,
+        isHot: true,
+        badgeType: 'hot',
+        badge: 'hot',
+      };
+    }
+    const nonHotBadge: 'none' | 'new' = rawBadge === 'new' ? 'new' : 'none';
+    return {
+      ...item,
+      targetView,
+      link: item.link || targetView,
+      priority: typeof item.priority === 'number' ? item.priority : idx + 1,
+      order: typeof item.order === 'number' ? item.order : idx + 1,
+      isHot: false,
+      badgeType: nonHotBadge,
+      badge: nonHotBadge,
+    };
+  });
 }
 
 /**

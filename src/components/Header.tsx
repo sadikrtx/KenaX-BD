@@ -1037,23 +1037,6 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
                 <span className="font-semibold text-center">{announcementEval.text}</span>
               </div>
-              {showHeaderOpenStatusPill && (
-                <span
-                  data-testid="header-open-status-pill"
-                  className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
-                    announcementEval.isLightBg
-                      ? 'bg-black/10 text-[#1B1B1B]'
-                      : 'bg-white/15 text-white'
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      openStatusEval.isOpenNow ? 'bg-emerald-300' : 'bg-amber-300'
-                    }`}
-                  />
-                  <span>{language === 'bn' ? openStatusEval.badgeTextBn : (openStatusEval.isOpenNow ? 'Open Now' : 'Closed')}</span>
-                </span>
-              )}
             </div>
           </div>
         ) : (

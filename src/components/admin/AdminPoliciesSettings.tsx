@@ -1365,59 +1365,31 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
           </div>
         </div>
 
-        {/* Z2. PRE-PUBLISH CHECKS PANEL (in Bangla) */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <span className="text-sm font-bold text-slate-900">
-              প্রকাশ-পূর্ব যাচাই তালিকা
-            </span>
-            {prePublishCheck.canPublish && !prePublishCheck.hasWarnings ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 text-[#0F766E] text-xs font-bold border border-teal-200">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>প্রকাশের জন্য সম্পূর্ণ প্রস্তুত</span>
-              </span>
-            ) : !prePublishCheck.canPublish ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-50 text-red-700 text-xs font-bold border border-red-200">
-                <AlertCircle className="w-3.5 h-3.5" />
-                <span>খালি বডি প্রকাশ করা যাবে না</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FFF9EC] text-amber-900 text-xs font-bold border border-amber-300">
-                <AlertTriangle className="w-3.5 h-3.5 text-[#F2A007]" />
-                <span>সতর্কবার্তা রয়েছে (প্রকাশ করা যাবে)</span>
-              </span>
-            )}
-          </div>
-
-          {prePublishCheck.issues.length === 0 ? (
-            <p className="text-xs font-medium text-slate-600">
-              বডি, শিরোনাম, লিঙ্ক ও প্লেসহোল্ডার যাচাই সফল হয়েছে — কোনো সমস্যা পাওয়া যায়নি।
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {prePublishCheck.issues.map((issue, idx) => (
-                <div
-                  key={`${issue.code}-${idx}`}
-                  className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs ${
-                    issue.blocking
-                      ? 'bg-red-50 border-red-200 text-red-900'
-                      : 'bg-[#FFF9EC] border-amber-200 text-amber-950'
-                  }`}
-                >
-                  {issue.blocking ? (
-                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0 mt-0.5" />
-                  )}
-                  <div>
-                    <p className="font-bold">{issue.titleBn}</p>
-                    <p className="mt-0.5 opacity-90">{issue.detailBn}</p>
-                  </div>
+        {/* Z2. PRE-PUBLISH WARNINGS (Only shown when an error/warning exists) */}
+        {prePublishCheck.issues.length > 0 && (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-2">
+            {prePublishCheck.issues.map((issue, idx) => (
+              <div
+                key={`${issue.code}-${idx}`}
+                className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs ${
+                  issue.blocking
+                    ? 'bg-red-50 border-red-200 text-red-900'
+                    : 'bg-[#FFF9EC] border-amber-200 text-amber-950'
+                }`}
+              >
+                {issue.blocking ? (
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <p className="font-bold">{issue.titleBn}</p>
+                  <p className="mt-0.5 opacity-90">{issue.detailBn}</p>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* RICH-TEXT EDITOR CARD (Responsive Icon-Only Toolbar at 360px/768px/Desktop + Paste Fidelity) */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -2013,6 +1985,31 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
           </div>
         </div>
 
+        {/* Sticky Action Bar ONLY while editing (§2) */}
+        <div
+          data-testid="policy-sticky-save-bar"
+          className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-4 py-3 shadow-lg"
+        >
+          <div className="max-w-5xl mx-auto flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={handleAttemptLeaveEditor}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+            >
+              বাতিল
+            </button>
+            <button
+              type="button"
+              disabled={isSaving || duplicateNameCheck.isDuplicate || !prePublishCheck.canPublish}
+              onClick={() => handleSaveFromEditor(editorStatus)}
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              <span>সংরক্ষণ করুন</span>
+            </button>
+          </div>
+        </div>
+
         {/* Unsaved Changes Confirmation Dialog */}
         {showLeaveConfirm && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
@@ -2095,7 +2092,7 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
             <FileText className="w-5 h-5" />
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-            পলিসি ও আইনি পাতা
+            পলিসি
           </h1>
         </div>
 
@@ -2293,7 +2290,7 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-xs font-bold transition-colors min-h-[38px] cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
-                      <span>সম্পাদনা করুন</span>
+                      <span>সম্পাদনা</span>
                     </button>
 
                     <button

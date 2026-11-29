@@ -13,17 +13,17 @@ export type SettingsSubTab =
 
 export const ORDERED_SETTINGS_SUBTABS: readonly SettingsSubTab[] = [
   'hero',
-  'promo_grid',
-  'promo',
   'nav_items',
   'profile',
   'seo',
   'policies',
 ] as const;
 
-export const VALID_SETTINGS_SUBTABS: ReadonlySet<SettingsSubTab> = new Set(
-  ORDERED_SETTINGS_SUBTABS
-);
+export const VALID_SETTINGS_SUBTABS: ReadonlySet<SettingsSubTab> = new Set([
+  ...ORDERED_SETTINGS_SUBTABS,
+  'promo_grid',
+  'promo',
+]);
 
 export const SETTINGS_MAIN_TAB_ID: AdminTab = 'settings';
 
@@ -39,8 +39,10 @@ export function isRelocatedSettingsTab(tab: string | null | undefined): boolean 
 
 export function normalizeSettingsSubTab(tab?: string | null): SettingsSubTab | null {
   if (!tab) return null;
-  if (tab === 'footer') return 'profile';
+  if (tab === 'footer' || tab === 'store-profile') return 'profile';
   if (tab === 'seo-settings') return 'seo';
+  if (tab === 'header') return 'nav_items';
+  if (tab === 'homepage' || tab === 'promo_grid' || tab === 'promo') return 'hero';
   if (VALID_SETTINGS_SUBTABS.has(tab as SettingsSubTab)) {
     return tab as SettingsSubTab;
   }

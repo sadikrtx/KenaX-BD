@@ -213,6 +213,11 @@ import {
   useHistoryModal,
 } from './utils/navigationHistory';
 import { preloadProductThumbnailBatch } from './utils/imageOptimizer';
+import {
+  resolveHomepageSections,
+  resolveMidPromoBannersList,
+  resolveUnifiedTrustStripEnabled,
+} from './utils/homepageSectionsEngine';
 import { ShieldCheck } from 'lucide-react';
 import {
   initTrackingPixels,
@@ -820,13 +825,34 @@ export default function App() {
     navigateStorefront('policy', { policySlug: cleanSlug });
   };
 
+  // Keep latest siteSettings in a ref so unrelated settings changes (e.g. hero slide view counters)
+  // never restart timers or trigger duplicate PageView analytics events, AND so partial updates merge synchronously.
+  const siteSettingsRef = useRef(siteSettings);
+  siteSettingsRef.current = siteSettings;
+  const settingsSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   const handleUpdateSettings = async (newSettings: SiteSettings) => {
-    let fullMerged: SiteSettings = sanitizeSiteSettings(newSettings, siteSettings.customLogo);
-    setSiteSettings((prev) => {
-      fullMerged = sanitizeSiteSettings({ ...prev, ...newSettings });
-      return fullMerged;
-    });
-    await saveSettingsToDB(fullMerged);
+    const mergedRaw = {
+      ...siteSettingsRef.current,
+      ...newSettings,
+    };
+    if ('showHeaderTrustStrip' in (newSettings || {}) && !('showTrustBadgesStrip' in (newSettings || {}))) {
+      mergedRaw.showTrustBadgesStrip = Boolean(newSettings.showHeaderTrustStrip);
+    } else if ('showTrustBadgesStrip' in (newSettings || {}) && !('showHeaderTrustStrip' in (newSettings || {}))) {
+      mergedRaw.showHeaderTrustStrip = Boolean(newSettings.showTrustBadgesStrip);
+    }
+    const fullMerged: SiteSettings = sanitizeSiteSettings(
+      mergedRaw,
+      siteSettingsRef.current.customLogo
+    );
+    siteSettingsRef.current = fullMerged;
+    setSiteSettings(fullMerged);
+
+    const nextSave = settingsSaveQueueRef.current
+      .catch(() => {})
+      .then(() => saveSettingsToDB(fullMerged));
+    settingsSaveQueueRef.current = nextSave;
+    await nextSave;
   };
 
   // AA4: Session-dismissible Pre-Announcement state for scheduled maintenance windows
@@ -837,11 +863,6 @@ export default function App() {
       return '';
     }
   });
-
-  // Keep latest siteSettings in a ref so unrelated settings changes (e.g. hero slide view counters)
-  // never restart timers or trigger duplicate PageView analytics events.
-  const siteSettingsRef = useRef(siteSettings);
-  siteSettingsRef.current = siteSettings;
 
   // §1 & AA2: Automatic Schedule Turn-ON and Turn-OFF Watcher (runs interval ONLY when a schedule window exists)
   const maintenanceMode = siteSettings.maintenanceMode;
@@ -2676,8 +2697,18 @@ export default function App() {
 
     const deferCartTimer = window.setTimeout(startCartActivitiesSync, 650);
 
+    const handleManualOrdersRefresh = () => {
+      getOrdersFromDB()
+        .then((dbOrders) => {
+          if (isMounted && dbOrders) setOrders(dbOrders);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('kenax_orders_manual_refresh', handleManualOrdersRefresh);
+
     return () => {
       isMounted = false;
+      window.removeEventListener('kenax_orders_manual_refresh', handleManualOrdersRefresh);
       window.clearTimeout(ordersFallbackTimer);
       window.clearTimeout(deferCartTimer);
       if (cartFallbackTimer !== null) window.clearTimeout(cartFallbackTimer);
@@ -4389,121 +4420,333 @@ export default function App() {
               }
             >
             {/* VIEW: Home */}
-        {currentView === 'home' && (
-          <div className="space-y-6 md:space-y-12 pb-12">
-            {/* Editorial Hero Section */}
-            <HeroBanner
-              categories={categories}
-              products={publishedProducts}
-              onSelectCategory={(cat) => {
-                handleSelectCategory(cat);
-                handleNavigate('shop');
-              }}
-              onNavigate={handleNavigate}
-              onOpenProductDetail={handleOpenProductDetail}
-              heroBanners={siteSettings.heroBanners}
-              heroTransition={siteSettings.heroTransition}
-              heroRotationSeconds={siteSettings.heroRotationSeconds}
-              heroFeatures={siteSettings.heroFeatures}
-              heroSideBanner={siteSettings.heroSideBanner}
-              codBannerImage={siteSettings.codBannerImage}
-              siteName={siteSettings.siteName}
-              showTrustBadgesStrip={siteSettings.showTrustBadgesStrip}
-              onRecordSlideMetric={handleRecordHeroSlideMetric}
-            />
+        {currentView === 'home' && (() => {
+          const orderedSections = resolveHomepageSections(siteSettings);
+          const activeSections = orderedSections.filter((s) => !s.removed && s.enabled !== false);
+          const hasExplicitCategoryGrid = orderedSections.some((s) => s.kind === 'category_grid' && !s.removed);
+          const midBanners = resolveMidPromoBannersList(siteSettings).filter((b) => b.enabled !== false);
+          const unifiedTrustOn = resolveUnifiedTrustStripEnabled(siteSettings);
 
-            {/* Shop by Category */}
-            <CategoryNav
-              categories={categories}
-              products={publishedProducts}
-              selectedCategory={selectedCategory}
-              displayStyle={siteSettings.categoryDisplayStyle || 'box'}
-              onSelectCategory={(cat) => {
-                handleSelectCategory(cat);
-                handleNavigate('shop');
-              }}
-              onNavigate={handleNavigate}
-            />
+          return (
+            <div className="space-y-6 md:space-y-12 pb-12">
+              {activeSections.map((sec, secIdx) => {
+                if (sec.kind === 'hero') {
+                  return (
+                    <React.Fragment key={sec.id}>
+                      <HeroBanner
+                        categories={categories}
+                        products={publishedProducts}
+                        onSelectCategory={(cat) => {
+                          handleSelectCategory(cat);
+                          handleNavigate('shop');
+                        }}
+                        onNavigate={handleNavigate}
+                        onOpenProductDetail={handleOpenProductDetail}
+                        heroBanners={siteSettings.heroBanners}
+                        heroTransition={siteSettings.heroTransition}
+                        heroRotationSeconds={siteSettings.heroRotationSeconds}
+                        heroFeatures={siteSettings.heroFeatures}
+                        heroSideBanner={siteSettings.heroSideBanner}
+                        codBannerImage={siteSettings.codBannerImage}
+                        siteName={siteSettings.siteName}
+                        showTrustBadgesStrip={false}
+                        onRecordSlideMetric={handleRecordHeroSlideMetric}
+                      />
+                      {!hasExplicitCategoryGrid && secIdx === 0 && (
+                        <CategoryNav
+                          categories={categories}
+                          products={publishedProducts}
+                          selectedCategory={selectedCategory}
+                          displayStyle={siteSettings.categoryDisplayStyle || 'box'}
+                          onSelectCategory={(cat) => {
+                            handleSelectCategory(cat);
+                            handleNavigate('shop');
+                          }}
+                          onNavigate={handleNavigate}
+                        />
+                      )}
+                    </React.Fragment>
+                  );
+                }
 
-            {/* SECTION 1 — Tabbed Product Slider: Popular · Trending · Fashion */}
-            <TabbedProductSliderSection
-              sectionKey="section1"
-              tabs={SECTION_1_TABS}
-              sectionConfig={siteSettings.homeSliderSections?.section1}
-              products={publishedProducts}
-              wishlist={wishlist}
-              reviewStatsByProductId={reviewStatsByProductId}
-              lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
-              currentRole={currentRole}
-              isLoggedIn={Boolean(currentCustomer)}
-              onAddToCart={handleAddToCart}
-              onBuyNow={handleBuyNow}
-              onQuickView={handleOpenProductDetail}
-              onToggleWishlist={handleToggleWishlist}
-              onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-              onViewAllCollection={handleOpenHomeCollectionInShop}
-            />
+                if (sec.kind === 'top_offer_bar') {
+                  // Top offer bar is rendered at the top of Header when at the top; if reordered into the body (secIdx > 1), render an inline offer strip here too
+                  if (secIdx <= 1 || !siteSettings.announcementBarText?.trim()) return null;
+                  return (
+                    <div
+                      key={sec.id}
+                      className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"
+                    >
+                      <div
+                        className="rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold text-white text-center"
+                        style={{ backgroundColor: siteSettings.announcementBarBgColor || '#0E6B5C' }}
+                      >
+                        {siteSettings.announcementBarText}
+                      </div>
+                    </div>
+                  );
+                }
 
-            {/* Editorial Promotional Cards Grid */}
-            <PromoGrid
-              promoGridSettings={siteSettings.promoGrid}
-              promoBanners={siteSettings.promoBanners}
-              products={publishedProducts}
-              onSelectCategory={(cat) => {
-                handleSelectCategory(cat);
-                handleNavigate('shop');
-              }}
-              onNavigate={handleNavigate}
-              onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
-            />
+                if (sec.kind === 'promo_grid') {
+                  return (
+                    <PromoGrid
+                      key={sec.id}
+                      promoGridSettings={siteSettings.promoGrid}
+                      promoBanners={siteSettings.promoBanners}
+                      products={publishedProducts}
+                      onSelectCategory={(cat) => {
+                        handleSelectCategory(cat);
+                        handleNavigate('shop');
+                      }}
+                      onNavigate={handleNavigate}
+                      onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
+                    />
+                  );
+                }
 
-            {/* SECTION 2 — Tabbed Product Slider: Best Sales · Hot Deals */}
-            <TabbedProductSliderSection
-              sectionKey="section2"
-              tabs={SECTION_2_TABS}
-              sectionConfig={siteSettings.homeSliderSections?.section2}
-              products={publishedProducts}
-              wishlist={wishlist}
-              reviewStatsByProductId={reviewStatsByProductId}
-              lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
-              currentRole={currentRole}
-              isLoggedIn={Boolean(currentCustomer)}
-              onAddToCart={handleAddToCart}
-              onBuyNow={handleBuyNow}
-              onQuickView={handleOpenProductDetail}
-              onToggleWishlist={handleToggleWishlist}
-              onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-              onViewAllCollection={handleOpenHomeCollectionInShop}
-            />
+                if (sec.kind === 'slider_1') {
+                  return (
+                    <TabbedProductSliderSection
+                      key={sec.id}
+                      sectionKey="section1"
+                      tabs={SECTION_1_TABS}
+                      sectionConfig={siteSettings.homeSliderSections?.section1}
+                      products={publishedProducts}
+                      wishlist={wishlist}
+                      reviewStatsByProductId={reviewStatsByProductId}
+                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
+                      currentRole={currentRole}
+                      isLoggedIn={Boolean(currentCustomer)}
+                      onAddToCart={handleAddToCart}
+                      onBuyNow={handleBuyNow}
+                      onQuickView={handleOpenProductDetail}
+                      onToggleWishlist={handleToggleWishlist}
+                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                      onViewAllCollection={handleOpenHomeCollectionInShop}
+                    />
+                  );
+                }
 
-            {/* Featured Offer Strip (Mid Promo Banner — exact mid-homepage slot) */}
-            <FlashSaleBanner
-              settings={siteSettings.flashSaleBanner}
-              products={publishedProducts}
-              onNavigateToShop={() => handleSelectCategory('All', 'All', 'All')}
-              onNavigate={handleNavigate}
-              onSelectCategory={(cat) => {
-                handleSelectCategory(cat);
-              }}
-              onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
-              onCopyCoupon={(code) => handleApplyCoupon(code, true)}
-            />
+                if (sec.kind === 'mid_promo') {
+                  if (sec.customBanner) {
+                    return (
+                      <FlashSaleBanner
+                        key={sec.id}
+                        settings={sec.customBanner}
+                        products={publishedProducts}
+                        onNavigateToShop={() => handleSelectCategory('All', 'All', 'All')}
+                        onNavigate={handleNavigate}
+                        onSelectCategory={(cat) => handleSelectCategory(cat)}
+                        onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
+                        onCopyCoupon={(code) => handleApplyCoupon(code, true)}
+                      />
+                    );
+                  }
+                  return (
+                    <React.Fragment key={sec.id}>
+                      {midBanners.map((bannerItem) => (
+                        <FlashSaleBanner
+                          key={bannerItem.id}
+                          settings={bannerItem}
+                          products={publishedProducts}
+                          onNavigateToShop={() => handleSelectCategory('All', 'All', 'All')}
+                          onNavigate={handleNavigate}
+                          onSelectCategory={(cat) => handleSelectCategory(cat)}
+                          onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
+                          onCopyCoupon={(code) => handleApplyCoupon(code, true)}
+                        />
+                      ))}
+                    </React.Fragment>
+                  );
+                }
 
-            {/* Discovery Strip — Recently Viewed Products (auto-hidden when empty or disabled) */}
-            <RecentlyViewedHomeStrip
-              enabled={siteSettings.homeSliderSections?.showRecentlyViewedOnHome !== false}
-              products={publishedProducts}
-              wishlist={wishlist}
-              reviewStatsByProductId={reviewStatsByProductId}
-              lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
-              currentRole={currentRole}
-              isLoggedIn={Boolean(currentCustomer)}
-              onAddToCart={handleAddToCart}
-              onBuyNow={handleBuyNow}
-              onQuickView={handleOpenProductDetail}
-              onToggleWishlist={handleToggleWishlist}
-              onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-            />
+                if (sec.kind === 'slider_2') {
+                  return (
+                    <TabbedProductSliderSection
+                      key={sec.id}
+                      sectionKey="section2"
+                      tabs={SECTION_2_TABS}
+                      sectionConfig={siteSettings.homeSliderSections?.section2}
+                      products={publishedProducts}
+                      wishlist={wishlist}
+                      reviewStatsByProductId={reviewStatsByProductId}
+                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
+                      currentRole={currentRole}
+                      isLoggedIn={Boolean(currentCustomer)}
+                      onAddToCart={handleAddToCart}
+                      onBuyNow={handleBuyNow}
+                      onQuickView={handleOpenProductDetail}
+                      onToggleWishlist={handleToggleWishlist}
+                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                      onViewAllCollection={handleOpenHomeCollectionInShop}
+                    />
+                  );
+                }
+
+                if (sec.kind === 'trust_strip') {
+                  if (!unifiedTrustOn) return null;
+                  return (
+                    <section key={sec.id} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                      <div
+                        data-testid="homepage-trust-badges-strip"
+                        className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+                      >
+                        {[
+                          { id: 'cod', text: 'সারাদেশে ক্যাশ অন ডেলিভারি' },
+                          { id: 'return', text: '৭ দিনে সহজ রিটার্ন' },
+                          { id: 'genuine', text: '১০০% আসল পণ্য' },
+                          { id: 'safe', text: 'নিরাপদ পেমেন্ট' },
+                        ].map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white border border-[#EDE7DD]"
+                          >
+                            <span className="w-2 h-2 rounded-full bg-[#0E6B5C] shrink-0" />
+                            <span className="text-xs sm:text-[13px] font-medium text-[#1B1B1B] leading-snug">
+                              {item.text}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                }
+
+                if (sec.kind === 'recently_viewed') {
+                  return (
+                    <RecentlyViewedHomeStrip
+                      key={sec.id}
+                      enabled={siteSettings.homeSliderSections?.showRecentlyViewedOnHome !== false}
+                      products={publishedProducts}
+                      wishlist={wishlist}
+                      reviewStatsByProductId={reviewStatsByProductId}
+                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
+                      currentRole={currentRole}
+                      isLoggedIn={Boolean(currentCustomer)}
+                      onAddToCart={handleAddToCart}
+                      onBuyNow={handleBuyNow}
+                      onQuickView={handleOpenProductDetail}
+                      onToggleWishlist={handleToggleWishlist}
+                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                    />
+                  );
+                }
+
+                if (sec.kind === 'category_grid') {
+                  return (
+                    <CategoryNav
+                      key={sec.id}
+                      categories={categories}
+                      products={publishedProducts}
+                      selectedCategory={selectedCategory}
+                      displayStyle={sec.customCategoryGrid?.displayStyle || siteSettings.categoryDisplayStyle || 'box'}
+                      onSelectCategory={(cat) => {
+                        handleSelectCategory(cat);
+                        handleNavigate('shop');
+                      }}
+                      onNavigate={handleNavigate}
+                    />
+                  );
+                }
+
+                if (sec.kind === 'custom_banner' && sec.customBanner) {
+                  return (
+                    <FlashSaleBanner
+                      key={sec.id}
+                      settings={sec.customBanner}
+                      products={publishedProducts}
+                      onNavigateToShop={() => handleSelectCategory('All', 'All', 'All')}
+                      onNavigate={handleNavigate}
+                      onSelectCategory={(cat) => handleSelectCategory(cat)}
+                      onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
+                      onCopyCoupon={(code) => handleApplyCoupon(code, true)}
+                    />
+                  );
+                }
+
+                if (sec.kind === 'custom_slider') {
+                  const cfg = sec.customSlider;
+                  return (
+                    <TabbedProductSliderSection
+                      key={sec.id}
+                      sectionKey="section1"
+                      tabs={SECTION_1_TABS}
+                      sectionConfig={{
+                        enabled: true,
+                        titleBn: cfg?.title || sec.nameBn || 'পণ্য স্লাইডার',
+                        titleEn: cfg?.title || sec.nameBn || 'Product Slider',
+                      }}
+                      products={
+                        cfg?.categoryFilter && cfg.categoryFilter !== 'All'
+                          ? publishedProducts.filter((p) => p.category === cfg.categoryFilter)
+                          : publishedProducts
+                      }
+                      wishlist={wishlist}
+                      reviewStatsByProductId={reviewStatsByProductId}
+                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
+                      currentRole={currentRole}
+                      isLoggedIn={Boolean(currentCustomer)}
+                      onAddToCart={handleAddToCart}
+                      onBuyNow={handleBuyNow}
+                      onQuickView={handleOpenProductDetail}
+                      onToggleWishlist={handleToggleWishlist}
+                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                      onViewAllCollection={handleOpenHomeCollectionInShop}
+                    />
+                  );
+                }
+
+                if (sec.kind === 'image_text') {
+                  const it = sec.customImageText || {
+                    title: sec.nameBn || 'কালেকশন হাইলাইট',
+                    body: '',
+                    image: '',
+                    imageSide: 'left' as const,
+                    buttonText: 'শপ দেখুন',
+                    buttonLink: 'shop',
+                  };
+                  return (
+                    <section key={sec.id} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                      <div className="bg-white rounded-2xl border border-[#EDE7DD] overflow-hidden grid grid-cols-1 md:grid-cols-12 items-center">
+                        <div className={`md:col-span-6 ${it.imageSide === 'right' ? 'md:order-2' : ''}`}>
+                          {it.image ? (
+                            <img
+                              src={it.image}
+                              alt={it.title}
+                              className="w-full h-64 md:h-80 object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-64 md:h-80 bg-[#FFF9EC] flex items-center justify-center text-[#0F766E] font-bold">
+                              {it.title}
+                            </div>
+                          )}
+                        </div>
+                        <div className={`md:col-span-6 p-6 sm:p-8 space-y-4 ${it.imageSide === 'right' ? 'md:order-1' : ''}`}>
+                          <h2 className="sf-serif text-xl sm:text-2xl font-bold text-[#1B1B1B]">
+                            {it.title}
+                          </h2>
+                          {it.body && (
+                            <p className="text-sm text-[#5C5A57] leading-relaxed">
+                              {it.body}
+                            </p>
+                          )}
+                          {it.buttonText && (
+                            <button
+                              type="button"
+                              onClick={() => handleNavigate('shop')}
+                              className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-bold cursor-pointer"
+                            >
+                              {it.buttonText}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  );
+                }
+
+                return null;
+              })}
 
             {/* Why Shop at KenaX BD — 3 Real-Photo Editorial Cards */}
             <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -4579,8 +4822,9 @@ export default function App() {
                 </div>
               </div>
             </section>
-          </div>
-        )}
+            </div>
+          );
+        })()}
 
         {/* VIEW: Shop / Catalog */}
         {currentView === 'shop' && (

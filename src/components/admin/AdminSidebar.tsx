@@ -168,7 +168,7 @@ interface AdminSidebarProps {
   currentStaff: StaffUser | null;
   onLogout: () => void;
   onNavigateToStore: () => void;
-  pendingOrdersCount: number;
+  unseenOrdersCount?: number;
   confirmedOrdersCount?: number;
   incompleteOrdersCount?: number;
   lowStockCount: number;
@@ -187,7 +187,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   currentStaff,
   onLogout,
   onNavigateToStore,
-  pendingOrdersCount,
+  unseenOrdersCount = 0,
   confirmedOrdersCount = 0,
   incompleteOrdersCount = 0,
   lowStockCount,
@@ -289,7 +289,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
         isBn,
         gatedTabs,
         counts: {
-          pendingOrdersCount,
+          unseenOrdersCount,
           confirmedOrdersCount,
           incompleteOrdersCount,
           lowStockCount,
@@ -300,7 +300,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       }),
     [
       isBn,
-      pendingOrdersCount,
+      unseenOrdersCount,
       confirmedOrdersCount,
       incompleteOrdersCount,
       liveCartsCount,

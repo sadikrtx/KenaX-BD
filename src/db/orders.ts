@@ -118,3 +118,119 @@ export function getCustomerOrdersFromStore(identifier: string, isEnvPreview?: bo
     return false;
   });
 }
+
+export interface StaffOrderSeenState {
+  markAllBefore: string | null;
+  seenOrderIds: string[];
+  updatedAt: string;
+}
+
+type StaffSeenMap = Record<string, StaffOrderSeenState>;
+
+function getStaffSeenFilePath(isEnvPreview?: boolean): string {
+  return path.join(
+    SERVER_STORE_DIR,
+    isEnvPreview ? 'preview_server_staff_order_seen.json' : 'server_staff_order_seen.json'
+  );
+}
+
+function readAllStaffSeenMap(isEnvPreview?: boolean): StaffSeenMap {
+  try {
+    if (!fs.existsSync(SERVER_STORE_DIR)) {
+      fs.mkdirSync(SERVER_STORE_DIR, { recursive: true });
+    }
+    const filePath = getStaffSeenFilePath(isEnvPreview);
+    if (!fs.existsSync(filePath)) {
+      return {};
+    }
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as StaffSeenMap;
+    }
+  } catch (err) {
+    console.warn('[Server OrderSeen] Error reading seen file:', err);
+  }
+  return {};
+}
+
+function writeAllStaffSeenMap(map: StaffSeenMap, isEnvPreview?: boolean): void {
+  try {
+    if (!fs.existsSync(SERVER_STORE_DIR)) {
+      fs.mkdirSync(SERVER_STORE_DIR, { recursive: true });
+    }
+    fs.writeFileSync(getStaffSeenFilePath(isEnvPreview), JSON.stringify(map, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[Server OrderSeen] Error writing seen file:', err);
+  }
+}
+
+export function getStaffOrderSeenStateFromStore(
+  staffId: string,
+  isEnvPreview?: boolean
+): StaffOrderSeenState {
+  const cleanId = String(staffId || '').trim();
+  const map = readAllStaffSeenMap(isEnvPreview);
+  const entry = cleanId ? map[cleanId] : undefined;
+  return {
+    markAllBefore: typeof entry?.markAllBefore === 'string' ? entry.markAllBefore : null,
+    seenOrderIds: Array.isArray(entry?.seenOrderIds)
+      ? entry.seenOrderIds.filter((id) => typeof id === 'string' && id.trim().length > 0).slice(-600)
+      : [],
+    updatedAt: typeof entry?.updatedAt === 'string' ? entry.updatedAt : '',
+  };
+}
+
+export function markOrderSeenInStore(
+  staffId: string,
+  orderId: string,
+  isEnvPreview?: boolean
+): StaffOrderSeenState {
+  const cleanStaffId = String(staffId || '').trim();
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanStaffId || !cleanOrderId) {
+    return getStaffOrderSeenStateFromStore(cleanStaffId, isEnvPreview);
+  }
+  const map = readAllStaffSeenMap(isEnvPreview);
+  const current = getStaffOrderSeenStateFromStore(cleanStaffId, isEnvPreview);
+  const nextIds = current.seenOrderIds.includes(cleanOrderId)
+    ? current.seenOrderIds
+    : [...current.seenOrderIds, cleanOrderId].slice(-600);
+  const next: StaffOrderSeenState = {
+    markAllBefore: current.markAllBefore,
+    seenOrderIds: nextIds,
+    updatedAt: new Date().toISOString(),
+  };
+  map[cleanStaffId] = next;
+  writeAllStaffSeenMap(map, isEnvPreview);
+  return next;
+}
+
+export function markAllOrdersSeenInStore(
+  staffId: string,
+  upToIso?: string,
+  isEnvPreview?: boolean
+): StaffOrderSeenState {
+  const cleanStaffId = String(staffId || '').trim();
+  if (!cleanStaffId) {
+    return { markAllBefore: null, seenOrderIds: [], updatedAt: '' };
+  }
+  const map = readAllStaffSeenMap(isEnvPreview);
+  const current = getStaffOrderSeenStateFromStore(cleanStaffId, isEnvPreview);
+  const parsedUpTo = upToIso ? new Date(upToIso).getTime() : NaN;
+  const parsedCurrent = current.markAllBefore ? new Date(current.markAllBefore).getTime() : 0;
+  const targetMs = Math.max(
+    Date.now(),
+    Number.isFinite(parsedUpTo) ? parsedUpTo : 0,
+    Number.isFinite(parsedCurrent) ? parsedCurrent : 0
+  );
+  const next: StaffOrderSeenState = {
+    markAllBefore: new Date(targetMs).toISOString(),
+    seenOrderIds: [],
+    updatedAt: new Date().toISOString(),
+  };
+  map[cleanStaffId] = next;
+  writeAllStaffSeenMap(map, isEnvPreview);
+  return next;
+}
+

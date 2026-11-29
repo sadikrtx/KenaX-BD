@@ -3,20 +3,16 @@ import {
   Settings,
   Store,
   CheckCircle,
-  Sparkles,
-  Image as ImageIcon,
-  Tag,
   AlertCircle,
   Globe,
   ScrollText,
+  LayoutTemplate,
+  Navigation,
 } from 'lucide-react';
 import { saveSettingsToDB, saveHeroBannersToDB } from '../../lib/firebase';
 import { AdminSectionSkeleton } from './AdminSectionSkeleton';
 import { AdminStoreProfile } from './AdminStoreProfile';
-import { AdminHomepageBarsControl } from './AdminHomepageBarsControl';
-import {
-  sanitizeAuthorizedStoreIdentity,
-} from '../../utils/storeProfileEngine';
+import { sanitizeAuthorizedStoreIdentity } from '../../utils/storeProfileEngine';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   type SettingsSubTab,
@@ -27,18 +23,14 @@ import {
 
 export type { SettingsSubTab };
 
-// Lazy-loaded Settings Sub-Sections
-const AdminHeroSlidesManager = React.lazy(() =>
-  import('./AdminHeroSlidesManager').then((m) => ({ default: m.AdminHeroSlidesManager }))
+// Lazy-loaded Settings Sub-Sections (5 Clean Parts)
+const AdminHomepageSectionManager = React.lazy(() =>
+  import('./AdminHomepageSectionManager').then((m) => ({
+    default: m.AdminHomepageSectionManager,
+  }))
 );
 const AdminNavItemsManager = React.lazy(() =>
   import('./AdminNavItemsManager').then((m) => ({ default: m.AdminNavItemsManager }))
-);
-const AdminPromoGridManager = React.lazy(() =>
-  import('./AdminPromoGridManager').then((m) => ({ default: m.AdminPromoGridManager }))
-);
-const AdminMidPromoBanner = React.lazy(() =>
-  import('./AdminMidPromoBanner').then((m) => ({ default: m.AdminMidPromoBanner }))
 );
 const AdminSEOSettings = React.lazy(() =>
   import('./AdminSEOSettings').then((m) => ({ default: m.AdminSEOSettings }))
@@ -46,20 +38,18 @@ const AdminSEOSettings = React.lazy(() =>
 const AdminPoliciesSettings = React.lazy(() =>
   import('./AdminPoliciesSettings').then((m) => ({ default: m.AdminPoliciesSettings }))
 );
+
 import {
   SiteSettings,
   UserRole,
   StaffUser,
   HeroBannerSlide,
   DEFAULT_HERO_BANNERS,
-  PromoGridSettings,
   CategoryItem,
   Product,
   Coupon,
   NavItem,
 } from '../../types';
-import { DEFAULT_PROMO_GRID_SETTINGS } from '../../data/defaultPromoBanners';
-import { toBanglaNumber } from '../../utils/heroAndNavHelpers';
 
 interface AdminSettingsProps {
   settings: SiteSettings;
@@ -105,8 +95,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   initialSubTab,
   onSubTabChange,
 }) => {
-  const { language, t } = useLanguage();
-  const isBn = language === 'bn';
+  const { t } = useLanguage();
 
   const resolvedRole: UserRole = currentRole || currentUserRole || 'super_admin';
   const resolvedPermissions = effectivePermissions ?? currentStaff?.permissions;
@@ -117,6 +106,11 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     return resolveAllowedSettingsSubTab(requested, areaPerms) || 'hero';
   });
 
+  const latestSettingsRef = useRef<SiteSettings>(settings);
+  useEffect(() => {
+    latestSettingsRef.current = settings;
+  }, [settings]);
+
   useEffect(() => {
     if (initialSubTab) {
       const requested = normalizeSettingsSubTab(initialSubTab);
@@ -125,7 +119,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         setActiveTab(allowed);
       }
     }
-  }, [initialSubTab, areaPerms.canViewCoreSettings, areaPerms.canViewSeo, areaPerms.canViewPolicies]);
+  }, [
+    initialSubTab,
+    areaPerms.canViewCoreSettings,
+    areaPerms.canViewSeo,
+    areaPerms.canViewPolicies,
+  ]);
 
   useEffect(() => {
     const allowed = resolveAllowedSettingsSubTab(activeTab, areaPerms);
@@ -135,51 +134,21 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   }, [activeTab, areaPerms.canViewCoreSettings, areaPerms.canViewSeo, areaPerms.canViewPolicies]);
 
   const handleSelectSubTab = (nextSubTab: SettingsSubTab) => {
-    setActiveTab(nextSubTab);
-    onSubTabChange?.(nextSubTab);
+    const normalized = normalizeSettingsSubTab(nextSubTab);
+    setActiveTab(normalized);
+    onSubTabChange?.(normalized);
   };
 
   const [isSaving, setIsSaving] = useState(false);
-  const [headerBarToggles, setHeaderBarToggles] = useState({
-    announcementBarEnabled: settings.announcementBarEnabled !== false,
-    showHeaderTrustStrip: settings.showHeaderTrustStrip !== false,
-    showHeaderOpenStatusPill: settings.showHeaderOpenStatusPill !== false,
-  });
-  const [savingHeaderBarKey, setSavingHeaderBarKey] = useState<
-    'announcementBarEnabled' | 'showHeaderTrustStrip' | 'showHeaderOpenStatusPill' | null
-  >(null);
 
-  useEffect(() => {
-    setHeaderBarToggles({
-      announcementBarEnabled: settings.announcementBarEnabled !== false,
-      showHeaderTrustStrip: settings.showHeaderTrustStrip !== false,
-      showHeaderOpenStatusPill: settings.showHeaderOpenStatusPill !== false,
-    });
-  }, [
-    settings.announcementBarEnabled,
-    settings.showHeaderTrustStrip,
-    settings.showHeaderOpenStatusPill,
-  ]);
-
-  // Promo Grid (kept synced with Firestore so SEO form submit never overwrites with stale state)
-  const [promoGridSettings, setPromoGridSettings] = useState<PromoGridSettings>(
-    settings.promoGrid || DEFAULT_PROMO_GRID_SETTINGS
-  );
-
-  useEffect(() => {
-    if (settings.promoGrid) {
-      setPromoGridSettings(settings.promoGrid);
-    }
-  }, [settings.promoGrid]);
-
-  // Always ensure we start at the top of Store Settings view
+  // Scroll to top on part switch
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     const mainEl = document.querySelector('main');
     if (mainEl) mainEl.scrollTop = 0;
   }, [activeTab]);
 
-  // Form State (sanitized with §3 authorized KenaX BD values)
+  // Store Profile state
   const sanitizedIncoming = sanitizeAuthorizedStoreIdentity(settings);
   const [storeProfileDraft, setStoreProfileDraft] = useState<SiteSettings>(sanitizedIncoming);
   const [storeProfileBaseline, setStoreProfileBaseline] = useState<SiteSettings>(sanitizedIncoming);
@@ -195,7 +164,6 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     setStoreProfileDraft((prev) => ({
       ...clean,
       ...prev,
-      // Keep synchronized with external updates when not dirty
       phone: clean.phone,
       email: clean.email,
       address: clean.address,
@@ -203,9 +171,11 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     }));
   }, [settings.id]);
 
-  // Hero Banners & Badges
+  // Hero Banners state
   const [heroBanners, setHeroBanners] = useState<HeroBannerSlide[]>(
-    settings.heroBanners && settings.heroBanners.length > 0 ? settings.heroBanners : DEFAULT_HERO_BANNERS
+    settings.heroBanners && settings.heroBanners.length > 0
+      ? settings.heroBanners
+      : DEFAULT_HERO_BANNERS
   );
   const isHeroBannersDirtyRef = useRef(false);
   const isSavingHeroDirectlyRef = useRef(false);
@@ -215,7 +185,11 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     if (isHeroBannersDirtyRef.current || isSavingHeroDirectlyRef.current) {
       return;
     }
-    if (settings.heroBanners && Array.isArray(settings.heroBanners) && settings.heroBanners.length > 0) {
+    if (
+      settings.heroBanners &&
+      Array.isArray(settings.heroBanners) &&
+      settings.heroBanners.length > 0
+    ) {
       const incomingStr = JSON.stringify(settings.heroBanners);
       if (lastSavedHeroBannersRef.current && incomingStr === lastSavedHeroBannersRef.current) {
         return;
@@ -228,22 +202,40 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     setStoreProfileToast({ type, message });
     setTimeout(() => {
       setStoreProfileToast((prev) => (prev?.message === message ? null : prev));
-    }, 4500);
+    }, 4000);
+  };
+
+  const handleSavePatch = async (patch: Partial<SiteSettings>) => {
+    const merged: SiteSettings = {
+      ...latestSettingsRef.current,
+      ...patch,
+    };
+    latestSettingsRef.current = merged;
+
+    if (onUpdateSettings) {
+      await Promise.resolve(onUpdateSettings(patch));
+    } else {
+      await saveSettingsToDB(merged);
+    }
+    setStoreProfileBaseline((prev) => ({ ...prev, ...patch }));
+    setStoreProfileDraft((prev) => ({ ...prev, ...patch }));
   };
 
   const handleSaveStoreProfile = async (nextSettings: SiteSettings) => {
     setIsSaving(true);
     try {
       const merged: SiteSettings = {
-        ...settings,
+        ...latestSettingsRef.current,
         ...nextSettings,
       };
+      latestSettingsRef.current = merged;
       setStoreProfileDraft(merged);
       setStoreProfileBaseline(merged);
 
-      await saveSettingsToDB(merged);
       if (onUpdateSettings) {
-        await Promise.resolve(onUpdateSettings(merged)).catch(() => {});
+        await Promise.resolve(onUpdateSettings(merged));
+      } else {
+        await saveSettingsToDB(merged);
       }
 
       const nowStr = new Date().toLocaleTimeString('bn-BD', {
@@ -251,7 +243,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         minute: '2-digit',
       });
       setLastSavedProfileTime(nowStr);
-      showProfileFeedback('success', 'স্টোর প্রোফাইল সফলভাবে সেভ হয়েছে!');
+      showProfileFeedback('success', 'সংরক্ষিত ✓');
 
       if (onRecordAuditLog) {
         onRecordAuditLog(
@@ -268,13 +260,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       }
     } catch (err) {
       console.error('Failed to save store profile:', err);
-      showProfileFeedback('error', 'স্টোর প্রোফাইল সেভ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+      showProfileFeedback('error', 'সেভ করতে সমস্যা হয়েছে');
     } finally {
       setIsSaving(false);
     }
   };
 
-  // Instant direct save for Hero Slides to ensure permanent Firestore persistence
   const handleSaveHeroBannersInstant = async (
     customBanners?: HeroBannerSlide[],
     extraSettings?: {
@@ -290,7 +281,6 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     setHeroBanners(bannersToSave);
 
     try {
-      // 1. Direct targeted write to Firestore, server endpoint & local storage
       await saveHeroBannersToDB(bannersToSave);
 
       const patch: Partial<SiteSettings> = {
@@ -301,18 +291,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           : {}),
       };
 
-      // 2. Also inform parent state & full settings document
-      await saveSettingsToDB({ ...settings, ...patch });
-      if (onUpdateSettings) {
-        await Promise.resolve(onUpdateSettings(patch)).catch(() => {});
-      }
-
+      await handleSavePatch(patch);
       isHeroBannersDirtyRef.current = false;
     } catch (err) {
       console.error('Failed to instantly save hero slides to Firestore:', err);
       throw err;
     } finally {
-      // Keep save lock active for 3 seconds to absorb stale Firestore onSnapshot callbacks
       setTimeout(() => {
         isSavingHeroDirectlyRef.current = false;
       }, 3000);
@@ -327,55 +311,22 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       navigationItems: updatedNavItems,
       ...(updatedHeaderStyle ? { headerStyle: updatedHeaderStyle } : {}),
     };
-    const updated = { ...settings, ...patch };
-    await saveSettingsToDB(updated);
-    if (onUpdateSettings) {
-      await Promise.resolve(onUpdateSettings(patch));
-    }
-  };
-
-  const handleSaveHomepageBarsPatch = async (patch: Partial<SiteSettings>) => {
-    const updated: SiteSettings = { ...settings, ...patch };
-    await saveSettingsToDB(updated);
-    if (onUpdateSettings) {
-      await Promise.resolve(onUpdateSettings(patch));
-    }
-    setStoreProfileBaseline((prev) => ({ ...prev, ...patch }));
-    setStoreProfileDraft((prev) => ({ ...prev, ...patch }));
-  };
-
-  const handleToggleHeaderBar = async (
-    key: 'announcementBarEnabled' | 'showHeaderTrustStrip' | 'showHeaderOpenStatusPill'
-  ) => {
-    const prevValue = headerBarToggles[key];
-    const nextValue = !prevValue;
-    setHeaderBarToggles((prev) => ({ ...prev, [key]: nextValue }));
-    setSavingHeaderBarKey(key);
-    try {
-      await handleSaveHomepageBarsPatch({ [key]: nextValue });
-    } catch {
-      setHeaderBarToggles((prev) => ({ ...prev, [key]: prevValue }));
-      showProfileFeedback('error', 'সেটিংস সেভ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
-    } finally {
-      setSavingHeaderBarKey(null);
-    }
+    await handleSavePatch(patch);
   };
 
   return (
-    <div id="admin-store-settings" className="space-y-6">
-      {/* টপ হেডার: সেটিংস */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
-        <div>
-          <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-            <Settings className="w-5 h-5 text-[#0F766E]" />
-            <span>{t('সেটিংস', 'Settings')}</span>
-          </h2>
-        </div>
+    <div id="admin-store-settings" className="space-y-5">
+      {/* Top Heading — no subtitle */}
+      <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+        <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+          <Settings className="w-5 h-5 text-[#0F766E]" />
+          <span>{t('স্টোর ডিজাইন', 'Store Design')}</span>
+        </h2>
       </div>
 
       {storeProfileToast && (
         <div
-          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center gap-2 animate-in fade-in shadow-2xs ${
+          className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 animate-in fade-in shadow-2xs ${
             storeProfileToast.type === 'success'
               ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
               : 'bg-red-50 text-red-800 border-red-200'
@@ -390,22 +341,17 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         </div>
       )}
 
-      {/* Settings Areas in exact order:
-          1. হিরো স্লাইড, 2. প্রোমো গ্রিড, 3. মিড প্রোমো ব্যানার, 4. হেডার মেনু ও প্রাধান্য,
-          5. স্টোর প্রোফাইল, 6. SEO ও মেটা ট্যাগ, 7. স্টোর পলিসি */}
+      {/* §1 Five Clean Parts:
+          1. (ক) হোমপেজ
+          2. (খ) হেডার
+          3. (গ) স্টোর প্রোফাইল
+          4. (ঘ) SEO ও শেয়ার
+          5. (ঙ) পলিসি
+          (No repeated "হেডার বার" card at the top of every part — header controls live ONLY inside হেডার) */}
       <div
         data-testid="settings-store-design-group"
-        className="rounded-2xl bg-[#FFF9EC] dark:bg-slate-900/90 border border-[#F2A007]/35 dark:border-amber-500/30 p-3.5 sm:p-4 space-y-3 shadow-2xs"
+        className="rounded-2xl bg-[#FFF9EC] dark:bg-slate-900/90 border border-[#F2A007]/35 dark:border-amber-500/30 p-3 sm:p-3.5 shadow-2xs"
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]" />
-            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white tracking-tight">
-              {t('স্টোর ডিজাইন', 'Store Design')}
-            </h3>
-          </div>
-        </div>
-
         <div className="flex flex-wrap items-center gap-2">
           {areaPerms.canViewCoreSettings && (
             <>
@@ -413,78 +359,42 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                 type="button"
                 data-testid="settings-subtab-hero"
                 onClick={() => handleSelectSubTab('hero')}
-                className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
-                  activeTab === 'hero'
+                className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                  activeTab === 'hero' || activeTab === 'promo_grid' || activeTab === 'promo'
                     ? 'bg-[#0F766E] text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] dark:hover:text-teal-300'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
                 }`}
               >
-                <ImageIcon className="w-4 h-4 shrink-0" />
-                <span>
-                  {isBn
-                    ? `হিরো স্লাইড (${toBanglaNumber(heroBanners.length)})`
-                    : `Hero Slides (${heroBanners.length})`}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="settings-subtab-promo-grid"
-                onClick={() => handleSelectSubTab('promo_grid')}
-                className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
-                  activeTab === 'promo_grid'
-                    ? 'bg-[#0F766E] text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] dark:hover:text-teal-300'
-                }`}
-              >
-                <Sparkles className="w-4 h-4 shrink-0" />
-                <span>
-                  {isBn
-                    ? `প্রোমো গ্রিড (${toBanglaNumber((promoGridSettings.banners || []).length)})`
-                    : `Promo Grid (${(promoGridSettings.banners || []).length})`}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="settings-subtab-mid-promo"
-                onClick={() => handleSelectSubTab('promo')}
-                className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
-                  activeTab === 'promo'
-                    ? 'bg-[#0F766E] text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] dark:hover:text-teal-300'
-                }`}
-              >
-                <Tag className="w-4 h-4 shrink-0" />
-                <span>{t('মিড প্রোমো ব্যানার', 'Mid Promo Banner')}</span>
+                <LayoutTemplate className="w-4 h-4 shrink-0" />
+                <span>হোমপেজ</span>
               </button>
 
               <button
                 type="button"
                 data-testid="settings-subtab-nav"
                 onClick={() => handleSelectSubTab('nav_items')}
-                className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
                   activeTab === 'nav_items'
                     ? 'bg-[#0F766E] text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] dark:hover:text-teal-300'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
                 }`}
               >
-                <Tag className="w-4 h-4 shrink-0" />
-                <span>{t('হেডার মেনু ও প্রাধান্য', 'Header Navigation')}</span>
+                <Navigation className="w-4 h-4 shrink-0" />
+                <span>হেডার</span>
               </button>
 
               <button
                 type="button"
                 data-testid="settings-subtab-profile"
                 onClick={() => handleSelectSubTab('profile')}
-                className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
                   activeTab === 'profile'
                     ? 'bg-[#0F766E] text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] dark:hover:text-teal-300'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
                 }`}
               >
                 <Store className="w-4 h-4 shrink-0" />
-                <span>{t('স্টোর প্রোফাইল', 'Store Profile')}</span>
+                <span>স্টোর প্রোফাইল</span>
               </button>
             </>
           )}
@@ -494,14 +404,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               type="button"
               data-testid="settings-subtab-seo"
               onClick={() => handleSelectSubTab('seo')}
-              className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
                 activeTab === 'seo'
                   ? 'bg-[#0F766E] text-white shadow-xs'
-                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] dark:hover:text-teal-300'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
               }`}
             >
               <Globe className="w-4 h-4 shrink-0" />
-              <span>{t('SEO ও মেটা ট্যাগ', 'SEO & Meta Tags')}</span>
+              <span>SEO ও শেয়ার</span>
             </button>
           )}
 
@@ -510,139 +420,46 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               type="button"
               data-testid="settings-subtab-policies"
               onClick={() => handleSelectSubTab('policies')}
-              className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
                 activeTab === 'policies'
                   ? 'bg-[#0F766E] text-white shadow-xs'
-                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] dark:hover:text-teal-300'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
               }`}
             >
               <ScrollText className="w-4 h-4 shrink-0" />
-              <span>{t('স্টোর পলিসি', 'Store Policies')}</span>
+              <span>পলিসি</span>
             </button>
           )}
         </div>
-
-        {areaPerms.canViewCoreSettings && (
-          <section
-            data-testid="settings-header-bars-section"
-            className="pt-3 border-t border-[#F2A007]/25 dark:border-slate-700/80 space-y-2.5"
-          >
-            <h4 className="text-xs font-extrabold text-slate-900 dark:text-white tracking-tight">
-              {t('হেডার বার', 'Header Bars')}
-            </h4>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              {(
-                [
-                  {
-                    key: 'announcementBarEnabled',
-                    testId: 'header-bar-toggle-announcement',
-                    label: t('টপ ঘোষণা বার', 'Top Announcement Bar'),
-                  },
-                  {
-                    key: 'showHeaderTrustStrip',
-                    testId: 'header-bar-toggle-trust-strip',
-                    label: t('হেডার ট্রাস্ট স্ট্রিপ', 'Header Trust Strip'),
-                  },
-                  {
-                    key: 'showHeaderOpenStatusPill',
-                    testId: 'header-bar-toggle-open-status',
-                    label: t('"এখন খোলা আছে" ব্যাজ', 'Open Now Badge'),
-                  },
-                ] as const
-              ).map((item) => {
-                const isOn = headerBarToggles[item.key];
-                const isBusy = savingHeaderBarKey === item.key;
-                return (
-                  <div
-                    key={item.key}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3"
-                  >
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                      {item.label}
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={isOn}
-                      aria-label={item.label}
-                      data-testid={item.testId}
-                      disabled={isBusy}
-                      onClick={() => handleToggleHeaderBar(item.key)}
-                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors disabled:opacity-60 ${
-                        isOn ? 'bg-[#0F766E]' : 'bg-slate-200 dark:bg-slate-700'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition ${
-                          isOn ? 'translate-x-5' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
       </div>
 
       {/* Main Settings Body */}
       <Suspense fallback={<AdminSectionSkeleton variant="settings" />}>
-        {activeTab === 'hero' && areaPerms.canViewCoreSettings && (
-          <div className="space-y-5">
-            <AdminHomepageBarsControl
+        {(activeTab === 'hero' || activeTab === 'promo_grid' || activeTab === 'promo') &&
+          areaPerms.canViewCoreSettings && (
+            <AdminHomepageSectionManager
               settings={settings}
-              onSavePatch={handleSaveHomepageBarsPatch}
-            />
-
-            <AdminHeroSlidesManager
-              slides={heroBanners}
-              heroTransition={settings.heroTransition}
-              heroRotationSeconds={settings.heroRotationSeconds}
               categories={categories}
               products={products}
-              onSave={handleSaveHeroBannersInstant}
+              onSavePatch={handleSavePatch}
+              onSaveHeroBanners={handleSaveHeroBannersInstant}
+              onOpenHeaderBarEditor={() => handleSelectSubTab('nav_items')}
             />
-          </div>
-        )}
-
-        {activeTab === 'promo_grid' && areaPerms.canViewCoreSettings && (
-          <AdminPromoGridManager
-            promoGridSettings={settings.promoGrid}
-            categories={categories}
-            products={products}
-            onSavePromoGrid={async (updatedPromoGrid) => {
-              setPromoGridSettings(updatedPromoGrid);
-              if (onUpdateSettings) {
-                await Promise.resolve(onUpdateSettings({ promoGrid: updatedPromoGrid }));
-              }
-            }}
-          />
-        )}
-
-        {activeTab === 'promo' && areaPerms.canViewCoreSettings && (
-          <AdminMidPromoBanner
-            bannerSettings={settings.flashSaleBanner}
-            categories={categories}
-            products={products}
-            coupons={coupons}
-            onSaveBanner={async (updatedBanner) => {
-              if (onUpdateSettings) {
-                await Promise.resolve(onUpdateSettings({ flashSaleBanner: updatedBanner }));
-              }
-            }}
-          />
-        )}
+          )}
 
         {activeTab === 'nav_items' && areaPerms.canViewCoreSettings && (
           <AdminNavItemsManager
-            items={settings.navigationItems}
+            items={settings.navigationItems || []}
             headerStyle={settings.headerStyle}
             categories={categories}
             products={products}
             siteName={settings.siteNameBn || settings.siteName}
             customLogoUrl={settings.customLogo}
-            onSave={handleSaveNavItemsInstant}
+            settings={settings}
+            onSave={async (updatedItems, extra) => {
+              await handleSaveNavItemsInstant(updatedItems, extra?.headerStyle);
+            }}
+            onSavePatch={handleSavePatch}
           />
         )}
 
@@ -662,7 +479,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           <AdminSEOSettings
             siteSettings={settings}
             onUpdateSettings={async (newSet) => {
-              await Promise.resolve(onUpdateSettings(newSet));
+              await handleSavePatch(newSet);
               onRecordAuditLog?.(
                 'SEO Settings Updated',
                 'settings',
@@ -678,7 +495,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         {activeTab === 'policies' && areaPerms.canViewPolicies && (
           <AdminPoliciesSettings
             settings={settings}
-            onUpdateSettings={onUpdateSettings}
+            onUpdateSettings={handleSavePatch}
             onRecordAudit={(action, category, targetId, details) => {
               onRecordAuditLog?.(
                 action,
@@ -694,4 +511,3 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     </div>
   );
 };
-

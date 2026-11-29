@@ -21,9 +21,13 @@ import { normalizeHeaderStyle } from './heroAndNavHelpers.ts';
 import { migrateMaintenanceSettings } from './maintenanceEngine.ts';
 import {
   sanitizeAuthorizedStoreIdentity,
-  DEFAULT_WEEKLY_HOURS,
 } from './storeProfileEngine.ts';
 import { normalizeMidPromoBanner } from './midPromoBannerEngine.ts';
+import {
+  resolveHomepageSections,
+  resolveMidPromoBannersList,
+  resolveUnifiedTrustStripEnabled,
+} from './homepageSectionsEngine.ts';
 import {
   RETIRED_LP_PAYMENT_SETTINGS_KEYS,
   resolveMasterPaymentOptions,
@@ -36,14 +40,19 @@ import {
  */
 export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): SiteSettings {
   if (!raw || typeof raw !== 'object') {
-    return sanitizeAuthorizedStoreIdentity({
+    const base = sanitizeAuthorizedStoreIdentity({
       ...INITIAL_WEBSITE_SETTINGS,
       insideDhakaDeliveryFee: INITIAL_WEBSITE_SETTINGS.insideDhakaDeliveryFee ?? 60,
       outsideDhakaDeliveryFee: INITIAL_WEBSITE_SETTINGS.outsideDhakaDeliveryFee ?? 120,
       announcementBarText: INITIAL_WEBSITE_SETTINGS.announcementBarText ?? '',
       customLogo: customLogoFallback || INITIAL_WEBSITE_SETTINGS.customLogo,
-      weeklyHours: DEFAULT_WEEKLY_HOURS,
+      showHeaderOpenStatusPill: false,
+      supportHours: '',
+      weeklyHours: undefined,
     }) as SiteSettings;
+    base.homepageSections = resolveHomepageSections(base);
+    base.midPromoBanners = resolveMidPromoBannersList(base);
+    return base;
   }
 
   // 1. Hero Banners: must be an array of valid banner objects
@@ -163,6 +172,9 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
       : DEFAULT_EXCHANGE_POLICY
   ).text;
 
+  // §3, §6, §8: Honest independent header bar switches + unified trust strip + permanent opening time removal
+  const unifiedTrustStrip = resolveUnifiedTrustStripEnabled(raw);
+
   const sanitized: SiteSettings = {
     ...INITIAL_WEBSITE_SETTINGS,
     ...raw,
@@ -172,8 +184,11 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     deliveryOutsideDhaka: authoritativeOutsideFee,
     announcementBarText: typeof raw.announcementBarText === 'string' ? raw.announcementBarText : (INITIAL_WEBSITE_SETTINGS.announcementBarText ?? ''),
     announcementBarEnabled: raw.announcementBarEnabled !== false,
-    showHeaderTrustStrip: raw.showHeaderTrustStrip !== false,
-    showHeaderOpenStatusPill: raw.showHeaderOpenStatusPill !== false,
+    showHeaderTrustStrip: unifiedTrustStrip,
+    showTrustBadgesStrip: unifiedTrustStrip,
+    showHeaderOpenStatusPill: false,
+    supportHours: '',
+    weeklyHours: undefined,
     customLogo: raw.customLogo || customLogoFallback || undefined,
     heroBanners: cleanHeroBanners,
     heroFeatures: cleanHeroFeatures,
@@ -221,6 +236,9 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
 
   const retiredKeys = [
     'tagCollectionBanners',
+    'weeklyHours',
+    'supportHours',
+    'openingHours',
     ...RETIRED_LP_PAYMENT_SETTINGS_KEYS,
     ['custom', 'Order', 'StepNames'].join(''),
     ['sheets', 'Sync', 'Enabled'].join(''),
@@ -237,10 +255,6 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
 
   const withAuthorizedIdentity = sanitizeAuthorizedStoreIdentity({
     ...sanitized,
-    weeklyHours:
-      Array.isArray(sanitized.weeklyHours) && sanitized.weeklyHours.length === 7
-        ? sanitized.weeklyHours
-        : DEFAULT_WEEKLY_HOURS,
     footerShowBkash:
       typeof sanitized.footerShowBkash === 'boolean' ? sanitized.footerShowBkash : true,
     footerShowNagad:
@@ -249,20 +263,28 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
       typeof sanitized.footerShowCod === 'boolean' ? sanitized.footerShowCod : true,
   });
 
-  // Addendum Y1: Share Image ("শেয়ার ছবি") or customLogo fallback when seoSettings.ogImage is blank or still the default template URL
-  const effectiveShareImg =
-    (withAuthorizedIdentity.shareImageUrl || '').trim() ||
-    (withAuthorizedIdentity.customLogo || '').trim();
-  const rawExplicitOgImage = typeof raw?.seoSettings?.ogImage === 'string' ? raw.seoSettings.ogImage.trim() : '';
+  // §7 & §8: ONE share/OG image for the whole store (synced between seoSettings.ogImage and shareImageUrl)
+  const rawExplicitOgImage =
+    typeof raw?.seoSettings?.ogImage === 'string' ? raw.seoSettings.ogImage.trim() : '';
   const isDefaultTemplateOg =
     !rawExplicitOgImage ||
     rawExplicitOgImage === 'https://gen-lang-client-0077501500.web.app/logo.png';
-  if (effectiveShareImg && withAuthorizedIdentity.seoSettings && isDefaultTemplateOg) {
-    withAuthorizedIdentity.seoSettings = {
-      ...withAuthorizedIdentity.seoSettings,
-      ogImage: effectiveShareImg,
-    };
+  const effectiveShareImg =
+    (!isDefaultTemplateOg ? rawExplicitOgImage : '') ||
+    (withAuthorizedIdentity.shareImageUrl || '').trim() ||
+    (withAuthorizedIdentity.customLogo || '').trim();
+  if (effectiveShareImg) {
+    withAuthorizedIdentity.shareImageUrl = effectiveShareImg;
+    if (withAuthorizedIdentity.seoSettings) {
+      withAuthorizedIdentity.seoSettings = {
+        ...withAuthorizedIdentity.seoSettings,
+        ogImage: effectiveShareImg,
+      };
+    }
   }
+
+  withAuthorizedIdentity.homepageSections = resolveHomepageSections(withAuthorizedIdentity);
+  withAuthorizedIdentity.midPromoBanners = resolveMidPromoBannersList(withAuthorizedIdentity);
 
   return withAuthorizedIdentity as SiteSettings;
 }

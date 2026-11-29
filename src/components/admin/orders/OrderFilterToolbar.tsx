@@ -10,12 +10,15 @@ import {
   GripVertical,
   ChevronUp,
   ChevronDown,
+  Calendar,
+  ArrowUpDown,
 } from 'lucide-react';
 import {
   ORDER_COLUMNS_MAP,
   ESSENTIAL_ORDER_COLUMNS,
   type OrderColumnId,
   type OrderFiltersState,
+  type OrderDateRangePreset,
 } from './orderHelpers';
 
 interface FilterOption {
@@ -115,6 +118,13 @@ interface OrderFilterToolbarProps {
   onSearchChange: (q: string) => void;
   filters: OrderFiltersState;
   onFilterChange: (key: keyof OrderFiltersState, value: string) => void;
+  dateRange: OrderDateRangePreset;
+  dateFrom: string;
+  dateTo: string;
+  onDateRangeChange: (preset: OrderDateRangePreset, from?: string, to?: string) => void;
+  sortBy: 'createdAt' | 'totalAmount' | 'id';
+  sortDir: 'asc' | 'desc';
+  onSortSelect: (sortBy: 'createdAt' | 'totalAmount' | 'id', sortDir: 'asc' | 'desc') => void;
   onClearAllFilters: () => void;
   columnOrder: OrderColumnId[];
   hiddenColumns: OrderColumnId[];
@@ -123,6 +133,15 @@ interface OrderFilterToolbarProps {
   onResetColumns: () => void;
   isBn?: boolean;
 }
+
+const DATE_RANGE_OPTIONS: Array<{ value: OrderDateRangePreset; labelBn: string; labelEn: string }> = [
+  { value: 'all', labelBn: 'সব তারিখ', labelEn: 'All Dates' },
+  { value: 'today', labelBn: 'আজ', labelEn: 'Today' },
+  { value: 'yesterday', labelBn: 'গতকাল', labelEn: 'Yesterday' },
+  { value: 'last_7_days', labelBn: 'গত ৭ দিন', labelEn: 'Last 7 days' },
+  { value: 'last_30_days', labelBn: 'গত ৩০ দিন', labelEn: 'Last 30 days' },
+  { value: 'custom', labelBn: 'কাস্টম রেঞ্জ', labelEn: 'Custom range' },
+];
 
 interface PopoverCoords {
   top: number;
@@ -135,6 +154,13 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
   onSearchChange,
   filters,
   onFilterChange,
+  dateRange,
+  dateFrom,
+  dateTo,
+  onDateRangeChange,
+  sortBy,
+  sortDir,
+  onSortSelect,
   onClearAllFilters,
   columnOrder,
   hiddenColumns,
@@ -182,7 +208,8 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
       setOpenDropdown(null);
       return;
     }
-    computePopoverPosition(key, key === 'columns' ? 288 : 224);
+    const width = key === 'columns' ? 288 : key === 'date' ? 256 : 224;
+    computePopoverPosition(key, width);
     setOpenDropdown(key);
   };
 
@@ -222,25 +249,48 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
   }, [openDropdown]);
 
   const activeFilterCount =
-    Object.values(filters).filter((v) => v !== 'all').length + (searchQuery.trim() ? 1 : 0);
+    Object.values(filters).filter((v) => v !== 'all').length +
+    (searchQuery.trim() ? 1 : 0) +
+    (dateRange !== 'all' ? 1 : 0);
+
+  const activeDateOption = DATE_RANGE_OPTIONS.find((opt) => opt.value === dateRange);
+  const dateButtonLabel =
+    dateRange === 'all'
+      ? isBn
+        ? 'তারিখ'
+        : 'Date'
+      : dateRange === 'custom' && (dateFrom || dateTo)
+      ? `${dateFrom || '...'} → ${dateTo || '...'}`
+      : isBn
+      ? activeDateOption?.labelBn || 'তারিখ'
+      : activeDateOption?.labelEn || 'Date';
 
   const activeFilterConfig =
-    openDropdown && openDropdown !== 'columns'
+    openDropdown && openDropdown !== 'columns' && openDropdown !== 'date'
       ? FILTER_CONFIGS.find((c) => c.key === openDropdown) || null
       : null;
 
   return (
     <div className="px-3 sm:px-5 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-      {/* Strictly Single-Line Filter Strip Matching Reference Screenshot */}
+      {/* Strictly Single-Line Filter Strip */}
       <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar">
         {/* Search Input */}
-        <div className="relative w-44 xl:w-52 shrink-0">
+        <div className="relative w-52 xl:w-64 shrink-0">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={isBn ? 'অর্ডার #, মোবাইল, নাম...' : 'Search order #, site order # or customer...'}
+            placeholder={
+              isBn
+                ? 'অর্ডার #, মোবাইল, নাম, পণ্য, ট্র্যাকিং, ঠিকানা, মূল্য...'
+                : 'Search order #, phone, customer, product, tracking, address or amount...'
+            }
+            title={
+              isBn
+                ? 'অর্ডার আইডি, মোবাইল, কাস্টমার, পণ্য, ট্র্যাকিং, ঠিকানা বা মূল্য দিয়ে খুঁজুন'
+                : 'Search by Order ID, mobile, customer, product, tracking ID, address or amount'
+            }
             className="w-full h-8 pl-8 pr-6 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[12px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200/70 dark:focus:ring-slate-700 transition-all"
           />
           {searchQuery && (
@@ -254,6 +304,26 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
             </button>
           )}
         </div>
+
+        {/* Date Filter Pill */}
+        <button
+          ref={(el) => {
+            triggerRefs.current['date'] = el;
+          }}
+          type="button"
+          onClick={() => toggleDropdown('date')}
+          aria-expanded={openDropdown === 'date'}
+          className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+            dateRange !== 'all'
+              ? 'border-[#EA580C]/60 bg-orange-50/70 dark:bg-orange-950/40 text-[#C2410C] dark:text-orange-300 font-semibold'
+              : openDropdown === 'date'
+              ? 'border-slate-400 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white'
+              : 'border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-400'
+          }`}
+        >
+          <Calendar className={`w-3.5 h-3.5 shrink-0 ${dateRange !== 'all' ? 'text-[#EA580C]' : 'text-slate-500'}`} />
+          <span>{dateButtonLabel}</span>
+        </button>
 
         {/* 8 Compact Multi-Select Dashed Filter Pills */}
         {FILTER_CONFIGS.map((cfg) => {
@@ -301,24 +371,134 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
           </button>
         )}
 
-        {/* Right-aligned Columns Button */}
-        <button
-          ref={(el) => {
-            triggerRefs.current['columns'] = el;
-          }}
-          type="button"
-          onClick={() => toggleDropdown('columns')}
-          aria-expanded={openDropdown === 'columns'}
-          className={`ml-auto h-8 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-            openDropdown === 'columns'
-              ? 'border-slate-400 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
-              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-          }`}
-        >
-          <Columns3 className="w-3.5 h-3.5 text-slate-500" />
-          <span>Columns</span>
-        </button>
+        {/* Right-aligned Sort Selector & Columns Button */}
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          <div className="relative flex items-center">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+            <select
+              value={`${sortBy}:${sortDir}`}
+              onChange={(e) => {
+                const [f, d] = e.target.value.split(':') as [
+                  'createdAt' | 'totalAmount' | 'id',
+                  'asc' | 'desc',
+                ];
+                onSortSelect(f, d);
+              }}
+              aria-label={isBn ? 'অর্ডার সাজান' : 'Sort orders'}
+              className="h-8 pl-7 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer focus:outline-none focus:border-slate-400"
+            >
+              <option value="createdAt:desc">{isBn ? 'তারিখ (নতুন আগে)' : 'Date: Newest'}</option>
+              <option value="createdAt:asc">{isBn ? 'তারিখ (পুরনো আগে)' : 'Date: Oldest'}</option>
+              <option value="totalAmount:desc">{isBn ? 'মোট মূল্য (বেশি → কম)' : 'Total: High → Low'}</option>
+              <option value="totalAmount:asc">{isBn ? 'মোট মূল্য (কম → বেশি)' : 'Total: Low → High'}</option>
+              <option value="id:desc">{isBn ? 'অর্ডার আইডি (Z → A)' : 'Order ID: Desc'}</option>
+              <option value="id:asc">{isBn ? 'অর্ডার আইডি (A → Z)' : 'Order ID: Asc'}</option>
+            </select>
+          </div>
+
+          <button
+            ref={(el) => {
+              triggerRefs.current['columns'] = el;
+            }}
+            type="button"
+            onClick={() => toggleDropdown('columns')}
+            aria-expanded={openDropdown === 'columns'}
+            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+              openDropdown === 'columns'
+                ? 'border-slate-400 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Columns3 className="w-3.5 h-3.5 text-slate-500" />
+            <span>Columns</span>
+          </button>
+        </div>
       </div>
+
+      {/* Fixed-Position Date Filter Popover */}
+      {openDropdown === 'date' && (
+        <div
+          ref={popoverRef}
+          style={{
+            top: popoverCoords.top,
+            left: popoverCoords.left,
+            maxHeight: popoverCoords.maxHeight,
+          }}
+          className="fixed z-[95] w-64 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xl py-2 overflow-y-auto"
+        >
+          <div className="px-3 pb-1.5 mb-1 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              {isBn ? 'তারিখ অনুযায়ী ফিল্টার' : 'Filter by Order Date'}
+            </span>
+            {dateRange !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDateRangeChange('all', '', '');
+                  setOpenDropdown(null);
+                }}
+                className="text-[11px] text-[#EA580C] hover:underline flex items-center gap-1 cursor-pointer font-medium"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset
+              </button>
+            )}
+          </div>
+
+          {DATE_RANGE_OPTIONS.map((opt) => {
+            const isSelected = dateRange === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  if (opt.value === 'custom') {
+                    onDateRangeChange('custom', dateFrom, dateTo);
+                  } else {
+                    onDateRangeChange(opt.value, '', '');
+                    setOpenDropdown(null);
+                  }
+                }}
+                className={`w-full px-3 py-1.5 flex items-center justify-between text-xs cursor-pointer transition-colors ${
+                  isSelected
+                    ? 'bg-orange-50/70 dark:bg-orange-950/30 text-[#C2410C] dark:text-orange-300 font-semibold'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span>{isBn ? opt.labelBn : opt.labelEn}</span>
+                {isSelected && <Check className="w-3.5 h-3.5 text-[#EA580C]" />}
+              </button>
+            );
+          })}
+
+          {dateRange === 'custom' && (
+            <div className="mt-2 px-3 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <div>
+                <label className="block text-[10.5px] font-medium text-slate-500 mb-0.5">
+                  {isBn ? 'শুরু (From)' : 'From'}
+                </label>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => onDateRangeChange('custom', e.target.value, dateTo)}
+                  className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-800 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-medium text-slate-500 mb-0.5">
+                  {isBn ? 'শেষ (To)' : 'To'}
+                </label>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => onDateRangeChange('custom', dateFrom, e.target.value)}
+                  className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-800 dark:text-white"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Fixed-Position Popover for Active Filter (Square Multi-Select Checkboxes) */}
       {activeFilterConfig && (

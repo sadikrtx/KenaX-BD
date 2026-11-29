@@ -1229,15 +1229,28 @@ export interface SEOSettings {
   updatedBy?: string;
 }
 
+export type NavBadgeType = 'none' | 'new' | 'hot';
+export type NavDestinationType = 'page' | 'home' | 'shop' | 'category' | 'product' | 'tag' | 'custom';
+
 export interface NavItem {
   id: string;
   label: string;
-  targetView: string; // 'home', 'shop', 'category:<name>', 'product:<id>', 'tag:<name>', 'custom:<url>', etc.
-  priority: number;
+  banglaLabel?: string;
+  targetView?: string; // 'home', 'shop', 'category:<name>', 'product:<id>', 'tag:<name>', 'custom:<url>', etc.
+  priority?: number;
+  order?: number;
   isHot?: boolean;
-  badgeType?: 'none' | 'new' | 'hot';
+  badgeType?: NavBadgeType;
   badgeText?: string;
   badgeColor?: string;
+  badge?: NavBadgeType | string;
+  destinationType?: NavDestinationType;
+  link?: string;
+  category?: string;
+  productId?: string;
+  tag?: string;
+  customUrl?: string;
+  view?: string;
   enabled: boolean;
 }
 
@@ -1331,8 +1344,11 @@ export interface HomeTabCustomLabels {
   sectionTitle?: string;
   sectionSubtitle?: string;
   all?: string;
+  popular?: string;
   trending?: string;
   bestsellers?: string;
+  bestSales?: string;
+  hotDeals?: string;
   electronics?: string;
   fashion?: string;
   home?: string;
@@ -1342,6 +1358,8 @@ export interface HomeTabCustomLabels {
 export interface HomeSliderSectionConfig {
   enabled?: boolean;
   title?: string;
+  titleBn?: string;
+  titleEn?: string;
   tabLabels?: Record<string, string>;
   hiddenTabs?: string[];
 }
@@ -1848,6 +1866,9 @@ export interface SiteSettings {
   chatBotRules?: ChatBotRule[];
   homeTabs?: HomeTabCustomLabels;
   homeSliderSections?: HomeSliderSectionsSettings;
+  homepageSections?: any[];
+  midPromoBanners?: any[];
+  heroSectionEnabled?: boolean;
   printTemplate?: InvoicePrintTemplate;
   advertiserSettings?: AdvertiserSettings;
   // Courier Fraud & Integration Settings

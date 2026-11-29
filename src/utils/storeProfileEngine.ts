@@ -634,9 +634,42 @@ export function evaluateStoreOpenStatus(
   };
 }
 
+export function hasRealDisplayedLogoAsset(settings?: Partial<SiteSettings> | null): boolean {
+  const s = settings || {};
+  if (String(s.customLogo || '').trim()) return true;
+  if (typeof window !== 'undefined') {
+    try {
+      if (localStorage.getItem('kenax_custom_logo')) return true;
+    } catch {
+      // ignore storage errors
+    }
+  }
+  const normalizedSiteName = String(s.siteNameEn || s.siteName || s.siteNameBn || '').trim().toLowerCase();
+  const isDefaultKenaXSvgBrand =
+    !normalizedSiteName ||
+    normalizedSiteName === 'kenax bd' ||
+    normalizedSiteName === 'কেনাক্স বিডি' ||
+    normalizedSiteName === 'কেনা এক্স বিডি' ||
+    normalizedSiteName === 'কেনাএক্স বিডি' ||
+    normalizedSiteName === 'কেনাএক্সবিডি';
+  return isDefaultKenaXSvgBrand;
+}
+
+export function hasRealDisplayedFaviconAsset(settings?: Partial<SiteSettings> | null): boolean {
+  const s = settings || {};
+  if (String(s.faviconUrl || s.customLogo || '').trim()) return true;
+  if (typeof document !== 'undefined') {
+    const iconLink = document.querySelector<HTMLLinkElement>('link[rel*="icon"]');
+    if (iconLink && String(iconLink.getAttribute('href') || '').trim()) {
+      return true;
+    }
+  }
+  return hasRealDisplayedLogoAsset(s);
+}
+
 /**
- * Addendum X2: Named-missing completeness line (NO percentage figure!).
- * Returns the exact list of missing fields in Bangla and the formatted summary line.
+ * Addendum X2 & Store Design Rebuild §6:
+ * Named-missing completeness chips (NO prose paragraph) judged by real asset presence.
  */
 export function computeStoreProfileMissingFields(
   settings?: Partial<SiteSettings> | null
@@ -650,22 +683,22 @@ export function computeStoreProfileMissingFields(
 
   if (!String(s.siteNameBn || s.siteName || '').trim()) missing.push('দোকানের নাম');
   if (!String(s.tagline || '').trim()) missing.push('ট্যাগলাইন');
-  if (!String(s.customLogo || '').trim()) missing.push('লোগো');
-  if (!String(s.faviconUrl || s.customLogo || '').trim()) missing.push('favicon');
+  if (!hasRealDisplayedLogoAsset(s)) missing.push('লোগো');
+  if (!hasRealDisplayedFaviconAsset(s)) missing.push('favicon');
   if (!String(s.phone || '').trim()) missing.push('প্রধান ফোন');
-  if (!String(s.whatsappNumber || '').trim()) missing.push('WhatsApp নম্বর');
+  if (!String(s.whatsappNumber || '').trim()) missing.push('WhatsApp');
   if (!String(s.email || '').trim()) missing.push('ইমেইল');
   if (!String(s.address || '').trim()) missing.push('ঠিকানা');
-  if (!String(s.facebookUrl || '').trim()) missing.push('Facebook লিংক');
-  if (!String(s.messengerLink || '').trim()) missing.push('Messenger লিংক');
-  if (!String(s.youtubeUrl || '').trim()) missing.push('YouTube লিংক');
-  if (!String(s.tiktokUrl || '').trim()) missing.push('TikTok লিংক');
-  if (!String(s.instagramUrl || '').trim()) missing.push('Instagram লিংক');
+  if (!String(s.facebookUrl || '').trim()) missing.push('Facebook');
+  if (!String(s.messengerLink || '').trim()) missing.push('Messenger');
+  if (!String(s.youtubeUrl || '').trim()) missing.push('YouTube');
+  if (!String(s.tiktokUrl || '').trim()) missing.push('TikTok');
+  if (!String(s.instagramUrl || '').trim()) missing.push('Instagram');
 
   const summaryLineBn =
     missing.length === 0
-      ? 'সব তথ্য পূরণ করা হয়েছে'
-      : `বাকি আছে: ${missing.join(', ')}`;
+      ? 'সম্পূর্ণ ✓'
+      : missing.join(' · ');
 
   return {
     isComplete: missing.length === 0,

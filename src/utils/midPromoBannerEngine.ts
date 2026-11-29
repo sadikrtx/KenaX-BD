@@ -679,6 +679,7 @@ export interface CompressedBannerImageResult {
   height: number;
   originalBytes: number;
   compressedBytes: number;
+  sizeKb: number;
   ratioWarningBn: string | null;
   suggestedOverlay: number;
 }
@@ -689,10 +690,23 @@ export interface CompressedBannerImageResult {
  */
 export async function compressMidPromoImageFile(
   file: File,
-  target: 'desktop' | 'mobile' = 'desktop',
-  maxWidth = 1600,
-  quality = 0.82
+  targetOrMaxWidth: 'desktop' | 'mobile' | number = 'desktop',
+  maxWidthOrQuality = 1600,
+  qualityArg = 0.82
 ): Promise<CompressedBannerImageResult> {
+  const target: 'desktop' | 'mobile' =
+    typeof targetOrMaxWidth === 'number'
+      ? targetOrMaxWidth <= 1000
+        ? 'mobile'
+        : 'desktop'
+      : targetOrMaxWidth;
+  const maxWidth =
+    typeof targetOrMaxWidth === 'number' ? targetOrMaxWidth : maxWidthOrQuality;
+  const quality =
+    typeof targetOrMaxWidth === 'number' && maxWidthOrQuality <= 1
+      ? maxWidthOrQuality
+      : qualityArg;
+
   const originalBytes = file.size;
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -708,6 +722,7 @@ export async function compressMidPromoImageFile(
       height: 500,
       originalBytes,
       compressedBytes: originalBytes,
+      sizeKb: Math.max(1, Math.round(originalBytes / 1024)),
       ratioWarningBn: null,
       suggestedOverlay: 45,
     };
@@ -736,6 +751,7 @@ export async function compressMidPromoImageFile(
             height: srcH,
             originalBytes,
             compressedBytes: originalBytes,
+            sizeKb: Math.max(1, Math.round(originalBytes / 1024)),
             ratioWarningBn: checkBannerImageAspectRatio(srcW, srcH, target).warningBn,
             suggestedOverlay: 45,
           });
@@ -781,6 +797,7 @@ export async function compressMidPromoImageFile(
           height: outH,
           originalBytes,
           compressedBytes,
+          sizeKb: Math.max(1, Math.round(compressedBytes / 1024)),
           ratioWarningBn: ratioCheck.warningBn,
           suggestedOverlay,
         });
@@ -791,6 +808,7 @@ export async function compressMidPromoImageFile(
           height: img.height || 500,
           originalBytes,
           compressedBytes: originalBytes,
+          sizeKb: Math.max(1, Math.round(originalBytes / 1024)),
           ratioWarningBn: null,
           suggestedOverlay: 45,
         });
@@ -803,6 +821,7 @@ export async function compressMidPromoImageFile(
         height: 0,
         originalBytes,
         compressedBytes: originalBytes,
+        sizeKb: Math.max(1, Math.round(originalBytes / 1024)),
         ratioWarningBn: null,
         suggestedOverlay: 45,
       });
@@ -818,3 +837,71 @@ export function formatBytesAsKbBn(bytes: number): string {
   const kb = Math.max(1, Math.round(bytes / 1024));
   return `${toBanglaDigits(kb)} KB`;
 }
+
+export const MID_PROMO_LAYOUT_CHOICES = MID_PROMO_LAYOUT_OPTIONS;
+
+export const MID_PROMO_COLOR_PRESETS: Array<{
+  id: 'deep_teal' | 'marigold' | 'warm_ivory';
+  labelBn: string;
+  hex: string;
+}> = [
+  { id: 'deep_teal', labelBn: 'ডিপ টিল', hex: '#0E6B5C' },
+  { id: 'marigold', labelBn: 'মেরিগোল্ড', hex: '#F2A007' },
+  { id: 'warm_ivory', labelBn: 'ওয়ার্ম আইভরি', hex: '#FFF9EC' },
+];
+
+export function resolveMidPromoColors(banner?: Partial<FlashSaleBannerSettings> | null): {
+  bgHex: string;
+  textHex: string;
+} {
+  const normalized = normalizeMidPromoBanner(banner);
+  const resolved = resolveTextOnlyColors(
+    normalized.bgPreset,
+    normalized.customBgColor,
+    normalized.textColorPreset
+  );
+  return { bgHex: resolved.bgHex, textHex: resolved.textHex };
+}
+
+export function resolveMidPromoDestinationSummary(
+  banner: Partial<FlashSaleBannerSettings> | null | undefined,
+  categories: Array<{ id?: string; name: string; banglaName?: string }> = [],
+  products: Product[] = []
+): { labelBn: string; resolvedHref: string } {
+  const norm = normalizeMidPromoBanner(banner);
+  if (norm.destinationType === 'home') {
+    return { labelBn: 'হোম', resolvedHref: 'home' };
+  }
+  if (norm.destinationType === 'shop') {
+    return { labelBn: 'সকল পণ্য (শপ)', resolvedHref: 'shop' };
+  }
+  if (norm.destinationType === 'none') {
+    return { labelBn: 'লিংক নেই', resolvedHref: '' };
+  }
+  if (norm.destinationType === 'category') {
+    const found = categories.find(
+      (c) =>
+        c.name.toLowerCase() === (norm.destinationValue || '').toLowerCase() ||
+        c.id === norm.destinationValue
+    );
+    const val = found?.name || norm.destinationValue || '';
+    return {
+      labelBn: `ক্যাটাগরি: ${found?.banglaName || found?.name || norm.destinationValue || 'সব'}`,
+      resolvedHref: val ? `category:${val}` : 'shop',
+    };
+  }
+  if (norm.destinationType === 'product') {
+    const found = products.find((p) => String(p.id) === String(norm.destinationValue));
+    const val = found ? String(found.id) : norm.destinationValue || '';
+    return {
+      labelBn: `পণ্য: ${found?.banglaName || found?.name || norm.destinationValue || ''}`,
+      resolvedHref: val ? `product:${val}` : 'shop',
+    };
+  }
+  const customVal = norm.destinationValue || 'shop';
+  return {
+    labelBn: `লিংক: ${customVal}`,
+    resolvedHref: customVal,
+  };
+}
+

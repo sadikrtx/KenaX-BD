@@ -1,10 +1,27 @@
-import type { Order, OrderStatus, CourierFraudReport, SiteSettings, UserRole } from '../../../types/index.ts';
+import type {
+  Order,
+  OrderStatus,
+  CourierFraudReport,
+  SiteSettings,
+  UserRole,
+  StaffUser,
+  BlockedIpEntry,
+} from '../../../types/index.ts';
 import { getOrderSourceInfo } from '../../../utils/orderSourceTimeUtils';
 import {
   findDuplicateOrderMatch,
   validateOrderStatusTransition,
   type OrderDuplicateMatchInfo,
 } from '../../../utils/orderStatusMachine.ts';
+import { normalizePhoneForCourier } from '../../../lib/courierFraudService.ts';
+
+export type OrderDateRangePreset =
+  | 'all'
+  | 'today'
+  | 'yesterday'
+  | 'last_7_days'
+  | 'last_30_days'
+  | 'custom';
 
 export type OrderTabId =
   | 'all'
@@ -310,6 +327,173 @@ export function computeDuplicateMaps(
   return { phoneCounts, ipCounts, orderDuplicates };
 }
 
+export function scopeOrdersForStaff(
+  orders: Order[],
+  currentRole?: UserRole,
+  currentStaff?: StaffUser | null
+): Order[] {
+  const isModeratorRole = currentRole === 'moderator' || currentStaff?.role === 'moderator';
+  return (orders || []).filter((order) => {
+    if (!order) return false;
+    const isResellerOrder = Boolean(
+      (order as any).resellerId ||
+        (order as any).resellerStoreName ||
+        (order as any).isResellerOrder ||
+        (order.notes && order.notes.includes('[Dropship:'))
+    );
+    if (isResellerOrder) return false;
+
+    if (isModeratorRole && currentStaff) {
+      const bucket = getOrderTabBucket(order);
+      const isMine =
+        (order.handledByStaffId && order.handledByStaffId === currentStaff.id) ||
+        (order.createdByStaffId && order.createdByStaffId === currentStaff.id) ||
+        (order.handledByStaffName && order.handledByStaffName === currentStaff.name) ||
+        (order.createdByStaffName && order.createdByStaffName === currentStaff.name);
+      if (bucket !== 'pending' && !isMine) return false;
+    }
+
+    return true;
+  });
+}
+
+export function filterOrdersByDate(
+  orders: Order[],
+  dateRange: OrderDateRangePreset = 'all',
+  dateFrom: string = '',
+  dateTo: string = ''
+): Order[] {
+  if (!dateRange || dateRange === 'all') return orders;
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const endOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    23,
+    59,
+    59,
+    999
+  ).getTime();
+
+  let rangeStart = -Infinity;
+  let rangeEnd = Infinity;
+
+  if (dateRange === 'today') {
+    rangeStart = startOfToday;
+    rangeEnd = endOfToday;
+  } else if (dateRange === 'yesterday') {
+    rangeStart = startOfToday - 86_400_000;
+    rangeEnd = startOfToday - 1;
+  } else if (dateRange === 'last_7_days') {
+    rangeStart = startOfToday - 6 * 86_400_000;
+    rangeEnd = endOfToday;
+  } else if (dateRange === 'last_30_days') {
+    rangeStart = startOfToday - 29 * 86_400_000;
+    rangeEnd = endOfToday;
+  } else if (dateRange === 'custom') {
+    if (dateFrom.trim()) {
+      const parsed = new Date(`${dateFrom.trim()}T00:00:00`).getTime();
+      if (Number.isFinite(parsed)) rangeStart = parsed;
+    }
+    if (dateTo.trim()) {
+      const parsed = new Date(`${dateTo.trim()}T23:59:59.999`).getTime();
+      if (Number.isFinite(parsed)) rangeEnd = parsed;
+    }
+    if (rangeStart === -Infinity && rangeEnd === Infinity) return orders;
+  }
+
+  return orders.filter((order) => {
+    const ts = order?.createdAt ? new Date(order.createdAt).getTime() : NaN;
+    if (!Number.isFinite(ts)) return false;
+    return ts >= rangeStart && ts <= rangeEnd;
+  });
+}
+
+export function compareOrderIds(a: Order, b: Order): number {
+  const aKey = String(a?.siteOrderNumber || a?.id || '');
+  const bKey = String(b?.siteOrderNumber || b?.id || '');
+  return aKey.localeCompare(bKey, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export interface OrderRowRiskInfo {
+  isNotable: boolean;
+  isBlockedIp: boolean;
+  isHighRiskFraud: boolean;
+  isDuplicateIp: boolean;
+  duplicateIpCount: number;
+  reasonsBn: string[];
+  reasonsEn: string[];
+}
+
+export function getOrderRiskInfo(
+  order: Order,
+  duplicateMaps: OrderDuplicateMaps,
+  fraudReports: Record<string, CourierFraudReport>,
+  fraudReportsByPhone: Record<string, CourierFraudReport> = {},
+  blockedIpSet?: Set<string>
+): OrderRowRiskInfo {
+  const ip = String(order?.customerIp || '').trim();
+  const hasRealIp = Boolean(ip && ip !== 'N/A' && ip !== 'unknown' && ip !== 'undefined' && ip !== 'null');
+  const isBlockedIp =
+    (order?.ipStatus || '').toLowerCase() === 'blocked' ||
+    (hasRealIp && Boolean(blockedIpSet?.has(ip)));
+
+  const phone = order?.deliveryMobile || order?.customerMobile || order?.phone || '';
+  const normPhone = normalizePhoneForCourier(phone);
+  const fraudRep =
+    fraudReports[order.id] ||
+    (normPhone ? fraudReportsByPhone[normPhone] : undefined) ||
+    null;
+  const riskLevel = (
+    fraudRep?.riskLevel ||
+    order?.courierCheckSummary?.riskLevel ||
+    order?.courierCheckStatus ||
+    'no_data'
+  )
+    .toString()
+    .toLowerCase();
+  const isHighRiskFraud = riskLevel === 'high_risk' || riskLevel === 'risky';
+
+  const duplicateIpCount = hasRealIp ? duplicateMaps.ipCounts[ip] || 0 : 0;
+  const isDuplicateIp = duplicateIpCount > 1;
+
+  const reasonsBn: string[] = [];
+  const reasonsEn: string[] = [];
+  if (isBlockedIp) {
+    reasonsBn.push(hasRealIp ? `ব্লকড আইপি (${ip})` : 'ব্লকড আইপি');
+    reasonsEn.push(hasRealIp ? `Blocked IP (${ip})` : 'Blocked IP');
+  }
+  if (isHighRiskFraud) {
+    const rate = fraudRep?.successRate ?? order?.courierCheckSummary?.successRate;
+    reasonsBn.push(
+      typeof rate === 'number'
+        ? `উচ্চ রিটার্ন ঝুঁকি (সফলতা ${rate}%)`
+        : 'উচ্চ কুরিয়ার রিটার্ন ঝুঁকি'
+    );
+    reasonsEn.push(
+      typeof rate === 'number'
+        ? `High return risk (${rate}% success)`
+        : 'High courier return risk'
+    );
+  }
+  if (isDuplicateIp) {
+    reasonsBn.push(`একই আইপি (${ip}) থেকে ${duplicateIpCount}টি অর্ডার`);
+    reasonsEn.push(`${duplicateIpCount} orders from same IP (${ip})`);
+  }
+
+  return {
+    isNotable: isBlockedIp || isHighRiskFraud || isDuplicateIp,
+    isBlockedIp,
+    isHighRiskFraud,
+    isDuplicateIp,
+    duplicateIpCount,
+    reasonsBn,
+    reasonsEn,
+  };
+}
+
 export interface OrderFiltersState {
   payment: string;
   channel: string;
@@ -339,9 +523,17 @@ export function applyOrderFilters(
   filters: OrderFiltersState,
   duplicateMaps: OrderDuplicateMaps,
   fraudReports: Record<string, CourierFraudReport>,
-  ipFilterOverride: string = 'all'
+  ipFilterOverride: string = 'all',
+  fraudReportsByPhone: Record<string, CourierFraudReport> = {},
+  blockedIps: BlockedIpEntry[] = []
 ): Order[] {
   const q = searchQuery.trim().toLowerCase();
+  const qDigits = q.replace(/\D/g, '');
+  const blockedIpSet = new Set(
+    (blockedIps || [])
+      .filter((entry) => entry && entry.status !== 'unblocked' && entry.ip)
+      .map((entry) => String(entry.ip).trim())
+  );
 
   return orders.filter((order) => {
     if (tab !== 'all' && getOrderTabBucket(order) !== tab) {
@@ -350,31 +542,48 @@ export function applyOrderFilters(
 
     if (q) {
       const itemsText = (order.items || [])
-        .map((i) => `${i.productName || i.name || ''} ${i.sku || ''}`)
+        .map((i) => `${i.productName || i.name || ''} ${i.sku || ''} ${i.variant || ''}`)
         .join(' ')
         .toLowerCase();
+      const rawPhones = [order.customerMobile, order.deliveryMobile, order.phone];
+      const normPhones = rawPhones
+        .map((ph) => String(ph || '').replace(/\D/g, ''))
+        .filter(Boolean);
+      const totalNum = Number(order.totalAmount || 0);
       const haystack = [
         order.id,
         order.siteOrderNumber,
         order.courierOrderId,
+        order.courierConsignmentId,
+        order.courierTrackingCode,
         order.trackingNumber,
         order.customerName,
         order.deliveryName,
         order.customerMobile,
         order.deliveryMobile,
         order.phone,
+        ...normPhones,
         order.customerEmail,
         order.customerIp,
         order.district,
         order.division,
+        order.upazila,
+        order.area,
         order.fullAddress,
-        order.deliveryAddress,
+        typeof order.deliveryAddress === 'string' ? order.deliveryAddress : '',
+        typeof order.address === 'string' ? order.address : '',
+        String(totalNum),
+        totalNum.toLocaleString(),
         itemsText,
       ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
-      if (!haystack.includes(q)) return false;
+      const matchesText = haystack.includes(q);
+      const matchesPhoneDigits = Boolean(
+        qDigits.length >= 4 && normPhones.some((np) => np.includes(qDigits))
+      );
+      if (!matchesText && !matchesPhoneDigits) return false;
     }
 
     if (filters.payment !== 'all') {
@@ -464,24 +673,35 @@ export function applyOrderFilters(
 
     if (filters.orderCheck !== 'all') {
       const selected = filters.orderCheck.split(',').filter(Boolean);
-      const rep = fraudReports[order.id];
+      const phone = order.deliveryMobile || order.customerMobile || order.phone || '';
+      const normPhone = normalizePhoneForCourier(phone);
+      const rep =
+        fraudReports[order.id] ||
+        (normPhone ? fraudReportsByPhone[normPhone] : undefined) ||
+        undefined;
       const risk = (rep?.riskLevel || order.courierCheckSummary?.riskLevel || order.courierCheckStatus || 'no_data').toLowerCase();
-      const ipStat = (order.ipStatus || 'active').toLowerCase();
+      const ip = String(order.customerIp || '').trim();
+      const isBlockedIp =
+        (order.ipStatus || 'active').toLowerCase() === 'blocked' ||
+        (Boolean(ip) && blockedIpSet.has(ip));
       const matched = selected.some((val) => {
         if (val === 'safe') return risk === 'safe' || risk === 'verified';
         if (val === 'moderate') return risk === 'moderate';
         if (val === 'high_risk') return risk === 'high_risk' || risk === 'risky';
         if (val === 'no_data') return risk === 'no_data' || (!rep && !order.courierCheckSummary);
-        if (val === 'ip_blocked') return ipStat === 'blocked';
+        if (val === 'ip_blocked') return isBlockedIp;
         return false;
       });
       if (!matched) return false;
     }
 
     if (ipFilterOverride !== 'all') {
-      const ipStat = (order.ipStatus || 'Active').toLowerCase();
-      if (ipFilterOverride === 'blocked' && ipStat !== 'blocked') return false;
-      if (ipFilterOverride === 'active' && ipStat !== 'active') return false;
+      const ip = String(order.customerIp || '').trim();
+      const isBlockedIp =
+        (order.ipStatus || 'Active').toLowerCase() === 'blocked' ||
+        (Boolean(ip) && blockedIpSet.has(ip));
+      if (ipFilterOverride === 'blocked' && !isBlockedIp) return false;
+      if (ipFilterOverride === 'active' && isBlockedIp) return false;
     }
 
     return true;
@@ -490,7 +710,6 @@ export function applyOrderFilters(
 
 export type OrderColumnId =
   | 'order_number'
-  | 'order_date'
   | 'customer'
   | 'delivery_address'
   | 'courier_check'
@@ -519,8 +738,7 @@ export const ESSENTIAL_ORDER_COLUMNS: OrderColumnId[] = [
 ];
 
 export const ORDER_COLUMNS: OrderColumnDef[] = [
-  { id: 'order_number', label: 'Order ID', essential: true },
-  { id: 'order_date', label: 'Order Date' },
+  { id: 'order_number', label: 'Order ID & Date', essential: true },
   { id: 'customer', label: 'Customer', essential: true },
   { id: 'delivery_address', label: 'Delivery Address' },
   { id: 'courier_check', label: 'Courier Check' },
@@ -546,24 +764,35 @@ export const ORDER_COLUMNS_MAP: Record<OrderColumnId, OrderColumnDef> = ORDER_CO
 
 export const DEFAULT_ORDER_COLUMN_ORDER: OrderColumnId[] = ORDER_COLUMNS.map((c) => c.id);
 
-export const DEFAULT_VISIBLE_ORDER_COLUMNS: OrderColumnId[] = [...DEFAULT_ORDER_COLUMN_ORDER];
+export const ORDER_COLUMN_LAYOUT_VERSION = 2;
+
+export const DEFAULT_HIDDEN_ORDER_COLUMNS: OrderColumnId[] = [
+  'courier_check',
+  'courier',
+  'tracking_number',
+  'assignee',
+];
+
+export const DEFAULT_VISIBLE_ORDER_COLUMNS: OrderColumnId[] = DEFAULT_ORDER_COLUMN_ORDER.filter(
+  (id) => !DEFAULT_HIDDEN_ORDER_COLUMNS.includes(id)
+);
 
 export interface OrderColumnLayout {
   order: OrderColumnId[];
   hidden: OrderColumnId[];
+  layoutVersion?: number;
 }
 
 export const DEFAULT_ORDER_COLUMN_LAYOUT: OrderColumnLayout = {
   order: [...DEFAULT_ORDER_COLUMN_ORDER],
-  hidden: [],
+  hidden: [...DEFAULT_HIDDEN_ORDER_COLUMNS],
+  layoutVersion: ORDER_COLUMN_LAYOUT_VERSION,
 };
 
 const LEGACY_COLUMN_ALIAS_MAP: Record<string, OrderColumnId> = {
   order: 'order_number',
   order_id: 'order_number',
   'order id': 'order_number',
-  order_date: 'order_date',
-  'order date': 'order_date',
   customer: 'customer',
   delivery_address: 'delivery_address',
   'delivery address': 'delivery_address',
@@ -605,7 +834,9 @@ function normalizeOrderColumnId(rawId: unknown, validIds: Set<OrderColumnId>): O
     return trimmed as OrderColumnId;
   }
   const normalizedKey = trimmed.toLowerCase();
-  if (normalizedKey === 'channel') return null;
+  if (normalizedKey === 'channel' || normalizedKey === 'order_date' || normalizedKey === 'order date') {
+    return null;
+  }
   const mapped = LEGACY_COLUMN_ALIAS_MAP[normalizedKey];
   return mapped && validIds.has(mapped) ? mapped : null;
 }
@@ -624,17 +855,19 @@ export function sanitizeOrderColumnLayout(raw: unknown): OrderColumnLayout {
     return {
       order: [...DEFAULT_ORDER_COLUMN_ORDER],
       hidden: DEFAULT_ORDER_COLUMN_ORDER.filter((id) => !visibleSet.has(id) && !essentialSet.has(id)),
+      layoutVersion: ORDER_COLUMN_LAYOUT_VERSION,
     };
   }
 
   if (!raw || typeof raw !== 'object') {
     return {
       order: [...DEFAULT_ORDER_COLUMN_ORDER],
-      hidden: [],
+      hidden: [...DEFAULT_HIDDEN_ORDER_COLUMNS],
+      layoutVersion: ORDER_COLUMN_LAYOUT_VERSION,
     };
   }
 
-  const obj = raw as { order?: unknown; hidden?: unknown };
+  const obj = raw as { order?: unknown; hidden?: unknown; layoutVersion?: unknown };
   const rawOrder = Array.isArray(obj.order) ? obj.order : [];
   const seen = new Set<OrderColumnId>();
   const order: OrderColumnId[] = [];
@@ -654,18 +887,29 @@ export function sanitizeOrderColumnLayout(raw: unknown): OrderColumnLayout {
     }
   }
 
-  const rawHidden = Array.isArray(obj.hidden) ? obj.hidden : [];
+  const isCurrentVersion =
+    typeof obj.layoutVersion === 'number' && obj.layoutVersion >= ORDER_COLUMN_LAYOUT_VERSION;
+
   const hiddenSet = new Set<OrderColumnId>();
-  for (const item of rawHidden) {
-    const normalized = normalizeOrderColumnId(item, validIds);
-    if (normalized && !essentialSet.has(normalized)) {
-      hiddenSet.add(normalized);
+  if (!isCurrentVersion) {
+    // Migrate pre-v2 saved preferences to the slimmer default hidden columns
+    for (const defHidden of DEFAULT_HIDDEN_ORDER_COLUMNS) {
+      if (!essentialSet.has(defHidden)) hiddenSet.add(defHidden);
+    }
+  } else {
+    const rawHidden = Array.isArray(obj.hidden) ? obj.hidden : [];
+    for (const item of rawHidden) {
+      const normalized = normalizeOrderColumnId(item, validIds);
+      if (normalized && !essentialSet.has(normalized)) {
+        hiddenSet.add(normalized);
+      }
     }
   }
 
   return {
     order,
     hidden: Array.from(hiddenSet),
+    layoutVersion: ORDER_COLUMN_LAYOUT_VERSION,
   };
 }
 

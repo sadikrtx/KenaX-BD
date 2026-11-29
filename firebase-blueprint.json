@@ -278,10 +278,11 @@
     },
     "StaffPreference": {
       "title": "StaffPreference",
-      "description": "Per-staff persisted admin dashboard preferences such as Orders table column layout",
+      "description": "Per-staff persisted admin dashboard preferences such as Orders table column layout and per-staff seen orders watermark",
       "type": "object",
       "properties": {
         "ordersTableLayout": { "type": "object" },
+        "ordersSeenState": { "type": "object" },
         "updatedAt": { "type": "string" }
       },
       "required": ["ordersTableLayout"]

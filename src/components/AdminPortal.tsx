@@ -48,7 +48,8 @@ const AdminBrands = lazyWithRetry(() => import('./admin/brands/AdminBrands').the
 const BrandPerformancePage = lazyWithRetry(() => import('./admin/brands/BrandPerformancePage').then(m => ({ default: m.BrandPerformancePage })));
 const SellingPriceCalculator = lazyWithRetry(() => import('./admin/SellingPriceCalculator').then(m => ({ default: m.SellingPriceCalculator })));
 import type { CategoryFilterTarget } from '../utils/categoryTaxonomy';
-import type { OrderTabId } from './admin/orders/orderHelpers';
+import { scopeOrdersForStaff, type OrderTabId } from './admin/orders/orderHelpers';
+import { useOrderSeenState } from '../lib/orderSeenService';
 import { buildSyncedAdminNotifications } from '../utils/dashboardOverviewHelpers';
 import { formatOrderUpdateSummary } from '../utils/activityLogFormatter';
 import { sanitizeCustomerEmailForStorage } from '../utils/customerEmailPlaceholder';
@@ -682,20 +683,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setPaymentsAdvanceSubTabOverride(undefined);
     }
 
+    const isOrdersDestination = nextTab === 'orders' || nextTab === 'confirmed-orders';
+    const clearedOrderListParams: Record<string, null> = isOrdersDestination
+      ? {}
+      : {
+          status: null,
+          q: null,
+          date: null,
+          from: null,
+          to: null,
+          test: null,
+          sortBy: null,
+          sortDir: null,
+          page: null,
+          limit: null,
+          ipFilter: null,
+          payment: null,
+          channel: null,
+          address: null,
+          onlinePayment: null,
+          adNetwork: null,
+          siteUpdate: null,
+          duplicates: null,
+          orderCheck: null,
+        };
+
     const extraParams: Record<string, string | null | undefined> = {
       id: nextTab === 'product-edit' ? (options?.extraParams?.id ?? null) : null,
       product: nextTab === 'product-performance' ? (options?.extraParams?.product ?? null) : null,
       ptab: nextTab === 'product-performance' ? (options?.extraParams?.ptab ?? null) : null,
       customer: nextTab === 'customer-performance' ? (options?.extraParams?.customer ?? null) : null,
       brand: nextTab === 'brand-performance' ? (options?.extraParams?.brand ?? null) : null,
-      orderId:
-        nextTab === 'orders' || nextTab === 'confirmed-orders'
-          ? (options?.extraParams?.orderId ?? null)
-          : null,
-      orderMode:
-        nextTab === 'orders' || nextTab === 'confirmed-orders'
-          ? (options?.extraParams?.orderMode ?? null)
-          : null,
+      orderId: isOrdersDestination ? (options?.extraParams?.orderId ?? null) : null,
+      orderMode: isOrdersDestination ? (options?.extraParams?.orderMode ?? null) : null,
       lpId: nextTab === 'landing-pages' ? (options?.extraParams?.lpId ?? null) : null,
       lpTab: nextTab === 'landing-pages' ? (options?.extraParams?.lpTab ?? null) : null,
       subtab:
@@ -706,6 +726,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             : nextTab === MERGED_PAYMENTS_ADVANCE_TAB_ID
               ? (targetPaymentsAdvanceSubTab ?? options?.extraParams?.subtab ?? null)
               : null,
+      ...clearedOrderListParams,
       ...(options?.extraParams || {}),
     };
 
@@ -3359,11 +3380,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     getEffectiveRolePermissions(activeRole)
   );
 
-  // Computed counts for badges
-  const pendingOrdersCount = orders.filter((o) => {
-    const s = (o.orderStatus || (o as any).status || 'Pending').toString().trim().toLowerCase();
-    return s === 'pending' || s === 'payment verification' || s === 'unconfirmed';
-  }).length;
+  // Computed counts for badges — sidebar Orders badge shows UNSEEN orders for this staff (0 = hidden)
+  const { isOrderSeen } = useOrderSeenState(currentStaff, activeRole);
+  const unseenOrdersCount = useMemo(
+    () => scopeOrdersForStaff(orders, activeRole, currentStaff).filter((o) => !isOrderSeen(o)).length,
+    [orders, activeRole, currentStaff, isOrderSeen]
+  );
 
   const confirmedOrdersCount = orders.filter((o) => {
     const s = (o.orderStatus || (o as any).status || '').toString().trim().toLowerCase();
@@ -3440,7 +3462,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onNavigateToStore={() => {
           if (onNavigateToStore) onNavigateToStore();
         }}
-        pendingOrdersCount={pendingOrdersCount}
+        unseenOrdersCount={unseenOrdersCount}
         confirmedOrdersCount={confirmedOrdersCount}
         incompleteOrdersCount={activeIncompleteLeadsCount}
         lowStockCount={lowStockCount}

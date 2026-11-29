@@ -15,10 +15,11 @@ import {
   User,
   Phone,
   MapPin,
-  ShieldAlert,
   ShieldX,
   Edit3,
   Package,
+  RefreshCw,
+  CheckCheck,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { hasPermission } from '../../lib/permissions';
@@ -47,7 +48,8 @@ import {
   saveStaffOrdersTableLayoutToDB,
 } from '../../lib/firebase';
 import { dispatchFakeOrderAlerts } from '../../lib/fakeOrderAlertService';
-import { AdminIpSecurityModal } from './AdminIpSecurityModal';
+import { useOrderSeenState } from '../../lib/orderSeenService';
+import { toBanglaDigits } from '../../utils/orderStatusMachine';
 import {
   resolveAreaToDeliveryZone,
   computeCourierKhataSummary,
@@ -64,6 +66,8 @@ import {
   type OrderColumnId,
   type OrderColumnLayout,
   type OrderFiltersState,
+  type OrderDateRangePreset,
+  ORDER_STATUS_TABS,
   ESSENTIAL_ORDER_COLUMNS,
   DEFAULT_ORDER_COLUMN_LAYOUT,
   INITIAL_ORDER_FILTERS,
@@ -74,8 +78,12 @@ import {
   computeDuplicateMaps,
   applyOrderFilters,
   validateStatusTransition,
+  isCriticalStatus,
   exportOrdersToCsv,
   getOrderTabBucket,
+  scopeOrdersForStaff,
+  filterOrdersByDate,
+  compareOrderIds,
   mergeFraudReportMapIfChanged,
   pruneOrderSelectionIfChanged,
 } from './orders/orderHelpers';
@@ -184,7 +192,137 @@ interface AdminOrdersProps {
   cacheScope?: string;
 }
 
-const COLUMNS_LAYOUT_STORAGE_PREFIX = 'kenax_admin_order_columns_v3';
+const COLUMNS_LAYOUT_STORAGE_PREFIX = 'kenax_admin_order_columns_v4';
+
+const VALID_ORDER_TAB_IDS = new Set<string>(ORDER_STATUS_TABS.map((t) => t.id));
+const VALID_DATE_PRESETS = new Set<OrderDateRangePreset>([
+  'all',
+  'today',
+  'yesterday',
+  'last_7_days',
+  'last_30_days',
+  'custom',
+]);
+
+interface ParsedOrdersUrlState {
+  hasExplicitParams: boolean;
+  activeTab?: OrderTabId;
+  searchQuery?: string;
+  dateRange?: OrderDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  showTestOrdersOnly?: boolean;
+  sortBy?: 'createdAt' | 'totalAmount' | 'id';
+  sortDir?: 'asc' | 'desc';
+  currentPage?: number;
+  rowsPerPage?: number;
+  ipFilterOverride?: string;
+  filters?: OrderFiltersState;
+}
+
+function parseOrdersStateFromUrl(searchStr?: string): ParsedOrdersUrlState {
+  try {
+    const raw =
+      typeof searchStr === 'string'
+        ? searchStr
+        : typeof window !== 'undefined'
+        ? window.location.search
+        : '';
+    const params = new URLSearchParams(raw);
+    const filterKeys: Array<keyof OrderFiltersState> = [
+      'payment',
+      'channel',
+      'address',
+      'onlinePayment',
+      'adNetwork',
+      'siteUpdate',
+      'duplicates',
+      'orderCheck',
+    ];
+    const orderParamKeys = [
+      'status',
+      'q',
+      'date',
+      'from',
+      'to',
+      'test',
+      'sortBy',
+      'sortDir',
+      'page',
+      'limit',
+      'ipFilter',
+      ...filterKeys,
+    ];
+    const hasExplicitParams = orderParamKeys.some((k) => params.has(k));
+
+    const statusParam = (params.get('status') || '').toLowerCase();
+    const activeTab = VALID_ORDER_TAB_IDS.has(statusParam)
+      ? (statusParam as OrderTabId)
+      : undefined;
+
+    const searchQuery = params.has('q') ? params.get('q') || '' : undefined;
+
+    const dateParam = (params.get('date') || '').toLowerCase() as OrderDateRangePreset;
+    const dateRange = VALID_DATE_PRESETS.has(dateParam) ? dateParam : undefined;
+    const dateFrom = params.get('from') || undefined;
+    const dateTo = params.get('to') || undefined;
+
+    const testParam = params.get('test');
+    const showTestOrdersOnly =
+      testParam === null ? undefined : testParam === '1' || testParam === 'true';
+
+    const sortByParam = params.get('sortBy');
+    const sortBy =
+      sortByParam === 'createdAt' || sortByParam === 'totalAmount' || sortByParam === 'id'
+        ? sortByParam
+        : undefined;
+
+    const sortDirParam = params.get('sortDir');
+    const sortDir =
+      sortDirParam === 'asc' || sortDirParam === 'desc' ? sortDirParam : undefined;
+
+    const pageNum = parseInt(params.get('page') || '', 10);
+    const currentPage = Number.isFinite(pageNum) && pageNum > 0 ? pageNum : undefined;
+
+    const limitNum = parseInt(params.get('limit') || '', 10);
+    const rowsPerPage =
+      [10, 25, 50, 100].includes(limitNum) ? limitNum : undefined;
+
+    const ipFilterOverride = params.get('ipFilter') || undefined;
+
+    const hasAnyFilterParam = filterKeys.some((k) => params.has(k));
+    const filters: OrderFiltersState | undefined = hasAnyFilterParam
+      ? {
+          payment: params.get('payment') || 'all',
+          channel: params.get('channel') || 'all',
+          address: params.get('address') || 'all',
+          onlinePayment: params.get('onlinePayment') || 'all',
+          adNetwork: params.get('adNetwork') || 'all',
+          siteUpdate: params.get('siteUpdate') || 'all',
+          duplicates: params.get('duplicates') || 'all',
+          orderCheck: params.get('orderCheck') || 'all',
+        }
+      : undefined;
+
+    return {
+      hasExplicitParams,
+      activeTab,
+      searchQuery,
+      dateRange,
+      dateFrom,
+      dateTo,
+      showTestOrdersOnly,
+      sortBy,
+      sortDir,
+      currentPage,
+      rowsPerPage,
+      ipFilterOverride,
+      filters,
+    };
+  } catch {
+    return { hasExplicitParams: false };
+  }
+}
 
 export const AdminOrders: React.FC<AdminOrdersProps> = ({
   orders = [],
@@ -212,7 +350,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   onNavigateToIntegration,
   onOpenProductPerformance,
   onOpenCustomerPerformance,
-  activityLogs = [],
   initialTabOverride = null,
   onClearInitialTabOverride,
   initialOpenCreateModal = false,
@@ -227,7 +364,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
 
   // RBAC capabilities
   const isSuperAdmin = currentRole === 'super_admin' || currentStaff?.role === 'super_admin';
-  const isModeratorRole = currentRole === 'moderator' || currentStaff?.role === 'moderator';
   const staffCustomPerms = currentStaff?.permissions;
 
   const canCreateOrder = hasPermission(currentRole, staffCustomPerms, 'orders.create');
@@ -240,24 +376,20 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     currentRole === 'admin' ||
     currentRole === 'manager' ||
     hasPermission(currentRole, staffCustomPerms, 'orders.manage');
-  const canViewIpIntelligence =
-    isSuperAdmin ||
-    currentRole === 'admin' ||
-    currentRole === 'manager' ||
-    currentStaff?.role === 'admin' ||
-    currentStaff?.role === 'manager';
 
-  // Core UI state
+  // Core UI state (URL params take priority on load/reload over fallback snapshot)
   const ordersRouteFallbackKey = isConfirmedOrdersSection ? 'admin:confirmed-orders' : 'admin:orders';
+  const initialUrlState = useMemo(() => parseOrdersStateFromUrl(), []);
   const initialOrdersSnapshot = useMemo(() => {
     const navSnap = loadNavViewSnapshot(getCurrentNavId())?.ordersState;
     if (navSnap) return navSnap;
     return loadRouteStateFallback<Record<string, any>>(ordersRouteFallbackKey);
-  }, []);
+  }, [ordersRouteFallbackKey]);
 
   const resolveInitialTab = (): OrderTabId => {
     if (initialTabOverride) return initialTabOverride;
     if (initialSearchQuery) return 'all';
+    if (initialUrlState.activeTab) return initialUrlState.activeTab;
     if (initialOrdersSnapshot?.activeTab) return initialOrdersSnapshot.activeTab as OrderTabId;
     if (isConfirmedOrdersSection) return 'confirmed';
     if (initialScope === 'processing') return 'processing';
@@ -276,24 +408,53 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       onClearInitialTabOverride?.();
     }
   }, [initialTabOverride, onClearInitialTabOverride]);
+
   const [searchQuery, setSearchQuery] = useState(
-    initialSearchQuery || (!initialTabOverride ? initialOrdersSnapshot?.searchQuery || '' : '')
+    initialSearchQuery ||
+      (initialUrlState.searchQuery !== undefined
+        ? initialUrlState.searchQuery
+        : !initialTabOverride
+        ? initialOrdersSnapshot?.searchQuery || ''
+        : '')
   );
   const [filters, setFilters] = useState<OrderFiltersState>(
-    initialSearchQuery ? INITIAL_ORDER_FILTERS : initialOrdersSnapshot?.filters || INITIAL_ORDER_FILTERS
+    initialSearchQuery
+      ? INITIAL_ORDER_FILTERS
+      : initialUrlState.filters || initialOrdersSnapshot?.filters || INITIAL_ORDER_FILTERS
+  );
+  const [dateRange, setDateRange] = useState<OrderDateRangePreset>(
+    initialSearchQuery
+      ? 'all'
+      : initialUrlState.dateRange || initialOrdersSnapshot?.dateRange || 'all'
+  );
+  const [dateFrom, setDateFrom] = useState<string>(
+    initialSearchQuery
+      ? ''
+      : initialUrlState.dateFrom ?? initialOrdersSnapshot?.dateFrom ?? ''
+  );
+  const [dateTo, setDateTo] = useState<string>(
+    initialSearchQuery
+      ? ''
+      : initialUrlState.dateTo ?? initialOrdersSnapshot?.dateTo ?? ''
   );
   const [ipFilterOverride, setIpFilterOverride] = useState<string>(
-    initialSearchQuery ? 'all' : initialOrdersSnapshot?.ipFilterOverride || 'all'
+    initialSearchQuery
+      ? 'all'
+      : initialUrlState.ipFilterOverride || initialOrdersSnapshot?.ipFilterOverride || 'all'
   );
   const [sortBy, setSortBy] = useState<'createdAt' | 'totalAmount' | 'id'>(
-    initialOrdersSnapshot?.sortBy || 'createdAt'
+    initialUrlState.sortBy || initialOrdersSnapshot?.sortBy || 'createdAt'
   );
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialOrdersSnapshot?.sortDir || 'desc');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(
+    initialUrlState.sortDir || initialOrdersSnapshot?.sortDir || 'desc'
+  );
   const [currentPage, setCurrentPage] = useState<number>(
-    Number(initialOrdersSnapshot?.currentPage) > 0 ? Number(initialOrdersSnapshot?.currentPage) : 1
+    initialUrlState.currentPage ||
+      (Number(initialOrdersSnapshot?.currentPage) > 0 ? Number(initialOrdersSnapshot?.currentPage) : 1)
   );
   const [rowsPerPage, setRowsPerPage] = useState<number>(
-    Number(initialOrdersSnapshot?.rowsPerPage) > 0 ? Number(initialOrdersSnapshot?.rowsPerPage) : 10
+    initialUrlState.rowsPerPage ||
+      (Number(initialOrdersSnapshot?.rowsPerPage) > 0 ? Number(initialOrdersSnapshot?.rowsPerPage) : 10)
   );
 
   // Per-staff column layout (order + visibility), persisted in localStorage + Firestore
@@ -431,16 +592,27 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   }, [searchQuery, effectiveCacheScope]);
 
   const [showTestOrdersOnly, setShowTestOrdersOnly] = useState<boolean>(
-    Boolean(!initialSearchQuery && initialOrdersSnapshot?.showTestOrdersOnly)
+    Boolean(
+      !initialSearchQuery &&
+        (initialUrlState.showTestOrdersOnly !== undefined
+          ? initialUrlState.showTestOrdersOnly
+          : initialOrdersSnapshot?.showTestOrdersOnly)
+    )
   );
 
-  const testOrdersCount = useMemo(
-    () => (orders || []).filter((o) => isUnifiedTestOrder(o)).length,
-    [orders]
-  );
+  // Per-staff seen state ("নতুন" badge + header count + Mark all read)
+  const { isOrderSeen, markOrderSeen, markAllSeen } = useOrderSeenState(currentStaff, currentRole);
 
-  // Scoped base orders (Reseller exclusion + Test-order filter toggle + Moderator isolation + targeted Firestore search merge)
-  const scopedOrders = useMemo(() => {
+  // Live refresh timestamp & manual refresh state
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
+  const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
+
+  useEffect(() => {
+    setLastUpdatedAt(new Date());
+  }, [orders]);
+
+  // Scoped base orders BEFORE test-only toggle (Reseller exclusion + Moderator isolation + targeted Firestore search merge)
+  const baseScopedOrders = useMemo(() => {
     const mergedInput =
       remoteSearchedOrders.length > 0 && searchQuery.trim().length >= 4
         ? (() => {
@@ -455,34 +627,30 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           })()
         : orders || [];
 
-    return mergedInput.filter((order) => {
-      if (!order) return false;
-      const isTestOrd = isUnifiedTestOrder(order);
-      if (showTestOrdersOnly && !isTestOrd) {
-        return false;
-      }
+    return scopeOrdersForStaff(mergedInput, currentRole, currentStaff);
+  }, [orders, remoteSearchedOrders, searchQuery, currentRole, currentStaff]);
 
-      const isResellerOrder = Boolean(
-        (order as any).resellerId ||
-          (order as any).resellerStoreName ||
-          (order as any).isResellerOrder ||
-          (order.notes && order.notes.includes('[Dropship:'))
-      );
-      if (isResellerOrder) return false;
+  const testOrdersCount = useMemo(
+    () => baseScopedOrders.filter((o) => isUnifiedTestOrder(o)).length,
+    [baseScopedOrders]
+  );
 
-      if (isModeratorRole && currentStaff) {
-        const bucket = getOrderTabBucket(order);
-        const isMine =
-          (order.handledByStaffId && order.handledByStaffId === currentStaff.id) ||
-          (order.createdByStaffId && order.createdByStaffId === currentStaff.id) ||
-          (order.handledByStaffName && order.handledByStaffName === currentStaff.name) ||
-          (order.createdByStaffName && order.createdByStaffName === currentStaff.name);
-        if (bucket !== 'pending' && !isMine) return false;
-      }
+  const unseenOrdersCount = useMemo(
+    () => baseScopedOrders.filter((o) => !isOrderSeen(o)).length,
+    [baseScopedOrders, isOrderSeen]
+  );
 
-      return true;
-    });
-  }, [orders, remoteSearchedOrders, searchQuery, isModeratorRole, currentStaff, showTestOrdersOnly]);
+  // Apply test-only toggle
+  const scopedOrders = useMemo(() => {
+    if (!showTestOrdersOnly) return baseScopedOrders;
+    return baseScopedOrders.filter((o) => isUnifiedTestOrder(o));
+  }, [baseScopedOrders, showTestOrdersOnly]);
+
+  // Apply Date Filter BEFORE status counts so BOTH status tab counts and rows reflect date filter
+  const dateFilteredOrders = useMemo(
+    () => filterOrdersByDate(scopedOrders, dateRange, dateFrom, dateTo),
+    [scopedOrders, dateRange, dateFrom, dateTo]
+  );
 
   // Courier fraud checks map (by orderId and session-cached by phone)
   const [fraudReports, setFraudReports] = useState<Record<string, CourierFraudReport>>({});
@@ -530,11 +698,40 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
 
   const [refreshTick, setRefreshTick] = useState(0);
 
+  const handleManualRefresh = useCallback(() => {
+    setIsRefreshingOrders(true);
+    setRefreshTick((t) => t + 1);
+    setLastUpdatedAt(new Date());
+    try {
+      window.dispatchEvent(new CustomEvent('kenax_orders_manual_refresh'));
+    } catch {}
+    window.setTimeout(() => {
+      setIsRefreshingOrders(false);
+    }, 650);
+  }, []);
+
+  // Periodic background refresh pulse while viewing list so timestamps and fresh orders stay current
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setRefreshTick((t) => t + 1);
+      setLastUpdatedAt(new Date());
+      try {
+        window.dispatchEvent(new CustomEvent('kenax_orders_manual_refresh'));
+      } catch {}
+    }, 45000);
+    return () => window.clearInterval(interval);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const params = new URLSearchParams({
       status: activeTab,
       search: searchQuery.trim(),
+      date: dateRange,
+      dateFrom: dateFrom.trim(),
+      dateTo: dateTo.trim(),
+      testOnly: showTestOrdersOnly ? '1' : '0',
       payment: filters.payment,
       channel: filters.channel,
       address: filters.address,
@@ -576,6 +773,10 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     activeTab,
     searchQuery,
     filters,
+    dateRange,
+    dateFrom,
+    dateTo,
+    showTestOrdersOnly,
     sortBy,
     sortDir,
     currentPage,
@@ -592,17 +793,22 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     () => computeDuplicateMaps(scopedOrders, settings),
     [scopedOrders, settings]
   );
-  const clientStatusCounts = useMemo(() => computeOrderStatusCounts(scopedOrders), [scopedOrders]);
+  const clientStatusCounts = useMemo(
+    () => computeOrderStatusCounts(dateFilteredOrders),
+    [dateFilteredOrders]
+  );
 
   const filteredOrders = useMemo(() => {
     const list = applyOrderFilters(
-      scopedOrders,
+      dateFilteredOrders,
       activeTab,
       searchQuery,
       filters,
       duplicateMaps,
       fraudReports,
-      ipFilterOverride
+      ipFilterOverride,
+      fraudReportsByPhone,
+      blockedIps
     );
 
     const sorted = [...list].sort((a, b) => {
@@ -611,34 +817,31 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         return ((a.totalAmount || 0) - (b.totalAmount || 0)) * dir;
       }
       if (sortBy === 'id') {
-        return String(a.id || '').localeCompare(String(b.id || '')) * dir;
+        return compareOrderIds(a, b) * dir;
       }
       const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       if (bTime !== aTime) return (aTime - bTime) * dir;
-      return String(a.id || '').localeCompare(String(b.id || '')) * dir;
+      return compareOrderIds(a, b) * dir;
     });
 
     return sorted;
   }, [
-    scopedOrders,
+    dateFilteredOrders,
     activeTab,
     searchQuery,
     filters,
     duplicateMaps,
     fraudReports,
     ipFilterOverride,
+    fraudReportsByPhone,
+    blockedIps,
     sortBy,
     sortDir,
   ]);
 
-  // Use server counts if server matches scopedOrders count, else use live React state counts
-  const effectiveCounts = useMemo(() => {
-    if (serverQueryInfo?.counts && serverQueryInfo.counts.all === scopedOrders.length) {
-      return serverQueryInfo.counts;
-    }
-    return clientStatusCounts;
-  }, [serverQueryInfo, scopedOrders.length, clientStatusCounts]);
+  // Status tab counts always reflect the exact same date-filtered, staff-scoped dataset shown in the list
+  const effectiveCounts = clientStatusCounts;
 
   const totalFilteredRows = filteredOrders.length;
   const totalPages = Math.max(1, Math.ceil(totalFilteredRows / rowsPerPage));
@@ -816,6 +1019,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     activeTab,
     searchQuery,
     filters,
+    dateRange,
+    dateFrom,
+    dateTo,
     ipFilterOverride,
     sortBy,
     sortDir,
@@ -824,12 +1030,16 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     showTestOrdersOnly,
   };
 
-  // Persist current list filters/pagination when sitting on the orders list
+  // Persist current list filters/pagination & sync cleanly to URL query params (bidirectional)
+  const didSyncInitialListUrlRef = useRef(false);
   useEffect(() => {
     const stateSnapshot = {
       activeTab,
       searchQuery,
       filters,
+      dateRange,
+      dateFrom,
+      dateTo,
       ipFilterOverride,
       sortBy,
       sortDir,
@@ -840,11 +1050,51 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     saveRouteStateFallback(ordersRouteFallbackKey, stateSnapshot);
     if (!drawerOrder && !isWorkspaceCreateOpen) {
       saveNavViewSnapshot(getCurrentNavId(), { ordersState: stateSnapshot });
+      if (!didSyncInitialListUrlRef.current) {
+        didSyncInitialListUrlRef.current = true;
+      }
+      try {
+        const defaultTab: OrderTabId = isConfirmedOrdersSection ? 'confirmed' : 'all';
+        const nextUrl = buildAdminUrlWithDestination(window.location.href, {
+          tab: targetOrdersTab,
+          extraParams: {
+            status: activeTab !== defaultTab ? activeTab : null,
+            q: searchQuery.trim() ? searchQuery.trim() : null,
+            date: dateRange !== 'all' ? dateRange : null,
+            from: dateRange === 'custom' && dateFrom ? dateFrom : null,
+            to: dateRange === 'custom' && dateTo ? dateTo : null,
+            test: showTestOrdersOnly ? '1' : null,
+            sortBy: sortBy !== 'createdAt' ? sortBy : null,
+            sortDir: sortBy !== 'createdAt' || sortDir !== 'desc' ? sortDir : null,
+            page: currentPage > 1 ? String(currentPage) : null,
+            limit: rowsPerPage !== 10 ? String(rowsPerPage) : null,
+            ipFilter: ipFilterOverride !== 'all' ? ipFilterOverride : null,
+            payment: filters.payment !== 'all' ? filters.payment : null,
+            channel: filters.channel !== 'all' ? filters.channel : null,
+            address: filters.address !== 'all' ? filters.address : null,
+            onlinePayment: filters.onlinePayment !== 'all' ? filters.onlinePayment : null,
+            adNetwork: filters.adNetwork !== 'all' ? filters.adNetwork : null,
+            siteUpdate: filters.siteUpdate !== 'all' ? filters.siteUpdate : null,
+            duplicates: filters.duplicates !== 'all' ? filters.duplicates : null,
+            orderCheck: filters.orderCheck !== 'all' ? filters.orderCheck : null,
+          },
+        });
+        const currentRelative = `${window.location.pathname}${window.location.search}`;
+        if (nextUrl !== currentRelative) {
+          replaceNavHistory(nextUrl, {
+            routeKey: `admin:${targetOrdersTab}`,
+            snapshotPatch: { view: 'admin-dashboard', tab: targetOrdersTab, ordersState: stateSnapshot },
+          });
+        }
+      } catch {}
     }
   }, [
     activeTab,
     searchQuery,
     filters,
+    dateRange,
+    dateFrom,
+    dateTo,
     ipFilterOverride,
     sortBy,
     sortDir,
@@ -854,6 +1104,8 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     drawerOrder,
     isWorkspaceCreateOpen,
     ordersRouteFallbackKey,
+    targetOrdersTab,
+    isConfirmedOrdersSection,
   ]);
 
   // Open prefilled create workspace when navigated from Incomplete Orders
@@ -898,6 +1150,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         const params = new URLSearchParams(window.location.search);
         if (params.get('orderMode') === 'edit') nextMode = 'edit';
       } catch {}
+      markOrderSeen(match.id);
       setIsWorkspaceCreateOpen(false);
       setCreatePrefillOrder(null);
       setWorkspaceMode(nextMode);
@@ -906,7 +1159,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         onClearInitialOpenOrderId?.();
       }
     }
-  }, [initialOpenOrderId, orders, onClearInitialOpenOrderId, drawerOrder, isWorkspaceCreateOpen]);
+  }, [initialOpenOrderId, orders, onClearInitialOpenOrderId, drawerOrder, isWorkspaceCreateOpen, markOrderSeen]);
 
   // Sync browser Back/Forward inside Orders (order details <-> list, restoring filters & scroll, unmounting workspace to release lock)
   useEffect(() => {
@@ -925,6 +1178,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           setIsWorkspaceCreateOpen(true);
         } else if (urlOrderId) {
           const match = ordersRef.current.find((o) => o.id === urlOrderId) || null;
+          if (match) markOrderSeen(match.id);
           setIsWorkspaceCreateOpen(false);
           setCreatePrefillOrder(null);
           setWorkspaceMode(urlOrderMode === 'edit' ? 'edit' : 'view');
@@ -936,10 +1190,28 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           setWorkspaceMode('view');
           const snap = loadNavViewSnapshot((event.state as any)?.__knxNavId || getCurrentNavId());
           const restored = snap?.ordersState;
-          if (restored) {
+          const parsedFromUrl = parseOrdersStateFromUrl(window.location.search);
+          if (parsedFromUrl.hasExplicitParams) {
+            const defaultTab: OrderTabId = isConfirmedOrdersSection ? 'confirmed' : 'all';
+            setActiveTab(parsedFromUrl.activeTab || defaultTab);
+            setSearchQuery(parsedFromUrl.searchQuery || '');
+            setFilters(parsedFromUrl.filters || INITIAL_ORDER_FILTERS);
+            setDateRange(parsedFromUrl.dateRange || 'all');
+            setDateFrom(parsedFromUrl.dateFrom || '');
+            setDateTo(parsedFromUrl.dateTo || '');
+            setIpFilterOverride(parsedFromUrl.ipFilterOverride || 'all');
+            setSortBy(parsedFromUrl.sortBy || 'createdAt');
+            setSortDir(parsedFromUrl.sortDir || 'desc');
+            setCurrentPage(parsedFromUrl.currentPage || 1);
+            setRowsPerPage(parsedFromUrl.rowsPerPage || 10);
+            setShowTestOrdersOnly(Boolean(parsedFromUrl.showTestOrdersOnly));
+          } else if (restored) {
             if (restored.activeTab) setActiveTab(restored.activeTab as OrderTabId);
             if (typeof restored.searchQuery === 'string') setSearchQuery(restored.searchQuery);
             if (restored.filters) setFilters(restored.filters);
+            if (restored.dateRange) setDateRange(restored.dateRange);
+            if (typeof restored.dateFrom === 'string') setDateFrom(restored.dateFrom);
+            if (typeof restored.dateTo === 'string') setDateTo(restored.dateTo);
             if (typeof restored.ipFilterOverride === 'string') setIpFilterOverride(restored.ipFilterOverride);
             if (restored.sortBy) setSortBy(restored.sortBy);
             if (restored.sortDir) setSortDir(restored.sortDir);
@@ -955,7 +1227,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     };
     window.addEventListener('popstate', onOrdersPopState);
     return () => window.removeEventListener('popstate', onOrdersPopState);
-  }, [targetOrdersTab]);
+  }, [targetOrdersTab, isConfirmedOrdersSection, markOrderSeen]);
 
   // Keep drawerOrder synced when orders update
   useEffect(() => {
@@ -968,6 +1240,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     order: Order,
     _focus: 'overview' | 'notes' | 'timeline' = 'overview'
   ) => {
+    markOrderSeen(order.id);
     const nextUrl = buildAdminUrlWithDestination(window.location.href, {
       tab: targetOrdersTab,
       extraParams: { orderId: order.id, orderMode: 'view' },
@@ -1051,27 +1324,30 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       return;
     }
 
+    if ((order.orderStatus || '').toLowerCase() === (nextStatus || '').toLowerCase()) {
+      return;
+    }
+
     const validation = validateStatusTransition(order, nextStatus, isSuperAdmin, currentRole, isBn);
     if (!validation.allowed) {
       showSaveNotification(validation.reason || 'Status transition not allowed.', 'error');
       return;
     }
 
-    if (validation.requiresConfirmation) {
-      setConfirmDialog({
-        title: `Confirm ${nextStatus}`,
-        description: `Are you sure you want to mark order #${order.id} as "${nextStatus}"? This action updates order status and timeline.`,
-        confirmLabel: `Yes, Mark ${nextStatus}`,
-        tone: 'danger',
-        onConfirm: () => {
-          executeStatusChange(order, nextStatus);
-          setConfirmDialog(null);
-        },
-      });
-      return;
-    }
-
-    executeStatusChange(order, nextStatus);
+    const critical = isCriticalStatus(nextStatus);
+    const displayNum = order.siteOrderNumber ? `#${order.siteOrderNumber}` : `#${order.id}`;
+    setConfirmDialog({
+      title: isBn ? `স্ট্যাটাস পরিবর্তন নিশ্চিত করুন (${nextStatus})` : `Confirm Status Change to ${nextStatus}`,
+      description: isBn
+        ? `অর্ডার ${displayNum}-এর স্ট্যাটাস "${order.orderStatus || 'Pending'}" থেকে "${nextStatus}"-এ পরিবর্তন করতে চান?`
+        : `Are you sure you want to change order ${displayNum} from "${order.orderStatus || 'Pending'}" to "${nextStatus}"?`,
+      confirmLabel: isBn ? `হ্যাঁ, ${nextStatus} করুন` : `Yes, Set ${nextStatus}`,
+      tone: critical ? 'danger' : 'primary',
+      onConfirm: () => {
+        executeStatusChange(order, nextStatus);
+        setConfirmDialog(null);
+      },
+    });
   };
 
   const handleChangeFulfillment = (order: Order, nextFulfillment: string) => {
@@ -1181,21 +1457,21 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   };
 
   const handleBulkChangeStatus = (nextStatus: OrderStatus) => {
-    const isCritical = ['Cancelled', 'Spam', 'Fake Order', 'Returned', 'Failed Delivery'].includes(nextStatus);
-    if (isCritical) {
-      setConfirmDialog({
-        title: `Bulk Change to ${nextStatus}`,
-        description: `Apply "${nextStatus}" to ${selectedOrderIds.length} selected orders? Delivered orders will be automatically protected and skipped.`,
-        confirmLabel: `Confirm ${nextStatus}`,
-        tone: 'danger',
-        onConfirm: () => {
-          setConfirmDialog(null);
-          runBulkAction({ action: 'change_status', status: nextStatus });
-        },
-      });
-      return;
-    }
-    runBulkAction({ action: 'change_status', status: nextStatus });
+    const isCritical = isCriticalStatus(nextStatus);
+    setConfirmDialog({
+      title: isBn
+        ? `বাল্ক স্ট্যাটাস পরিবর্তন: ${nextStatus}`
+        : `Bulk Change to ${nextStatus}`,
+      description: isBn
+        ? `নির্বাচিত ${toBanglaDigits(selectedOrderIds.length)}টি অর্ডারে "${nextStatus}" প্রয়োগ করতে চান?`
+        : `Apply "${nextStatus}" to ${selectedOrderIds.length} selected orders? Protected terminal orders will be skipped safely.`,
+      confirmLabel: isBn ? `নিশ্চিত করুন (${nextStatus})` : `Confirm ${nextStatus}`,
+      tone: isCritical ? 'danger' : 'primary',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        runBulkAction({ action: 'change_status', status: nextStatus });
+      },
+    });
   };
 
   const handleBulkMarkSpam = () => {
@@ -1387,24 +1663,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     return raw && raw !== 'N/A' && raw !== 'unknown' && raw !== 'undefined' && raw !== 'null' ? raw : '';
   };
 
-  const handleFilterByIp = (ipToFilter: string) => {
-    const cleanIp = ipToFilter.trim();
-    if (!cleanIp) return;
-    if (isConfirmedOrdersSection && onNavigateToOrdersWithSearch) {
-      onNavigateToOrdersWithSearch(cleanIp);
-      return;
-    }
-    setSearchQuery(cleanIp);
-    setActiveTab('all');
-    setFilters(INITIAL_ORDER_FILTERS);
-    setIpFilterOverride('all');
-    setCurrentPage(1);
-    setDrawerOrder(null);
-    setIsIpModalOpen(false);
-    showSaveNotification(`Filtered orders by IP: ${cleanIp}`);
-  };
-
-  const [isIpModalOpen, setIsIpModalOpen] = useState(false);
   const [ipBlockModalTarget, setIpBlockModalTarget] = useState<string | null>(null);
   const [ipBlockReasonSelection, setIpBlockReasonSelection] = useState('Fake Orders / Fraud Investigation');
   const [ipCustomReasonText, setIpCustomReasonText] = useState('');
@@ -1847,10 +2105,26 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     setCurrentPage(1);
   };
 
+  const handleDateRangeChange = (preset: OrderDateRangePreset, from?: string, to?: string) => {
+    setDateRange(preset);
+    if (from !== undefined) setDateFrom(from);
+    if (to !== undefined) setDateTo(to);
+    setCurrentPage(1);
+  };
+
   const handleClearAllFilters = () => {
     setSearchQuery('');
     setFilters(INITIAL_ORDER_FILTERS);
+    setDateRange('all');
+    setDateFrom('');
+    setDateTo('');
     setIpFilterOverride('all');
+    setCurrentPage(1);
+  };
+
+  const handleSortSelect = (field: 'createdAt' | 'totalAmount' | 'id', dir: 'asc' | 'desc') => {
+    setSortBy(field);
+    setSortDir(dir);
     setCurrentPage(1);
   };
 
@@ -1873,7 +2147,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   useHistoryModal(Boolean(bookingModalOrder), () => setBookingModalOrder(null), 'orders-single-booking-modal');
   useHistoryModal(bulkBookingOrders.length > 0, () => setBulkBookingOrders([]), 'orders-bulk-booking-modal');
   useHistoryModal(Boolean(quickCompleteOrder), () => setQuickCompleteOrder(null), 'orders-quick-complete-modal');
-  useHistoryModal(isIpModalOpen, () => setIsIpModalOpen(false), 'orders-ip-security-modal');
   useHistoryModal(Boolean(ipBlockModalTarget), () => setIpBlockModalTarget(null), 'orders-ip-block-modal');
   useHistoryModal(Boolean(confirmDialog), () => setConfirmDialog(null), 'orders-confirm-dialog');
   useHistoryModal(batchPrintOrders.length > 0, () => setBatchPrintOrders([]), 'orders-batch-invoice-modal');
@@ -1960,6 +2233,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             );
           }}
           onSelectOrder={(nextOrd) => {
+            markOrderSeen(nextOrd.id);
             const nextUrl = buildAdminUrlWithDestination(window.location.href, {
               tab: targetOrdersTab,
               extraParams: { orderId: nextOrd.id, orderMode: 'view' },
@@ -1992,22 +2266,76 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         />
       ) : (
         <>
-          {/* Clean Page Top Header Bar outside the table card so the toolbar stays uncluttered and single-line */}
+          {/* Clean Page Top Header Bar outside the table card */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-              {isConfirmedOrdersSection
-                ? isBn
-                  ? 'কনফার্মড অর্ডার'
-                  : 'Confirmed Orders'
-                : isBn
-                ? 'অর্ডার ম্যানেজমেন্ট'
-                : 'Orders Management'}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                {isConfirmedOrdersSection
+                  ? isBn
+                    ? 'কনফার্মড অর্ডার'
+                    : 'Confirmed Orders'
+                  : isBn
+                  ? 'অর্ডার ম্যানেজমেন্ট'
+                  : 'Orders Management'}
+              </h1>
 
-            <div className="flex items-center gap-2">
+              {/* Unseen / New Orders Summary Chip */}
+              <span
+                className={`h-7 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 ${
+                  unseenOrdersCount > 0
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <span>
+                  {isBn
+                    ? `নতুন: ${toBanglaDigits(unseenOrdersCount)}`
+                    : `New: ${unseenOrdersCount}`}
+                </span>
+              </span>
+
+              {/* Mark All Read button */}
               <button
                 type="button"
-                onClick={() => setShowTestOrdersOnly((prev) => !prev)}
+                disabled={unseenOrdersCount === 0}
+                onClick={() => {
+                  markAllSeen(baseScopedOrders);
+                  showSaveNotification(
+                    isBn ? 'সব অর্ডার দেখা হয়েছে হিসেবে চিহ্নিত করা হয়েছে।' : 'All orders marked as read.'
+                  );
+                }}
+                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isBn ? 'সব দেখা হয়েছে' : 'Mark all read'}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Live Last-Updated Timestamp + Refresh Button */}
+              <div className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                <span className="tabular-nums whitespace-nowrap">
+                  {isBn
+                    ? `শেষ আপডেট ${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })}`
+                    : `Updated ${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  title={isBn ? 'তালিকা রিফ্রেশ করুন' : 'Refresh orders list'}
+                  aria-label={isBn ? 'রিফ্রেশ' : 'Refresh orders'}
+                  className="p-0.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingOrders ? 'animate-spin text-[#EA580C]' : ''}`} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTestOrdersOnly((prev) => !prev);
+                  setCurrentPage(1);
+                }}
                 className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                   showTestOrdersOnly
                     ? 'bg-[#F2A007] border-[#D98B00] text-slate-950 shadow-xs'
@@ -2027,18 +2355,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                   </span>
                 )}
               </button>
-
-              {canViewIpIntelligence && (
-                <button
-                  type="button"
-                  onClick={() => setIsIpModalOpen(true)}
-                  title={isBn ? 'আইপি ট্র্যাকিং ও সিকিউরিটি' : 'IP Tracking & Security'}
-                  className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5 text-slate-500" />
-                  <span>IP Security</span>
-                </button>
-              )}
 
               {canCreateOrder && (
                 <button
@@ -2151,12 +2467,19 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
               isBn={isBn}
             />
 
-            {/* 2. Single-Line Search + 8 Compact Multi-Select Filter Buttons + Columns */}
+            {/* 2. Single-Line Search + Date Filter + 8 Compact Multi-Select Filter Buttons + Sort + Columns */}
             <OrderFilterToolbar
               searchQuery={searchQuery}
               onSearchChange={handleSearchChange}
               filters={filters}
               onFilterChange={handleFilterChange}
+              dateRange={dateRange}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateRangeChange={handleDateRangeChange}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSortSelect={handleSortSelect}
               onClearAllFilters={handleClearAllFilters}
               columnOrder={columnLayout.order}
               hiddenColumns={columnLayout.hidden}
@@ -2198,14 +2521,15 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 {isBn ? 'কোনো অর্ডার পাওয়া যায়নি' : 'No orders match the current view'}
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Try adjusting your search query, status tab, or active filters to see matching orders.
+                Try adjusting your search query, status tab, date filter, or active filters to see matching orders.
               </p>
             </div>
-            {(searchQuery || Object.values(filters).some((v) => v !== 'all') || activeTab !== 'all') && (
+            {(searchQuery || dateRange !== 'all' || Object.values(filters).some((v) => v !== 'all') || activeTab !== 'all' || showTestOrdersOnly) && (
               <button
                 type="button"
                 onClick={() => {
                   handleClearAllFilters();
+                  setShowTestOrdersOnly(false);
                   setActiveTab('all');
                 }}
                 className="h-8 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
@@ -2218,6 +2542,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           <OrderTable
             orders={paginatedOrders}
             settings={settings}
+            blockedIps={blockedIps}
             duplicateMaps={duplicateMaps}
             visibleColumns={orderedVisibleColumns}
             selectedOrderIds={selectedOrderIds}
@@ -2226,6 +2551,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             sortBy={sortBy}
             sortDir={sortDir}
             onToggleSort={handleToggleSort}
+            isOrderSeen={isOrderSeen}
             staffList={staffList}
             fraudReports={fraudReports}
             fraudReportsByPhone={fraudReportsByPhone}
@@ -2241,6 +2567,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             isBn={isBn}
             onOpenOrderDrawer={handleOpenOrderDrawer}
             onEditOrder={(order) => {
+              markOrderSeen(order.id);
               const nextUrl = buildAdminUrlWithDestination(window.location.href, {
                 tab: targetOrdersTab,
                 extraParams: { orderId: order.id, orderMode: 'edit' },
@@ -2978,15 +3305,6 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           </div>
         </div>
       )}
-
-      {/* IP Security & Tracking Modal */}
-      <AdminIpSecurityModal
-        isOpen={isIpModalOpen}
-        onClose={() => setIsIpModalOpen(false)}
-        orders={orders}
-        currentStaffName={currentStaff?.name || 'Admin'}
-        onFilterOrdersByIp={(ip) => handleFilterByIp(ip)}
-      />
 
       {/* Quick Block IP Modal */}
       {ipBlockModalTarget && (

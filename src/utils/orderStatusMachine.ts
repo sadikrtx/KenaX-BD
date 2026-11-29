@@ -1149,6 +1149,74 @@ export function computeOrderAgeInfo(order: Order, nowMs: number = Date.now()): O
   };
 }
 
+export interface OrderListAgeDisplay {
+  hoursOld: number;
+  textBn: string;
+  textEn: string;
+  severity: 'normal' | 'amber' | 'red';
+}
+
+/**
+ * Computes relative age for Orders List rows ("১ দিন ১৭ ঘণ্টা আগে" / "1d 17h ago")
+ * and Pending/Hold escalation severity (amber >= 24h, red >= 48h).
+ */
+export function computeOrderListAgeDisplay(
+  order: Order,
+  nowMs: number = Date.now()
+): OrderListAgeDisplay {
+  const stage = normalizeCanonicalStage(order?.orderStatus);
+  const createdMs = order?.createdAt ? new Date(order.createdAt).getTime() : NaN;
+  const ageInfo = computeOrderAgeInfo(order, nowMs);
+
+  const effectiveStartMs = Number.isFinite(createdMs) ? createdMs : nowMs;
+  const diffMs = Math.max(0, nowMs - effectiveStartMs);
+  const diffMins = Math.floor(diffMs / 60000);
+  const hoursOld = diffMs / 3600000;
+  const days = Math.floor(hoursOld / 24);
+  const hours = Math.floor(hoursOld % 24);
+
+  let textBn = '';
+  let textEn = '';
+  if (!Number.isFinite(createdMs)) {
+    textBn = 'অজানা';
+    textEn = 'Unknown';
+  } else if (diffMins < 1) {
+    textBn = 'এইমাত্র';
+    textEn = 'Just now';
+  } else if (diffMins < 60) {
+    textBn = `${toBanglaDigits(diffMins)} মিনিট আগে`;
+    textEn = `${diffMins}m ago`;
+  } else if (days < 1) {
+    const wholeHours = Math.max(1, Math.floor(hoursOld));
+    textBn = `${toBanglaDigits(wholeHours)} ঘণ্টা আগে`;
+    textEn = `${wholeHours}h ago`;
+  } else {
+    textBn =
+      hours > 0
+        ? `${toBanglaDigits(days)} দিন ${toBanglaDigits(hours)} ঘণ্টা আগে`
+        : `${toBanglaDigits(days)} দিন আগে`;
+    textEn = hours > 0 ? `${days}d ${hours}h ago` : `${days}d ago`;
+  }
+
+  // Pending escalation >24h amber, >48h red (plus Hold amber/red matching detail page)
+  let severity: 'normal' | 'amber' | 'red' = 'normal';
+  if (stage === 'Pending' || stage === 'Hold') {
+    const checkHours = Math.max(hoursOld, ageInfo.hoursInStage);
+    if (checkHours >= 48) {
+      severity = 'red';
+    } else if (checkHours >= 24 || stage === 'Hold') {
+      severity = 'amber';
+    }
+  }
+
+  return {
+    hoursOld,
+    textBn,
+    textEn,
+    severity,
+  };
+}
+
 export interface CompletenessIssue {
   key: 'phone' | 'address' | 'items' | 'delivery_charge' | 'name';
   sectionId: string;

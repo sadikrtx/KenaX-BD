@@ -305,8 +305,8 @@ export const Footer: React.FC<FooterProps> = React.memo(({
               </div>
             )}
 
-            {/* Store Profile Contact Facts (Address, Secondary Phone, Email, Opening Hours & Live Open/Closed Indicator) */}
-            {(facts.address || facts.primaryEmail || facts.openingHours || facts.secondaryPhone) && (
+            {/* Store Profile Contact Facts (Address, Secondary Phone, Email) */}
+            {(facts.address || facts.primaryEmail || facts.secondaryPhone) && (
               <div className="space-y-1.5 text-xs text-[#5C5A57] pt-0.5">
                 {facts.address && (
                   <div className="flex items-start gap-2">
@@ -334,38 +334,6 @@ export const Footer: React.FC<FooterProps> = React.memo(({
                     <Mail className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
                     <span>{facts.primaryEmail}</span>
                   </a>
-                )}
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
-                    <span>
-                      {language === 'bn'
-                        ? (facts.openingHours || openStatusEval.todayScheduleTextBn)
-                        : (facts.openingHours && !/[\u0980-\u09FF]/.test(facts.openingHours)
-                            ? facts.openingHours
-                            : '9:00 AM – 10:00 PM (Daily)')}
-                    </span>
-                  </div>
-                  <span
-                    data-testid="footer-open-status-badge"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                      openStatusEval.isOpenNow
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        openStatusEval.isOpenNow ? 'bg-emerald-500' : 'bg-amber-500'
-                      }`}
-                    />
-                    <span>{language === 'bn' ? openStatusEval.badgeTextBn : (openStatusEval.isOpenNow ? 'Open Now' : 'Closed')}</span>
-                  </span>
-                </div>
-                {!openStatusEval.isOpenNow && (
-                  <p className="text-[11px] text-amber-800 font-medium">
-                    {language === 'bn' ? openStatusEval.detailLineBn : 'We are currently closed. You can still place orders online 24/7.'}
-                  </p>
                 )}
               </div>
             )}

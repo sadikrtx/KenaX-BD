@@ -6024,6 +6024,7 @@ export function subscribeToNewsletterSubscribers(callback: (subs: NewsletterSubs
 export interface StoredOrdersTableLayout {
   order: string[];
   hidden: string[];
+  layoutVersion?: number;
   updatedAt?: string;
 }
 
@@ -6040,6 +6041,7 @@ export async function getStaffOrdersTableLayoutFromDB(
       return {
         order: layout.order,
         hidden: Array.isArray(layout.hidden) ? layout.hidden : [],
+        layoutVersion: typeof layout.layoutVersion === 'number' ? layout.layoutVersion : undefined,
         updatedAt: typeof layout.updatedAt === 'string' ? layout.updatedAt : undefined,
       };
     }
@@ -6062,6 +6064,7 @@ export async function saveStaffOrdersTableLayoutToDB(
         ordersTableLayout: {
           order: layout.order,
           hidden: layout.hidden,
+          ...(typeof layout.layoutVersion === 'number' ? { layoutVersion: layout.layoutVersion } : {}),
           updatedAt: layout.updatedAt || new Date().toISOString(),
         },
         updatedAt: new Date().toISOString(),
@@ -6071,6 +6074,86 @@ export async function saveStaffOrdersTableLayoutToDB(
   } catch {
     // Gracefully keep localStorage copy if offline or non-Firebase-Auth local dev
   }
+}
+
+export interface StoredStaffOrderSeenState {
+  markAllBefore: string | null;
+  seenOrderIds: string[];
+  updatedAt?: string;
+}
+
+export async function getStaffOrderSeenStateFromDB(
+  staffId: string
+): Promise<StoredStaffOrderSeenState | null> {
+  if (!staffId || !auth?.currentUser) return null;
+  try {
+    const snap = await getDoc(doc(db, 'staffPreferences', staffId));
+    if (!snap.exists()) return null;
+    const raw = snap.data()?.ordersSeenState;
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      markAllBefore: typeof raw.markAllBefore === 'string' ? raw.markAllBefore : null,
+      seenOrderIds: Array.isArray(raw.seenOrderIds)
+        ? raw.seenOrderIds.filter((id: unknown): id is string => typeof id === 'string').slice(-600)
+        : [],
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStaffOrderSeenStateToDB(
+  staffId: string,
+  state: StoredStaffOrderSeenState
+): Promise<void> {
+  if (!staffId || !auth?.currentUser) return;
+  try {
+    await setDoc(
+      doc(db, 'staffPreferences', staffId),
+      {
+        staffId,
+        ordersSeenState: {
+          markAllBefore: state.markAllBefore || null,
+          seenOrderIds: (state.seenOrderIds || []).slice(-600),
+          updatedAt: state.updatedAt || new Date().toISOString(),
+        },
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Fallback to server API & localStorage gracefully
+  }
+}
+
+export function subscribeToStaffOrderSeenState(
+  staffId: string,
+  callback: (state: StoredStaffOrderSeenState) => void
+): Unsubscribe {
+  if (!staffId) return () => {};
+  return subscribeWhenFirebaseAuthenticated(() => {
+    try {
+      return onSnapshot(
+        doc(db, 'staffPreferences', staffId),
+        (snap) => {
+          if (!snap.exists()) return;
+          const raw = snap.data()?.ordersSeenState;
+          if (!raw || typeof raw !== 'object') return;
+          callback({
+            markAllBefore: typeof raw.markAllBefore === 'string' ? raw.markAllBefore : null,
+            seenOrderIds: Array.isArray(raw.seenOrderIds)
+              ? raw.seenOrderIds.filter((id: unknown): id is string => typeof id === 'string').slice(-600)
+              : [],
+            updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+          });
+        },
+        () => {}
+      );
+    } catch {
+      return () => {};
+    }
+  });
 }
 
 // ----------------------------------------------------

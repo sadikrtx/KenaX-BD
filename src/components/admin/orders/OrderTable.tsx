@@ -27,9 +27,23 @@ import {
   Package,
   MapPin,
   CreditCard,
+  AlertTriangle,
+  CheckSquare,
 } from 'lucide-react';
-import type { Order, OrderStatus, SiteSettings, StaffUser, CourierFraudReport } from '../../../types/index.ts';
-import { computeOrderFinancials, formatMoney } from '../../../utils/orderStatusMachine';
+import type {
+  Order,
+  OrderStatus,
+  SiteSettings,
+  StaffUser,
+  CourierFraudReport,
+  BlockedIpEntry,
+} from '../../../types/index.ts';
+import {
+  computeOrderFinancials,
+  computeOrderListAgeDisplay,
+  formatMoney,
+  toBanglaDigits,
+} from '../../../utils/orderStatusMachine';
 import { getOptimizedImageUrl, handleImageError } from '../../../utils/imageOptimizer';
 import { getOrderSourceInfo } from '../../../utils/orderSourceTimeUtils';
 import { generateWhatsAppDirectLink, formatWhatsAppMessage, DEFAULT_WHATSAPP_TEMPLATES } from '../../../lib/whatsappService';
@@ -44,12 +58,14 @@ import {
   getStaffInitials,
   formatExactDateTime,
   exportOrdersToCsv,
+  getOrderRiskInfo,
 } from './orderHelpers';
 import { isUnifiedTestOrder } from '../../../utils/salesAnalytics';
 
 interface OrderTableProps {
   orders: Order[];
   settings?: SiteSettings | null;
+  blockedIps?: BlockedIpEntry[];
   allOrdersForCustomerCount?: Order[];
   duplicateMaps: OrderDuplicateMaps;
   visibleColumns: OrderColumnId[];
@@ -59,6 +75,7 @@ interface OrderTableProps {
   sortBy: 'createdAt' | 'totalAmount' | 'id';
   sortDir: 'asc' | 'desc';
   onToggleSort: (field: 'createdAt' | 'totalAmount' | 'id') => void;
+  isOrderSeen?: (order: Order) => boolean;
   staffList: StaffUser[];
   fraudReports: Record<string, CourierFraudReport>;
   fraudReportsByPhone?: Record<string, CourierFraudReport>;
@@ -109,6 +126,7 @@ interface ActivePopoverState {
 export const OrderTable: React.FC<OrderTableProps> = ({
   orders,
   settings,
+  blockedIps = [],
   duplicateMaps,
   visibleColumns,
   selectedOrderIds,
@@ -117,6 +135,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   sortBy,
   sortDir,
   onToggleSort,
+  isOrderSeen,
   staffList,
   fraudReports,
   fraudReportsByPhone = {},
@@ -146,6 +165,17 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
   const [openPopover, setOpenPopover] = useState<ActivePopoverState | null>(null);
+  const [openRiskOrderId, setOpenRiskOrderId] = useState<string | null>(null);
+
+  const blockedIpSet = React.useMemo(
+    () =>
+      new Set(
+        (blockedIps || [])
+          .filter((entry) => entry && entry.status !== 'unblocked' && entry.ip)
+          .map((entry) => String(entry.ip).trim())
+      ),
+    [blockedIps]
+  );
 
   const tableRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -190,6 +220,13 @@ export const OrderTable: React.FC<OrderTableProps> = ({
     const coords = computeFixedCoords(triggerEl, type);
     setOpenPopover({ orderId, type, ...coords });
   };
+
+  useEffect(() => {
+    if (!openRiskOrderId) return;
+    const handleRiskOutside = () => setOpenRiskOrderId(null);
+    document.addEventListener('pointerdown', handleRiskOutside);
+    return () => document.removeEventListener('pointerdown', handleRiskOutside);
+  }, [openRiskOrderId]);
 
   useEffect(() => {
     if (!openPopover) return;
@@ -289,59 +326,83 @@ export const OrderTable: React.FC<OrderTableProps> = ({
     switch (colId) {
       case 'order_number':
         return (
-          <th key={colId} className="py-2.5 px-3 min-w-[180px] whitespace-nowrap">
-            <button
-              type="button"
-              onClick={() => onToggleSort('createdAt')}
-              className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer font-medium"
-            >
-              <span>Order ID</span>
-              <ArrowUpDown className={`w-3.5 h-3.5 ${sortBy === 'createdAt' ? 'text-slate-900 dark:text-white' : 'text-slate-400'}`} />
-              {sortBy === 'createdAt' && (
-                <span className="text-[10px] text-slate-400">({sortDir})</span>
-              )}
-            </button>
+          <th key={colId} className="py-2.5 px-2.5 whitespace-nowrap">
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onToggleSort('createdAt')}
+                className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer font-medium"
+                title={isBn ? 'তারিখ অনুযায়ী সাজান' : 'Sort by Order Date'}
+              >
+                <span>Order ID &amp; Date</span>
+                <ArrowUpDown
+                  className={`w-3.5 h-3.5 ${
+                    sortBy === 'createdAt' ? 'text-[#EA580C]' : 'text-slate-400'
+                  }`}
+                />
+                {sortBy === 'createdAt' && (
+                  <span className="text-[10px] text-[#EA580C] font-semibold">({sortDir})</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSort('id')}
+                className={`px-1 py-0.5 rounded text-[10px] font-semibold border cursor-pointer transition-colors ${
+                  sortBy === 'id'
+                    ? 'bg-orange-50 border-[#EA580C]/50 text-[#C2410C]'
+                    : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800'
+                }`}
+                title={isBn ? 'অর্ডার আইডি অনুযায়ী সাজান' : 'Sort by Order ID'}
+              >
+                ID{sortBy === 'id' ? ` ${sortDir === 'asc' ? '↑' : '↓'}` : ''}
+              </button>
+            </div>
           </th>
         );
-      case 'order_date':
-        return <th key={colId} className="py-2.5 px-3 min-w-[145px] whitespace-nowrap">Order Date</th>;
       case 'customer':
-        return <th key={colId} className="py-2.5 px-3 min-w-[175px] whitespace-nowrap">Customer</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Customer</th>;
       case 'delivery_address':
-        return <th key={colId} className="py-2.5 px-3 min-w-[210px] whitespace-nowrap">Delivery Address</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Delivery Address</th>;
       case 'courier_check':
-        return <th key={colId} className="py-2.5 px-3 w-[96px] text-center whitespace-nowrap">Courier Check</th>;
+        return <th key={colId} className="py-2.5 px-2 w-[78px] text-center whitespace-nowrap">Courier Check</th>;
       case 'courier':
-        return <th key={colId} className="py-2.5 px-3 min-w-[125px] whitespace-nowrap">Courier</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Courier</th>;
       case 'tracking_number':
-        return <th key={colId} className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Tracking ID</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Tracking ID</th>;
       case 'products':
-        return <th key={colId} className="py-2.5 px-3 min-w-[235px] whitespace-nowrap">Product</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Product</th>;
       case 'payment_method':
-        return <th key={colId} className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Payment Method</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Payment</th>;
       case 'total_amount':
         return (
-          <th key={colId} className="py-2.5 px-3 min-w-[115px] whitespace-nowrap">
+          <th key={colId} className="py-2.5 px-2 whitespace-nowrap">
             <button
               type="button"
               onClick={() => onToggleSort('totalAmount')}
               className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer font-medium"
             >
-              <span>Total Amount</span>
-              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+              <span>Total</span>
+              <ArrowUpDown
+                className={`w-3.5 h-3.5 ${
+                  sortBy === 'totalAmount' ? 'text-[#EA580C]' : 'text-slate-400'
+                }`}
+              />
+              {sortBy === 'totalAmount' && (
+                <span className="text-[10px] text-[#EA580C] font-semibold">({sortDir})</span>
+              )}
             </button>
           </th>
         );
       case 'payment_status':
-        return <th key={colId} className="py-2.5 px-3 min-w-[120px] whitespace-nowrap">Payment Status</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Pay Status</th>;
       case 'order_status':
-        return <th key={colId} className="py-2.5 px-3 min-w-[125px] whitespace-nowrap">Order Status</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Order Status</th>;
       case 'assignee':
-        return <th key={colId} className="py-2.5 px-3 min-w-[100px] whitespace-nowrap">Assign Staff</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Staff</th>;
       case 'fulfillment_status':
-        return <th key={colId} className="py-2.5 px-3 min-w-[130px] whitespace-nowrap">Fulfillment</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Fulfillment</th>;
       case 'actions':
-        return <th key={colId} className="py-2.5 pl-2 pr-4 min-w-[90px] text-right whitespace-nowrap">Action</th>;
+        return <th key={colId} className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap">Action</th>;
       default:
         return null;
     }
@@ -361,10 +422,20 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
   return (
     <div ref={tableRef} className="w-full overflow-x-auto visible-x-scrollbar bg-white dark:bg-slate-900">
-      <table className="w-max min-w-full text-left border-collapse">
+      {selectedOrderIds.length === 0 && (
+        <div className="px-4 py-1.5 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+          <CheckSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span>
+            {isBn
+              ? 'চেকবক্স দিয়ে অর্ডার নির্বাচন করলে বাল্ক অ্যাকশন পাওয়া যাবে (স্ট্যাটাস, স্টাফ, কুরিয়ার বুকিং, প্রিন্ট ও এক্সপোর্ট)।'
+              : 'Select rows using checkboxes to unlock bulk actions (status, assign staff, courier booking, print & export).'}
+          </span>
+        </div>
+      )}
+      <table className="w-full text-left border-collapse">
         <thead>
-          <tr className="bg-slate-50/80 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[12px] font-medium text-slate-600 dark:text-slate-400">
-            <th className="w-10 py-2.5 pl-4 pr-2">
+          <tr className="bg-slate-50/80 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[11.5px] font-medium text-slate-600 dark:text-slate-400">
+            <th className="w-9 py-2.5 pl-3.5 pr-1.5">
               <input
                 type="checkbox"
                 checked={allSelectedOnPage}
@@ -452,6 +523,21 @@ export const OrderTable: React.FC<OrderTableProps> = ({
               [order.district, order.division].filter(Boolean).join(', ') ||
               '—';
 
+            const locationMeta = [order.area, order.upazila, order.district || order.division]
+              .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
+              .join(', ');
+
+            const isSeen = isOrderSeen ? isOrderSeen(order) : true;
+            const listAge = computeOrderListAgeDisplay(order);
+            const riskInfo = getOrderRiskInfo(
+              order,
+              duplicateMaps,
+              fraudReports,
+              fraudReportsByPhone,
+              blockedIpSet
+            );
+            const riskReasons = isBn ? riskInfo.reasonsBn : riskInfo.reasonsEn;
+
             const renderBodyCell = (colId: OrderColumnId) => {
               switch (colId) {
                 case 'order_number': {
@@ -469,49 +555,89 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                     : 'বটের অর্ডার';
 
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap">
-                      <div className="flex items-center gap-2.5">
+                    <td key={colId} className="py-2.5 px-2.5 align-middle">
+                      <div className="flex items-start gap-2 min-w-[168px]">
                         {renderSourceBadge(order)}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-semibold text-slate-900 dark:text-white tracking-tight text-[13px] truncate">
+                        <div className="min-w-0 flex-1">
+                          {/* Line 1: Bold Order ID + copy + New/Test/Source/Risk badges */}
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="font-semibold text-slate-900 dark:text-white tracking-tight text-[13px] whitespace-nowrap">
                               {displayOrderNumber}
                             </span>
+                            <button
+                              type="button"
+                              onClick={(e) => copyText(order.siteOrderNumber || order.id, order.id, 'id', e)}
+                              title="Copy order ID"
+                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                            >
+                              {copiedId === order.id ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                            {!isSeen && (
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[9.5px] font-bold tracking-tight shrink-0">
+                                {isBn ? 'নতুন' : 'NEW'}
+                              </span>
+                            )}
                             {isBotConverted && (
                               <span
                                 title={botSourceTooltip}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] dark:bg-teal-950/60 dark:text-teal-300 border border-[#0F766E]/25 text-[10px] font-bold"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#0F766E]/10 text-[#0F766E] dark:bg-teal-950/60 dark:text-teal-300 border border-[#0F766E]/25 text-[9.5px] font-bold"
                               >
-                                <Bot className="w-3 h-3 shrink-0" />
+                                <Bot className="w-2.5 h-2.5 shrink-0" />
                                 <span>বটের অর্ডার</span>
                               </span>
                             )}
                             {isLandingOrder && (
                               <span
                                 title={order.landingPageName || 'ল্যান্ডিং পেজ'}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800 text-[10px] font-bold max-w-[140px] truncate"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800 text-[9.5px] font-bold max-w-[110px] truncate"
                               >
-                                <Rocket className="w-3 h-3 shrink-0" />
-                                <span className="truncate">{order.landingPageName || 'ল্যান্ডিং পেজ'}</span>
+                                <Rocket className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">{order.landingPageName || 'ল্যান্ডিং'}</span>
                               </span>
                             )}
                             {isTestOrd && (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#F2A007]/20 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 border border-[#F2A007]/40 text-[10px] font-bold">
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-[#F2A007]/20 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 border border-[#F2A007]/40 text-[9.5px] font-bold shrink-0">
                                 টেস্ট
                               </span>
                             )}
-                            <button
-                              type="button"
-                              onClick={(e) => copyText(order.id, order.id, 'id', e)}
-                              title="Copy order ID"
-                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                            >
-                              {copiedId === order.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
+                            {riskInfo.isNotable && (
+                              <div
+                                className="relative inline-flex"
+                                onClick={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenRiskOrderId((prev) => (prev === order.id ? null : order.id));
+                                  }}
+                                  title={riskReasons.join(' · ')}
+                                  aria-label={riskReasons.join(', ')}
+                                  className={`group/risk inline-flex items-center justify-center w-5 h-5 rounded-full border cursor-pointer transition-colors ${
+                                    riskInfo.isBlockedIp || riskInfo.isHighRiskFraud
+                                      ? 'bg-rose-50 text-rose-600 border-rose-200 hover:bg-rose-100'
+                                      : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  <AlertTriangle className="w-3 h-3" />
+                                  <span
+                                    role="tooltip"
+                                    className={`${
+                                      openRiskOrderId === order.id
+                                        ? 'opacity-100 pointer-events-auto'
+                                        : 'opacity-0 pointer-events-none group-hover/risk:opacity-100'
+                                    } transition-opacity duration-150 absolute left-0 bottom-full mb-1.5 z-50 w-56 whitespace-normal rounded-lg bg-slate-900 text-white text-[10.5px] font-medium leading-snug px-2.5 py-2 shadow-lg text-left`}
+                                  >
+                                    {riskReasons.join(' • ')}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
                             {isIncomplete && onQuickCompleteOrder && (
                               <button
                                 type="button"
@@ -519,17 +645,35 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                                   e.stopPropagation();
                                   onQuickCompleteOrder(order);
                                 }}
-                                className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[10px] font-semibold hover:bg-orange-200 cursor-pointer"
+                                className="px-1.5 py-0.2 rounded bg-orange-100 text-orange-700 text-[9.5px] font-semibold hover:bg-orange-200 cursor-pointer shrink-0"
                               >
                                 Complete
                               </button>
                             )}
                           </div>
-                          <div
-                            className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5"
-                            title={order.id}
-                          >
-                            {order.id}
+
+                          {/* Line 2: Exact Date & Time (small grey) */}
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 whitespace-nowrap">
+                            {formatExactDateTime(order.createdAt)}
+                          </div>
+
+                          {/* Line 3: Relative Age with Pending 24h amber / 48h red escalation */}
+                          <div className="mt-0.5">
+                            {listAge.severity === 'red' ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold">
+                                <Clock className="w-2.5 h-2.5 shrink-0" />
+                                <span>{isBn ? listAge.textBn : listAge.textEn}</span>
+                              </span>
+                            ) : listAge.severity === 'amber' ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-semibold">
+                                <Clock className="w-2.5 h-2.5 shrink-0" />
+                                <span>{isBn ? listAge.textBn : listAge.textEn}</span>
+                              </span>
+                            ) : (
+                              <span className="text-[10.5px] text-slate-400 dark:text-slate-500">
+                                {isBn ? listAge.textBn : listAge.textEn}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -537,25 +681,18 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                   );
                 }
 
-                case 'order_date':
-                  return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                      {formatExactDateTime(order.createdAt)}
-                    </td>
-                  );
-
                 case 'customer':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap">
-                      <div className="min-w-[140px]">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-slate-900 dark:text-white truncate max-w-[165px]">
+                    <td key={colId} className="py-2.5 px-2 align-middle">
+                      <div className="min-w-[120px] max-w-[158px]">
+                        <div className="flex items-center gap-1">
+                          <span className="font-medium text-slate-900 dark:text-white truncate text-[12.5px]">
                             {customerName}
                           </span>
                           {dupMatch && (
                             <span
                               title={isBn ? dupMatch.reasonBn : dupMatch.reasonEn}
-                              className="group/dup relative inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300/70 text-[10px] font-bold cursor-help"
+                              className="group/dup relative inline-flex items-center px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300/70 text-[9.5px] font-bold cursor-help shrink-0"
                             >
                               Dup
                               <span
@@ -567,14 +704,14 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1 text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                          <span>{phone || 'No phone'}</span>
+                        <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                          <span className="truncate">{phone || 'No phone'}</span>
                           {phone && (
                             <button
                               type="button"
                               onClick={(e) => copyText(phone, order.id, 'phone', e)}
                               title="Copy phone number"
-                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
                             >
                               {copiedPhoneId === order.id ? (
                                 <Check className="w-3 h-3 text-emerald-600" />
@@ -590,12 +727,22 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                 case 'delivery_address':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle max-w-[230px]">
-                      <div className="flex items-start gap-1 text-xs text-slate-600 dark:text-slate-300">
+                    <td key={colId} className="py-2.5 px-2 align-middle max-w-[185px]">
+                      <div className="flex items-start gap-1">
                         <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                        <span className="truncate" title={deliveryAddr}>
-                          {deliveryAddr}
-                        </span>
+                        <div className="min-w-0">
+                          <p
+                            className="text-[12px] text-slate-700 dark:text-slate-200 line-clamp-2 whitespace-normal leading-snug"
+                            title={deliveryAddr}
+                          >
+                            {deliveryAddr}
+                          </p>
+                          {locationMeta && locationMeta !== deliveryAddr && (
+                            <p className="text-[10.5px] text-slate-400 dark:text-slate-500 truncate mt-0.5">
+                              {locationMeta}
+                            </p>
+                          )}
+                        </div>
                       </div>
                     </td>
                   );
@@ -604,7 +751,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                   return (
                     <td
                       key={colId}
-                      className="py-3 px-3 align-middle w-[96px] text-center whitespace-nowrap"
+                      className="py-2.5 px-2 align-middle w-[78px] text-center whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
@@ -636,23 +783,23 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                 case 'courier':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
                       {order.courierName || '—'}
                     </td>
                   );
 
                 case 'tracking_number':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs font-mono text-slate-700 dark:text-slate-300">
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap text-xs font-mono text-slate-700 dark:text-slate-300">
                       {order.trackingNumber || '—'}
                     </td>
                   );
 
                 case 'products':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle" title={allItemsTooltip}>
-                      <div className="flex items-center gap-2.5 min-w-[210px] max-w-[280px]">
-                        <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                    <td key={colId} className="py-2.5 px-2 align-middle" title={allItemsTooltip}>
+                      <div className="flex items-start gap-2 min-w-[165px] max-w-[235px]">
+                        <div className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center mt-0.5">
                           {firstItem ? (
                             <img
                               src={getOptimizedImageUrl(firstItemImage, 120)}
@@ -666,21 +813,24 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <p className="font-medium text-slate-900 dark:text-white truncate text-[13px]">
-                              {firstItem?.productName || firstItem?.name || (order as any).productName || 'Order Item'}
-                            </p>
+                          <p className="font-medium text-slate-900 dark:text-white line-clamp-2 whitespace-normal leading-snug text-[12.5px]">
+                            {firstItem?.productName || firstItem?.name || (order as any).productName || 'Order Item'}
+                          </p>
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[140px]">
+                              {`${variantText} · ×${firstItem?.quantity || totalUnits}`}
+                            </span>
                             {itemCount > 1 && (
-                              <span className="shrink-0 px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10.5px] font-semibold">
-                                +{itemCount - 1}
+                              <span
+                                title={extraItemNames}
+                                className="shrink-0 px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
+                              >
+                                {isBn
+                                  ? `+আরও ${toBanglaDigits(itemCount - 1)}টি`
+                                  : `+${itemCount - 1} more`}
                               </span>
                             )}
                           </div>
-                          <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate">
-                            {itemCount > 1
-                              ? `${variantText} · ×${firstItem?.quantity || 1} (+ ${extraItemNames})`
-                              : `${variantText} · ×${firstItem?.quantity || totalUnits}`}
-                          </p>
                         </div>
                       </div>
                     </td>
@@ -688,14 +838,14 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                 case 'payment_method':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
                       {order.paymentMethod || 'Cash on Delivery'}
                     </td>
                   );
 
                 case 'total_amount':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap font-semibold text-slate-900 dark:text-white tabular-nums">
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap font-semibold text-slate-900 dark:text-white tabular-nums text-[12.5px]">
                       ৳{(order.totalAmount || 0).toLocaleString()}
                     </td>
                   );
@@ -726,9 +876,9 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                     badgeClass = 'bg-amber-50 text-amber-700 border-amber-200';
                   }
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap">
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap">
                       <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${badgeClass}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${badgeClass}`}
                       >
                         {badgeLabel}
                       </span>
@@ -738,12 +888,12 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                 case 'order_status':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         disabled={!canChangeStatus}
                         onClick={(e) => toggleRowPopover(order.id, 'status', e.currentTarget)}
-                        className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all disabled:opacity-60 disabled:cursor-not-allowed ${getOrderStatusPillStyle(
+                        className={`h-6.5 px-2 rounded-full border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all disabled:opacity-60 disabled:cursor-not-allowed ${getOrderStatusPillStyle(
                           order.orderStatus
                         )}`}
                       >
@@ -755,7 +905,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                 case 'assignee':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         onClick={(e) => toggleRowPopover(order.id, 'assignee', e.currentTarget)}
@@ -778,12 +928,12 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                 case 'fulfillment_status':
                   return (
-                    <td key={colId} className="py-3 px-3 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                    <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         disabled={!canChangeStatus}
                         onClick={(e) => toggleRowPopover(order.id, 'fulfillment', e.currentTarget)}
-                        className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${fulfillment.badgeClass}`}
+                        className={`h-6.5 px-2 rounded-full border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${fulfillment.badgeClass}`}
                       >
                         <span>{fulfillment.label}</span>
                       </button>
@@ -792,8 +942,8 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                 case 'actions':
                   return (
-                    <td key={colId} className="py-3 pl-2 pr-4 align-middle text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                      <div className="inline-flex items-center gap-1">
+                    <td key={colId} className="py-2.5 pl-1.5 pr-3 align-middle text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-0.5">
                         <button
                           type="button"
                           onClick={() => onOpenOrderDrawer(order, 'overview')}
@@ -827,11 +977,13 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                 className={`group transition-colors cursor-pointer ${
                   isSelected
                     ? 'bg-orange-50/40 dark:bg-orange-950/20'
+                    : !isSeen
+                    ? 'bg-sky-50/45 dark:bg-sky-950/20 hover:bg-sky-50/80 dark:hover:bg-sky-950/35 border-l-2 border-l-emerald-600'
                     : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                 }`}
               >
                 {/* Selection checkbox */}
-                <td className="py-3 pl-4 pr-2 align-middle" onClick={(e) => e.stopPropagation()}>
+                <td className="py-2.5 pl-3.5 pr-1.5 align-middle" onClick={(e) => e.stopPropagation()}>
                   <input
                     type="checkbox"
                     checked={isSelected}

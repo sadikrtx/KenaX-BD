@@ -180,14 +180,6 @@ export const ContactView: React.FC<ContactViewProps> = ({ siteSettings }) => {
                       <p>{contact.email}</p>
                     </div>
                   </div>
-
-                  <div className="flex items-start gap-3">
-                    <Clock className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-1" />
-                    <div>
-                      <p className="font-semibold text-[#1B1B1B]">{t('সময়সূচি', 'Support Hours')}</p>
-                      <p>{hours}</p>
-                    </div>
-                  </div>
                 </div>
               </div>
             </div>

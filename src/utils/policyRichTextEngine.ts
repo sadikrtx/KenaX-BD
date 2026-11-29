@@ -1212,9 +1212,52 @@ export function preparePolicyStorefrontHtml(rawContent: string): {
   };
 }
 
+const POLICY_BANGLA_DISPLAY_NAME_MAP: Record<string, string> = {
+  'refound policy': 'রিফান্ড পলিসি',
+  'refund policy': 'রিফান্ড পলিসি',
+  'refund & cancellation policy': 'রিফান্ড পলিসি',
+  'রিফান্ড নীতিমালা': 'রিফান্ড পলিসি',
+  'return policy': 'রিটার্ন পলিসি',
+  'return & refund policy': 'রিটার্ন ও রিফান্ড পলিসি',
+  'রিটার্ন নীতিমালা': 'রিটার্ন পলিসি',
+  'exchange policy': 'এক্সচেঞ্জ পলিসি',
+  'এক্সচেঞ্জ নীতিমালা': 'এক্সচেঞ্জ পলিসি',
+  'privacy policy': 'প্রাইভেসি পলিসি',
+  'গোপনীয়তা নীতিমালা': 'প্রাইভেসি পলিসি',
+  'terms of service': 'ব্যবহারের শর্তাবলী',
+  'terms & conditions': 'ব্যবহারের শর্তাবলী',
+  'সেবার শর্তাবলী': 'ব্যবহারের শর্তাবলী',
+  'shipping policy': 'শিপিং ও ডেলিভারি পলিসি',
+  'delivery policy': 'শিপিং ও ডেলিভারি পলিসি',
+};
+
+export function normalizePolicyDisplayTitleBn(
+  rawTitle?: string | null,
+  rawTitleBn?: string | null,
+  rawSlug?: string | null,
+  fallbackIndex = 1
+): string {
+  const candidates = [rawTitle, rawTitleBn].map((v) => String(v || '').trim()).filter(Boolean);
+  for (const c of candidates) {
+    const mapped = POLICY_BANGLA_DISPLAY_NAME_MAP[c.toLowerCase()];
+    if (mapped) return mapped;
+  }
+  const slugLower = String(rawSlug || '').trim().toLowerCase();
+  if (slugLower === 'refund' || slugLower === 'refund-policy') {
+    const first = candidates[0] || '';
+    if (!first || /refo?und/i.test(first)) return 'রিফান্ড পলিসি';
+  }
+  // Prefer Bangla candidate if available
+  const banglaCandidate = candidates.find((c) => /[\u0980-\u09FF]/.test(c));
+  if (banglaCandidate) {
+    return POLICY_BANGLA_DISPLAY_NAME_MAP[banglaCandidate.toLowerCase()] || banglaCandidate;
+  }
+  return candidates[0] || `পলিসি ${fallbackIndex}`;
+}
+
 /**
  * Helper to normalize a StorePolicy record so `status`, `active`, `showInFooter`, `order`,
- * and §5 contact-string fix are always consistent.
+ * Bangla display title, and §5 contact-string fix are always consistent while keeping existing slugs unchanged.
  */
 export function normalizeStorePolicyRecord(
   policy: Partial<StorePolicy>,
@@ -1228,13 +1271,24 @@ export function normalizeStorePolicyRecord(
       : policy.active !== false;
 
   const fixedContent = applyAuthorisedPolicyContactFix(policy.content || '').text;
-  const title = (policy.title || policy.titleBn || `Policy ${index + 1}`).trim();
+  const rawTitleForSlug = (policy.title || policy.titleBn || `policy-${index + 1}`).trim();
+  const preservedSlug = (
+    policy.slug || buildPolicySlugFromName(rawTitleForSlug, index + 1)
+  )
+    .trim()
+    .toLowerCase();
+  const displayTitleBn = normalizePolicyDisplayTitleBn(
+    policy.title,
+    policy.titleBn,
+    preservedSlug,
+    index + 1
+  );
 
   return {
     id: policy.id || `pol-${index + 1}`,
-    slug: (policy.slug || buildPolicySlugFromName(title, index + 1)).trim().toLowerCase(),
-    title,
-    titleBn: policy.titleBn ? policy.titleBn.trim() : title,
+    slug: preservedSlug,
+    title: displayTitleBn,
+    titleBn: displayTitleBn,
     content: fixedContent,
     active: isPublished,
     status: isPublished ? 'published' : 'draft',

@@ -86,7 +86,7 @@ export function extractStoreProfileFacts(
   const primaryEmail = emails[0] || '';
 
   const address = String(s.address || s.experienceCenterAddress || '').trim();
-  const openingHours = String(s.supportHours || (s as any).openingHours || '').trim();
+  const openingHours = '';
   const footerAboutLine = String(s.footerAboutLine || '').trim();
   const footerNote = String(s.footerNote || '').trim();
   const copyrightText = String(s.copyrightText || '').trim();
