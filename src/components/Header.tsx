@@ -147,9 +147,11 @@ export const Header: React.FC<HeaderProps> = ({
   const [isAccountDropdownOpen, setIsAccountDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isStyle2SearchOpen, setIsStyle2SearchOpen] = useState(false);
+  const [isClassicMobileSearchOpen, setIsClassicMobileSearchOpen] = useState(false);
 
   useHistoryModal(isMobileMenuOpen, () => setIsMobileMenuOpen(false), 'header-mobile-menu');
   useHistoryModal(isStyle2SearchOpen, () => setIsStyle2SearchOpen(false), 'header-style2-search');
+  useHistoryModal(isClassicMobileSearchOpen, () => setIsClassicMobileSearchOpen(false), 'header-classic-mobile-search');
   const [isHeaderScrolled, setIsHeaderScrolled] = useState(false);
   const [mobileActiveTab, setMobileActiveTab] = useState<'categories' | 'menu'>('menu');
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
@@ -170,10 +172,11 @@ export const Header: React.FC<HeaderProps> = ({
   const categoryHoverOpenedAtRef = useRef<number>(0);
   const accountHoverOpenedAtRef = useRef<number>(0);
 
-  // Close desktop dropdowns whenever route/view changes
+  // Close desktop dropdowns & mobile search whenever route/view changes
   useEffect(() => {
     setIsCategoryMenuOpen(false);
     setIsAccountDropdownOpen(false);
+    setIsClassicMobileSearchOpen(false);
   }, [currentView]);
 
   // Pick ONE real discounted product for the slim dismissible top offer bar (computed strictly from price vs originalPrice)
@@ -534,8 +537,8 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </div>
 
-          {/* Search bar inside drawer when using Style 2 on mobile so search remains 1 tap away */}
-          {allowDesktopDrawer && (
+          {/* Search bar inside drawer on mobile so search remains 1 tap away */}
+          {headerLayoutConfig.showSearch && (
             <div className="p-3 border-b border-[#EDE7DD] bg-white lg:hidden">
               <SmartSearchBar
                 products={products}
@@ -1177,19 +1180,22 @@ export const Header: React.FC<HeaderProps> = ({
     ) : null;
 
   const classicMainBand = (headerLayoutConfig.showLogo || headerLayoutConfig.showSearch || headerLayoutConfig.showIcons) ? (
-    <div key="classic-main" className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
-      <div className="h-16 sm:h-[72px] flex items-center justify-between gap-3 sm:gap-5">
+    <div key="classic-main" className="max-w-[1440px] mx-auto px-2.5 sm:px-6 lg:px-8">
+      <div className="h-14 sm:h-[72px] flex items-center justify-between gap-2 sm:gap-5">
         {/* Mobile Menu Trigger + Brand Logo */}
         {(headerLayoutConfig.showLogo || headerLayoutConfig.showMenu) && (
           <div
-            className="flex items-center gap-2 sm:gap-3 shrink-0"
+            className="flex items-center gap-1.5 sm:gap-3 shrink-0"
             style={{ order: headerLayoutConfig.logoOrder }}
           >
             {headerLayoutConfig.showMenu && (
               <button
                 type="button"
-                onClick={() => setIsMobileMenuOpen(true)}
-                className="lg:hidden p-2 -ml-1 rounded-xl text-[#1B1B1B] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
+                onClick={() => {
+                  setMobileActiveTab('menu');
+                  setIsMobileMenuOpen(true);
+                }}
+                className="lg:hidden p-1.5 sm:p-2 -ml-1 rounded-xl text-[#1B1B1B] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
                 aria-label="Open menu"
               >
                 <Menu className="w-5 h-5" />
@@ -1209,13 +1215,14 @@ export const Header: React.FC<HeaderProps> = ({
                   customLogoUrl={effectiveLogoUrl}
                   customDarkLogoUrl={siteSettings?.customDarkLogo}
                   siteName={canonicalBrandName}
+                  className="[&_svg]:h-8 sm:[&_svg]:h-11 [&_img]:h-8 sm:[&_img]:h-11"
                 />
               </button>
             )}
           </div>
         )}
 
-        {/* Smart Search Bar (Desktop) */}
+        {/* Smart Search Bar (Desktop & Tablet) */}
         {headerLayoutConfig.showSearch && (
           <div
             className="hidden md:block flex-1 max-w-2xl"
@@ -1238,21 +1245,39 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
-        {/* Right: Language Toggle, Track, Wishlist, Cart, Account */}
+        {/* Right: Language Toggle, Mobile Search Icon, Track, Wishlist, Cart, Account */}
         {headerLayoutConfig.showIcons && (
           <div
-            className="flex items-center gap-1.5 sm:gap-2.5 shrink-0"
+            className="flex items-center gap-1 sm:gap-2.5 shrink-0"
             style={{ order: headerLayoutConfig.iconsOrder }}
           >
             {/* Language Toggle */}
             <button
               type="button"
               onClick={toggleLanguage}
-              className="px-2.5 py-1.5 rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] hover:border-[#0E6B5C] text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer"
+              className="px-2 sm:px-2.5 py-1.5 rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] hover:border-[#0E6B5C] text-[11px] sm:text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer"
               title={t('ভাষা পরিবর্তন করুন', 'Switch language')}
             >
               {language === 'bn' ? 'EN' : 'বাংলা'}
             </button>
+
+            {/* Mobile-only Search Trigger (opens clean expandable search row on tap) */}
+            {headerLayoutConfig.showSearch && (
+              <button
+                type="button"
+                data-testid="classic-mobile-search-btn"
+                onClick={() => setIsClassicMobileSearchOpen((prev) => !prev)}
+                className={`md:hidden p-1.5 sm:p-2 rounded-xl transition-colors cursor-pointer ${
+                  isClassicMobileSearchOpen
+                    ? 'bg-[#ECF5F3] text-[#0E6B5C]'
+                    : 'text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0]'
+                }`}
+                aria-label={t('পণ্য খুঁজুন', 'Search products')}
+                aria-expanded={isClassicMobileSearchOpen}
+              >
+                {isClassicMobileSearchOpen ? <X className="w-[18px] h-[18px]" /> : <Search className="w-[18px] h-[18px]" />}
+              </button>
+            )}
 
             {/* Track Order (Desktop) */}
             <button
@@ -1272,12 +1297,12 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenWishlist}
-              className="relative p-2 rounded-xl text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
+              className="relative p-1.5 sm:p-2 rounded-xl text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
               aria-label={t('উইশলিস্ট', 'Wishlist')}
             >
-              <Heart className="w-5 h-5" />
+              <Heart className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
               {wishlistCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[10px] font-bold flex items-center justify-center">
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[9.5px] sm:text-[10px] font-bold flex items-center justify-center">
                   {wishlistCount > 99 ? '99+' : wishlistCount}
                 </span>
               )}
@@ -1287,13 +1312,13 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenCart}
-              className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer"
+              className="relative inline-flex items-center gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer"
               aria-label={t('কার্ট', 'Cart')}
             >
               <ShoppingCart className="w-4 h-4" />
               <span className="hidden sm:inline">{t('কার্ট', 'Cart')}</span>
               {cartCount > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[10px] font-bold flex items-center justify-center">
+                <span className="min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[9.5px] sm:text-[10px] font-bold flex items-center justify-center">
                   {cartCount > 99 ? '99+' : cartCount}
                 </span>
               )}
@@ -1322,7 +1347,7 @@ export const Header: React.FC<HeaderProps> = ({
                   }
                   setIsAccountDropdownOpen((prev) => !prev);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#1B1B1B] text-xs font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-2 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#1B1B1B] text-xs font-semibold transition-colors cursor-pointer"
                 aria-label={t('অ্যাকাউন্ট', 'Account')}
               >
                 <User className="w-4 h-4 text-[#0E6B5C]" />
@@ -1342,20 +1367,30 @@ export const Header: React.FC<HeaderProps> = ({
         )}
       </div>
 
-      {/* Mobile Search Bar Row */}
-      {headerLayoutConfig.showSearch && (
-        <div className="md:hidden pb-3">
+      {/* Expandable Mobile Search Bar (shown only when user taps Search icon) */}
+      {headerLayoutConfig.showSearch && isClassicMobileSearchOpen && (
+        <div
+          data-testid="classic-mobile-search-panel"
+          className="md:hidden pb-2.5 pt-1 border-t border-[#EDE7DD]/70"
+        >
           <SmartSearchBar
             products={products}
             categories={categories}
             searchQuery={searchQuery}
             setSearchQuery={setSearchQuery}
-            onOpenProductDetail={(p) => onOpenProductDetail?.(p)}
+            onOpenProductDetail={(p) => {
+              setIsClassicMobileSearchOpen(false);
+              onOpenProductDetail?.(p);
+            }}
             onSelectCategory={(cat) => {
+              setIsClassicMobileSearchOpen(false);
               onSelectCategory(cat);
               onNavigate('shop');
             }}
-            onNavigate={onNavigate}
+            onNavigate={(v) => {
+              setIsClassicMobileSearchOpen(false);
+              onNavigate(v);
+            }}
             onAddToCart={onAddToCart}
             onBuyNow={onBuyNow}
             variant="mobile-header"
@@ -1366,8 +1401,51 @@ export const Header: React.FC<HeaderProps> = ({
   ) : null;
 
   const classicMenuBand = headerLayoutConfig.showMenu ? (
-    <div key="classic-menu" className="hidden lg:block border-t border-[#EDE7DD] bg-white">
-      <div className="max-w-[1440px] mx-auto px-6 lg:px-8 h-12 flex items-center justify-between gap-6">
+    <div key="classic-menu" className="border-t border-[#EDE7DD] bg-white">
+      {/* Mobile & Tablet Smart Horizontal Menu Strip (replaces the old mobile search bar row) */}
+      <nav
+        data-testid="classic-mobile-nav"
+        aria-label={t('প্রধান মেনু', 'Main navigation')}
+        className="lg:hidden flex items-center gap-1 overflow-x-auto scrollbar-none px-2.5 sm:px-6 py-1.5 touch-pan-x"
+      >
+        {navItems.map((item) => {
+          const isActive = isNavItemActive(item, currentView, selectedCategory);
+          const badge = getNavItemBadgeDisplay(item);
+
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-active={isActive ? 'true' : 'false'}
+              onClick={() => handleNavClick(item.targetView)}
+              className={`whitespace-nowrap shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] leading-none transition-colors cursor-pointer ${
+                isActive
+                  ? 'bg-[#ECF5F3] text-[#0E6B5C] font-semibold'
+                  : 'text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] font-medium'
+              }`}
+            >
+              <span>{getLocalizedNavLabel(item.label)}</span>
+              {badge.type !== 'none' && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold leading-none ${
+                    badge.type === 'hot'
+                      ? 'bg-[#FDF5E4] text-[#9A6708]'
+                      : 'bg-[#ECF5F3] text-[#0E6B5C]'
+                  }`}
+                >
+                  {getLocalizedBadgeText(badge)}
+                </span>
+              )}
+              {item.isHot && badge.type === 'none' && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#E9A426]" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Desktop Menu Bar (unchanged) */}
+      <div className="hidden lg:flex max-w-[1440px] mx-auto px-6 lg:px-8 h-12 items-center justify-between gap-6">
         {/* Categories Dropdown Trigger */}
         <div
           ref={categoryMenuRef}
@@ -1576,7 +1654,7 @@ export const Header: React.FC<HeaderProps> = ({
       data-testid="header-trust-strip"
       className="bg-[#FAF6F0] border-t border-[#EDE7DD]"
     >
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-4 overflow-x-auto scrollbar-none text-[11px] sm:text-xs text-[#5C5A57]">
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-1.5 sm:py-2 flex items-center justify-between gap-4 overflow-x-auto scrollbar-none text-[11px] sm:text-xs text-[#5C5A57]">
         <div className="flex items-center gap-4 sm:gap-7 whitespace-nowrap">
           {headerLayoutConfig.trustStripItems.length > 0 ? (
             headerLayoutConfig.trustStripItems.map((itemText, idx) => {
