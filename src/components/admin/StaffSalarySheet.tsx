@@ -105,9 +105,6 @@ export const StaffSalarySheet: React.FC<StaffSalarySheetProps> = ({
     null
   );
 
-  // Hard privacy guard: never render or compute salary data if viewer is not Super Admin
-  if (!isSuperAdmin) return null;
-
   const [yearNum, monthNum] = useMemo(() => {
     const parts = selectedMonthKey.split('-').map(Number);
     return [parts[0] || 2026, parts[1] || 1];
@@ -122,8 +119,8 @@ export const StaffSalarySheet: React.FC<StaffSalarySheetProps> = ({
   }, [isBn, monthNum, yearNum]);
 
   const activeTeam = useMemo(
-    () => team.filter((m) => !m.isRemoved),
-    [team]
+    () => (isSuperAdmin ? team.filter((m) => !m.isRemoved) : []),
+    [isSuperAdmin, team]
   );
 
   const fmtDigits = (v: string | number) =>
@@ -131,6 +128,7 @@ export const StaffSalarySheet: React.FC<StaffSalarySheetProps> = ({
 
   // Build rows per staff for selectedMonthKey
   const rows = useMemo(() => {
+    if (!isSuperAdmin) return [];
     // Group all orders once by member key matching analytics rules
     const ordersByMember = new Map<string, Order[]>();
     for (const m of activeTeam) {
@@ -178,9 +176,12 @@ export const StaffSalarySheet: React.FC<StaffSalarySheetProps> = ({
         });
       return { member, metrics };
     });
-  }, [activeTeam, orders, profileConfigsByKey, salaryByKey, selectedMonthKey]);
+  }, [isSuperAdmin, activeTeam, orders, profileConfigsByKey, salaryByKey, selectedMonthKey]);
 
   const totals = useMemo(() => {
+    if (!isSuperAdmin) {
+      return { baseSalary: 0, bonus: 0, deductions: 0, netPayable: 0, salarySetCount: 0 };
+    }
     let baseSalary = 0;
     let bonus = 0;
     let deductions = 0;
@@ -201,7 +202,10 @@ export const StaffSalarySheet: React.FC<StaffSalarySheetProps> = ({
       deductions += r.metrics.deductionsTotalTaka;
     }
     return { baseSalary, bonus, deductions, netPayable, salarySetCount };
-  }, [rows]);
+  }, [isSuperAdmin, rows]);
+
+  // Hard privacy guard: never render salary sheet UI if viewer is not Super Admin
+  if (!isSuperAdmin) return null;
 
   const handleShiftMonth = (delta: number) => {
     const dt = new Date(Date.UTC(yearNum, monthNum - 1 + delta, 1));

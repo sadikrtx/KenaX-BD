@@ -1,7 +1,7 @@
 import { CategoryItem, HeaderStyle, HeroBannerItem, HeroSlideType, HeroTextPosition, NavItem, Product } from '../types';
 import { toBanglaDigits as _toBanglaDigits } from './formatters.ts';
 
-const heroEditorialImg = new URL('../assets/storefront/hero-editorial.jpg', import.meta.url).href;
+const heroEditorialImg = new URL('../assets/images/hero_editorial_fashion_1795335559008.jpg', import.meta.url).href;
 
 export const DEFAULT_HEADER_STYLE: HeaderStyle = 'classic';
 

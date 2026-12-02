@@ -56,7 +56,7 @@ import {
   toBanglaNumber,
 } from '../../utils/heroAndNavHelpers';
 
-const heroEditorialImg = new URL('../../assets/storefront/hero-editorial.jpg', import.meta.url).href;
+const heroEditorialImg = new URL('../../assets/images/hero_editorial_fashion_1795335559008.jpg', import.meta.url).href;
 
 export interface AdminHeroSlidesManagerProps {
   slides?: HeroBannerItem[];

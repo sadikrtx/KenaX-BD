@@ -487,7 +487,10 @@ export function isLandingPageContentIncomplete(
 
   const reasons: string[] = [];
 
-  if (isGibberishOrEmptyText(page.name)) {
+  const effectivePageName =
+    String(page.name || '').trim() ||
+    (page.productSource === 'standalone' ? String(page.standaloneProduct?.name || '').trim() : '');
+  if (isGibberishOrEmptyText(effectivePageName)) {
     reasons.push('পেজের নাম অসম্পূর্ণ বা এলোমেলো');
   }
 

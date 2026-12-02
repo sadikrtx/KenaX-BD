@@ -177,6 +177,17 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
     [settings]
   );
 
+  const hasValidReturnTime = useCallback(
+    (ret?: string, end?: string) => {
+      const r = String(ret ?? expectedReturnAt ?? '').trim();
+      const s = String(end ?? scheduleEnd ?? '').trim();
+      const rValid = Boolean(r && !Number.isNaN(Date.parse(r)));
+      const sValid = Boolean(s && !Number.isNaN(Date.parse(s)));
+      return rValid || sValid;
+    },
+    [expectedReturnAt, scheduleEnd]
+  );
+
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
     setToastMessage({ type, text });
     setTimeout(() => {
@@ -352,17 +363,6 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
       setIsSaving(false);
     }
   };
-
-  const hasValidReturnTime = useCallback(
-    (ret?: string, end?: string) => {
-      const r = String(ret ?? expectedReturnAt ?? '').trim();
-      const s = String(end ?? scheduleEnd ?? '').trim();
-      const rValid = Boolean(r && !Number.isNaN(Date.parse(r)));
-      const sValid = Boolean(s && !Number.isNaN(Date.parse(s)));
-      return rValid || sValid;
-    },
-    [expectedReturnAt, scheduleEnd]
-  );
 
   // Switch handler: Turning ON requires return time and shows confirmation with thumbnail + AA5 pending order warning
   const handleToggleSwitchClick = () => {
