@@ -207,6 +207,11 @@ export const AdminDropshipping: React.FC<AdminDropshippingProps> = ({
     () => new Set()
   );
 
+  // Multi-select & bulk source assignment for (d) সোর্সিং তথ্য নেই
+  const [selectedUnsourcedIds, setSelectedUnsourcedIds] = useState<string[]>([]);
+  const [bulkSourceId, setBulkSourceId] = useState<string>('');
+  const [isBulkAssigning, setIsBulkAssigning] = useState(false);
+
   // Feedback banner
   const [toastText, setToastText] = useState<string | null>(null);
 
@@ -578,6 +583,60 @@ export const AdminDropshipping: React.FC<AdminDropshippingProps> = ({
       else next.add(productId);
       return next;
     });
+  };
+
+  const toggleUnsourcedSelect = (productId: string) => {
+    setSelectedUnsourcedIds((prev) =>
+      prev.includes(productId)
+        ? prev.filter((id) => id !== productId)
+        : [...prev, productId]
+    );
+  };
+
+  const handleBulkAssignUnsourced = async () => {
+    if (!onUpdateProduct || selectedUnsourcedIds.length === 0 || !bulkSourceId) {
+      return;
+    }
+    const targetSource = data.sources.find((s) => s.id === bulkSourceId);
+    if (!targetSource) return;
+
+    setIsBulkAssigning(true);
+    try {
+      let updatedCount = 0;
+      for (const pid of selectedUnsourcedIds) {
+        const prod = products.find((p) => p.id === pid);
+        if (!prod) continue;
+        if (targetSource.sourceType === 'dropshipping') {
+          await onUpdateProduct({
+            ...prod,
+            productType: 'dropshipping',
+            supplierId: targetSource.id,
+            supplierName: targetSource.name,
+            supplierUrl: targetSource.websiteUrl || prod.supplierUrl,
+          });
+        } else {
+          await onUpdateProduct({
+            ...prod,
+            productType: 'own',
+            sourcingLocationId: targetSource.id,
+            sourcingVendorName: targetSource.name,
+            sourcingAddress: targetSource.address || '',
+            sourcingPhone: targetSource.phone || prod.sourcingPhone,
+            sourcingMemo: targetSource.memo || prod.sourcingMemo,
+          });
+        }
+        updatedCount += 1;
+      }
+      setSelectedUnsourcedIds([]);
+      setBulkSourceId('');
+      if (updatedCount > 0) {
+        showToast(
+          `${formatBanglaCount(updatedCount, 'টি')} পণ্যে "${targetSource.name}" যুক্ত হয়েছে`
+        );
+      }
+    } finally {
+      setIsBulkAssigning(false);
+    }
   };
 
   const activeFilterNameBn = useMemo(() => {
@@ -1341,9 +1400,68 @@ export const AdminDropshipping: React.FC<AdminDropshippingProps> = ({
       {/* (d) সোর্সিং তথ্য নেই — COMPACT SINGLE-LINE ROWS                       */}
       {/* ===================================================================== */}
       <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-3">
-        <h2 className="text-[15px] font-semibold text-slate-900">
-          সোর্সিং তথ্য নেই ({formatBanglaCount(data.unsourcedProducts.length, 'পণ্য')})
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[15px] font-semibold text-slate-900">
+              সোর্সিং তথ্য নেই ({formatBanglaCount(data.unsourcedProducts.length, 'পণ্য')})
+            </h2>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+              সোর্স ছাড়া পণ্য
+            </span>
+          </div>
+
+          {data.unsourcedProducts.length > 0 && onUpdateProduct && data.sources.length > 0 && (
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={
+                  data.unsourcedProducts.length > 0 &&
+                  data.unsourcedProducts.every((p) => selectedUnsourcedIds.includes(p.id))
+                }
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setSelectedUnsourcedIds(data.unsourcedProducts.map((p) => p.id));
+                  } else {
+                    setSelectedUnsourcedIds([]);
+                  }
+                }}
+                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+              />
+              <span>সব নির্বাচন</span>
+            </label>
+          )}
+        </div>
+
+        {selectedUnsourcedIds.length > 0 && onUpdateProduct && data.sources.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+            <span className="text-xs font-bold text-slate-800">
+              নির্বাচিত: {formatBanglaCount(selectedUnsourcedIds.length, 'টি পণ্য')}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={bulkSourceId}
+                onChange={(e) => setBulkSourceId(e.target.value)}
+                aria-label="বাল্ক সোর্স বাছাই"
+                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:border-[#0F766E] focus:outline-none"
+              >
+                <option value="">সোর্স বাছাই করুন…</option>
+                {data.sources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.name} ({src.typeLabelBn})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!bulkSourceId || isBulkAssigning}
+                onClick={handleBulkAssignUnsourced}
+                className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
+              >
+                {isBulkAssigning ? 'যুক্ত হচ্ছে…' : 'একসাথে সোর্স যুক্ত করুন'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {data.unsourcedProducts.length === 0 ? (
           <div className="py-3 text-center text-[13px] text-emerald-800 bg-emerald-50/60 border border-emerald-200 rounded-xl">
@@ -1357,15 +1475,26 @@ export const AdminDropshipping: React.FC<AdminDropshippingProps> = ({
                 data-testid="unsourced-product-row"
                 className="py-2 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
               >
-                {/* Single compact line: Name + SKU left, কেনা/বিক্রয় prices right-aligned */}
+                {/* Single compact line: Checkbox + Name + SKU left, কেনা/বিক্রয় prices right-aligned */}
                 <div className="flex items-center justify-between gap-3 flex-1 min-w-0">
-                  <div className="flex items-baseline gap-2 min-w-0">
-                    <span className="text-[13px] font-semibold text-slate-900 truncate">
-                      {prod.name}
-                    </span>
-                    <span className="text-[12px] text-slate-400 shrink-0 hidden md:inline">
-                      {prod.sku}
-                    </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {onUpdateProduct && data.sources.length > 0 && (
+                      <input
+                        type="checkbox"
+                        checked={selectedUnsourcedIds.includes(prod.id)}
+                        onChange={() => toggleUnsourcedSelect(prod.id)}
+                        aria-label={`${prod.name} নির্বাচন করুন`}
+                        className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
+                      />
+                    )}
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <span className="text-[13px] font-semibold text-slate-900 truncate">
+                        {prod.name}
+                      </span>
+                      <span className="text-[12px] text-slate-400 shrink-0 hidden md:inline">
+                        {prod.sku}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="text-[12px] text-slate-600 tabular-nums shrink-0 text-right whitespace-nowrap">

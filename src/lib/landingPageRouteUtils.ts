@@ -1,4 +1,5 @@
 import type { IncompleteOrderRecord, LandingPageRecord, Product } from '../types/index.ts';
+import { isLandingPageContentIncomplete } from '../utils/catalogueSanitizer.ts';
 
 export const INCOMPLETE_ORDER_RETENTION_DAYS = 30;
 export const INCOMPLETE_ORDER_RETENTION_MS =
@@ -121,6 +122,7 @@ export function findActiveLandingPageForProduct(
     (lp) =>
       lp &&
       lp.status === 'active' &&
+      !isLandingPageContentIncomplete(lp).incomplete &&
       lp.productSource === 'store' &&
       String(lp.productId || '').trim() === targetId &&
       (!excludePageId || lp.id !== excludePageId)
@@ -325,17 +327,29 @@ export function resolveLandingPageRoute(
     const lpSlug = String(lp.slug || '').trim().toLowerCase();
     const lpSlugDecoded = safeDecodeURIComponent(lpSlug);
     const lpId = String(lp.id || '').trim().toLowerCase();
+    const prevMatch = Array.isArray(lp.previousSlugs)
+      ? lp.previousSlugs.some((ps) => {
+          const normPrev = String(ps || '').trim().toLowerCase();
+          return (
+            normPrev === decodedKey ||
+            normPrev === rawKey ||
+            safeDecodeURIComponent(normPrev) === decodedKey
+          );
+        })
+      : false;
     return (
       lpSlug === decodedKey ||
       lpSlug === rawKey ||
       lpSlugDecoded === decodedKey ||
       lpId === decodedKey ||
-      lpId === rawKey
+      lpId === rawKey ||
+      prevMatch
     );
   });
 
   if (matchedPage) {
-    if (matchedPage.status !== 'active') {
+    const contentCheck = isLandingPageContentIncomplete(matchedPage);
+    if (matchedPage.status !== 'active' || contentCheck.incomplete) {
       const linkedStoreProduct =
         matchedPage.productSource === 'store' && matchedPage.productId
           ? (storeProducts || []).find(

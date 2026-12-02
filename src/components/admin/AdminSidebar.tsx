@@ -288,6 +288,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       buildSidebarNavGroups({
         isBn,
         gatedTabs,
+        currentRole,
         counts: {
           unseenOrdersCount,
           confirmedOrdersCount,
@@ -300,6 +301,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       }),
     [
       isBn,
+      currentRole,
       unseenOrdersCount,
       confirmedOrdersCount,
       incompleteOrdersCount,

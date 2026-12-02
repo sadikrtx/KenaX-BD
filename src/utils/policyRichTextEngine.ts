@@ -258,18 +258,21 @@ export function buildPolicySlugFromName(name: string, fallbackIndex = 1): string
     [/রিটার্ন|ফেরত/, 'return-policy'],
     [/এক্সচেঞ্জ|বদল/, 'exchange-policy'],
     [/প্রাইভেসি|গোপনীয়তা/, 'privacy-policy'],
-    [/শর্তাবলী|টার্মস/, 'terms-of-service'],
+    [/শর্তাবলী|টার্মস|ব্যবহার/, 'terms-of-service'],
     [/রিফান্ড|মূল্য ফেরত/, 'refund-policy'],
     [/শিপিং|ডেলিভারি/, 'shipping-policy'],
+    [/ওয়ারেন্টি|গ্যারান্টি/, 'warranty-policy'],
+    [/কুকি/, 'cookie-policy'],
+    [/জিজ্ঞাসা|প্রশ্ন/, 'faq'],
   ];
   for (const [regex, slug] of banglaMap) {
-    if (regex.test(raw) && !/[a-z0-9]/.test(raw)) {
+    if (regex.test(raw)) {
       return slug;
     }
   }
 
   const asciiSlug = raw
-    .replace(/[^a-z0-9\u0980-\u09FF\s-]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
     .trim()
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
@@ -1321,6 +1324,36 @@ export function getStorefrontFooterPolicies(
  * Resolves a single published policy for the storefront reading page by slug or id.
  * Returns null if the policy does not exist or is a draft (`status === 'draft'` / `active === false`).
  */
+export function resolveCanonicalEnglishPolicySlug(
+  slugOrTab: string,
+  matchedPolicy?: StorePolicy | null
+): string {
+  const rawTarget = (slugOrTab || '').trim();
+  const target = rawTarget.toLowerCase();
+  const banglaAliasTargetMap: Array<[RegExp, string]> = [
+    [/রিটার্ন|ফেরত/, 'return'],
+    [/এক্সচেঞ্জ|বদল/, 'exchange'],
+    [/প্রাইভেসি|গোপনীয়তা/, 'privacy'],
+    [/শর্তাবলী|টার্মস|ব্যবহার/, 'terms'],
+    [/রিফান্ড/, 'refund'],
+    [/শিপিং|ডেলিভারি/, 'shipping'],
+    [/ওয়ারেন্টি|গ্যারান্টি/, 'warranty'],
+    [/কুকি/, 'cookie-policy'],
+    [/জিজ্ঞাসা|faq/i, 'faq'],
+  ];
+  if (matchedPolicy?.slug && /^[a-z0-9-]+$/i.test(matchedPolicy.slug)) {
+    return matchedPolicy.slug.toLowerCase();
+  }
+  for (const [regex, canonical] of banglaAliasTargetMap) {
+    if (regex.test(target)) return canonical;
+  }
+  const ascii = target
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return ascii || 'return';
+}
+
 export function resolvePublishedPolicyBySlug(
   slugOrTab: string,
   siteSettings?: Partial<SiteSettings> | null,
@@ -1332,26 +1365,48 @@ export function resolvePublishedPolicyBySlug(
       : fallbackPolicies;
 
   const normalizedList = rawList.map((p, idx) => normalizeStorePolicyRecord(p, idx));
-  const target = (slugOrTab || '').trim().toLowerCase();
+  let decodedTarget = (slugOrTab || '').trim();
+  try {
+    decodedTarget = decodeURIComponent(decodedTarget);
+  } catch {}
+  const target = decodedTarget.trim().toLowerCase();
   if (!target) return null;
 
-  // Match exact slug, or legacy shorthand aliases ('return' <-> 'return-policy', etc.)
+  // Match exact slug, legacy shorthand aliases ('return' <-> 'return-policy'), and Bangla URL aliases
   const aliasMap: Record<string, string[]> = {
     return: ['return', 'return-policy'],
     'return-policy': ['return', 'return-policy'],
+    'রিটার্ন': ['return', 'return-policy'],
+    'রিটার্ন-পলিসি': ['return', 'return-policy'],
     exchange: ['exchange', 'exchange-policy'],
     'exchange-policy': ['exchange', 'exchange-policy'],
+    'এক্সচেঞ্জ': ['exchange', 'exchange-policy'],
+    'এক্সচেঞ্জ-পলিসি': ['exchange', 'exchange-policy'],
     privacy: ['privacy', 'privacy-policy'],
     'privacy-policy': ['privacy', 'privacy-policy'],
+    'প্রাইভেসি': ['privacy', 'privacy-policy'],
+    'প্রাইভেসি-পলিসি': ['privacy', 'privacy-policy'],
     terms: ['terms', 'terms-of-service'],
     'terms-of-service': ['terms', 'terms-of-service'],
+    'শর্তাবলী': ['terms', 'terms-of-service'],
     refund: ['refund', 'refund-policy'],
     'refund-policy': ['refund', 'refund-policy'],
+    'রিফান্ড': ['refund', 'refund-policy'],
+    'রিফান্ড-পলিসি': ['refund', 'refund-policy'],
     shipping: ['shipping', 'shipping-policy'],
     'shipping-policy': ['shipping', 'shipping-policy'],
+    'শিপিং-পলিসি': ['shipping', 'shipping-policy'],
+    'ডেলিভারি-পলিসি': ['shipping', 'shipping-policy'],
   };
 
-  const candidates = aliasMap[target] || [target];
+  let candidates = aliasMap[target];
+  if (!candidates && /[\u0980-\u09FF]/.test(target)) {
+    const canonical = resolveCanonicalEnglishPolicySlug(target);
+    candidates = aliasMap[canonical] || [canonical, target];
+  }
+  if (!candidates) {
+    candidates = [target];
+  }
 
   const found = normalizedList.find(
     (p) =>

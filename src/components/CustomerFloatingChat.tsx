@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
   Send,
@@ -2163,18 +2162,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         }
       >
         {/* 1. GREETING TOOLTIP (When closed - shows for 1 second on visit/reload) */}
-        <AnimatePresence>
           {showGreetingTooltip && activeChatModal === 'none' && !isSpeedDialOpen && (
-            <motion.div
-              initial={{ opacity: 0, y: isNearTop ? -10 : 10, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.9 }}
-              transition={{ duration: 0.2 }}
+            <div
               onClick={() => {
                 setShowGreetingTooltip(false);
                 setActiveChatModal('ai_bot');
               }}
-              className={`pointer-events-auto max-w-[250px] bg-slate-900/95 backdrop-blur-md text-white text-xs p-3 rounded-2xl shadow-2xl border border-sky-500/40 flex items-start gap-2.5 cursor-pointer hover:border-sky-400 transition-all group ${
+              className={`pointer-events-auto max-w-[250px] bg-slate-900/95 backdrop-blur-md text-white text-xs p-3 rounded-2xl shadow-2xl border border-sky-500/40 flex items-start gap-2.5 cursor-pointer hover:border-sky-400 transition-all animate-in fade-in zoom-in-95 duration-200 group ${
                 isNearTop ? 'order-2 mt-3' : 'order-1 mb-3'
               }`}
             >
@@ -2200,19 +2194,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               >
                 <X className="w-3.5 h-3.5" />
               </button>
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
 
         {/* 2. THE MAIN COMPACT AI CHATBOT MODAL (FULL PAGE ON MOBILE) */}
-        <AnimatePresence>
           {activeChatModal === 'ai_bot' && (
-            <motion.div
-              initial={{ opacity: 0, y: 30, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 20, scale: 0.95 }}
-              transition={{ type: 'spring', damping: 25, stiffness: 350 }}
-              className="pointer-events-auto fixed inset-0 z-[100] w-full h-[100dvh] md:static md:w-[430px] md:h-[620px] md:max-h-[640px] md:mb-2 bg-white dark:bg-slate-950 md:rounded-3xl shadow-2xl md:border md:border-slate-200 dark:md:border-slate-800 flex flex-col overflow-hidden ring-1 ring-black/5 dark:ring-white/10"
+            <div
+              className="pointer-events-auto fixed inset-0 z-[100] w-full h-[100dvh] md:static md:w-[430px] md:h-[620px] md:max-h-[640px] md:mb-2 bg-white dark:bg-slate-950 md:rounded-3xl shadow-2xl md:border md:border-slate-200 dark:md:border-slate-800 flex flex-col overflow-hidden ring-1 ring-black/5 dark:ring-white/10 animate-in fade-in zoom-in-95 duration-200"
             >
               {/* Header */}
               <div className="px-3.5 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white flex items-center justify-between shrink-0 shadow-xs">
@@ -2339,21 +2327,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               <div ref={aiScrollRef} className="flex-1 p-3 overflow-y-auto space-y-3 bg-[#F8FAFC] dark:bg-slate-950 flex flex-col">
                 {/* Animated Brand Logo Header */}
                 <div className="flex flex-col items-center justify-center pt-2 pb-1">
-                  <motion.div
-                    animate={{
-                      scale: [1, 1.05, 1],
-                      y: [0, -3, 0],
-                    }}
-                    transition={{
-                      repeat: Infinity,
-                      duration: 3.2,
-                      ease: "easeInOut",
-                    }}
-                    className="relative p-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center justify-center group"
+                  <div
+                    className="relative p-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center justify-center group transition-transform duration-300 hover:scale-105"
                   >
                     <div className="absolute -inset-1 rounded-2xl bg-gradient-to-r from-emerald-500/20 via-sky-500/20 to-teal-500/20 blur-xs -z-10 animate-pulse" />
                     <KenaXLogo size="md" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName="KenaX BD" />
-                  </motion.div>
+                  </div>
                 </div>
 
                 {aiMessages.map((msg, mIdx) => {
@@ -3889,71 +3868,57 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   <Send className="w-4 h-4" />
                 </button>
               </div>
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
 
         {/* 3. OPTIONAL SPEED DIAL ICONS (WhatsApp, Telegram, Messenger) */}
-        <AnimatePresence>
           {isSpeedDialOpen && activeChatModal === 'none' && (
-            <div className={`flex flex-col items-center gap-2.5 pointer-events-auto ${isNearTop ? 'order-2 mt-3' : 'order-1 mb-3'}`}>
+            <div className={`flex flex-col items-center gap-2.5 pointer-events-auto animate-in fade-in zoom-in-95 duration-200 ${isNearTop ? 'order-2 mt-3' : 'order-1 mb-3'}`}>
               {/* Messenger */}
-              <motion.a
+              <a
                 href={messengerUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                initial={{ opacity: 0, y: 15, scale: 0.8 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.8 }}
                 className="w-11 h-11 rounded-full bg-[#0084FF] text-white flex items-center justify-center shadow-lg shadow-blue-600/30 hover:scale-110 transition-transform cursor-pointer ring-2 ring-white"
                 title="Facebook Messenger"
               >
                 <SiMessenger className="w-5 h-5" />
-              </motion.a>
+              </a>
 
               {/* Telegram */}
-              <motion.a
+              <a
                 href={`https://t.me/${telegramBotUsername.replace('@', '')}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                initial={{ opacity: 0, y: 15, scale: 0.8 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.8 }}
                 className="w-11 h-11 rounded-full bg-[#24A1DE] text-white flex items-center justify-center shadow-lg shadow-sky-600/30 hover:scale-110 transition-transform cursor-pointer ring-2 ring-white"
                 title="Telegram Bot"
               >
                 <SiTelegram className="w-5 h-5" />
-              </motion.a>
+              </a>
 
               {/* WhatsApp Agent */}
-              <motion.a
+              <a
                 href={`https://wa.me/88${officialAgentNumber.replace(/[^0-9]/g, '')}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                initial={{ opacity: 0, y: 15, scale: 0.8 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.8 }}
                 className="w-11 h-11 rounded-full bg-[#25D366] text-white flex items-center justify-center shadow-lg shadow-emerald-600/30 hover:scale-110 transition-transform cursor-pointer ring-2 ring-white"
                 title={`WhatsApp Agent: ${officialAgentNumber}`}
               >
                 <SiWhatsapp className="w-5 h-5" />
-              </motion.a>
+              </a>
             </div>
           )}
-        </AnimatePresence>
 
         {/* 4. THE MAIN FLOATING TRIGGER BUTTON - AI CHATBOT WITH KENAX BD LOGO (BORDER LIGHTING ONLY - NO SHADOW SPREAD) */}
         <div className={`relative group/chatbtn pointer-events-auto ${isNearTop ? 'order-1' : 'order-2'}`}>
-          <motion.button
+          <button
             ref={triggerButtonRef}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
-            whileHover={{ scale: isDragging ? 1.04 : 1.06 }}
-            whileTap={{ scale: isDragging ? 1.04 : 0.95 }}
-            className={`pointer-events-auto relative w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center select-none touch-none ${
-              isDragging ? 'cursor-grabbing scale-105' : 'cursor-grab'
+            className={`pointer-events-auto relative w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center select-none touch-none transition-transform duration-150 ${
+              isDragging ? 'cursor-grabbing scale-105' : 'cursor-grab hover:scale-105 active:scale-95'
             }`}
             style={{
               boxShadow: 'none',
@@ -4022,7 +3987,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 1
               </span>
             )}
-          </motion.button>
+          </button>
         </div>
       </div>
     </>

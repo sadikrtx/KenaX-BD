@@ -875,34 +875,109 @@ export function filterCategoryTree(
 
 /**
  * Storefront visibility helpers: filter out hidden main categories & hidden nested nodes.
+ * Empty categories are hidden ONLY when `hideEmpty` is true (setting default OFF).
  */
-export function getVisibleStorefrontCategories(categories: Category[]): Category[] {
-  const filterChildren = (nodes?: CategoryTreeNode[]): CategoryTreeNode[] =>
+export function getVisibleStorefrontCategories(
+  categories: Category[],
+  products?: Product[],
+  hideEmpty = false
+): Category[] {
+  const hasProductsFilter = Boolean(hideEmpty) && Array.isArray(products);
+  const publishedPool = hasProductsFilter
+    ? products!.filter((p) => p && p.status !== 'draft' && p.status !== 'archived')
+    : [];
+
+  const filterChildren = (
+    nodes: CategoryTreeNode[] | undefined,
+    parentPath: string[]
+  ): CategoryTreeNode[] =>
     (nodes || [])
       .filter((n) => !n.hidden)
-      .map((n) => ({
-        ...n,
-        children: filterChildren(n.children),
-      }));
+      .map((n) => {
+        const nextPath = [...parentPath, n.name];
+        const visibleChildren = filterChildren(n.children, nextPath);
+        return {
+          ...n,
+          children: visibleChildren,
+        };
+      })
+      .filter((n) => {
+        if (!hasProductsFilter) return true;
+        if (publishedPool.length === 0) return false;
+        const nodePath = [...parentPath, n.name];
+        return publishedPool.some((p) => doesProductMatchNodePath(p, nodePath));
+      });
 
   return sortCategoriesByOrder(categories)
     .filter((cat) => !cat.hidden)
+    .filter((cat) => {
+      if (!hasProductsFilter) return true;
+      if (publishedPool.length === 0) return false;
+      const key = normalizeNameKey(cat.name);
+      return publishedPool.some(
+        (p) =>
+          normalizeNameKey(p.category) === key ||
+          (Array.isArray(p.categories) && p.categories.some((c) => normalizeNameKey(c) === key))
+      );
+    })
     .map((cat) => {
       const visibleSubs = normalizeCategorySubcategories(cat)
         .filter((sub) => !sub.hidden)
         .map((sub) => {
-          const visibleChildren = filterChildren(sub.children);
+          const visibleChildren = filterChildren(sub.children, [cat.name, sub.name]);
           return {
             ...sub,
             children: visibleChildren,
             subSubcategories: visibleChildren.map((c) => c.name),
           };
+        })
+        .filter((sub) => {
+          if (!hasProductsFilter) return true;
+          if (publishedPool.length === 0) return false;
+          return publishedPool.some((p) => doesProductMatchNodePath(p, [cat.name, sub.name]));
         });
       return {
         ...cat,
         subcategories: visibleSubs,
       };
     });
+}
+
+/**
+ * Suggest the best matching tree node for an orphan/mismatched product taxonomy item.
+ */
+export function suggestOrphanCategoryNode(
+  orphan: TaxonomyOrphanItem,
+  tree: ResolvedTreeNode[]
+): ResolvedTreeNode | null {
+  const flat = flattenTreeNodes(tree);
+  if (flat.length === 0) return null;
+
+  const lastMissing = orphan.missingLevels[orphan.missingLevels.length - 1]?.value || '';
+  const needle = normalizeNameKey(lastMissing);
+  const catNeedle = normalizeNameKey(orphan.product.category);
+
+  if (needle && needle !== '—') {
+    const partial = flat.find(
+      (n) =>
+        normalizeNameKey(n.name).includes(needle) ||
+        needle.includes(normalizeNameKey(n.name)) ||
+        normalizeNameKey(n.banglaName).includes(needle)
+    );
+    if (partial) return partial;
+  }
+
+  if (catNeedle) {
+    const parentMatch = tree.find(
+      (n) =>
+        normalizeNameKey(n.name) === catNeedle ||
+        normalizeNameKey(n.name).includes(catNeedle) ||
+        catNeedle.includes(normalizeNameKey(n.name))
+    );
+    if (parentMatch) return parentMatch;
+  }
+
+  return flat[0] || null;
 }
 
 /**

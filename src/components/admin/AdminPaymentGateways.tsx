@@ -43,6 +43,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { IntegrationLogo } from './integrations/IntegrationLogo';
 import {
   buildAccountTypeSplitSlices,
+  computeAdvanceCollectionsByGateway,
   computeCollectionsByGateway,
   evaluateGatewayCompleteness,
   formatPgCurrency,
@@ -97,12 +98,12 @@ const DEFAULT_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'rocket',
     name: 'Rocket',
-    accountNumber: '01912-345678-9',
+    accountNumber: '',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions:
       'Send Money from your Rocket App or dial *322#. Enter your Rocket account number and Transaction ID (TrxID) below.',
-    isEnabled: true,
+    isEnabled: false,
     assignedTo: 'all',
   },
 ];
@@ -711,6 +712,10 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     () => computeCollectionsByGateway(effectiveGateways, orders, enableCod),
     [effectiveGateways, orders, enableCod]
   );
+  const advanceSummary = useMemo(
+    () => computeAdvanceCollectionsByGateway(effectiveGateways, orders),
+    [effectiveGateways, orders]
+  );
 
   // Configured gateway names for Full Advance Payment description (lists ONLY configured methods)
   const configuredGatewayNames = useMemo(() => {
@@ -995,6 +1000,23 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
             </span>
             <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
               {t('অ্যাকাউন্ট:', 'Account:')} {getAccountTypeDisplayLabel(gw.accountType)}
+            </span>
+          </div>
+
+          {/* Advance Collected on Gateway Card */}
+          <div
+            data-testid={`pg-advance-${gw.id}`}
+            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/70 border border-[#EAE0C8] dark:border-slate-700"
+          >
+            <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+              {t('অগ্রিম পাওয়া:', 'Advance Collected:')}
+            </span>
+            <span className="text-[11px] font-extrabold text-[#0F766E] dark:text-teal-300 tabular-nums">
+              {formatPgCurrency(advanceSummary[gw.id]?.advanceAmount || 0, isBn)}
+              {' · '}
+              {isBn
+                ? `${formatPgDigits(advanceSummary[gw.id]?.ordersCount || 0, true)}টি`
+                : `${advanceSummary[gw.id]?.ordersCount || 0}`}
             </span>
           </div>
 
@@ -1453,6 +1475,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                       <th className="py-2 pr-3 font-bold">{t('গেটওয়ে', 'Gateway')}</th>
                       <th className="py-2 px-3 font-bold">{t('অবস্থা', 'Status')}</th>
                       <th className="py-2 px-3 font-bold text-right">{t('অর্ডার সংখ্যা', 'Orders')}</th>
+                      <th className="py-2 px-3 font-bold text-right">{t('অগ্রিম পাওয়া', 'Advance')}</th>
                       <th className="py-2 pl-3 font-bold text-right">{t('সংগৃহীত পরিমাণ', 'Amount Collected')}</th>
                     </tr>
                   </thead>
@@ -1475,6 +1498,9 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                         </td>
                         <td className="py-2.5 px-3 text-right font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                           {formatPgDigits(row.ordersCount, isBn)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-[#0F766E] dark:text-teal-300 tabular-nums">
+                          {formatPgCurrency(advanceSummary[row.gatewayId]?.advanceAmount || 0, isBn)}
                         </td>
                         <td className="py-2.5 pl-3 text-right font-bold text-slate-900 dark:text-white tabular-nums">
                           {formatPgCurrency(row.amountCollected, isBn)}
@@ -1505,6 +1531,9 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                         {formatPgDigits(collectionsSummary.codRow.ordersCount, isBn)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        —
                       </td>
                       <td className="py-2.5 pl-3 pr-2 text-right font-bold text-slate-900 dark:text-white tabular-nums">
                         {formatPgCurrency(collectionsSummary.codRow.amountCollected, isBn)}
@@ -1538,6 +1567,10 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                     <div className="text-right shrink-0 tabular-nums">
                       <span className="text-xs font-bold text-slate-900 dark:text-white block">
                         {formatPgCurrency(row.amountCollected, isBn)}
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-300 block">
+                        {t('অগ্রিম:', 'Adv:')}{' '}
+                        {formatPgCurrency(advanceSummary[row.gatewayId]?.advanceAmount || 0, isBn)}
                       </span>
                       <span className="text-[11px] text-slate-600 dark:text-slate-400">
                         {isBn

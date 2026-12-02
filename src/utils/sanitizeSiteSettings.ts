@@ -33,6 +33,10 @@ import {
   RETIRED_LP_PAYMENT_SETTINGS_KEYS,
   resolveMasterPaymentOptions,
 } from './paymentOptionsMaster.ts';
+import {
+  isDisallowedExternalHeroImage,
+  normalizeStorePaymentSettings,
+} from './catalogueSanitizer.ts';
 
 /**
  * Ensures any raw or saved SiteSettings object is completely safe and sound,
@@ -59,23 +63,27 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
   // 1. Hero Banners: must be an array of valid banner objects
   let cleanHeroBanners: HeroBannerItem[] = INITIAL_WEBSITE_SETTINGS.heroBanners || DEFAULT_HERO_BANNERS;
   if (Array.isArray(raw.heroBanners) && raw.heroBanners.length > 0) {
-    cleanHeroBanners = raw.heroBanners.filter((b: any) => b && typeof b === 'object').map((b: any, idx: number) => ({
-      id: b.id || `slide-${idx + 1}`,
-      title: b.title || '',
-      subtitle: b.subtitle || '',
-      description: b.description || '',
-      bengali: b.bengali || '',
-      badge: b.badge || '',
-      badgeColor: b.badgeColor || 'sky',
-      buttonText: b.buttonText || '',
-      buttonLink: b.buttonLink || '',
-      theme: b.theme || 'from-blue-900 via-sky-900 to-slate-950',
-      image: b.image || '',
-      mobileImage: b.mobileImage || '',
-      badges: Array.isArray(b.badges) ? b.badges.filter(Boolean) : [],
-      buttons: Array.isArray(b.buttons) ? b.buttons.filter(Boolean) : [],
-      ...b,
-    }));
+    cleanHeroBanners = raw.heroBanners.filter((b: any) => b && typeof b === 'object').map((b: any, idx: number) => {
+      const rawImg = b.image || '';
+      const rawMobImg = b.mobileImage || '';
+      return {
+        id: b.id || `slide-${idx + 1}`,
+        title: b.title || '',
+        subtitle: b.subtitle || '',
+        description: b.description || '',
+        bengali: b.bengali || '',
+        badge: b.badge || '',
+        badgeColor: b.badgeColor || 'sky',
+        buttonText: b.buttonText || '',
+        buttonLink: b.buttonLink || '',
+        theme: b.theme || 'from-blue-900 via-sky-900 to-slate-950',
+        badges: Array.isArray(b.badges) ? b.badges.filter(Boolean) : [],
+        buttons: Array.isArray(b.buttons) ? b.buttons.filter(Boolean) : [],
+        ...b,
+        image: isDisallowedExternalHeroImage(rawImg) ? '' : rawImg,
+        mobileImage: isDisallowedExternalHeroImage(rawMobImg) ? '' : rawMobImg,
+      };
+    });
     if (cleanHeroBanners.length === 0) {
       cleanHeroBanners = INITIAL_WEBSITE_SETTINGS.heroBanners || DEFAULT_HERO_BANNERS;
     }
@@ -197,6 +205,7 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     ...INITIAL_WEBSITE_SETTINGS,
     ...raw,
     storeDesignV2Migrated: true,
+    hideEmptyCategoriesInStorefront: Boolean(raw.hideEmptyCategoriesInStorefront),
     insideDhakaDeliveryFee: authoritativeInsideFee,
     outsideDhakaDeliveryFee: authoritativeOutsideFee,
     deliveryInsideDhaka: authoritativeInsideFee,
@@ -259,16 +268,24 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     !hasExplicitGatewaysArray &&
     Boolean(raw?.bkashNumber || raw?.nagadNumber || raw?.rocketNumber);
   const syncedPayment = syncGatewayArrayAndTopLevelNumbers(
-    sanitized,
+    normalizeStorePaymentSettings(sanitized),
     DEFAULT_PAYMENT_GATEWAYS,
     preferTopLevel
   );
-  sanitized.paymentGateways = syncedPayment.paymentGateways;
-  sanitized.bkashNumber = syncedPayment.bkashNumber;
-  sanitized.bkashType = syncedPayment.bkashType;
-  sanitized.nagadNumber = syncedPayment.nagadNumber;
-  sanitized.nagadType = syncedPayment.nagadType;
-  sanitized.rocketNumber = syncedPayment.rocketNumber;
+  const finalCleanPayment = normalizeStorePaymentSettings({
+    paymentGateways: syncedPayment.paymentGateways,
+    bkashNumber: syncedPayment.bkashNumber,
+    bkashType: syncedPayment.bkashType,
+    nagadNumber: syncedPayment.nagadNumber,
+    nagadType: syncedPayment.nagadType,
+    rocketNumber: syncedPayment.rocketNumber,
+  });
+  sanitized.paymentGateways = finalCleanPayment.paymentGateways;
+  sanitized.bkashNumber = finalCleanPayment.bkashNumber;
+  sanitized.bkashType = finalCleanPayment.bkashType;
+  sanitized.nagadNumber = finalCleanPayment.nagadNumber;
+  sanitized.nagadType = finalCleanPayment.nagadType;
+  sanitized.rocketNumber = finalCleanPayment.rocketNumber;
 
   const retiredKeys = [
     'tagCollectionBanners',
@@ -370,12 +387,21 @@ export function carryAcrossStoreDesignMigration(
         }
       : undefined;
 
+  const mergedBrandColors =
+    prev.brandColors || next.brandColors
+      ? {
+          ...(prev.brandColors || {}),
+          ...(next.brandColors || {}),
+        }
+      : undefined;
+
   return sanitizeSiteSettings({
     ...prev,
     ...next,
     storeDesignV2Migrated: true,
     promoGrid: mergedPromoGrid,
     ...(mergedPageBuilder ? { storePageBuilder: mergedPageBuilder } : {}),
+    ...(mergedBrandColors ? { brandColors: mergedBrandColors } : {}),
     footerPaymentLogos: {
       ...(prev.footerPaymentLogos || {}),
       ...(next.footerPaymentLogos || {}),

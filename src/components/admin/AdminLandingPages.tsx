@@ -61,6 +61,7 @@ import {
   getDefaultLandingPageDraft,
   getIncompleteStageLabelBn,
   getRealStoreTrustFacts,
+  isGibberishLandingPageSlug,
   isIncompleteOrderExpired,
   isRealNonTestOrder,
   resolveAdsConnectionStatus,
@@ -70,6 +71,7 @@ import {
   validateLandingPageSlug,
 } from '../../lib/landingPageHelpers';
 import { findActiveLandingPageForProduct } from '../../lib/landingPageRouteUtils';
+import { isLandingPageContentIncomplete } from '../../utils/catalogueSanitizer';
 import { compressImage } from '../../lib/firebase';
 import { fetchGatedTabs, type GatedTabsSnapshot } from '../../lib/integrationsApiClient';
 import { hasPermission } from '../../lib/permissions';
@@ -682,6 +684,16 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
 
   const handleToggleStatus = async (lp: LandingPageRecord) => {
     const nextStatus: LandingPageStatus = lp.status === 'active' ? 'closed' : 'active';
+    if (nextStatus === 'active') {
+      const slugCheck = validateLandingPageSlug(lp.slug, landingPages, lp.id);
+      if (!slugCheck.valid) {
+        showToast(slugCheck.errorBn || 'সঠিক ইংরেজি বা বাংলা স্লাগ ঠিক করে তবেই লাইভ করুন', 'error');
+        openLandingPageEditor(lp.id, 'design');
+        setIsSlugUnlocked(true);
+        setDesignSlugError(slugCheck.errorBn || 'স্লাগ ঠিক করুন');
+        return;
+      }
+    }
     if (nextStatus === 'active' && lp.productSource === 'store' && lp.productId) {
       const existingActive = findActiveLandingPageForProduct(lp.productId, landingPages, lp.id);
       if (existingActive) {
@@ -970,9 +982,20 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
       return;
     }
     setDesignSlugError(null);
+    const oldSlug = String(selectedPage?.slug || '').trim();
+    const nextPreviousSlugs = Array.from(
+      new Set([
+        ...(Array.isArray(draft.previousSlugs) ? draft.previousSlugs : []),
+        ...(oldSlug && oldSlug.toLowerCase() !== slugCheck.normalizedSlug.toLowerCase()
+          ? [oldSlug]
+          : []),
+      ])
+    ).filter((s) => s && s.toLowerCase() !== slugCheck.normalizedSlug.toLowerCase());
+
     const normalizedDraft: LandingPageRecord = {
       ...draft,
       slug: slugCheck.normalizedSlug,
+      ...(nextPreviousSlugs.length > 0 ? { previousSlugs: nextPreviousSlugs } : {}),
       updatedAt: new Date().toISOString(),
     };
     if (
@@ -3222,6 +3245,7 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                       <th className="py-2.5 px-2.5 whitespace-nowrap text-center">অবস্থা</th>
                       <th className="py-2.5 px-2.5 whitespace-nowrap text-right">ভিজিট</th>
                       <th className="py-2.5 px-2.5 whitespace-nowrap text-right">অর্ডার</th>
+                      <th className="py-2.5 px-2.5 whitespace-nowrap text-right">আয়</th>
                       <th className="py-2.5 px-2.5 whitespace-nowrap text-right">কনভার্সন</th>
                       <th className="py-2.5 px-2.5 whitespace-nowrap">শেষ আপডেট</th>
                       <th className="py-2.5 pl-2.5 pr-4 whitespace-nowrap text-right">অ্যাকশন</th>
@@ -3289,28 +3313,48 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                           <td className="py-2 px-2.5 align-middle max-w-[300px]">
                             {(() => {
                               const fullPublicUrl = buildLandingPagePublicUrl(lp.slug);
+                              const badSlug = isGibberishLandingPageSlug(lp.slug);
                               return (
-                                <div className="inline-flex items-center gap-1.5 max-w-full">
-                                  <span
-                                    className="font-mono text-[13px] text-slate-700 truncate max-w-[225px]"
-                                    title={fullPublicUrl}
-                                  >
-                                    {fullPublicUrl}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopySlugUrl(lp)}
-                                    title="লিংক কপি করুন"
-                                    aria-label="লিংক কপি করুন"
-                                    className="h-7 px-2 rounded-md border border-slate-300 bg-white text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                                  >
-                                    {copiedPageId === lp.id ? (
-                                      <Check className="w-3 h-3" />
-                                    ) : (
-                                      <Copy className="w-3 h-3" />
-                                    )}
-                                    <span>{copiedPageId === lp.id ? 'কপি হয়েছে' : 'কপি'}</span>
-                                  </button>
+                                <div className="space-y-1">
+                                  <div className="inline-flex items-center gap-1.5 max-w-full">
+                                    <span
+                                      className={`font-mono text-[13px] truncate max-w-[225px] ${
+                                        badSlug ? 'text-amber-800 font-semibold' : 'text-slate-700'
+                                      }`}
+                                      title={fullPublicUrl}
+                                    >
+                                      {fullPublicUrl}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopySlugUrl(lp)}
+                                      title="লিংক কপি করুন"
+                                      aria-label="লিংক কপি করুন"
+                                      className="h-7 px-2 rounded-md border border-slate-300 bg-white text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                    >
+                                      {copiedPageId === lp.id ? (
+                                        <Check className="w-3 h-3" />
+                                      ) : (
+                                        <Copy className="w-3 h-3" />
+                                      )}
+                                      <span>{copiedPageId === lp.id ? 'কপি হয়েছে' : 'কপি'}</span>
+                                    </button>
+                                  </div>
+                                  {badSlug && (
+                                    <button
+                                      type="button"
+                                      data-testid="lp-slug-warning-badge"
+                                      onClick={() => {
+                                        openLandingPageEditor(lp.id, 'design');
+                                        setIsSlugUnlocked(true);
+                                        setDesignSlugError('অর্থবোধক স্লাগ দিন (যেমন: product-offer)');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 text-[10.5px] font-bold cursor-pointer"
+                                    >
+                                      <AlertCircle className="w-3 h-3 shrink-0" />
+                                      <span>স্লাগ ঠিক করুন</span>
+                                    </button>
+                                  )}
                                 </div>
                               );
                             })()}
@@ -3328,11 +3372,22 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
 
                           {/* অবস্থা */}
                           <td className="py-2 px-2.5 align-middle text-center whitespace-nowrap">
-                            <span
-                              className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-bold ${sMeta.badgeClass}`}
-                            >
-                              {sMeta.labelBn}
-                            </span>
+                            <div className="inline-flex flex-col items-center gap-1">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-bold ${sMeta.badgeClass}`}
+                              >
+                                {sMeta.labelBn}
+                              </span>
+                              {isLandingPageContentIncomplete(lp).incomplete && (
+                                <span
+                                  data-testid="lp-content-pending-badge"
+                                  title={isLandingPageContentIncomplete(lp).reasonsBn.join(' • ')}
+                                  className="inline-block px-2 py-0.5 rounded-md border border-amber-300 bg-amber-50 text-amber-800 text-[10px] font-bold"
+                                >
+                                  কনটেন্ট বাকি
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           {/* ভিজিট */}
@@ -3343,6 +3398,11 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                           {/* অর্ডার */}
                           <td className="py-2 px-2.5 align-middle text-right whitespace-nowrap tabular-nums font-bold text-[#0F766E]">
                             {toBanglaDigits(st.totalOrders)}
+                          </td>
+
+                          {/* আয় */}
+                          <td className="py-2 px-2.5 align-middle text-right whitespace-nowrap tabular-nums font-bold text-slate-900">
+                            ৳{toBanglaDigits(Math.round(st.totalRevenue || 0).toLocaleString())}
                           </td>
 
                           {/* কনভার্সন */}
@@ -3475,6 +3535,30 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                             <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
                               {lp.productSource === 'store' ? 'স্টোরের পণ্য' : 'আলাদা পণ্য'}
                             </span>
+                            {isLandingPageContentIncomplete(lp).incomplete && (
+                              <span
+                                data-testid="lp-content-pending-badge-mobile"
+                                title={isLandingPageContentIncomplete(lp).reasonsBn.join(' • ')}
+                                className="px-2 py-0.5 rounded-md border border-amber-300 bg-amber-50 text-amber-800 text-[10px] font-bold"
+                              >
+                                কনটেন্ট বাকি
+                              </span>
+                            )}
+                            {isGibberishLandingPageSlug(lp.slug) && (
+                              <button
+                                type="button"
+                                data-testid="lp-slug-warning-badge-mobile"
+                                onClick={() => {
+                                  openLandingPageEditor(lp.id, 'design');
+                                  setIsSlugUnlocked(true);
+                                  setDesignSlugError('অর্থবোধক স্লাগ দিন (যেমন: product-offer)');
+                                }}
+                                className="px-2 py-0.5 rounded-md border border-amber-300 bg-amber-50 text-amber-800 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <AlertCircle className="w-3 h-3" />
+                                <span>স্লাগ ঠিক করুন</span>
+                              </button>
+                            )}
                             {lp.promotedFromStandaloneAt && (
                               <span className="px-2 py-0.5 rounded-md bg-teal-50 text-[#0F766E] text-[10px] font-bold">
                                 স্টোরে যুক্ত
@@ -3504,7 +3588,7 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                         <div className="px-1">
                           <span className="text-[10px] font-bold text-slate-500">সর্বমোট</span>
                         </div>
-                        <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="grid grid-cols-4 gap-2 text-center">
                           <div>
                             <p className="text-[10px] font-semibold text-slate-500">ভিজিট</p>
                             <p className="text-xs font-extrabold text-slate-900 tabular-nums">
@@ -3515,6 +3599,12 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                             <p className="text-[10px] font-semibold text-slate-500">অর্ডার</p>
                             <p className="text-xs font-extrabold text-[#0F766E] tabular-nums">
                               {toBanglaDigits(st.totalOrders)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] font-semibold text-slate-500">আয়</p>
+                            <p className="text-xs font-extrabold text-slate-900 tabular-nums">
+                              ৳{toBanglaDigits(Math.round(st.totalRevenue || 0).toLocaleString())}
                             </p>
                           </div>
                           <div>

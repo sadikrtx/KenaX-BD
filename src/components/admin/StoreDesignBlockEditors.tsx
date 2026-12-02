@@ -1,13 +1,28 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
-  Check,
-  Plus,
-  Search,
-  Trash2,
-  Upload,
-  X,
-  ArrowUp,
   ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  Check,
+  GripVertical,
+  Heart,
+  Home,
+  LayoutGrid,
+  Phone,
+  Plus,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  ShoppingCart,
+  Sparkles,
+  Star,
+  Tag,
+  Trash2,
+  Truck,
+  Upload,
+  User,
+  X,
 } from 'lucide-react';
 import type {
   CategoryItem,
@@ -29,12 +44,22 @@ import {
 } from '../../utils/homeCollectionMatcher';
 import { compressMidPromoImageFile, normalizeMidPromoBanner } from '../../utils/midPromoBannerEngine';
 import {
+  DEFAULT_CONTACT_FORM_FIELDS,
+  DEFAULT_WHY_SHOP_ITEMS,
   buildDefaultFooterColumns,
+  reorderBlocksList,
+  type ContactFormFieldKey,
   type FooterColumnItem,
   type MobileNavActionType,
+  type MobileNavIconKey,
   type ProductSliderSource,
+  type StoreDesignPageKey,
   type StorePageBlock,
+  type SuccessButtonDestinationType,
+  type WhyShopIconKey,
+  type WhyShopItem,
 } from '../../utils/storePageBuilder';
+import { BrandColorInput } from './BrandColorInput';
 import { AdminHeroSlidesManager } from './AdminHeroSlidesManager';
 import { AdminMidPromoBanner } from './AdminMidPromoBanner';
 import { AdminPromoGridManager } from './AdminPromoGridManager';
@@ -52,6 +77,7 @@ export interface StoreDesignBlockEditorProps {
     extra?: { heroTransition?: 'fade' | 'slide' | 'zoom'; heroRotationSeconds?: number }
   ) => Promise<void>;
   onSaveNavItems: (items: NavItem[], headerStyle?: 'classic' | 'fimon') => Promise<void>;
+  onJumpToBlock?: (targetPage: StoreDesignPageKey, targetBlockId: string) => void;
 }
 
 const INPUT_CLS =
@@ -200,7 +226,7 @@ const InlineProductPicker: React.FC<{
   );
 };
 
-// Native Tabbed Slider 1 / Slider 2 In-Place Editor
+// Native Tabbed Slider 1 / Slider 2 In-Place Editor (Part A — Full Tab Control)
 const NativeTabbedSliderEditor: React.FC<{
   sliderGroup: 'section1' | 'section2';
   settings: SiteSettings;
@@ -214,9 +240,43 @@ const NativeTabbedSliderEditor: React.FC<{
   );
   const [tabs, setTabs] = useState(initialTabs);
   const [saving, setSaving] = useState(false);
+  const [pendingDeleteTabId, setPendingDeleteTabId] = useState<string | null>(null);
+  const [draggingTabIdx, setDraggingTabIdx] = useState<number | null>(null);
+  const [dragOverTabIdx, setDragOverTabIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    setTabs(initialTabs);
+  }, [initialTabs]);
 
   const handleTabChange = (idx: number, patch: Partial<(typeof tabs)[number]>) => {
     setTabs((prev) => prev.map((t, i) => (i === idx ? { ...t, ...patch } : t)));
+  };
+
+  const handleMoveTab = (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= tabs.length || fromIdx === toIdx) return;
+    setTabs((prev) => reorderBlocksList(prev, fromIdx, toIdx));
+  };
+
+  const handleDeleteTab = (tabId: string) => {
+    setTabs((prev) => prev.filter((t) => t.id !== tabId));
+    setPendingDeleteTabId(null);
+  };
+
+  const handleAddTab = () => {
+    const newId = `tab-${sliderGroup}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    setTabs((prev) => [
+      ...prev,
+      {
+        id: newId,
+        sliderGroup,
+        nameBn: 'নতুন ট্যাব',
+        enabled: true,
+        sourceType: 'auto_popular',
+        sourceValue: '',
+        productIds: [],
+        limit: 16,
+      },
+    ]);
   };
 
   const handleSave = async () => {
@@ -230,97 +290,229 @@ const NativeTabbedSliderEditor: React.FC<{
   };
 
   return (
-    <div className="space-y-3">
-      {tabs.map((tab, idx) => (
-        <div
-          key={tab.id}
-          className="rounded-[10px] border border-[#E7E0CF] bg-[#FFF9EC]/50 p-3 space-y-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-800">{tab.nameBn}</span>
-            <button
-              type="button"
-              onClick={() => handleTabChange(idx, { enabled: tab.enabled === false })}
-              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
-                tab.enabled !== false
-                  ? 'bg-[#0F766E] text-white'
-                  : 'bg-slate-200 text-slate-600'
-              }`}
-            >
-              {tab.enabled !== false ? 'চালু' : 'বন্ধ'}
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className={LABEL_CLS}>ট্যাবের নাম</label>
-              <input
-                type="text"
-                value={tab.nameBn}
-                onChange={(e) => handleTabChange(idx, { nameBn: e.target.value })}
-                className={INPUT_CLS}
-              />
+    <div className="space-y-3" data-testid={`native-slider-editor-${sliderGroup}`}>
+      {tabs.map((tab, idx) => {
+        const isDragging = draggingTabIdx === idx;
+        const isDropTarget =
+          dragOverTabIdx === idx && draggingTabIdx !== null && draggingTabIdx !== idx;
+        return (
+          <div
+            key={tab.id}
+            data-testid={`slider-tab-card-${tab.id}`}
+            draggable
+            onDragStart={(e) => {
+              setDraggingTabIdx(idx);
+              setDragOverTabIdx(idx);
+              e.dataTransfer.effectAllowed = 'move';
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (dragOverTabIdx !== idx) setDragOverTabIdx(idx);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (draggingTabIdx !== null && draggingTabIdx !== idx) {
+                handleMoveTab(draggingTabIdx, idx);
+              }
+              setDraggingTabIdx(null);
+              setDragOverTabIdx(null);
+            }}
+            onDragEnd={() => {
+              setDraggingTabIdx(null);
+              setDragOverTabIdx(null);
+            }}
+            className={`rounded-[10px] border bg-[#FFF9EC]/50 p-3 space-y-2.5 transition-all ${
+              isDragging
+                ? 'opacity-60 border-[#0F766E]'
+                : isDropTarget
+                ? 'border-[#F2A007] ring-2 ring-[#F2A007]/30'
+                : 'border-[#E7E0CF]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  title="টেনে সাজান"
+                  className="text-slate-400 cursor-grab active:cursor-grabbing shrink-0"
+                >
+                  <GripVertical className="w-4 h-4" />
+                </span>
+                <span className="text-xs font-bold text-slate-800 truncate">{tab.nameBn}</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => handleMoveTab(idx, idx - 1)}
+                  title="উপরে"
+                  className="w-7 h-7 rounded-lg border border-[#E7E0CF] bg-white text-slate-600 hover:border-[#0F766E] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === tabs.length - 1}
+                  onClick={() => handleMoveTab(idx, idx + 1)}
+                  title="নিচে"
+                  className="w-7 h-7 rounded-lg border border-[#E7E0CF] bg-white text-slate-600 hover:border-[#0F766E] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTabChange(idx, { enabled: tab.enabled === false })}
+                  className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    tab.enabled !== false
+                      ? 'bg-[#0F766E] text-white'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {tab.enabled !== false ? 'চালু' : 'বন্ধ'}
+                </button>
+                {pendingDeleteTabId === tab.id ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid={`slider-tab-delete-yes-${tab.id}`}
+                      onClick={() => handleDeleteTab(tab.id)}
+                      className="h-7 px-2 rounded-lg bg-red-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      মুছুন
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteTabId(null)}
+                      className="h-7 px-1.5 rounded-lg border border-[#E7E0CF] bg-white text-slate-600 text-[11px] font-bold cursor-pointer"
+                    >
+                      না
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`slider-tab-delete-${tab.id}`}
+                    onClick={() => setPendingDeleteTabId(tab.id)}
+                    title="ট্যাব মুছুন"
+                    className="w-7 h-7 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
-            <div>
-              <label className={LABEL_CLS}>সোর্স</label>
-              <select
-                value={tab.sourceType}
-                onChange={(e) =>
-                  handleTabChange(idx, { sourceType: e.target.value as any })
-                }
-                className={INPUT_CLS}
-              >
-                <option value="auto_popular">জনপ্রিয়</option>
-                <option value="auto_trending">ট্রেন্ডিং</option>
-                <option value="auto_best_sales">বেস্ট সেলস</option>
-                <option value="auto_hot_deals">হট ডিল</option>
-                <option value="category">ক্যাটাগরি</option>
-                <option value="tag">ট্যাগ</option>
-                <option value="manual">হাতে বাছাই</option>
-              </select>
-            </div>
-          </div>
-          {tab.sourceType === 'category' && (
-            <div>
-              <label className={LABEL_CLS}>ক্যাটাগরি</label>
-              <select
-                value={tab.sourceValue || ''}
-                onChange={(e) => handleTabChange(idx, { sourceValue: e.target.value })}
-                className={INPUT_CLS}
-              >
-                <option value="">বাছাই করুন</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.banglaName || c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {tab.sourceType === 'tag' && (
-            <div>
-              <label className={LABEL_CLS}>ট্যাগ</label>
-              <input
-                type="text"
-                value={tab.sourceValue || ''}
-                onChange={(e) => handleTabChange(idx, { sourceValue: e.target.value })}
-                className={INPUT_CLS}
-              />
-            </div>
-          )}
-          {tab.sourceType === 'manual' && (
-            <InlineProductPicker
-              products={products}
-              selectedIds={tab.productIds || []}
-              onChange={(ids) => handleTabChange(idx, { productIds: ids })}
-            />
-          )}
-        </div>
-      ))}
 
-      <button type="button" onClick={handleSave} disabled={saving} className={SAVE_BTN_CLS}>
-        <Check className="w-4 h-4" />
-        <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
-      </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className={LABEL_CLS}>ট্যাবের নাম</label>
+                <input
+                  type="text"
+                  value={tab.nameBn}
+                  onChange={(e) => handleTabChange(idx, { nameBn: e.target.value })}
+                  className={INPUT_CLS}
+                />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>সোর্স</label>
+                <select
+                  value={tab.sourceType}
+                  onChange={(e) =>
+                    handleTabChange(idx, { sourceType: e.target.value as any })
+                  }
+                  className={INPUT_CLS}
+                >
+                  <option value="auto_popular">জনপ্রিয়</option>
+                  <option value="auto_trending">ট্রেন্ডিং</option>
+                  <option value="auto_best_sales">বেস্ট সেলস</option>
+                  <option value="auto_hot_deals">হট ডিল</option>
+                  <option value="category">ক্যাটাগরি</option>
+                  <option value="tag">ট্যাগ</option>
+                  <option value="manual">হাতে বাছাই</option>
+                </select>
+              </div>
+              <div>
+                <label className={LABEL_CLS}>কয়টি পণ্য দেখাবে</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={40}
+                  value={tab.limit ?? 16}
+                  onChange={(e) =>
+                    handleTabChange(idx, {
+                      limit: Math.max(1, Math.min(40, Number(e.target.value) || 16)),
+                    })
+                  }
+                  className={INPUT_CLS}
+                />
+              </div>
+            </div>
+            {tab.sourceType === 'category' && (
+              <div>
+                <label className={LABEL_CLS}>ক্যাটাগরি</label>
+                <select
+                  value={tab.sourceValue || tab.categoryName || ''}
+                  onChange={(e) =>
+                    handleTabChange(idx, {
+                      sourceValue: e.target.value,
+                      categoryName: e.target.value,
+                    })
+                  }
+                  className={INPUT_CLS}
+                >
+                  <option value="">বাছাই করুন</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.banglaName || c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {tab.sourceType === 'tag' && (
+              <div>
+                <label className={LABEL_CLS}>ট্যাগ</label>
+                <input
+                  type="text"
+                  value={tab.sourceValue || tab.tagName || ''}
+                  onChange={(e) =>
+                    handleTabChange(idx, {
+                      sourceValue: e.target.value,
+                      tagName: e.target.value,
+                    })
+                  }
+                  className={INPUT_CLS}
+                />
+              </div>
+            )}
+            {tab.sourceType === 'manual' && (
+              <div>
+                <label className={LABEL_CLS}>পণ্য বাছাই করুন</label>
+                <InlineProductPicker
+                  products={products}
+                  selectedIds={tab.productIds || []}
+                  onChange={(ids) => handleTabChange(idx, { productIds: ids })}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid={`slider-add-tab-${sliderGroup}`}
+          onClick={handleAddTab}
+          className="h-10 px-3.5 rounded-[10px] border border-[#0F766E] bg-white hover:bg-[#FFF9EC] text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>+ নতুন ট্যাব</span>
+        </button>
+
+        <button type="button" onClick={handleSave} disabled={saving} className={SAVE_BTN_CLS}>
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
     </div>
   );
 };
@@ -696,9 +888,12 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
   onSavePatch,
   onSaveHeroBanners,
   onSaveNavItems,
+  onJumpToBlock,
 }) => {
   const [draft, setDraft] = useState<StorePageBlock>(block);
   const [saving, setSaving] = useState(false);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [logoUploading, setLogoUploading] = useState(false);
 
   const commitDraft = async (
     nextBlock: StorePageBlock,
@@ -754,8 +949,31 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     );
   }
 
-  // 2. TOP OFFER BAR / HEADER ANNOUNCEMENT
+  // 2. TOP OFFER BAR / HEADER ANNOUNCEMENT (Part D: One Offer Bar, One Place in Header)
   if (block.type === 'top_offer_bar' || block.type === 'header_announcement') {
+    const isNativeHomeOffer = block.type === 'top_offer_bar' && Boolean(block.useStoreNative);
+
+    if (isNativeHomeOffer) {
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#E7E0CF] bg-[#FFF9EC]/60 p-3">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-slate-800 truncate">
+              {settings.announcementBarText?.trim() || 'অ্যানাউন্সমেন্ট বার'}
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="jump-to-header-announcement"
+            onClick={() => onJumpToBlock?.('header', 'hdr-announcement')}
+            className="h-9 px-3.5 rounded-[10px] bg-[#0F766E] hover:bg-[#0B564A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <span>হেডারের অ্যানাউন্সমেন্ট বারে সম্পাদনা করুন</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      );
+    }
+
     const isNative = Boolean(block.useStoreNative);
     const barText =
       draft.topOfferBarData?.text ??
@@ -774,6 +992,7 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
           <label className={LABEL_CLS}>অ্যানাউন্সমেন্ট লেখা</label>
           <input
             type="text"
+            data-testid="announcement-bar-text-input"
             value={barText}
             onChange={(e) =>
               setDraft({
@@ -791,43 +1010,22 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
           />
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className={LABEL_CLS}>ব্যাকগ্রাউন্ড রঙ</label>
-            <div className="flex items-center gap-2">
-              <input
-                type="color"
-                value={barBg || '#0F766E'}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    topOfferBarData: {
-                      text: barText,
-                      bgColor: e.target.value,
-                      style: barStyle,
-                      link: barLink,
-                    },
-                  })
-                }
-                className="w-10 h-10 rounded-[10px] border border-[#E7E0CF] p-1 bg-white cursor-pointer"
-              />
-              <input
-                type="text"
-                value={barBg}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    topOfferBarData: {
-                      text: barText,
-                      bgColor: e.target.value,
-                      style: barStyle,
-                      link: barLink,
-                    },
-                  })
-                }
-                className={INPUT_CLS}
-              />
-            </div>
-          </div>
+          <BrandColorInput
+            label="ব্যাকগ্রাউন্ড রং"
+            value={barBg}
+            defaultValue="#0F766E"
+            onChange={(hex) =>
+              setDraft({
+                ...draft,
+                topOfferBarData: {
+                  text: barText,
+                  bgColor: hex,
+                  style: barStyle,
+                  link: barLink,
+                },
+              })
+            }
+          />
           <div>
             <label className={LABEL_CLS}>স্টাইল</label>
             <select
@@ -895,6 +1093,203 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
                 : undefined
             )
           }
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  // 2B. CATEGORY SHOWCASE (Part C — Missing Homepage Block 1)
+  if (block.type === 'category_showcase') {
+    const allCatNames = categories.map((c) => c.name);
+    const hasExplicitSelection =
+      Array.isArray(draft.selectedCategoryNames) && draft.selectedCategoryNames.length > 0;
+    const activeNames = hasExplicitSelection ? draft.selectedCategoryNames! : allCatNames;
+    const orderedRows = [
+      ...activeNames.filter((n) => allCatNames.includes(n)),
+      ...allCatNames.filter((n) => !activeNames.includes(n)),
+    ];
+
+    const toggleCategory = (catName: string) => {
+      const currentSelected = hasExplicitSelection ? [...draft.selectedCategoryNames!] : [...allCatNames];
+      const next = currentSelected.includes(catName)
+        ? currentSelected.filter((n) => n !== catName)
+        : [...currentSelected, catName];
+      setDraft({ ...draft, selectedCategoryNames: next });
+    };
+
+    const moveCategory = (catName: string, dir: -1 | 1) => {
+      const currentSelected = hasExplicitSelection ? [...draft.selectedCategoryNames!] : [...allCatNames];
+      const idx = currentSelected.indexOf(catName);
+      if (idx < 0) return;
+      const toIdx = idx + dir;
+      if (toIdx < 0 || toIdx >= currentSelected.length) return;
+      setDraft({
+        ...draft,
+        selectedCategoryNames: reorderBlocksList(currentSelected, idx, toIdx),
+      });
+    };
+
+    return (
+      <div className="space-y-3" data-testid="editor-category-showcase">
+        <div>
+          <label className={LABEL_CLS}>শিরোনাম</label>
+          <input
+            type="text"
+            value={draft.heading ?? 'ক্যাটাগরি অনুযায়ী শপ করুন'}
+            onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+            className={INPUT_CLS}
+          />
+        </div>
+
+        <div>
+          <label className={LABEL_CLS}>ক্যাটাগরি বাছাই ও ক্রম</label>
+          <div className="space-y-1.5 max-h-60 overflow-y-auto rounded-[10px] border border-[#E7E0CF] bg-white p-2">
+            {orderedRows.map((catName) => {
+              const catObj = categories.find((c) => c.name === catName);
+              const isSelected = activeNames.includes(catName);
+              const selIdx = activeNames.indexOf(catName);
+              return (
+                <div
+                  key={catName}
+                  className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border border-[#F3EFE4]"
+                >
+                  <label className="flex items-center gap-2 min-w-0 cursor-pointer flex-1">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleCategory(catName)}
+                      className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                    />
+                    <span className="text-xs font-semibold text-slate-800 truncate">
+                      {catObj?.banglaName || catName}
+                    </span>
+                  </label>
+                  {isSelected && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={selIdx <= 0}
+                        onClick={() => moveCategory(catName, -1)}
+                        className="w-6 h-6 rounded border border-[#E7E0CF] text-slate-600 hover:border-[#0F766E] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selIdx >= activeNames.length - 1}
+                        onClick={() => moveCategory(catName, 1)}
+                        className="w-6 h-6 rounded border border-[#E7E0CF] text-slate-600 hover:border-[#0F766E] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => commitDraft(draft)}
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  // 2C. WHY SHOP WITH US (Part C — Missing Homepage Block 2)
+  if (block.type === 'why_shop_with_us') {
+    const items: WhyShopItem[] =
+      Array.isArray(draft.whyShopItems) && draft.whyShopItems.length > 0
+        ? draft.whyShopItems
+        : DEFAULT_WHY_SHOP_ITEMS.map((item) => ({ ...item }));
+
+    const updateWhyItem = (idx: number, patch: Partial<WhyShopItem>) => {
+      const next = items.map((it, i) => (i === idx ? { ...it, ...patch } : it));
+      setDraft({ ...draft, whyShopItems: next });
+    };
+
+    const WHY_ICON_OPTIONS: Array<{ value: WhyShopIconKey; label: string }> = [
+      { value: 'shield', label: 'কোয়ালিটি (Shield)' },
+      { value: 'truck', label: 'ডেলিভারি (Truck)' },
+      { value: 'rotate', label: 'রিটার্ন (Return)' },
+      { value: 'star', label: 'স্টার (Star)' },
+      { value: 'check', label: 'চেক (Check)' },
+      { value: 'sparkles', label: 'প্রিমিয়াম (Sparkles)' },
+    ];
+
+    return (
+      <div className="space-y-3" data-testid="editor-why-shop">
+        <div>
+          <label className={LABEL_CLS}>শিরোনাম</label>
+          <input
+            type="text"
+            value={draft.heading ?? 'Why Shop at KenaX BD'}
+            onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+            className={INPUT_CLS}
+          />
+        </div>
+
+        <div className="space-y-2.5">
+          {items.map((item, idx) => (
+            <div
+              key={item.id || idx}
+              className="rounded-[10px] border border-[#E7E0CF] bg-[#FFF9EC]/50 p-3 space-y-2"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className={LABEL_CLS}>আইটেম {idx + 1} — আইকন</label>
+                  <select
+                    value={item.icon || 'shield'}
+                    onChange={(e) =>
+                      updateWhyItem(idx, { icon: e.target.value as WhyShopIconKey })
+                    }
+                    className={INPUT_CLS}
+                  >
+                    {WHY_ICON_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={LABEL_CLS}>শিরোনাম</label>
+                  <input
+                    type="text"
+                    value={item.title}
+                    onChange={(e) => updateWhyItem(idx, { title: e.target.value })}
+                    className={INPUT_CLS}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={LABEL_CLS}>এক লাইনের বিবরণ</label>
+                <input
+                  type="text"
+                  value={item.description}
+                  onChange={(e) => updateWhyItem(idx, { description: e.target.value })}
+                  className={INPUT_CLS}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => commitDraft({ ...draft, whyShopItems: items })}
           className={SAVE_BTN_CLS}
         >
           <Check className="w-4 h-4" />
@@ -1290,47 +1685,185 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     );
   }
 
-  // 7. PRODUCT PAGE BLOCKS
+  // 7. PRODUCT PAGE BLOCKS (Part F)
   if (block.type === 'product_gallery') {
     const pos = settings.productThumbnailPosition || 'bottom';
+    const zoomEnabled = draft.enableImageZoom !== false;
     return (
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-slate-700">থাম্বনেইল অবস্থান:</span>
-        {(['bottom', 'left'] as const).map((mode) => (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-slate-700">থাম্বনেইল অবস্থান:</span>
+          {(['bottom', 'left'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => onSavePatch({ productThumbnailPosition: mode })}
+              className={`h-9 px-3.5 rounded-[10px] text-xs font-bold cursor-pointer border ${
+                pos === mode
+                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                  : 'bg-white text-slate-700 border-[#E7E0CF]'
+              }`}
+            >
+              {mode === 'bottom' ? 'নিচে' : 'বাম পাশে'}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between rounded-[10px] border border-[#E7E0CF] bg-white px-3 py-2">
+          <span className="text-xs font-semibold text-slate-800">ছবি জুম</span>
           <button
-            key={mode}
             type="button"
-            onClick={() => onSavePatch({ productThumbnailPosition: mode })}
-            className={`h-9 px-3.5 rounded-[10px] text-xs font-bold cursor-pointer border ${
-              pos === mode
-                ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                : 'bg-white text-slate-700 border-[#E7E0CF]'
+            data-testid="product-gallery-zoom-toggle"
+            onClick={() => {
+              const next = { ...draft, enableImageZoom: !zoomEnabled };
+              commitDraft(next);
+            }}
+            className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+              zoomEnabled ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
             }`}
           >
-            {mode === 'bottom' ? 'নিচে' : 'বাম পাশে'}
+            {zoomEnabled ? 'চালু' : 'বন্ধ'}
           </button>
-        ))}
+        </div>
       </div>
     );
   }
 
   if (block.type === 'product_info') {
+    const variantStyle = draft.variantSelectorStyle || 'button';
+    const stockMode = draft.stockDisplayMode || 'exact';
+    const lowStockVal =
+      typeof draft.lowStockThreshold === 'number'
+        ? draft.lowStockThreshold
+        : settings.lowStockThreshold ?? 5;
+    const showLowStock = draft.showLowStockUrgency !== false;
+    const showDelivery = draft.showDeliveryInfo !== false;
+    const showShare = draft.showShareButtons !== false;
+
     return (
-      <div className="space-y-2.5">
-        <div>
-          <label className={LABEL_CLS}>অর্ডার বাটন লেখা</label>
-          <input
-            type="text"
-            value={draft.buttonLabel || ''}
-            onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
-            placeholder="অর্ডার করুন"
-            className={INPUT_CLS}
-          />
+      <div className="space-y-3" data-testid="editor-product-info">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className={LABEL_CLS}>অর্ডার বাটন লেখা</label>
+            <input
+              type="text"
+              value={draft.buttonLabel || ''}
+              onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
+              placeholder="অর্ডার করুন"
+              className={INPUT_CLS}
+            />
+          </div>
+          <div>
+            <label className={LABEL_CLS}>ভ্যারিয়েন্ট সিলেক্টর</label>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: 'button', label: 'বাটন' },
+                  { id: 'dropdown', label: 'ড্রপডাউন' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDraft({ ...draft, variantSelectorStyle: opt.id })}
+                  className={`h-10 rounded-[10px] text-xs font-bold border cursor-pointer ${
+                    variantStyle === opt.id
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-white text-slate-700 border-[#E7E0CF]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className={LABEL_CLS}>স্টক দেখানো</label>
+            <select
+              value={stockMode}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  stockDisplayMode: e.target.value as 'exact' | 'in_stock_only' | 'hide',
+                })
+              }
+              className={INPUT_CLS}
+            >
+              <option value="exact">সঠিক সংখ্যা</option>
+              <option value="in_stock_only">শুধু "স্টকে আছে"</option>
+              <option value="hide">লুকান</option>
+            </select>
+          </div>
+          <div>
+            <label className={LABEL_CLS}>লো-স্টক সীমা</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              data-testid="product-info-low-stock-threshold"
+              value={lowStockVal}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  lowStockThreshold: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                })
+              }
+              className={INPUT_CLS}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between rounded-[10px] border border-[#E7E0CF] bg-white px-3 py-2">
+            <span className="text-xs font-semibold text-slate-800">"মাত্র Xটি বাকি" দেখান</span>
+            <button
+              type="button"
+              data-testid="product-info-low-stock-toggle"
+              onClick={() => setDraft({ ...draft, showLowStockUrgency: !showLowStock })}
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                showLowStock ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {showLowStock ? 'চালু' : 'বন্ধ'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between rounded-[10px] border border-[#E7E0CF] bg-white px-3 py-2">
+            <span className="text-xs font-semibold text-slate-800">ডেলিভারি তথ্য সেকশন</span>
+            <button
+              type="button"
+              onClick={() => setDraft({ ...draft, showDeliveryInfo: !showDelivery })}
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                showDelivery ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {showDelivery ? 'চালু' : 'বন্ধ'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between rounded-[10px] border border-[#E7E0CF] bg-white px-3 py-2">
+            <span className="text-xs font-semibold text-slate-800">শেয়ার বাটন</span>
+            <button
+              type="button"
+              onClick={() => setDraft({ ...draft, showShareButtons: !showShare })}
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                showShare ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {showShare ? 'চালু' : 'বন্ধ'}
+            </button>
+          </div>
+        </div>
+
         <button
           type="button"
           disabled={saving}
-          onClick={() => commitDraft(draft)}
+          onClick={() =>
+            commitDraft(draft, {
+              lowStockThreshold: lowStockVal,
+            })
+          }
           className={SAVE_BTN_CLS}
         >
           <Check className="w-4 h-4" />
@@ -1673,6 +2206,33 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
   }
 
   if (block.type === 'contact_form') {
+    const fieldsMap = {
+      ...DEFAULT_CONTACT_FORM_FIELDS,
+      ...(draft.contactFields || {}),
+    };
+    const fieldRows: Array<{ key: ContactFormFieldKey; label: string }> = [
+      { key: 'name', label: 'নাম' },
+      { key: 'phone', label: 'ফোন' },
+      { key: 'email', label: 'ইমেইল' },
+      { key: 'subject', label: 'বিষয়' },
+      { key: 'message', label: 'মেসেজ' },
+    ];
+    const updateFieldRule = (
+      key: ContactFormFieldKey,
+      patch: Partial<{ show: boolean; required: boolean }>
+    ) => {
+      const current = fieldsMap[key];
+      const nextRule = { ...current, ...patch };
+      if (!nextRule.show) nextRule.required = false;
+      setDraft({
+        ...draft,
+        contactFields: {
+          ...fieldsMap,
+          [key]: nextRule,
+        },
+      });
+    };
+
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1693,6 +2253,55 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
               onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
               className={INPUT_CLS}
             />
+          </div>
+        </div>
+        <div>
+          <label className={LABEL_CLS}>মেসেজ যাবে (ইমেইল বা WhatsApp নম্বর)</label>
+          <input
+            type="text"
+            value={draft.contactDestination || ''}
+            onChange={(e) => setDraft({ ...draft, contactDestination: e.target.value })}
+            placeholder={settings.email || settings.whatsappNumber || 'support@kenaxbd.com বা 018...'}
+            className={INPUT_CLS}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className={LABEL_CLS}>ফর্ম ফিল্ডসমূহ</label>
+          <div className="rounded-[10px] border border-[#E7E0CF] bg-white divide-y divide-[#F3EFE4]">
+            {fieldRows.map((row) => {
+              const rule = fieldsMap[row.key];
+              return (
+                <div
+                  key={row.key}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                >
+                  <span className="font-semibold text-slate-800">{row.label}</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => updateFieldRule(row.key, { show: !rule.show })}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                        rule.show ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {rule.show ? 'দেখান' : 'লুকান'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!rule.show}
+                      onClick={() => updateFieldRule(row.key, { required: !rule.required })}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-40 ${
+                        rule.required
+                          ? 'bg-[#F2A007] text-slate-900'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {rule.required ? 'আবশ্যিক' : 'ঐচ্ছিক'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
         <button
@@ -1728,15 +2337,27 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
           </div>
         )}
         {block.type === 'track_form' && (
-          <div>
-            <label className={LABEL_CLS}>বাটন লেখা</label>
-            <input
-              type="text"
-              value={draft.buttonLabel || ''}
-              onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
-              className={INPUT_CLS}
-            />
-          </div>
+          <>
+            <div>
+              <label className={LABEL_CLS}>বাটন লেখা</label>
+              <input
+                type="text"
+                value={draft.buttonLabel || ''}
+                onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLS}>ফর্মের নিচের সাহায্য লেখা</label>
+              <input
+                type="text"
+                value={draft.helpText || ''}
+                onChange={(e) => setDraft({ ...draft, helpText: e.target.value })}
+                placeholder="ঐচ্ছিক — ফর্মের নিচে দেখাবে"
+                className={INPUT_CLS}
+              />
+            </div>
+          </>
         )}
         {block.type === 'track_result' && (
           <div>
@@ -1764,6 +2385,7 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
 
   // 11. CHECKOUT FIELD BLOCKS
   if (block.type.startsWith('checkout_')) {
+    const bdPhoneValidationOn = draft.validateBdPhone !== false;
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1788,6 +2410,21 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
             </div>
           )}
         </div>
+        {block.type === 'checkout_phone' && (
+          <div className="flex items-center justify-between rounded-[10px] border border-[#E7E0CF] bg-white px-3 py-2">
+            <span className="text-xs font-semibold text-slate-800">১১-সংখ্যার BD নম্বর যাচাই</span>
+            <button
+              type="button"
+              data-testid="checkout-phone-validate-toggle"
+              onClick={() => setDraft({ ...draft, validateBdPhone: !bdPhoneValidationOn })}
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                bdPhoneValidationOn ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {bdPhoneValidationOn ? 'চালু' : 'বন্ধ'}
+            </button>
+          </div>
+        )}
         <button
           type="button"
           disabled={saving}
@@ -1801,7 +2438,127 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     );
   }
 
-  // 12. ORDER SUCCESS BLOCKS
+  // 12. ORDER SUCCESS BLOCKS (Part G)
+  if (block.type === 'success_headline') {
+    return (
+      <div className="space-y-3" data-testid="editor-success-headline">
+        <div>
+          <label className={LABEL_CLS}>সাকসেস শিরোনাম</label>
+          <input
+            type="text"
+            data-testid="success-headline-input"
+            value={draft.heading ?? 'অর্ডার সফল হয়েছে!'}
+            onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+            className={INPUT_CLS}
+          />
+        </div>
+        <div>
+          <label className={LABEL_CLS}>সাব-লাইন</label>
+          <input
+            type="text"
+            value={draft.body ?? 'ধন্যবাদ! আপনার অর্ডারটি আমরা পেয়ে গেছি।'}
+            onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+            className={INPUT_CLS}
+          />
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => commitDraft(draft)}
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (block.type === 'success_order_number') {
+    return (
+      <div className="space-y-3">
+        <div>
+          <label className={LABEL_CLS}>অর্ডার নম্বর লেবেল</label>
+          <input
+            type="text"
+            value={draft.heading ?? 'অর্ডার আইডি'}
+            onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+            className={INPUT_CLS}
+          />
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => commitDraft(draft)}
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (block.type === 'success_payment_summary') {
+    return (
+      <div className="space-y-3">
+        <div>
+          <label className={LABEL_CLS}>শিরোনাম</label>
+          <input
+            type="text"
+            value={draft.heading ?? 'পেমেন্ট সারসংক্ষেপ'}
+            onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+            className={INPUT_CLS}
+          />
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => commitDraft(draft)}
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (block.type === 'success_delivery_eta') {
+    return (
+      <div className="space-y-3">
+        <div>
+          <label className={LABEL_CLS}>শিরোনাম</label>
+          <input
+            type="text"
+            value={draft.heading ?? 'সম্ভাব্য ডেলিভারি সময়'}
+            onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+            className={INPUT_CLS}
+          />
+        </div>
+        <div>
+          <label className={LABEL_CLS}>ডেলিভারি ETA লেখা</label>
+          <input
+            type="text"
+            value={draft.body || ''}
+            onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+            placeholder="খালি রাখলে ডেলিভারি জোন অনুযায়ী দিন দেখাবে"
+            className={INPUT_CLS}
+          />
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => commitDraft(draft)}
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
   if (
     block.type === 'success_product_info' ||
     block.type === 'success_customer_info'
@@ -1875,29 +2632,187 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     );
   }
 
+  if (block.type === 'success_rotating_messages') {
+    const messages =
+      Array.isArray(draft.steps) && draft.steps.length > 0
+        ? draft.steps
+        : [
+            'রিভিউ দিতে ভুলবেন না',
+            'অর্ডার ট্র্যাক করুন যেকোনো সময়',
+            'সাহায্যে কল করুন: 01887-713212',
+            'আবার স্বাগতম KenaX BD-তে',
+          ];
+    return (
+      <div className="space-y-3">
+        <p className="text-xs text-slate-600 leading-relaxed">
+          অর্ডার সাকসেস কার্ডের নিচে এক লাইনে ঘূর্ণায়মান বার্তাগুলো একে একে দেখাবে। খালি রাখলে ডিফল্ট বার্তা চলবে।
+        </p>
+        <div className="space-y-2.5">
+          {messages.map((line, i) => (
+            <div key={i} className="flex items-end gap-2">
+              <div className="flex-1">
+                <label className={LABEL_CLS}>বার্তা {i + 1}</label>
+                <input
+                  type="text"
+                  value={line}
+                  onChange={(e) => {
+                    const next = [...messages];
+                    next[i] = e.target.value;
+                    setDraft({ ...draft, steps: next });
+                  }}
+                  placeholder="সংক্ষিপ্ত বার্তা লিখুন..."
+                  className={INPUT_CLS}
+                />
+              </div>
+              {messages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = messages.filter((_, idx) => idx !== i);
+                    setDraft({ ...draft, steps: next });
+                  }}
+                  className="h-10 px-2.5 rounded-[10px] border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold cursor-pointer shrink-0"
+                  title="বার্তা মুছুন"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {messages.length < 8 && (
+            <button
+              type="button"
+              onClick={() => setDraft({ ...draft, steps: [...messages, ''] })}
+              className="h-10 px-3.5 rounded-[10px] border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>নতুন বার্তা যোগ করুন</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              const cleaned = messages.map((m) => m.trim()).filter(Boolean);
+              commitDraft({ ...draft, steps: cleaned.length > 0 ? cleaned : messages });
+            }}
+            className={SAVE_BTN_CLS}
+          >
+            <Check className="w-4 h-4" />
+            <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (block.type === 'success_buttons') {
+    const destOptions: Array<{ value: SuccessButtonDestinationType; label: string }> = [
+      { value: 'track', label: 'অর্ডার ট্র্যাক' },
+      { value: 'shop', label: 'শপ' },
+      { value: 'home', label: 'হোম' },
+      { value: 'account', label: 'আমার অ্যাকাউন্ট' },
+      { value: 'contact', label: 'যোগাযোগ' },
+      { value: 'custom', label: 'কাস্টম লিংক' },
+    ];
+    const pDest = draft.primaryButtonDest || 'track';
+    const sDest = draft.secondaryButtonDest || 'shop';
+
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className={LABEL_CLS}>প্রথম বাটন</label>
-            <input
-              type="text"
-              value={draft.buttonLabel || ''}
-              onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
-              className={INPUT_CLS}
-            />
+          <div className="space-y-2 rounded-[10px] border border-[#E7E0CF] bg-[#FFF9EC]/40 p-2.5">
+            <div>
+              <label className={LABEL_CLS}>প্রথম বাটন</label>
+              <input
+                type="text"
+                value={draft.buttonLabel || ''}
+                onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLS}>গন্তব্য</label>
+              <select
+                value={pDest}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    primaryButtonDest: e.target.value as SuccessButtonDestinationType,
+                  })
+                }
+                className={INPUT_CLS}
+              >
+                {destOptions.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {pDest === 'custom' && (
+              <div>
+                <label className={LABEL_CLS}>কাস্টম URL</label>
+                <input
+                  type="text"
+                  value={draft.primaryButtonCustomUrl || ''}
+                  onChange={(e) =>
+                    setDraft({ ...draft, primaryButtonCustomUrl: e.target.value })
+                  }
+                  placeholder="https://..."
+                  className={INPUT_CLS}
+                />
+              </div>
+            )}
           </div>
-          <div>
-            <label className={LABEL_CLS}>দ্বিতীয় বাটন</label>
-            <input
-              type="text"
-              value={draft.secondaryButtonLabel || ''}
-              onChange={(e) =>
-                setDraft({ ...draft, secondaryButtonLabel: e.target.value })
-              }
-              className={INPUT_CLS}
-            />
+
+          <div className="space-y-2 rounded-[10px] border border-[#E7E0CF] bg-[#FFF9EC]/40 p-2.5">
+            <div>
+              <label className={LABEL_CLS}>দ্বিতীয় বাটন</label>
+              <input
+                type="text"
+                value={draft.secondaryButtonLabel || ''}
+                onChange={(e) =>
+                  setDraft({ ...draft, secondaryButtonLabel: e.target.value })
+                }
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLS}>গন্তব্য</label>
+              <select
+                value={sDest}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    secondaryButtonDest: e.target.value as SuccessButtonDestinationType,
+                  })
+                }
+                className={INPUT_CLS}
+              >
+                {destOptions.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {sDest === 'custom' && (
+              <div>
+                <label className={LABEL_CLS}>কাস্টম URL</label>
+                <input
+                  type="text"
+                  value={draft.secondaryButtonCustomUrl || ''}
+                  onChange={(e) =>
+                    setDraft({ ...draft, secondaryButtonCustomUrl: e.target.value })
+                  }
+                  placeholder="https://..."
+                  className={INPUT_CLS}
+                />
+              </div>
+            )}
           </div>
         </div>
         <button
@@ -1934,37 +2849,131 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
 
   if (block.type === 'header_logo') {
     const style = settings.headerStyle || 'classic';
+    const existingLogo = (settings.customLogo || '').trim();
+
+    const handleLogoFilePick = async (file: File | undefined) => {
+      if (!file) return;
+      setLogoUploading(true);
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('File read failed'));
+          reader.readAsDataURL(file);
+        });
+        if (dataUrl) {
+          await onSavePatch({ customLogo: dataUrl });
+        }
+      } finally {
+        setLogoUploading(false);
+      }
+    };
+
     return (
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-slate-700">হেডার স্টাইল:</span>
-        {(
-          [
-            { id: 'classic', label: 'ক্লাসিক' },
-            { id: 'fimon', label: 'মিনিমাল (Fimon)' },
-          ] as const
-        ).map((opt) => (
-          <button
-            key={opt.id}
-            type="button"
-            onClick={() => onSavePatch({ headerStyle: opt.id })}
-            className={`h-9 px-3.5 rounded-[10px] text-xs font-bold border cursor-pointer ${
-              style === opt.id
-                ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                : 'bg-white text-slate-700 border-[#E7E0CF]'
-            }`}
-          >
-            {opt.label}
-          </button>
-        ))}
+      <div className="space-y-3" data-testid="editor-header-logo">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#E7E0CF] bg-[#FFF9EC]/50 p-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {existingLogo ? (
+              <img
+                src={existingLogo}
+                alt={settings.siteName || 'Logo'}
+                className="h-10 max-w-[140px] object-contain rounded-lg bg-white border border-[#E7E0CF] p-1"
+              />
+            ) : (
+              <span className="h-10 px-3 rounded-lg bg-white border border-[#E7E0CF] flex items-center text-xs font-bold text-slate-700">
+                {settings.siteName || 'KenaX BD'}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              ref={logoFileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                handleLogoFilePick(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={logoUploading}
+              data-testid="header-logo-change-btn"
+              onClick={() => logoFileInputRef.current?.click()}
+              className="h-9 px-3.5 rounded-[10px] bg-[#0F766E] hover:bg-[#0B564A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>
+                {logoUploading
+                  ? 'আপলোড হচ্ছে...'
+                  : existingLogo
+                  ? 'পরিবর্তন করুন'
+                  : 'লোগো আপলোড'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-slate-700">হেডার স্টাইল:</span>
+          {(
+            [
+              { id: 'classic', label: 'ক্লাসিক' },
+              { id: 'fimon', label: 'মিনিমাল (Fimon)' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onSavePatch({ headerStyle: opt.id })}
+              className={`h-9 px-3.5 rounded-[10px] text-xs font-bold border cursor-pointer ${
+                style === opt.id
+                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                  : 'bg-white text-slate-700 border-[#E7E0CF]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
     );
   }
 
-  if (
-    block.type === 'header_trust_strip' ||
-    block.type === 'header_search' ||
-    block.type === 'header_icons'
-  ) {
+  if (block.type === 'header_trust_strip') {
+    const stripText = draft.body ?? settings.headerTrustStripText ?? '';
+    return (
+      <div className="space-y-3" data-testid="editor-header-trust-strip">
+        <div>
+          <label className={LABEL_CLS}>ট্রাস্ট স্ট্রিপ লেখা (| দিয়ে আলাদা করুন)</label>
+          <input
+            type="text"
+            value={stripText}
+            onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+            placeholder="সারাদেশে ক্যাশ অন ডেলিভারি | ৭ দিনে সহজ রিটার্ন | ১০০% অরিজিনাল কোয়ালিটি"
+            className={INPUT_CLS}
+          />
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() =>
+            commitDraft(
+              { ...draft, body: stripText },
+              { headerTrustStripText: stripText }
+            )
+          }
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (block.type === 'header_search' || block.type === 'header_icons') {
     return (
       <div className="space-y-3">
         <div>
@@ -1989,16 +2998,49 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     );
   }
 
-  // 14. FOOTER BLOCKS
+  // 14. FOOTER BLOCKS (Part H7)
   if (block.type === 'footer_newsletter') {
     return (
-      <div className="space-y-3">
+      <div className="space-y-3" data-testid="editor-footer-newsletter">
         <div>
           <label className={LABEL_CLS}>শিরোনাম</label>
           <input
             type="text"
             value={draft.heading || ''}
             onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+            placeholder="নতুন কালেকশন ও অফারের খবর পান"
+            className={INPUT_CLS}
+          />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className={LABEL_CLS}>ইনপুট প্লেসহোল্ডার</label>
+            <input
+              type="text"
+              value={draft.placeholder || ''}
+              onChange={(e) => setDraft({ ...draft, placeholder: e.target.value })}
+              placeholder="আপনার ইমেইল লিখুন..."
+              className={INPUT_CLS}
+            />
+          </div>
+          <div>
+            <label className={LABEL_CLS}>বাটন লেখা</label>
+            <input
+              type="text"
+              value={draft.buttonLabel || ''}
+              onChange={(e) => setDraft({ ...draft, buttonLabel: e.target.value })}
+              placeholder="সাবস্ক্রাইব"
+              className={INPUT_CLS}
+            />
+          </div>
+        </div>
+        <div>
+          <label className={LABEL_CLS}>অফার / ইনসেনটিভ লেখা (ঐচ্ছিক)</label>
+          <input
+            type="text"
+            value={draft.incentiveText || ''}
+            onChange={(e) => setDraft({ ...draft, incentiveText: e.target.value })}
+            placeholder="যেমন: প্রথম অর্ডারে বিশেষ ছাড় পান"
             className={INPUT_CLS}
           />
         </div>
@@ -2148,8 +3190,28 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     );
   }
 
-  // 15. MOBILE NAV BUTTON
+  // 15. MOBILE NAV BUTTON (Part H6 — Icon Picker)
   if (block.type === 'mobile_nav_button') {
+    const iconOptions: Array<{
+      key: MobileNavIconKey;
+      label: string;
+      Icon?: React.ComponentType<{ className?: string }>;
+    }> = [
+      { key: 'auto', label: 'অটো' },
+      { key: 'home', label: 'হোম', Icon: Home },
+      { key: 'shop', label: 'শপ', Icon: ShoppingBag },
+      { key: 'search', label: 'সার্চ', Icon: Search },
+      { key: 'cart', label: 'কার্ট', Icon: ShoppingCart },
+      { key: 'user', label: 'প্রোফাইল', Icon: User },
+      { key: 'grid', label: 'ক্যাটাগরি', Icon: LayoutGrid },
+      { key: 'truck', label: 'ট্র্যাক', Icon: Truck },
+      { key: 'phone', label: 'ফোন', Icon: Phone },
+      { key: 'heart', label: 'উইশলিস্ট', Icon: Heart },
+      { key: 'tag', label: 'অফার', Icon: Tag },
+      { key: 'sparkles', label: 'নতুন', Icon: Sparkles },
+    ];
+    const selectedIcon = draft.mobileNavIcon || 'auto';
+
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2180,6 +3242,30 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
                 </option>
               ))}
             </select>
+          </div>
+        </div>
+        <div>
+          <label className={LABEL_CLS}>আইকন</label>
+          <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+            {iconOptions.map((opt) => {
+              const active = selectedIcon === opt.key;
+              const IconComp = opt.Icon;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setDraft({ ...draft, mobileNavIcon: opt.key })}
+                  className={`h-9 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-white text-slate-700 border-[#E7E0CF] hover:border-[#0F766E]'
+                  }`}
+                >
+                  {IconComp ? <IconComp className="w-3.5 h-3.5 shrink-0" /> : null}
+                  <span className="truncate">{opt.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
         <button

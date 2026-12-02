@@ -90,6 +90,7 @@ export interface CustomCourierEntry {
   lastTestedAt?: string | null;
   lastTestOk?: boolean;
   lastTestMessageBn?: string;
+  lastSuccessAt?: string | null;
   lastActivityAt?: string | null;
   lastActivitySummary?: string | null;
   createdAt: string;
@@ -219,6 +220,7 @@ export interface CustomIntegrationEntry {
   lastTestedAt?: string | null;
   lastTestOk?: boolean;
   lastTestMessageBn?: string;
+  lastSuccessAt?: string | null;
   lastActivityAt?: string | null;
   lastActivitySummary?: string | null;
   connectedAt?: string | null;
@@ -248,6 +250,7 @@ export interface IntegrationPublicState {
   lastTestedAt: string | null;
   lastTestOk: boolean | null;
   lastTestMessageBn: string | null;
+  lastSuccessAt?: string | null;
   lastActivityAt: string | null;
   lastActivitySummary: string | null;
   callCount?: number;

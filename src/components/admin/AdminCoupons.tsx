@@ -136,6 +136,7 @@ export const AdminCoupons: React.FC<AdminCouponsProps> = ({
   }, [coupons, orderAnalytics]);
 
   // Status summary counts for C1
+  // Every coupon whose switch is ON and not expired (`active` or `expiring_soon`) is currently active.
   const statusCounts = useMemo(() => {
     let active = 0;
     let expiringSoon = 0;
@@ -143,10 +144,16 @@ export const AdminCoupons: React.FC<AdminCouponsProps> = ({
     let disabled = 0;
 
     for (const item of enrichedCoupons) {
-      if (item.status === 'active') active += 1;
-      else if (item.status === 'expiring_soon') expiringSoon += 1;
-      else if (item.status === 'expired') expired += 1;
-      else disabled += 1;
+      if (item.status === 'active') {
+        active += 1;
+      } else if (item.status === 'expiring_soon') {
+        active += 1;
+        expiringSoon += 1;
+      } else if (item.status === 'expired') {
+        expired += 1;
+      } else {
+        disabled += 1;
+      }
     }
     return { active, expiringSoon, expired, disabled };
   }, [enrichedCoupons]);
@@ -168,7 +175,11 @@ export const AdminCoupons: React.FC<AdminCouponsProps> = ({
   const visibleCoupons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = enrichedCoupons.filter((item) => {
-      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (statusFilter === 'active') {
+        if (item.status !== 'active' && item.status !== 'expiring_soon') return false;
+      } else if (statusFilter !== 'all' && item.status !== statusFilter) {
+        return false;
+      }
       if (q && !item.coupon.code.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -688,23 +699,31 @@ export const AdminCoupons: React.FC<AdminCouponsProps> = ({
                       <button
                         type="button"
                         role="switch"
-                        aria-checked={c.isActive}
+                        aria-checked={c.isActive && status !== 'expired'}
                         onClick={() => handleToggleActive(c)}
                         className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none"
                       >
                         <span
                           className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                            c.isActive ? 'bg-[#0F766E]' : 'bg-slate-300 dark:bg-slate-700'
+                            c.isActive && status !== 'expired'
+                              ? 'bg-[#0F766E]'
+                              : status === 'expired'
+                              ? 'bg-rose-300 dark:bg-rose-900'
+                              : 'bg-slate-300 dark:bg-slate-700'
                           }`}
                         >
                           <span
                             className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                              c.isActive ? 'translate-x-4.5' : 'translate-x-1'
+                              c.isActive && status !== 'expired' ? 'translate-x-4.5' : 'translate-x-1'
                             }`}
                           />
                         </span>
                         <span>
-                          {c.isActive
+                          {status === 'expired'
+                            ? isBn
+                              ? 'মেয়াদোত্তীর্ণ'
+                              : 'Expired'
+                            : c.isActive
                             ? isBn
                               ? 'সক্রিয়'
                               : 'Active'

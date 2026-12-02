@@ -39,6 +39,7 @@ import {
   type MidPromoBannerRecord,
 } from '../../utils/homepageSectionsEngine.ts';
 import { saveSettingsToDB } from '../../lib/firebase.ts';
+import { BrandColorInput } from './BrandColorInput';
 
 export interface AdminMidPromoBannerProps {
   settings: SiteSettings;
@@ -921,16 +922,22 @@ export const AdminMidPromoBanner: React.FC<AdminMidPromoBannerProps> = ({
 
             {/* Background & Text Colors */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-              <div>
-                <span className="block text-xs font-bold text-slate-700 mb-1.5">রং</span>
+              <div className="space-y-2">
+                <span className="block text-xs font-bold text-slate-700">ব্যাকগ্রাউন্ড রং</span>
                 <div className="flex flex-wrap gap-1.5">
                   {MID_PROMO_COLOR_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => updateField('bgPreset', preset.id)}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          bgPreset: preset.id,
+                          customBgColor: '',
+                        }))
+                      }
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                        (draft.bgPreset || 'deep_teal') === preset.id
+                        !draft.customBgColor && (draft.bgPreset || 'deep_teal') === preset.id
                           ? 'border-[#0F766E] bg-[#FFF9EC] text-slate-900'
                           : 'border-slate-200 bg-white text-slate-700'
                       }`}
@@ -943,16 +950,35 @@ export const AdminMidPromoBanner: React.FC<AdminMidPromoBannerProps> = ({
                     </button>
                   ))}
                 </div>
+                <BrandColorInput
+                  label="কাস্টম ব্যাকগ্রাউন্ড"
+                  value={draft.customBgColor || ''}
+                  defaultValue="#0E6B5C"
+                  onChange={(hex) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      customBgColor: hex,
+                      bgPreset: hex ? 'custom' : prev.bgPreset === 'custom' ? 'deep_teal' : prev.bgPreset,
+                    }))
+                  }
+                  testId="mid-promo-custom-bg-color"
+                />
               </div>
 
-              <div>
-                <span className="block text-xs font-bold text-slate-700 mb-1.5">লেখার রং</span>
+              <div className="space-y-2">
+                <span className="block text-xs font-bold text-slate-700">লেখার রং</span>
                 <div className="flex gap-1.5">
                   <button
                     type="button"
-                    onClick={() => updateField('textColorPreset', 'white')}
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        textColorPreset: 'white',
+                        customTextColor: '',
+                      }))
+                    }
                     className={`px-3 py-1 rounded-lg border text-xs font-bold cursor-pointer ${
-                      (draft.textColorPreset || 'white') === 'white'
+                      !draft.customTextColor && (draft.textColorPreset || 'white') === 'white'
                         ? 'border-[#0F766E] bg-slate-900 text-white'
                         : 'border-slate-200 bg-white text-slate-700'
                     }`}
@@ -961,9 +987,15 @@ export const AdminMidPromoBanner: React.FC<AdminMidPromoBannerProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateField('textColorPreset', 'dark')}
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        textColorPreset: 'dark',
+                        customTextColor: '',
+                      }))
+                    }
                     className={`px-3 py-1 rounded-lg border text-xs font-bold cursor-pointer ${
-                      draft.textColorPreset === 'dark'
+                      !draft.customTextColor && draft.textColorPreset === 'dark'
                         ? 'border-[#0F766E] bg-[#FFF9EC] text-slate-900'
                         : 'border-slate-200 bg-white text-slate-700'
                     }`}
@@ -971,6 +1003,13 @@ export const AdminMidPromoBanner: React.FC<AdminMidPromoBannerProps> = ({
                     গাঢ়
                   </button>
                 </div>
+                <BrandColorInput
+                  label="কাস্টম লেখার রং"
+                  value={draft.customTextColor || ''}
+                  defaultValue={draft.textColorPreset === 'dark' ? '#1B1B1B' : '#FFFFFF'}
+                  onChange={(hex) => updateField('customTextColor', hex)}
+                  testId="mid-promo-custom-text-color"
+                />
               </div>
             </div>
 

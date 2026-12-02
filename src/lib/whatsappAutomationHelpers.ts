@@ -431,7 +431,7 @@ export function buildInitialStatusTemplateMap(settings: Partial<WhatsAppSettings
  * Never fabricates approval — only returns true when template explicitly records Meta approval.
  */
 export function isTemplateApprovedForMeta(template?: WhatsAppTemplate | null): boolean {
-  return template?.metaApprovalStatus === 'approved';
+  return String(template?.metaApprovalStatus || '').trim().toLowerCase() === 'approved';
 }
 
 export interface WhatsAppLogFigures {

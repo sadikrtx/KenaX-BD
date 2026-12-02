@@ -46,8 +46,7 @@ import { ClickableOrderId } from '../common/ClickableOrderId';
 import { useLanguage } from '../../context/LanguageContext';
 import { saveSettingsToDB, updateOrderInDB } from '../../lib/firebase';
 import { hasPermission } from '../../lib/permissions';
-import { triggerWhatsAppEvent } from '../../lib/whatsappService';
-import { triggerSuperAdminAuditAlert } from '../../lib/emailService';
+import { CodPaymentsSkeleton } from '../PageSkeletons';
 import {
   patchMasterPaymentOptions,
   resolveMasterPaymentOptions,
@@ -100,6 +99,7 @@ interface AdminDeliveryAdvanceProps {
   effectivePermissions?: string[];
   settings?: SiteSettings;
   onUpdateSettings?: (settings: SiteSettings) => void | Promise<void>;
+  isLoading?: boolean;
 }
 
 type AdvanceViewTab =
@@ -727,6 +727,7 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
   effectivePermissions,
   settings,
   onUpdateSettings,
+  isLoading = false,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
@@ -1264,29 +1265,37 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
       const actor = resolveStaffActor(currentStaff, currentRole);
       const mergedOrder: Order = { ...record.order, ...res.orderUpdates };
 
-      // Customer & Pinned Admin WhatsApp Notification
+      // Customer & Pinned Admin WhatsApp Notification (lazy-loaded on action)
       if (res.triggerWhatsApp) {
-        triggerWhatsAppEvent({
-          event: 'payment_received' as any,
-          order: mergedOrder,
-          staff: actor,
-          customerPhone: record.order.customerMobile || record.order.deliveryMobile,
-          customVariables: {
-            '{{staffName}}': actor.name,
-            '{{staffRole}}': actor.role,
-            '{{paymentMethod}}': record.gateway,
-            '{{trxId}}': record.transactionId || 'Cash',
-            '{{paidAmount}}': String(res.orderUpdates.paidAmount ?? record.amount),
-            '{{dueAmount}}': String(res.orderUpdates.dueAmount ?? 0),
-          },
-        }).catch((waErr) => console.warn('[Advance Verify WhatsApp Error]:', waErr));
+        import('../../lib/whatsappService')
+          .then(({ triggerWhatsAppEvent }) =>
+            triggerWhatsAppEvent({
+              event: 'payment_received' as any,
+              order: mergedOrder,
+              staff: actor,
+              customerPhone: record.order.customerMobile || record.order.deliveryMobile,
+              customVariables: {
+                '{{staffName}}': actor.name,
+                '{{staffRole}}': actor.role,
+                '{{paymentMethod}}': record.gateway,
+                '{{trxId}}': record.transactionId || 'Cash',
+                '{{paidAmount}}': String(res.orderUpdates.paidAmount ?? record.amount),
+                '{{dueAmount}}': String(res.orderUpdates.dueAmount ?? 0),
+              },
+            })
+          )
+          .catch((waErr) => console.warn('[Advance Verify WhatsApp Error]:', waErr));
 
-        triggerSuperAdminAuditAlert(
-          currentStaff,
-          `Payment Verified by Staff: ${actor.name}`,
-          'Payment',
-          res.auditDetails
-        ).catch(() => {});
+        import('../../lib/emailService')
+          .then(({ triggerSuperAdminAuditAlert }) =>
+            triggerSuperAdminAuditAlert(
+              currentStaff,
+              `Payment Verified by Staff: ${actor.name}`,
+              'Payment',
+              res.auditDetails
+            )
+          )
+          .catch(() => {});
       }
 
       showToast(
@@ -1577,6 +1586,10 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
 
   const isLandingSettings = activeTab === 'landing_settings';
   const exportDisabled = filteredRecords.length === 0;
+
+  if (isLoading && orders.length === 0) {
+    return <CodPaymentsSkeleton />;
+  }
 
   return (
     <div className="bg-[#FFF9EC] dark:bg-slate-950/60 rounded-3xl border border-[#EAE0C8] dark:border-slate-800 p-3 sm:p-5 space-y-5 min-w-0 max-w-full overflow-x-hidden">

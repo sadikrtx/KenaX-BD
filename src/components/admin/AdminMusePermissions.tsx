@@ -2292,7 +2292,7 @@ export const AdminMusePermissions: React.FC<AdminMusePermissionsProps> = ({
 
   const museStatusBadge = museIntegrationState?.disconnected
     ? { label: 'সংযোগ বিচ্ছিন্ন', cls: 'bg-slate-100 text-slate-700 border-slate-300' }
-    : museIntegrationState?.status === 'error'
+    : firestoreError || museIntegrationState?.status === 'error'
     ? { label: 'সমস্যা আছে', cls: 'bg-rose-50 text-rose-800 border-rose-200' }
     : { label: 'সংযুক্ত', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
 

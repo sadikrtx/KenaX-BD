@@ -11,6 +11,7 @@ import {
   type OrderProtectionState,
   DEFAULT_ORDER_PROTECTION_SETTINGS,
   DEFAULT_ORDER_PROTECTION_TEXTS,
+  buildStarterOrderProtectionRules,
   createEmptyOrderProtectionState,
   normalizeProtectionPhone,
 } from '../utils/orderProtectionEngine.ts';
@@ -49,12 +50,16 @@ export function readOrderProtectionState(isEnvPreview?: boolean): OrderProtectio
     ensureStoreDir();
     const filePath = getProtectionFilePath(isEnvPreview);
     if (!fs.existsSync(filePath)) {
-      return createEmptyOrderProtectionState();
+      const initial = createEmptyOrderProtectionState();
+      return writeOrderProtectionState(initial, isEnvPreview);
     }
     const raw = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(raw);
-    return {
-      rules: Array.isArray(parsed?.rules) ? parsed.rules : [],
+    const parsedRules = Array.isArray(parsed?.rules) ? parsed.rules : [];
+    const shouldSeedStarter = parsed?.starterRulesSeeded !== true && parsedRules.length === 0;
+    const state: OrderProtectionState = {
+      rules: shouldSeedStarter ? buildStarterOrderProtectionRules() : parsedRules,
+      starterRulesSeeded: true,
       settings: {
         strikeExpiryDays: Math.max(
           1,
@@ -77,6 +82,10 @@ export function readOrderProtectionState(isEnvPreview?: boolean): OrderProtectio
           : {},
       updatedAt: parsed?.updatedAt || new Date().toISOString(),
     };
+    if (shouldSeedStarter || parsed?.starterRulesSeeded !== true) {
+      return writeOrderProtectionState(state, isEnvPreview);
+    }
+    return state;
   } catch (err) {
     console.error('[orderProtectionStore] Failed to read state:', err);
     return createEmptyOrderProtectionState();
@@ -123,8 +132,13 @@ export function upsertOrderProtectionRule(
   const defaults = DEFAULT_ORDER_PROTECTION_TEXTS[action];
   const validEvents = Array.isArray(ruleInput.strikeEvents)
     ? ruleInput.strikeEvents.filter(
-        (e): e is 'failed_order' | 'invalid_attempts' | 'fraud_history' =>
-          e === 'failed_order' || e === 'invalid_attempts' || e === 'fraud_history'
+        (e): e is OrderProtectionRule['strikeEvents'][number] =>
+          e === 'failed_order' ||
+          e === 'invalid_attempts' ||
+          e === 'fraud_history' ||
+          e === 'same_ip_velocity' ||
+          e === 'same_phone_velocity' ||
+          e === 'gibberish_pattern'
       )
     : [];
 
@@ -134,6 +148,10 @@ export function upsertOrderProtectionRule(
 
   const isNew = existingIdx < 0;
   const existing = existingIdx >= 0 ? state.rules[existingIdx] : null;
+  const parsedWindowHours =
+    ruleInput.windowHours !== undefined && ruleInput.windowHours !== null
+      ? Math.max(1, Math.min(720, Math.round(Number(ruleInput.windowHours) || 0)))
+      : undefined;
 
   const savedRule: OrderProtectionRule = {
     id:
@@ -145,6 +163,7 @@ export function upsertOrderProtectionRule(
     strikeEvents: validEvents.length > 0 ? Array.from(new Set(validEvents)) : ['failed_order'],
     strikeThreshold: Math.max(1, Math.min(50, Math.round(Number(ruleInput.strikeThreshold || 1)))),
     windowDays: Math.max(1, Math.min(365, Math.round(Number(ruleInput.windowDays || 30)))),
+    ...(parsedWindowHours ? { windowHours: parsedWindowHours } : {}),
     fraudReturnRateThreshold: Math.max(
       1,
       Math.min(100, Math.round(Number(ruleInput.fraudReturnRateThreshold ?? 40)))

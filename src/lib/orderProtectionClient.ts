@@ -33,6 +33,7 @@ function buildPublicHeaders(): Record<string, string> {
 
 export async function evaluateOrderProtectionOnServer(params: {
   phone: string;
+  customerName?: string;
   fullAddress?: string;
   isTestOrder?: boolean;
 }): Promise<OrderProtectionEvaluation | null> {
@@ -44,6 +45,7 @@ export async function evaluateOrderProtectionOnServer(params: {
       body: JSON.stringify({
         phone: params.phone,
         deviceId,
+        customerName: params.customerName || '',
         fullAddress: params.fullAddress || '',
         isTestOrder: params.isTestOrder === true,
       }),
@@ -136,6 +138,11 @@ export async function syncOrdersForOrderProtection(orders: any[]): Promise<void>
       phone: o.customerMobile || o.deliveryMobile || o.phone || o.mobile || '',
       customerMobile: o.customerMobile || o.phone || '',
       deliveryMobile: o.deliveryMobile || '',
+      customerName: o.customerName || o.deliveryName || '',
+      deliveryName: o.deliveryName || o.customerName || '',
+      fullAddress: o.fullAddress || o.deliveryAddress || o.shippingAddress || '',
+      customerIp: o.customerIp || o.ip || '',
+      ip: o.ip || o.customerIp || '',
       status: o.orderStatus || o.status || '',
       orderStatus: o.orderStatus || o.status || '',
       courierStatus: o.courierStatus || '',

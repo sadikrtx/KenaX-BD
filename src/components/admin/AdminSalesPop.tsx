@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  ExternalLink,
   Plus,
   RefreshCw,
   Save,
@@ -16,8 +17,12 @@ import {
 import type { Order, Product } from '../../types';
 import {
   DEFAULT_SALES_POP_CONFIG,
+  extractFirstNameOnly,
+  extractSafeAreaOnly,
   formatMinutesAgoBn,
+  formatRelativeTimeBn,
   isEligibleRealSalesPopOrder,
+  parseOrderCreatedMs,
   sanitizeSalesPopConfig,
   type SalesPopConfig,
   type SalesPopCuratedEntry,
@@ -294,36 +299,67 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
     );
   };
 
-  // Sample preview item
-  const previewSample = useMemo(() => {
-    const firstEntry = (config?.entries || [])[0];
-    if (firstEntry) {
-      const prod = productMap.get(firstEntry.productId);
-      const img =
-        (prod && Array.isArray(prod.images) && prod.images[0]) ||
-        prod?.image ||
-        firstEntry.productImageSnapshot ||
-        '';
+  // Real-order-first sample preview (never uses fake static buyer placeholder when real orders exist)
+  const newestRealOrderPreview = useMemo(() => {
+    const eligible = (orders || [])
+      .filter((o) => o && isEligibleRealSalesPopOrder(o))
+      .map((o) => ({ order: o, ts: parseOrderCreatedMs(o) }))
+      .sort((a, b) => b.ts - a.ts);
+
+    for (const { order, ts } of eligible) {
+      const firstItem = Array.isArray(order.items) ? order.items[0] : null;
+      const pid = String(firstItem?.productId || '');
+      const catalogProd = pid ? productMap.get(pid) : undefined;
+      const productName =
+        catalogProd?.name || String(firstItem?.productName || '').trim();
+      if (!productName) continue;
+      const productImage =
+        (catalogProd && Array.isArray(catalogProd.images) && catalogProd.images[0]) ||
+        catalogProd?.image ||
+        String(firstItem?.productImage || firstItem?.image || '').trim();
+      const buyerName = extractFirstNameOnly(order.customerName || order.deliveryName);
+      if (!buyerName) continue;
       return {
-        buyerName: firstEntry.buyerName,
-        area: firstEntry.area,
-        productName: prod?.name || firstEntry.productNameSnapshot || 'পণ্যের নাম',
-        productImage: img,
-        timeAgoBn: formatMinutesAgoBn(config.curatedMinMinutes),
+        buyerName,
+        area: extractSafeAreaOnly(order),
+        productName,
+        productImage,
+        timeAgoBn: ts > 0 ? formatRelativeTimeBn(ts) : 'সম্প্রতি',
+        isRealOrder: true,
       };
     }
-    const firstProd = products[0];
-    return {
-      buyerName: 'রাফি',
-      area: 'ঢাকা',
-      productName: firstProd?.name || 'প্রিমিয়াম পাঞ্জাবি',
-      productImage:
-        (firstProd && Array.isArray(firstProd.images) && firstProd.images[0]) ||
-        firstProd?.image ||
-        '',
-      timeAgoBn: '৫ মিনিট আগে',
-    };
-  }, [config?.entries, config.curatedMinMinutes, productMap, products]);
+    return null;
+  }, [orders, productMap]);
+
+  const previewSample = useMemo(() => {
+    const firstEntry = (config?.entries || [])[0];
+    const curatedSample = firstEntry
+      ? (() => {
+          const prod = productMap.get(firstEntry.productId);
+          const img =
+            (prod && Array.isArray(prod.images) && prod.images[0]) ||
+            prod?.image ||
+            firstEntry.productImageSnapshot ||
+            '';
+          return {
+            buyerName: firstEntry.buyerName,
+            area: firstEntry.area,
+            productName: prod?.name || firstEntry.productNameSnapshot || 'পণ্যের নাম',
+            productImage: img,
+            timeAgoBn: formatMinutesAgoBn(config.curatedMinMinutes),
+            isRealOrder: false,
+          };
+        })()
+      : null;
+
+    if (config.sourceMode === 'curated') {
+      return curatedSample || newestRealOrderPreview;
+    }
+    if (config.sourceMode === 'both') {
+      return newestRealOrderPreview || curatedSample;
+    }
+    return newestRealOrderPreview || curatedSample;
+  }, [config?.entries, config.curatedMinMinutes, config.sourceMode, newestRealOrderPreview, productMap]);
 
   const showCuratedSection =
     config.sourceMode === 'curated' || config.sourceMode === 'both';
@@ -651,37 +687,58 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
           {/* Right Column: Live Card Preview */}
           <div className="lg:col-span-5">
             <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4">
-              <h2 className="text-sm font-bold text-slate-900">প্রিভিউ</h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900">প্রিভিউ</h2>
+                <a
+                  href="/?previewSalesPop=1"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="sales-pop-storefront-preview-link"
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F766E] inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <span>স্টোরফ্রন্টে প্রিভিউ</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+              </div>
 
               <div className="rounded-xl bg-[#FAF6F0] border border-[#EDE7DD] p-5 flex items-center justify-center min-h-[140px]">
-                <div className="relative w-full max-w-[310px] flex items-center gap-3 p-2.5 pr-8 bg-white border border-[#EDE7DD] rounded-xl shadow-[0_8px_24px_-6px_rgba(27,27,27,0.14)]">
-                  <div className="w-[52px] h-[52px] rounded-lg bg-[#FAF6F0] border border-[#EDE7DD] overflow-hidden shrink-0 flex items-center justify-center">
-                    {previewSample.productImage ? (
-                      <img
-                        src={previewSample.productImage}
-                        alt={previewSample.productName}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <ShoppingBag className="w-5 h-5 text-[#0E6B5C]" />
-                    )}
+                {previewSample ? (
+                  <div
+                    data-testid="sales-pop-preview-card"
+                    className="relative w-full max-w-[310px] flex items-center gap-3 p-2.5 pr-8 bg-white border border-[#EDE7DD] rounded-xl shadow-[0_8px_24px_-6px_rgba(27,27,27,0.14)]"
+                  >
+                    <div className="w-[52px] h-[52px] rounded-lg bg-[#FAF6F0] border border-[#EDE7DD] overflow-hidden shrink-0 flex items-center justify-center">
+                      {previewSample.productImage ? (
+                        <img
+                          src={previewSample.productImage}
+                          alt={previewSample.productName}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <ShoppingBag className="w-5 h-5 text-[#0E6B5C]" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-[12.5px] font-bold text-[#1B1B1B] truncate">
+                        {previewSample.buyerName}, {previewSample.area}
+                      </div>
+                      <div className="text-[12.5px] font-semibold text-[#0E6B5C] truncate">
+                        {previewSample.productName}
+                      </div>
+                      <div className="text-[11px] font-medium text-[#5C5A57] truncate">
+                        {previewSample.timeAgoBn} কিনেছেন
+                      </div>
+                    </div>
+                    <span className="absolute top-2 right-2 text-[#7A756D]">
+                      <X className="w-3.5 h-3.5" />
+                    </span>
                   </div>
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="text-[12.5px] font-bold text-[#1B1B1B] truncate">
-                      {previewSample.buyerName}, {previewSample.area}
-                    </div>
-                    <div className="text-[12.5px] font-semibold text-[#0E6B5C] truncate">
-                      {previewSample.productName}
-                    </div>
-                    <div className="text-[11px] font-medium text-[#5C5A57] truncate">
-                      {previewSample.timeAgoBn} কিনেছেন
-                    </div>
+                ) : (
+                  <div className="text-xs font-medium text-[#5C5A57] text-center">
+                    প্রিভিউ দেখানোর মতো কোনো যোগ্য আসল অর্ডার এখনো নেই
                   </div>
-                  <span className="absolute top-2 right-2 text-[#7A756D]">
-                    <X className="w-3.5 h-3.5" />
-                  </span>
-                </div>
+                )}
               </div>
             </section>
           </div>

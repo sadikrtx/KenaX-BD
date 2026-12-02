@@ -124,6 +124,35 @@ export function getCourierSuccessDisplay(
   };
 }
 
+export interface CourierRatingDisplay {
+  hasDeliveries: boolean;
+  rating: number;
+  labelText: string;
+}
+
+/**
+ * Returns courier rating display. Before any delivery has ever been made
+ * (deliveredCount === 0), returns "এখনো ডেলিভারি হয়নি" instead of "5/5".
+ */
+export function getCourierRatingDisplay(
+  c: Pick<CourierAccountSummary, 'deliveredCount' | 'profile'>
+): CourierRatingDisplay {
+  const delivered = Math.max(0, Number(c.deliveredCount || 0));
+  if (delivered === 0) {
+    return {
+      hasDeliveries: false,
+      rating: 0,
+      labelText: 'এখনো ডেলিভারি হয়নি',
+    };
+  }
+  const rating = Math.max(1, Math.min(5, Math.round(Number(c.profile?.starRating || 5))));
+  return {
+    hasDeliveries: true,
+    rating,
+    labelText: `${toBanglaDigits(rating)}/৫`,
+  };
+}
+
 export interface AgingSegmentWidths {
   total: number;
   hasAny: boolean;

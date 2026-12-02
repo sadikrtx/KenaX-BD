@@ -63,7 +63,7 @@ export const GMAIL_TRIGGER_DEFINITIONS: GmailTriggerDefinition[] = [
     settingField: 'notifyOnAddToCart',
     builtInPermissionKey: 'notifyOnAddToCart',
     builtInPermissionLabelBn: 'কার্টে যোগ (Add to Cart)',
-    templateIds: ['user_add_to_cart', 'staff_cart_wishlist_alert'],
+    templateIds: ['user_add_to_cart', 'user_abandoned_cart', 'staff_cart_wishlist_alert'],
     workflowCallsites: 'triggerAddToCartWorkflow (App)',
   },
   {
@@ -359,7 +359,7 @@ export function inferTriggerKeyForEmailType(
   ) {
     return 'notifyOnNewOrder';
   }
-  if (type === 'user_add_to_cart') {
+  if (type === 'user_add_to_cart' || type === 'user_abandoned_cart') {
     return 'notifyOnAddToCart';
   }
   if (type === 'staff_cart_wishlist_alert') {

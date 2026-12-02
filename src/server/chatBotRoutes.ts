@@ -1188,14 +1188,12 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     }
   });
 
-  // §1A Purge ALL Test Data ("সব টেস্ট ডেটা মুছুন")
+  // §1A Purge ALL Bot Test Data (conversations, memories, unanswered) — NEVER deletes any store orders
   app.post('/api/admin/chatbot/test-data/purge', requireAuthenticatedStaff, (req: any, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const purged = store.purgeAllTestData();
-      const serverOrdersDeleted = deleteTestOrdersOnServer
-        ? deleteTestOrdersOnServer(purged.removedOrderIds, isEnvPreview)
-        : 0;
+      const serverOrdersDeleted = 0;
 
       recordServerActivityLog(
         {
@@ -1206,7 +1204,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           action: 'Chat Bot Test Data Purged',
           module: 'Chat Bot',
           targetId: 'chatbot-test-data',
-          details: `টেস্ট ডেটা মুছে ফেলা হয়েছে: ${purged.removedConversations}টি চ্যাট, ${purged.removedOrderIds.length}টি অর্ডার, ${purged.removedUnanswered}টি উত্তর হয়নি, ${purged.removedMemories}টি মেমরি`,
+          details: `চ্যাটবট টেস্ট ডেটা মুছে ফেলা হয়েছে: ${purged.removedConversations}টি কথোপকথন, ${purged.removedUnanswered}টি উত্তর হয়নি প্রশ্ন, ${purged.removedMemories}টি কাস্টমার মেমরি (কোনো অর্ডার মুছানো হয়নি)`,
           ipAddress: getRequestClientIp(req),
         },
         isEnvPreview
@@ -1215,6 +1213,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       res.json({
         ok: true,
         ...purged,
+        removedOrderIds: [],
         serverOrdersDeleted,
       });
     } catch (err: any) {

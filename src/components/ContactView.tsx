@@ -18,7 +18,7 @@ import {
 import { getStoreContactInfo } from '../utils/storefrontHelpers';
 import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
 import { useLanguage } from '../context/LanguageContext';
-import { resolvePageBlocks, type StorePageBlock } from '../utils/storePageBuilder';
+import { resolvePageBlocks, DEFAULT_CONTACT_FORM_FIELDS, type StorePageBlock } from '../utils/storePageBuilder';
 import { StorefrontContentBlock } from './StorefrontContentBlock';
 import showroomImg from '../assets/images/contact_dhaka_showroom_1795335564305.jpg';
 
@@ -91,20 +91,62 @@ export const ContactView: React.FC<ContactViewProps> = ({
       `Inside Dhaka ৳${delivery.insideDhakaFee} (${delivery.deliveryTimeInside})${subDhakaPartEn} • Outside Dhaka ৳${delivery.outsideDhakaFee} (${delivery.deliveryTimeOutside})${freePartEn}`
     );
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [lastSubmittedSummary, setLastSubmittedSummary] = useState<{
+    destination?: string;
+    whatsappHref?: string;
+    mailtoHref?: string;
+  } | null>(null);
+
+  const handleSubmit = (e: React.FormEvent, block?: StorePageBlock) => {
     e.preventDefault();
     setPhoneError('');
-    if (!name || !phone || !message) return;
+    const fieldsMap = {
+      ...DEFAULT_CONTACT_FORM_FIELDS,
+      ...(block?.contactFields || {}),
+    };
 
-    const cleaned = cleanBDPhoneNumber(phone);
-    if (!isValidBDMobileNumber(cleaned)) {
-      setPhoneError(
-        getBDPhoneValidationError(cleaned) ||
-          t('অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩–০১৯)।', 'Please enter a valid 11-digit mobile number starting with 013 to 019.')
-      );
-      return;
+    if (fieldsMap.name.show && fieldsMap.name.required && !name.trim()) return;
+    if (fieldsMap.phone.show && fieldsMap.phone.required && !phone.trim()) return;
+    if (fieldsMap.email.show && fieldsMap.email.required && !email.trim()) return;
+    if (fieldsMap.subject.show && fieldsMap.subject.required && !subject.trim()) return;
+    if (fieldsMap.message.show && fieldsMap.message.required && !message.trim()) return;
+
+    if (fieldsMap.phone.show && phone.trim()) {
+      const cleaned = cleanBDPhoneNumber(phone);
+      if (!isValidBDMobileNumber(cleaned)) {
+        setPhoneError(
+          getBDPhoneValidationError(cleaned) ||
+            t('অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩–০১৯)।', 'Please enter a valid 11-digit mobile number starting with 013 to 019.')
+        );
+        return;
+      }
     }
 
+    const dest = (block?.contactDestination || '').trim();
+    let waLink: string | undefined;
+    let mailtoLink: string | undefined;
+    if (dest) {
+      const msgLines = [
+        name.trim() ? `নাম: ${name.trim()}` : '',
+        phone.trim() ? `মোবাইল: ${phone.trim()}` : '',
+        email.trim() ? `ইমেইল: ${email.trim()}` : '',
+        subject.trim() ? `বিষয়: ${subject.trim()}` : '',
+        message.trim() ? `মেসেজ: ${message.trim()}` : '',
+      ].filter(Boolean).join('\n');
+      if (dest.includes('@')) {
+        mailtoLink = `mailto:${dest}?subject=${encodeURIComponent(subject.trim() || 'কাস্টমার মেসেজ')}&body=${encodeURIComponent(msgLines)}`;
+      } else {
+        const digits = dest.replace(/[^0-9]/g, '');
+        if (digits.length >= 7) {
+          const bdDigits = digits.startsWith('88') ? digits : digits.startsWith('0') ? `88${digits}` : digits;
+          waLink = `https://wa.me/${bdDigits}?text=${encodeURIComponent(msgLines)}`;
+        }
+      }
+    }
+
+    setLastSubmittedSummary(
+      dest ? { destination: dest, whatsappHref: waLink, mailtoHref: mailtoLink } : null
+    );
     setIsSent(true);
     setTimeout(() => {
       setName('');
@@ -216,126 +258,173 @@ export const ContactView: React.FC<ContactViewProps> = ({
     );
   };
 
-  const renderFormCard = (block: StorePageBlock, colSpanClass: string) => (
-    <div
-      className={`${colSpanClass} bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] p-6 sm:p-8 flex flex-col justify-between`}
-    >
-      <div>
-        <h2 className="sf-serif text-xl sm:text-2xl font-bold text-[#1B1B1B] mb-6">
-          {(block.heading || '').trim() || t('আমাদের মেসেজ পাঠান', 'Send Us a Message')}
-        </h2>
+  const renderFormCard = (block: StorePageBlock, colSpanClass: string) => {
+    const fieldsMap = {
+      ...DEFAULT_CONTACT_FORM_FIELDS,
+      ...(block.contactFields || {}),
+    };
 
-        {isSent ? (
-          <div className="p-8 bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl text-center space-y-3">
-            <CheckCircle2 className="w-10 h-10 text-[#1E7A46] mx-auto" />
-            <h3 className="sf-serif text-lg font-bold text-[#1B1B1B]">
-              {t('আপনার মেসেজ পাঠানো হয়েছে!', 'Message Sent Successfully!')}
-            </h3>
-            <p className="text-sm text-[#5C5A57]">
-              {t('ধন্যবাদ। আমাদের টিম ২ ঘণ্টার মধ্যে আপনার সাথে যোগাযোগ করবে।', 'Thank you. Our team will reply within 2 hours during support hours.')}
-            </p>
-            <button
-              type="button"
-              onClick={() => setIsSent(false)}
-              className="mt-2 px-6 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-            >
-              {t('আরেকটি মেসেজ পাঠান', 'Send Another Message')}
-            </button>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4 text-sm">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
-                  {t('আপনার নাম', 'Your Name')} *
-                </label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={t('যেমন: তানভির হোসেন', 'e.g. Tanvir Hossain')}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
-                  required
-                />
-              </div>
+    return (
+      <div
+        className={`${colSpanClass} bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] p-6 sm:p-8 flex flex-col justify-between`}
+      >
+        <div>
+          <h2 className="sf-serif text-xl sm:text-2xl font-bold text-[#1B1B1B] mb-6">
+            {(block.heading || '').trim() || t('আমাদের মেসেজ পাঠান', 'Send Us a Message')}
+          </h2>
 
-              <div>
-                <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
-                  {t('মোবাইল নম্বর', 'Mobile Number')} *
-                </label>
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  maxLength={11}
-                  value={phone}
-                  onChange={(e) => {
-                    setPhone(cleanBDPhoneNumber(e.target.value));
-                    if (phoneError) setPhoneError('');
-                  }}
-                  placeholder="017XXXXXXXX"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
-                  required
-                />
-                {phoneError && <p className="text-xs text-[#9A6708] mt-1">{phoneError}</p>}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
-                  {t('ইমেইল', 'Email')}
-                </label>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@gmail.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
-                />
-              </div>
-
-              <div>
-                <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
-                  {t('বিষয়', 'Subject')}
-                </label>
-                <input
-                  type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder={t('যেমন: অর্ডার বা সাইজ সংক্রান্ত প্রশ্ন', 'e.g. Order or sizing question')}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
-                {t('আপনার মেসেজ', 'Message')} *
-              </label>
-              <textarea
-                rows={5}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder={t('আপনার প্রশ্ন বা অনুরোধ এখানে লিখুন...', 'Write your question or inquiry here...')}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
-                required
-              />
-            </div>
-
-            <div className="space-y-2.5 pt-1">
+          {isSent ? (
+            <div className="p-8 bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl text-center space-y-3">
+              <CheckCircle2 className="w-10 h-10 text-[#1E7A46] mx-auto" />
+              <h3 className="sf-serif text-lg font-bold text-[#1B1B1B]">
+                {t('আপনার মেসেজ পাঠানো হয়েছে!', 'Message Sent Successfully!')}
+              </h3>
+              <p className="text-sm text-[#5C5A57]">
+                {t('ধন্যবাদ। আমাদের টিম ২ ঘণ্টার মধ্যে আপনার সাথে যোগাযোগ করবে।', 'Thank you. Our team will reply within 2 hours during support hours.')}
+              </p>
+              {lastSubmittedSummary?.whatsappHref && (
+                <div>
+                  <a
+                    href={lastSubmittedSummary.whatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D655E]"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>{t('WhatsApp-এ পাঠান', 'Send via WhatsApp')} ({lastSubmittedSummary.destination})</span>
+                  </a>
+                </div>
+              )}
+              {lastSubmittedSummary?.mailtoHref && (
+                <div>
+                  <a
+                    href={lastSubmittedSummary.mailtoHref}
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D655E]"
+                  >
+                    <Mail className="w-4 h-4" />
+                    <span>{t('ইমেইল অ্যাপে খুলুন', 'Open in Email App')} ({lastSubmittedSummary.destination})</span>
+                  </a>
+                </div>
+              )}
               <button
-                type="submit"
-                className="w-full py-3.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                type="button"
+                onClick={() => setIsSent(false)}
+                className="mt-2 px-6 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
               >
-                <Send className="w-4 h-4" />
-                <span>{(block.buttonLabel || '').trim() || t('মেসেজ পাঠান', 'Send Message')}</span>
+                {t('আরেকটি মেসেজ পাঠান', 'Send Another Message')}
               </button>
             </div>
-          </form>
-        )}
+          ) : (
+            <form onSubmit={(e) => handleSubmit(e, block)} className="space-y-4 text-sm">
+              {(fieldsMap.name.show || fieldsMap.phone.show) && (
+                <div className={`grid grid-cols-1 ${fieldsMap.name.show && fieldsMap.phone.show ? 'sm:grid-cols-2' : ''} gap-4`}>
+                  {fieldsMap.name.show && (
+                    <div>
+                      <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
+                        {t('আপনার নাম', 'Your Name')} {fieldsMap.name.required ? '*' : ''}
+                      </label>
+                      <input
+                        type="text"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder={t('যেমন: তানভির হোসেন', 'e.g. Tanvir Hossain')}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                        required={fieldsMap.name.required}
+                      />
+                    </div>
+                  )}
+
+                  {fieldsMap.phone.show && (
+                    <div>
+                      <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
+                        {t('মোবাইল নম্বর', 'Mobile Number')} {fieldsMap.phone.required ? '*' : ''}
+                      </label>
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        maxLength={11}
+                        value={phone}
+                        onChange={(e) => {
+                          setPhone(cleanBDPhoneNumber(e.target.value));
+                          if (phoneError) setPhoneError('');
+                        }}
+                        placeholder="017XXXXXXXX"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                        required={fieldsMap.phone.required}
+                      />
+                      {phoneError && <p className="text-xs text-[#9A6708] mt-1">{phoneError}</p>}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(fieldsMap.email.show || fieldsMap.subject.show) && (
+                <div className={`grid grid-cols-1 ${fieldsMap.email.show && fieldsMap.subject.show ? 'sm:grid-cols-2' : ''} gap-4`}>
+                  {fieldsMap.email.show && (
+                    <div>
+                      <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
+                        {t('ইমেইল', 'Email')} {fieldsMap.email.required ? '*' : ''}
+                      </label>
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="name@gmail.com"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                        required={fieldsMap.email.required}
+                      />
+                    </div>
+                  )}
+
+                  {fieldsMap.subject.show && (
+                    <div>
+                      <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
+                        {t('বিষয়', 'Subject')} {fieldsMap.subject.required ? '*' : ''}
+                      </label>
+                      <input
+                        type="text"
+                        value={subject}
+                        onChange={(e) => setSubject(e.target.value)}
+                        placeholder={t('যেমন: অর্ডার বা সাইজ সংক্রান্ত প্রশ্ন', 'e.g. Order or sizing question')}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                        required={fieldsMap.subject.required}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {fieldsMap.message.show && (
+                <div>
+                  <label className="font-semibold text-[#1B1B1B] text-xs block mb-1.5">
+                    {t('আপনার মেসেজ', 'Message')} {fieldsMap.message.required ? '*' : ''}
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    placeholder={t('আপনার প্রশ্ন বা অনুরোধ এখানে লিখুন...', 'Write your question or inquiry here...')}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                    required={fieldsMap.message.required}
+                  />
+                </div>
+              )}
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="submit"
+                  className="w-full py-3.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{(block.buttonLabel || '').trim() || t('মেসেজ পাঠান', 'Send Message')}</span>
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   // Pair adjacent contact_details + contact_form into the clean side-by-side 12-col grid
   const renderedNodes: React.ReactNode[] = [];

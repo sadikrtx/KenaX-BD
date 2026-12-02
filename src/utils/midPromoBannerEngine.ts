@@ -133,6 +133,7 @@ export function normalizeMidPromoBanner(
     | 'panelTheme'
     | 'bgPreset'
     | 'customBgColor'
+    | 'customTextColor'
     | 'textColorPreset'
     | 'focalPoint'
     | 'couponCode'
@@ -225,6 +226,10 @@ export function normalizeMidPromoBanner(
       typeof src.customBgColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.customBgColor.trim())
         ? src.customBgColor.trim()
         : '#0E6B5C',
+    customTextColor:
+      typeof src.customTextColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.customTextColor.trim())
+        ? src.customTextColor.trim()
+        : '',
     textColorPreset: src.textColorPreset === 'dark' ? 'dark' : 'white',
     focalPoint: { x: fx, y: fy },
     couponCode: typeof src.couponCode === 'string' ? src.couponCode.trim() : '',

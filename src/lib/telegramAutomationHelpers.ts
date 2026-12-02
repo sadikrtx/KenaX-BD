@@ -39,13 +39,20 @@ export const TELEGRAM_MASTER_VARIABLES: TelegramVariableDef[] = [
   { token: 'orderId', labelBn: 'অর্ডার নম্বর', sourceBn: 'অর্ডার আইডি', sampleValue: 'KNX-2045' },
   { token: 'customerName', labelBn: 'কাস্টমারের নাম', sourceBn: 'অর্ডার / কাস্টমার প্রোফাইল', sampleValue: 'তানভীর আহমেদ' },
   { token: 'customerPhone', labelBn: 'কাস্টমারের ফোন', sourceBn: 'অর্ডার ডেলিভারি নম্বর', sampleValue: '01712-345678' },
-  { token: 'customerEmail', labelBn: 'কাস্টমারের ইমেইল', sourceBn: 'কাস্টমার অ্যাকাউন্ট', sampleValue: 'tanvir@example.com' },
+  { token: 'customerMobile', labelBn: 'কাস্টমারের মোবাইল', sourceBn: 'অর্ডার ডেলিভারি নম্বর', sampleValue: '01712-345678' },
+  { token: 'customerEmail', labelBn: 'কাস্টমারের ইমেইল', sourceBn: 'অর্ডার / কাস্টমার অ্যাকাউন্ট', sampleValue: 'tanvir@example.com' },
+  { token: 'fullAddress', labelBn: 'সম্পূর্ণ ঠিকানা', sourceBn: 'অর্ডার শিপিং ঠিকানা', sampleValue: 'বাড়ি ১২, রোড ৫, ধানমন্ডি, ঢাকা' },
   { token: 'customerAddress', labelBn: 'ডেলিভারি ঠিকানা', sourceBn: 'অর্ডার শিপিং ঠিকানা', sampleValue: 'বাড়ি ১২, রোড ৫, ধানমন্ডি, ঢাকা' },
+  { token: 'district', labelBn: 'জেলা', sourceBn: 'অর্ডার ঠিকানা', sampleValue: 'ঢাকা' },
+  { token: 'upazila', labelBn: 'উপজেলা / থানা', sourceBn: 'অর্ডার ঠিকানা', sampleValue: 'ধানমন্ডি' },
+  { token: 'division', labelBn: 'বিভাগ', sourceBn: 'অর্ডার ঠিকানা', sampleValue: 'ঢাকা' },
   { token: 'itemsList', labelBn: 'পণ্যের তালিকা', sourceBn: 'অর্ডারের আইটেম সমূহ', sampleValue: '১. প্রিমিয়াম পাঞ্জাবি (M) × ১ = ৳১,৩৮০' },
   { token: 'subtotal', labelBn: 'পণ্যের দাম (সাবটোটাল)', sourceBn: 'অর্ডার হিসাব', sampleValue: '৳১,৩৮০' },
   { token: 'deliveryCharge', labelBn: 'ডেলিভারি চার্জ', sourceBn: 'অর্ডার হিসাব', sampleValue: '৳১২০' },
+  { token: 'discount', labelBn: 'ডিসকাউন্ট', sourceBn: 'অর্ডার হিসাব', sampleValue: '৳১০০' },
   { token: 'discountAmount', labelBn: 'ডিসকাউন্ট', sourceBn: 'অর্ডার হিসাব', sampleValue: '৳১০০' },
   { token: 'totalAmount', labelBn: 'মোট টাকা', sourceBn: 'সাবটোটাল + ডেলিভারি − ডিসকাউন্ট', sampleValue: '৳১,৪০০' },
+  { token: 'paidAmount', labelBn: 'পরিশোধিত টাকা', sourceBn: 'অর্ডার পেমেন্ট', sampleValue: '৳৪০০' },
   { token: 'advancePaid', labelBn: 'অগ্রিম পরিশোধ', sourceBn: 'অর্ডার পেমেন্ট', sampleValue: '৳৪০০' },
   { token: 'dueAmount', labelBn: 'বাকি টাকা', sourceBn: 'মোট টাকা − অগ্রিম', sampleValue: '৳১,০০০' },
   { token: 'paymentMethod', labelBn: 'পেমেন্ট মাধ্যম', sourceBn: 'অর্ডার পেমেন্ট', sampleValue: 'ক্যাশ অন ডেলিভারি' },
@@ -53,6 +60,7 @@ export const TELEGRAM_MASTER_VARIABLES: TelegramVariableDef[] = [
   { token: 'statusMessage', labelBn: 'স্ট্যাটাস বার্তা', sourceBn: 'স্ট্যাটাস অনুযায়ী নোট', sampleValue: 'আপনার অর্ডারটি নিশ্চিত করা হয়েছে।' },
   { token: 'trackingInfo', labelBn: 'কুরিয়ার ট্র্যাকিং', sourceBn: 'কুরিয়ার বুকিং', sampleValue: 'Steadfast · SF-992817' },
   { token: 'orderDate', labelBn: 'তারিখ ও সময়', sourceBn: 'অর্ডার / ইভেন্টের সময়', sampleValue: '২৪ নভে ২০২৬, ২:৩০ PM' },
+  { token: 'orderTime', labelBn: 'অর্ডারের সময়', sourceBn: 'অর্ডার সময় (ঢাকা)', sampleValue: '২৪ নভে ২০২৬, ২:৩০ PM' },
   { token: 'time', labelBn: 'সময়', sourceBn: 'বর্তমান সময় (ঢাকা)', sampleValue: '২:৩০ PM' },
   { token: 'userName', labelBn: 'ব্যবহারকারীর নাম', sourceBn: 'রেজিস্ট্রেশন ফর্ম', sampleValue: 'রাফি হাসান' },
   { token: 'userPhone', labelBn: 'ব্যবহারকারীর ফোন', sourceBn: 'রেজিস্ট্রেশন ফর্ম', sampleValue: '01811-223344' },
@@ -436,10 +444,13 @@ export function buildRealOrderVariableValues(
     sampleMap.shopUrl = shopUrl;
     sampleMap.subtotal = formatMoney(subtotal, true);
     sampleMap.deliveryCharge = formatMoney(delivery, true);
+    sampleMap.discount = formatMoney(discount, true);
     sampleMap.discountAmount = formatMoney(discount, true);
     sampleMap.totalAmount = formatMoney(total, true);
+    sampleMap.paidAmount = formatMoney(advance, true);
     sampleMap.advancePaid = formatMoney(advance, true);
     sampleMap.dueAmount = formatMoney(due, true);
+    sampleMap.orderTime = nowStr;
     sampleMap.thresholdAmount = formatMoney(extra?.largeOrderThreshold || 5000, true);
     if (extra?.extraVars) {
       Object.assign(sampleMap, extra.extraVars);
@@ -492,26 +503,46 @@ export function buildRealOrderVariableValues(
     values[v.token] = v.sampleValue;
   }
 
+  const rawPhone = String(order.customerMobile || order.deliveryMobile || '').trim() || '—';
+  const resolvedFullAddress =
+    String(order.fullAddress || '').trim() || addressParts.join(', ') || '—';
+  const formattedOrderTime = order.orderDate
+    ? (() => {
+        const d = new Date(order.orderDate);
+        return Number.isNaN(d.getTime())
+          ? String(order.orderDate)
+          : d.toLocaleString('bn-BD', { timeZone: 'Asia/Dhaka' });
+      })()
+    : nowStr;
+
   Object.assign(values, {
     siteName,
     shopUrl,
     orderId: String(order.id || ''),
     customerName: String(order.customerName || 'কাস্টমার'),
-    customerPhone: String(order.customerMobile || order.deliveryMobile || ''),
-    customerEmail: String(order.customerEmail || ''),
-    customerAddress: addressParts.join(', ') || 'ঠিকানা দেওয়া হয়নি',
+    customerPhone: rawPhone,
+    customerMobile: rawPhone,
+    customerEmail: String(order.customerEmail || '—'),
+    district: String(order.district || '—'),
+    upazila: String(order.upazila || '—'),
+    division: String(order.division || '—'),
+    fullAddress: resolvedFullAddress,
+    customerAddress: resolvedFullAddress === '—' ? 'ঠিকানা দেওয়া হয়নি' : resolvedFullAddress,
     itemsList,
     subtotal: formatMoney(fin.subtotal, true),
     deliveryCharge: formatMoney(fin.deliveryCharge, true),
+    discount: formatMoney(fin.discount, true),
     discountAmount: formatMoney(fin.discount, true),
     totalAmount: formatMoney(fin.totalAmount, true),
+    paidAmount: formatMoney(fin.paidAmount, true),
     advancePaid: formatMoney(fin.paidAmount, true),
     dueAmount: fin.dueAmount === 0 ? '৳০ (পরিশোধিত)' : formatMoney(fin.dueAmount, true),
     paymentMethod: String(order.paymentMethod || 'ক্যাশ অন ডেলিভারি'),
     orderStatus: stageLabel,
     statusMessage: `আপনার অর্ডার #${order.id} এখন "${stageLabel}" অবস্থায় আছে।`,
     trackingInfo,
-    orderDate: order.orderDate || nowStr,
+    orderDate: formattedOrderTime,
+    orderTime: formattedOrderTime,
     date: dateStr,
     time: timeStr,
     courierName: String(order.courierName || 'কুরিয়ার নির্ধারিত নয়'),
@@ -555,7 +586,7 @@ export function renderTelegramTemplateForOrder(
   const { values, isSyntheticSample, arithmeticSummary } = buildRealOrderVariableValues(order, extra);
   const missingSet = new Set<string>();
 
-  const renderedHtml = String(templateHtml || '').replace(
+  const rawRenderedHtml = String(templateHtml || '').replace(
     /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g,
     (_m, token: string) => {
       const val = values[token];
@@ -566,6 +597,8 @@ export function renderTelegramTemplateForOrder(
       return escapeTelegramHtmlText(String(val));
     }
   );
+  // Prevent duplicate currency prefixes (e.g., template `৳{{subtotal}}` + `৳১,৩৮০` -> `৳১,৩৮০`)
+  const renderedHtml = rawRenderedHtml.replace(/৳\s*৳/g, '৳');
 
   const visualRuns = parseTelegramHtmlToRuns(renderedHtml);
   const plainText = stripTelegramHtmlToPlainText(renderedHtml);

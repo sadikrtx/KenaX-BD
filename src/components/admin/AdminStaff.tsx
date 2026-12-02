@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ActivityLog, Order, StaffUser, UserRole } from '../../types';
+import { subscribeToRoleDefinitionRegistry } from '../../lib/permissions';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   STAFF_ROLE_ORDER,
@@ -84,6 +85,12 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const isSuperAdmin = currentRole === 'super_admin';
+
+  // Re-render Staff counts immediately when Roles & Permissions config updates
+  const [, setRoleConfigRev] = useState(0);
+  useEffect(() => {
+    return subscribeToRoleDefinitionRegistry(() => setRoleConfigRev((n) => n + 1));
+  }, []);
 
   // Filter & pagination state
   const [searchQuery, setSearchQuery] = useState('');
@@ -567,7 +574,7 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                     <th className="py-3 px-3">{isBn ? 'রোল' : 'Role'}</th>
                     <th className="hidden xl:table-cell py-3 px-3">{isBn ? 'পারমিশন' : 'Permissions'}</th>
                     <th className="hidden 2xl:table-cell py-3 px-3">{isBn ? 'যোগদান' : 'Joined'}</th>
-                    <th className="hidden lg:table-cell py-3 px-3">{isBn ? 'সর্বশেষ লগইন' : 'Last Login'}</th>
+                    <th className="py-3 px-3">{isBn ? 'সর্বশেষ লগইন' : 'Last Login'}</th>
                     <th className="py-3 px-3">{isBn ? 'অবস্থা' : 'Status'}</th>
                     <th className="py-3 px-4 text-right">{isBn ? 'অ্যাকশন' : 'Actions'}</th>
                   </tr>
@@ -662,9 +669,16 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                         <td className="hidden xl:table-cell py-3.5 px-3 whitespace-nowrap text-xs font-bold text-slate-800 tabular-nums">
                           {perm.isFullAccess
                             ? isBn
-                              ? `${formatNum(perm.grantedCount, true)} (সব)`
-                              : `${perm.grantedCount} (All)`
-                            : formatNum(perm.grantedCount, isBn)}
+                              ? `${formatNum(perm.grantedCount, true)}/${formatNum(perm.totalCount, true)} (সব)`
+                              : `${perm.grantedCount}/${perm.totalCount} (All)`
+                            : `${formatNum(perm.grantedCount, isBn)}/${formatNum(perm.totalCount, isBn)}`}
+                          {perm.extraOverrideCount > 0 && (
+                            <span className="ml-1.5 text-[10.5px] font-semibold text-[#0F766E]">
+                              {isBn
+                                ? `+${formatNum(perm.extraOverrideCount, true)} অতিরিক্ত`
+                                : `+${perm.extraOverrideCount} extra`}
+                            </span>
+                          )}
                         </td>
 
                         {/* Joined */}
@@ -673,15 +687,19 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                         </td>
 
                         {/* Last Login */}
-                        <td className="hidden lg:table-cell py-3.5 px-3 text-xs whitespace-nowrap tabular-nums">
+                        <td className="py-3.5 px-3 text-xs whitespace-nowrap tabular-nums">
                           {onlineNow ? (
                             <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
                               <span className="w-2 h-2 rounded-full bg-emerald-600" />
                               {isBn ? 'এখন সক্রিয়' : 'Active now'}
                             </span>
-                          ) : (
+                          ) : staff.lastLogin ? (
                             <span className="text-slate-600">
                               {formatStaffDateTime(staff.lastLogin, isBn)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">
+                              {isBn ? 'কখনো লগইন করেননি' : 'Never logged in'}
                             </span>
                           )}
                         </td>
@@ -831,9 +849,13 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                         {isBn ? 'পারমিশন:' : 'Perms:'}{' '}
                         {perm.isFullAccess
                           ? isBn
-                            ? `${formatNum(perm.grantedCount, true)} (সব)`
-                            : `${perm.grantedCount} (All)`
-                          : formatNum(perm.grantedCount, isBn)}
+                            ? `${formatNum(perm.grantedCount, true)}/${formatNum(perm.totalCount, true)} (সব)`
+                            : `${perm.grantedCount}/${perm.totalCount} (All)`
+                          : `${formatNum(perm.grantedCount, isBn)}/${formatNum(perm.totalCount, isBn)}`}
+                        {perm.extraOverrideCount > 0 &&
+                          (isBn
+                            ? ` (+${formatNum(perm.extraOverrideCount, true)} অতিরিক্ত)`
+                            : ` (+${perm.extraOverrideCount} extra)`)}
                       </span>
                       {dupGroup && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-800 text-[11px] font-bold">
@@ -875,9 +897,13 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                             <span className="w-2 h-2 rounded-full bg-emerald-600" />
                             {isBn ? 'এখন সক্রিয়' : 'Active now'}
                           </span>
-                        ) : (
+                        ) : staff.lastLogin ? (
                           <span className="font-semibold text-slate-700 tabular-nums">
                             {formatStaffDateTime(staff.lastLogin, isBn)}
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-slate-400">
+                            {isBn ? 'কখনো লগইন করেননি' : 'Never logged in'}
                           </span>
                         )}
                       </div>

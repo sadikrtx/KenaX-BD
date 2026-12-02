@@ -13,6 +13,7 @@ import {
   Loader2,
   AlertTriangle,
   MessageSquare,
+  FlaskConical,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
@@ -29,6 +30,7 @@ import {
   getRuleJobGroup,
   type RuleJobGroup,
 } from '../../../lib/chatBotBrainEngine';
+import { evaluateChatBotRules } from '../../../lib/chatBotRuleMatcher';
 import { recordBotOrderLink, sendRealChatBotMessage } from '../../../lib/chatBotApiClient';
 
 interface ChatBotRuleMatrixPanelProps {
@@ -88,6 +90,30 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [editingRule, setEditingRule] = useState<ChatBotRule | null>(null);
+  const [batchTestResults, setBatchTestResults] = useState<Array<{
+    ruleId: string;
+    ruleName: string;
+    keyword: string;
+    passed: boolean;
+    matchedRuleId?: string;
+    replyPreview: string;
+  }> | null>(null);
+
+  const handleRunAllRulesBatchTest = () => {
+    const results = rules.map((rule) => {
+      const testKw = rule.keywords?.[0] || rule.nameBn || rule.name;
+      const match = evaluateChatBotRules(testKw, rules, siteSettings, 'bn');
+      return {
+        ruleId: rule.id,
+        ruleName: rule.nameBn || rule.name,
+        keyword: testKw,
+        passed: Boolean(match && (match.matchedRule.id === rule.id || rule.enabled === false)),
+        matchedRuleId: match?.matchedRule.id,
+        replyPreview: (match?.replyText || 'কোনো উত্তর মেলেনি').slice(0, 90),
+      };
+    });
+    setBatchTestResults(results);
+  };
   const [isNewRuleModal, setIsNewRuleModal] = useState(false);
 
   // Rule modal form fields
@@ -374,15 +400,63 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={openNewModal}
-          className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>নতুন রুল যোগ করুন</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRunAllRulesBatchTest}
+            className="h-9 px-3.5 rounded-lg border border-[#0F766E] bg-white hover:bg-[#FFF9EC] text-[#0F766E] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <FlaskConical className="w-4 h-4" />
+            <span>বট টেস্ট করুন ({rules.length} রুল)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>নতুন রুল যোগ করুন</span>
+          </button>
+        </div>
       </div>
+
+      {batchTestResults && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+              বট রুল টেস্ট ফলাফল: {batchTestResults.filter((r) => r.passed).length}/{batchTestResults.length} পাস
+            </div>
+            <button
+              type="button"
+              onClick={() => setBatchTestResults(null)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              বন্ধ করুন
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {batchTestResults.map((res) => (
+              <div
+                key={res.ruleId}
+                className={`p-2.5 rounded-xl border text-xs space-y-1 ${
+                  res.passed
+                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                    : 'bg-rose-50/70 border-rose-200 text-rose-950'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 font-bold">
+                  <span className="truncate">{res.ruleName}</span>
+                  <span>{res.passed ? 'পাস' : 'ফেল'}</span>
+                </div>
+                <div className="text-[11px] opacity-80 truncate">
+                  কীওয়ার্ড: “{res.keyword}” → {res.replyPreview}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Honest notice if Discount rule has mismatched stored category */}
       {mismatchedDiscountRules.length > 0 && (

@@ -1914,8 +1914,8 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed mb-3.5 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80">
               {t(
-                'হিসাবের নিয়ম: সফলতার হার = ডেলিভারি ÷ (ডেলিভারি + ফেরত + বাতিল) · রিটার্ন হার = ফেরত ÷ (ডেলিভারি + ফেরত) · লেজার, চার্ট ও হার একই অর্ডার সেট থেকে গণনা করা হয়েছে।',
-                'Rate definitions: Delivery Success = Delivered ÷ (Delivered + Returned + Cancelled) · Return Rate = Returned ÷ (Delivered + Returned) · Ledger counts, charts, and rates all read from the same order set.'
+                'হিসাবের নিয়ম (শুধু কনফার্মড অর্ডারে): সফলতার হার = ডেলিভার্ড ÷ কনফার্মড অর্ডার · ফেরত হার = ফেরত ÷ কনফার্মড অর্ডার (পেন্ডিং অর্ডার হিসাবের বাইরে)।',
+                'Rate basis (Confirmed orders only): Success Rate = Delivered ÷ Confirmed Orders · Return Rate = Returned ÷ Confirmed Orders (pending orders excluded).'
               )}
             </p>
 
@@ -2070,8 +2070,18 @@ export const AdminPerformanceOverview: React.FC<AdminPerformanceOverviewProps> =
                     <th className="py-2.5 px-2.5 text-center">{t('ডেলিভার্ড', 'Delivered')}</th>
                     <th className="py-2.5 px-2.5 text-center">{t('বাতিল', 'Cancelled')}</th>
                     <th className="py-2.5 px-2.5 text-center">{t('ফেরত', 'Returned')}</th>
-                    <th className="py-2.5 px-2.5 text-center">{t('সফলতার হার', 'Success Rate')}</th>
-                    <th className="py-2.5 px-2.5 text-center">{t('ফেরত হার', 'Return Rate')}</th>
+                    <th className="py-2.5 px-2.5 text-center">
+                      <div>{t('সফলতার হার', 'Success Rate')}</div>
+                      <div className="text-[9.5px] font-medium text-slate-500 dark:text-slate-400">
+                        {t('শুধু কনফার্মড অর্ডারে', 'Confirmed only')}
+                      </div>
+                    </th>
+                    <th className="py-2.5 px-2.5 text-center">
+                      <div>{t('ফেরত হার', 'Return Rate')}</div>
+                      <div className="text-[9.5px] font-medium text-slate-500 dark:text-slate-400">
+                        {t('শুধু কনফার্মড অর্ডারে', 'Confirmed only')}
+                      </div>
+                    </th>
                     <th className="py-2.5 px-2.5 text-center">{t('অডিট অ্যাকশন', 'Audit Actions')}</th>
                     <th className="py-2.5 px-3.5 text-right">{t('ডেলিভার্ড বিক্রি', 'Delivered Revenue')}</th>
                   </tr>

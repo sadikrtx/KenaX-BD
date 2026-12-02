@@ -4,7 +4,7 @@ import {
   Bell,
   Search,
   Plus,
-  ExternalLink,
+  Store,
   AlertTriangle,
   ShoppingCart,
   DollarSign,
@@ -14,6 +14,8 @@ import {
   LogOut,
   Globe,
   ShieldCheck,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { AdminTab } from './AdminSidebar';
 import {
@@ -27,6 +29,7 @@ import {
   CourierFraudReport,
 } from '../../types';
 import { ThemeToggle } from '../ThemeToggle';
+import { useTheme } from '../../context/ThemeContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { toBanglaDigits } from '../../utils/formatters';
 import {
@@ -92,7 +95,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   onOpenCustomer,
 }) => {
   const { language, toggleLanguage } = useLanguage();
+  const { isDark, toggleTheme } = useTheme();
   const isBn = language === 'bn';
+
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [isFraudQuickCheckOpen, setIsFraudQuickCheckOpen] = useState(false);
@@ -105,8 +110,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   const fraudQuickRef = useRef<HTMLDivElement>(null);
   const notifHoverTimer = useRef<NodeJS.Timeout | null>(null);
 
-  const HEADER_ICON_BTN_BASE =
-    'h-11 sm:h-10 w-[35px] min-[400px]:w-11 sm:w-10 rounded-xl flex items-center justify-center shrink-0 border transition-colors cursor-pointer';
+  // Equal 40x40 utility icon button styling
+  const UTIL_ICON_BTN =
+    'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]';
 
   const handleQuickReportChange = useCallback(
     (report: CourierFraudReport) => {
@@ -130,7 +136,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
         fraudQuickRef.current &&
         !fraudQuickRef.current.contains(e.target as Node) &&
         typeof window !== 'undefined' &&
-        window.innerWidth >= 640
+        window.innerWidth >= 768
       ) {
         setIsFraudQuickCheckOpen(false);
       }
@@ -175,10 +181,17 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
       setIsNotifOpen(false);
     }, 250);
   };
+
+  const openGlobalSearch = () => {
+    setIsNotifOpen(false);
+    setIsProfileMenuOpen(false);
+    setIsFraudQuickCheckOpen(false);
+    setIsGlobalSearchOpen(true);
+  };
+
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const getTabTitle = (tab: AdminTab) => {
-    const isBn = language === 'bn';
     switch (tab) {
       case 'overview': return isBn ? 'ড্যাশবোর্ড ওভারভিউ' : 'Dashboard Overview';
       case 'reports': return isBn ? 'রিপোর্ট ও বিশ্লেষণ' : 'Report & Analytics';
@@ -255,393 +268,524 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
     }
   };
 
-  return (
-    <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 h-16 px-2 sm:px-4 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-3">
-      {/* Left section: Lucide Menu toggle & breadcrumb/title */}
-      <div className="flex items-center gap-1.5 sm:gap-3 flex-1 min-w-0">
-        {/* Mobile toggle button */}
-        <button
-          type="button"
-          onClick={onOpenMobileMenu}
-          className={`${HEADER_ICON_BTN_BASE} lg:hidden bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80`}
-          aria-label={isBn ? 'মেনু খুলুন' : 'Open sidebar'}
-        >
-          <Menu className="w-[18px] h-[18px]" strokeWidth={1.9} />
-        </button>
+  const tabTitle = getTabTitle(currentTab);
+  const searchPlaceholder = isBn
+    ? 'অর্ডার, পণ্য বা কাস্টমার খুঁজুন...'
+    : 'Search orders, products, customers...';
 
-        {/* Desktop sidebar toggle button */}
-        {onToggleSidebarCollapse && (
+  return (
+    <header
+      data-testid="admin-top-header"
+      className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800"
+    >
+      {/* Row 1 (Desktop: Single 56px bar | Mobile: Menu + Title + Bell + Avatar) */}
+      <div className="h-14 px-3 md:px-5 lg:px-6 flex items-center gap-2 md:gap-4">
+        {/* Left: Sidebar Toggle + Page Title */}
+        <div className="flex items-center gap-2.5 min-w-0 flex-1 md:flex-initial">
+          {/* Mobile & Tablet Sidebar Drawer Toggle (< lg) */}
           <button
             type="button"
-            onClick={onToggleSidebarCollapse}
-            className="hidden lg:flex h-10 w-10 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-slate-700/80 transition-colors cursor-pointer items-center justify-center shrink-0"
-            title={
-              language === 'bn'
-                ? isSidebarCollapsed
-                  ? 'সাইডবার মেনু প্রসারিত করুন'
-                  : 'সাইডবার মেনু সংকুচিত করুন'
-                : isSidebarCollapsed
-                ? 'Expand Sidebar'
-                : 'Collapse Sidebar'
-            }
-            aria-label="Toggle sidebar collapse"
+            onClick={onOpenMobileMenu}
+            className={`${UTIL_ICON_BTN} lg:hidden`}
+            aria-label={isBn ? 'মেনু খুলুন' : 'Open sidebar'}
           >
             <Menu className="w-[18px] h-[18px]" strokeWidth={1.9} />
           </button>
-        )}
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500 font-medium hidden sm:flex">
-            <span>{isBn ? 'KenaX BD অ্যাডমিন' : 'KenaX BD Admin'}</span>
-            <span>/</span>
-            <span className="text-slate-600 dark:text-slate-300 truncate">{getTabTitle(currentTab)}</span>
-          </div>
-          <h1 className="text-sm sm:text-base lg:text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-tight truncate">
-            {getTabTitle(currentTab)}
+          {/* Desktop Sidebar Collapse Toggle (lg+) */}
+          {onToggleSidebarCollapse && (
+            <button
+              type="button"
+              onClick={onToggleSidebarCollapse}
+              className="hidden lg:flex w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 transition-colors cursor-pointer items-center justify-center shrink-0"
+              title={
+                isBn
+                  ? isSidebarCollapsed
+                    ? 'সাইডবার মেনু প্রসারিত করুন'
+                    : 'সাইডবার মেনু সংকুচিত করুন'
+                  : isSidebarCollapsed
+                  ? 'Expand Sidebar'
+                  : 'Collapse Sidebar'
+              }
+              aria-label="Toggle sidebar collapse"
+            >
+              <Menu className="w-[18px] h-[18px]" strokeWidth={1.9} />
+            </button>
+          )}
+
+          <h1
+            data-testid="admin-header-title"
+            className="text-[15px] md:text-base font-bold text-slate-900 dark:text-white tracking-tight leading-tight truncate md:max-w-[190px] lg:max-w-[230px]"
+          >
+            {tabTitle}
           </h1>
         </div>
-      </div>
 
-      {/* Right Section: Permanent Global Search, Quick actions & notification center */}
-      <div className="flex items-center gap-0.5 min-[390px]:gap-1 sm:gap-1.5 lg:gap-2 shrink-0">
-
-        {/* Quick Add Product button if on products or overview */}
-        {onOpenAddProduct && (currentTab === 'products' || currentTab === 'overview') && (
-          <button
-            onClick={onOpenAddProduct}
-            className="hidden sm:inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" strokeWidth={1.9} />
-            <span className="hidden md:inline">{isBn ? 'পণ্য যোগ করুন' : 'Add Product'}</span>
-          </button>
-        )}
-
-        {/* Live Store link */}
-        <button
-          onClick={onNavigateToStore}
-          className="hidden md:inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer border border-slate-200/70 dark:border-slate-700/80 shrink-0"
-        >
-          <ExternalLink className="w-4 h-4 text-slate-500 dark:text-slate-400" strokeWidth={1.9} />
-          <span className="hidden lg:inline">{isBn ? 'স্টোর দেখুন' : 'View Store'}</span>
-        </button>
-
-        {/* Permanent Global Search Icon Button (always visible in header, desktop & mobile) */}
+        {/* Desktop Search Field (ONE rounded field, flexible width up to ~420px) */}
         <button
           type="button"
-          onClick={() => {
-            setIsNotifOpen(false);
-            setIsProfileMenuOpen(false);
-            setIsFraudQuickCheckOpen(false);
-            setIsGlobalSearchOpen(true);
-          }}
-          data-testid="admin-header-search-button"
-          className={`${HEADER_ICON_BTN_BASE} ${
-            isGlobalSearchOpen
-              ? 'bg-[#0F766E] text-white border-[#0F766E]'
-              : 'bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80'
-          }`}
-          title={isBn ? 'খুঁজুন (Ctrl+K)' : 'Search (Ctrl+K)'}
+          onClick={openGlobalSearch}
+          data-testid="admin-header-search-desktop"
           aria-label={isBn ? 'গ্লোবাল সার্চ (Ctrl+K)' : 'Global Search (Ctrl+K)'}
           aria-keyshortcuts="Control+k Meta+k"
           aria-expanded={isGlobalSearchOpen}
+          className="hidden md:flex flex-1 max-w-[420px] min-w-[160px] h-10 px-3.5 rounded-full bg-slate-50 dark:bg-slate-800/90 hover:bg-slate-100/90 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 items-center gap-2.5 text-left transition-colors cursor-pointer"
         >
-          <Search className="w-[18px] h-[18px]" strokeWidth={1.9} />
+          <Search className="w-4 h-4 text-slate-400 shrink-0" strokeWidth={2} />
+          <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex-1">
+            {searchPlaceholder}
+          </span>
+          <kbd className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-400 shrink-0">
+            Ctrl K
+          </kbd>
         </button>
 
-        {/* Header Quick Check — Shield-Check Icon Button + Anchored Desktop Dropdown */}
-        <div ref={fraudQuickRef} className="relative shrink-0">
+        {/* Right Side: Clear breathing gap + Actions + Utility Group + Profile Avatar */}
+        <div className="ml-auto flex items-center gap-2 md:gap-3 shrink-0">
+          {/* Desktop "স্টোর দেখুন" Outlined Button with Store Icon */}
           <button
             type="button"
-            onClick={() => setIsFraudQuickCheckOpen((prev) => !prev)}
-            className={`${HEADER_ICON_BTN_BASE} ${
-              isFraudQuickCheckOpen
-                ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                : 'bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-[#0F766E] dark:text-teal-400 border-slate-200/70 dark:border-slate-700/80'
-            }`}
-            title={isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
-            aria-label={isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
-            aria-expanded={isFraudQuickCheckOpen}
+            data-testid="admin-header-view-store"
+            onClick={onNavigateToStore}
+            className="hidden md:inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <ShieldCheck className="w-[18px] h-[18px]" strokeWidth={1.9} />
+            <Store className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" strokeWidth={1.9} />
+            <span>{isBn ? 'স্টোর দেখুন' : 'View Store'}</span>
           </button>
 
-          {/* Desktop Anchored Compact Dropdown (ADDENDUM FC2 — NOT a giant centred modal) */}
-          {isFraudQuickCheckOpen && (
-            <div className="hidden sm:block absolute right-0 mt-2 w-[380px] md:w-[400px] max-h-[82vh] overflow-y-auto bg-[#FFF9EC] rounded-2xl border border-[#EAE0C8] shadow-2xl p-4 space-y-3 z-50">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-4 h-4" />
-                  </span>
-                  <h2 className="text-sm font-bold text-slate-900 truncate">
-                    {isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsFraudQuickCheckOpen(false)}
-                  className="min-h-[36px] min-w-[36px] rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-[#EAE0C8] flex items-center justify-center cursor-pointer shrink-0"
-                  aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+          {/* Desktop Fraud Checker Pill Button with ShieldCheck Icon + Label */}
+          <div ref={fraudQuickRef} className="hidden md:block relative shrink-0">
+            <button
+              type="button"
+              data-testid="admin-header-fraud-pill"
+              onClick={() => {
+                setIsNotifOpen(false);
+                setIsProfileMenuOpen(false);
+                setIsFraudQuickCheckOpen((prev) => !prev);
+              }}
+              aria-label={isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
+              aria-expanded={isFraudQuickCheckOpen}
+              className={`h-10 px-3.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isFraudQuickCheckOpen
+                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                  : 'bg-[#0F766E]/8 dark:bg-teal-950/50 hover:bg-[#0F766E]/15 dark:hover:bg-teal-950/80 text-[#0F766E] dark:text-teal-300 border-[#0F766E]/30 dark:border-teal-800'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" strokeWidth={2} />
+              <span>{isBn ? 'ফ্রড চেকার' : 'Fraud Checker'}</span>
+            </button>
 
-              <CourierFraudCheckSharedView
-                compact
-                siteSettings={siteSettings}
-                orders={orders}
-                customers={customers}
-                activeReport={quickCheckReport}
-                onReportChange={handleQuickReportChange}
-                selectedCourierId={null}
-                onNavigateToIntegration={() => {
-                  setIsFraudQuickCheckOpen(false);
-                  onSelectTab('integration-settings');
-                }}
-                onNavigateToOrdersWithPhone={(phone) => {
-                  setIsFraudQuickCheckOpen(false);
-                  if (onNavigateToOrdersWithPhone) {
-                    onNavigateToOrdersWithPhone(phone);
-                  } else {
-                    onSelectTab('orders');
-                  }
-                }}
-                onOpenFullPageWithReport={(report) => {
-                  setIsFraudQuickCheckOpen(false);
-                  if (onOpenCourierFraudWithReport) {
-                    onOpenCourierFraudWithReport(report);
-                  } else {
-                    onSelectTab('courier-fraud');
-                  }
-                }}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* (u) Header Quick-SMS Tool — appears ONLY while an SMS gateway is connected in Integration */}
-        <HeaderQuickSmsPopup
-          orders={orders}
-          customers={customers}
-          siteSettings={siteSettings}
-          triggerClassName={HEADER_ICON_BTN_BASE}
-        />
-
-        {/* Day / Night Theme Toggle */}
-        <ThemeToggle variant="compact" className={HEADER_ICON_BTN_BASE} />
-
-        {/* Global Language Switcher Icon Button */}
-        <button
-          type="button"
-          onClick={toggleLanguage}
-          className={`${HEADER_ICON_BTN_BASE} sm:w-auto sm:px-2.5 sm:gap-1.5 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80 font-extrabold text-xs`}
-          title={language === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-          aria-label={language === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-        >
-          <Globe className="w-[18px] h-[18px] text-emerald-600 dark:text-emerald-400 shrink-0" strokeWidth={1.9} />
-          <span className="hidden sm:inline text-[11px] font-black uppercase tracking-wider">
-            {language === 'bn' ? 'BN' : 'EN'}
-          </span>
-        </button>
-
-        {/* Notifications Dropdown — B2: Badge count strictly matches visible unread list items */}
-        <div
-          ref={notifRef}
-          onMouseEnter={handleNotifMouseEnter}
-          onMouseLeave={handleNotifMouseLeave}
-          className="relative shrink-0"
-        >
-          <button
-            onClick={() => setIsNotifOpen(!isNotifOpen)}
-            className={`relative ${HEADER_ICON_BTN_BASE} bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-700/80`}
-            aria-label={isBn ? 'বিজ্ঞপ্তি' : 'Notifications'}
-            aria-expanded={isNotifOpen}
-          >
-            <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
-            {unreadCount > 0 && (
-              <span
-                data-testid="header-notif-badge"
-                className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums"
-              >
-                {isBn ? toBanglaDigits(unreadCount) : unreadCount}
-              </span>
-            )}
-          </button>
-
-          {isNotifOpen && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden z-50">
-              <div className="px-4 py-3 bg-slate-900 dark:bg-slate-950 text-white flex items-center justify-between border-b border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-sky-400" />
-                  <span className="font-bold text-xs">{isBn ? 'বিজ্ঞপ্তি' : 'Notifications'}</span>
-                  {unreadCount > 0 && (
-                    <span className="px-1.5 py-0.5 bg-[#0F766E] text-white text-[10px] font-bold rounded-full tabular-nums">
-                      {isBn ? `${toBanglaDigits(unreadCount)}টি নতুন` : `${unreadCount} New`}
+            {/* Desktop Anchored Compact Dropdown (md+) */}
+            {isFraudQuickCheckOpen && (
+              <div className="hidden md:block absolute right-0 mt-2 w-[390px] max-h-[82vh] overflow-y-auto bg-[#FFF9EC] rounded-2xl border border-[#EAE0C8] shadow-2xl p-4 space-y-3 z-50">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-4 h-4" />
                     </span>
-                  )}
-                </div>
-                <button
-                  onClick={() => setIsNotifOpen(false)}
-                  className="text-slate-400 hover:text-white cursor-pointer"
-                  aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                {notifications.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-400">
-                    {isBn ? 'কোনো নতুন বিজ্ঞপ্তি নেই।' : 'No notifications yet.'}
+                    <h2 className="text-sm font-bold text-slate-900 truncate">
+                      {isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker'}
+                    </h2>
                   </div>
-                ) : (
-                  notifications.slice(0, 20).map((n) => {
-                    const timeStr = new Date(n.createdAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    });
-                    return (
-                      <div
-                        key={n.id}
-                        onClick={() => {
-                          onMarkNotificationRead(n.id);
-                          if (n.type === 'order') {
-                            if (n.id.startsWith('live-pending-') && onOpenPendingOrders) {
-                              onOpenPendingOrders();
-                            } else {
-                              onSelectTab('orders');
-                            }
-                          }
-                          if (n.type === 'stock') {
-                            if (onOpenLowStockInventory) onOpenLowStockInventory();
-                            else onSelectTab('inventory');
-                          }
-                          if (n.type === 'review') onSelectTab('reviews');
-                          if (n.type === 'payment') onSelectTab('payments');
-                          setIsNotifOpen(false);
-                        }}
-                        className={`p-3.5 text-xs transition-colors cursor-pointer flex items-start gap-3 ${
-                          n.isRead
-                            ? 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                            : 'bg-sky-50/60 dark:bg-sky-950/40 hover:bg-sky-50 dark:hover:bg-sky-950/60 font-medium'
-                        }`}
-                      >
-                        <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
-                          {getNotifIcon(n.type)}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-1 mb-0.5">
-                            <p className="font-bold text-slate-800 dark:text-slate-100 truncate">{n.title}</p>
-                            <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
-                              {isBn ? toBanglaDigits(timeStr) : timeStr}
-                            </span>
-                          </div>
-                          <p className="text-slate-600 dark:text-slate-300 text-[11px] leading-relaxed line-clamp-2">
-                            {n.message}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              {notifications.length > 0 && (
-                <div className="p-2 bg-slate-50 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800 text-center">
                   <button
-                    onClick={() => {
-                      notifications.forEach((n) => onMarkNotificationRead(n.id));
-                      setIsNotifOpen(false);
-                    }}
-                    className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+                    type="button"
+                    onClick={() => setIsFraudQuickCheckOpen(false)}
+                    className="min-h-[36px] min-w-[36px] rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-[#EAE0C8] flex items-center justify-center cursor-pointer shrink-0"
+                    aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
                   >
-                    {isBn ? 'সব পঠিত করুন' : 'Mark All as Read'}
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
-              )}
-            </div>
-          )}
-        </div>
 
-        {/* Staff Mini Avatar Dropdown */}
-        <div ref={profileRef} className="relative sm:pl-1.5 sm:border-l border-slate-200 dark:border-slate-800 shrink-0">
-          <button
-            onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}
-            className="h-11 sm:h-10 min-w-[35px] min-[400px]:min-w-[44px] sm:min-w-0 px-0.5 sm:px-1.5 rounded-xl flex items-center justify-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            aria-label={isBn ? 'অ্যাকাউন্ট মেনু' : 'Account menu'}
-          >
-            <div className="w-8 h-8 rounded-full bg-slate-900 dark:bg-sky-600 text-white font-bold flex items-center justify-center text-xs shadow-xs shrink-0">
-              {currentStaff?.name ? currentStaff.name.charAt(0).toUpperCase() : 'A'}
-            </div>
-            <div className="hidden xl:block text-left">
-              <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight truncate max-w-[120px]">
-                {currentStaff?.name || 'Staff User'}
-              </p>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 capitalize">{currentRole.replace('_', ' ')}</p>
-            </div>
-          </button>
-
-          {isProfileMenuOpen && (
-            <div className="absolute right-0 mt-2 w-56 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden z-50 py-1">
-              <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{currentStaff?.name}</p>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{currentStaff?.email}</p>
-              </div>
-
-              {onOpenChangePassword && (
-                <button
-                  onClick={() => {
-                    setIsProfileMenuOpen(false);
-                    onOpenChangePassword();
+                <CourierFraudCheckSharedView
+                  compact
+                  siteSettings={siteSettings}
+                  orders={orders}
+                  customers={customers}
+                  activeReport={quickCheckReport}
+                  onReportChange={handleQuickReportChange}
+                  selectedCourierId={null}
+                  onNavigateToIntegration={() => {
+                    setIsFraudQuickCheckOpen(false);
+                    onSelectTab('integration-settings');
                   }}
-                  className="w-full text-left px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2 cursor-pointer"
-                >
-                  <Key className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                  <span>{isBn ? 'পাসওয়ার্ড পরিবর্তন' : 'Change Password'}</span>
-                </button>
-              )}
+                  onNavigateToOrdersWithPhone={(phone) => {
+                    setIsFraudQuickCheckOpen(false);
+                    if (onNavigateToOrdersWithPhone) {
+                      onNavigateToOrdersWithPhone(phone);
+                    } else {
+                      onSelectTab('orders');
+                    }
+                  }}
+                  onOpenFullPageWithReport={(report) => {
+                    setIsFraudQuickCheckOpen(false);
+                    if (onOpenCourierFraudWithReport) {
+                      onOpenCourierFraudWithReport(report);
+                    } else {
+                      onSelectTab('courier-fraud');
+                    }
+                  }}
+                />
+              </div>
+            )}
+          </div>
 
-              <button
-                onClick={() => {
-                  setIsProfileMenuOpen(false);
-                  onNavigateToStore();
-                }}
-                className="w-full text-left px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2 cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                <span>{isBn ? 'স্টোর দেখুন' : 'View Store'}</span>
-              </button>
-
-              <div className="border-t border-slate-100 dark:border-slate-800 my-1"></div>
-
-              <button
-                onClick={() => {
-                  setIsProfileMenuOpen(false);
-                  onLogout();
-                }}
-                className="w-full text-left px-4 py-2.5 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-bold flex items-center gap-2 cursor-pointer transition-colors"
-                title={isBn ? 'লগ আউট করুন' : 'Log Out & Return to Home'}
-              >
-                <LogOut className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                <span>{isBn ? 'লগ আউট' : 'Log Out'}</span>
-              </button>
+          {/* Utility Group: Equal 40x40 Icon Buttons with even 8px (gap-2) spacing */}
+          <div
+            data-testid="admin-header-utility-group"
+            className="flex items-center gap-2 shrink-0"
+          >
+            {/* Desktop Quick-SMS (only renders when SMS gateway is connected) */}
+            <div className="hidden md:block shrink-0">
+              <HeaderQuickSmsPopup
+                orders={orders}
+                customers={customers}
+                siteSettings={siteSettings}
+                triggerClassName={UTIL_ICON_BTN}
+              />
             </div>
-          )}
+
+            {/* Desktop Dark Mode Toggle (40x40) */}
+            <div className="hidden md:block shrink-0">
+              <ThemeToggle variant="compact" className={UTIL_ICON_BTN} />
+            </div>
+
+            {/* Desktop Language Switcher (40x40) */}
+            <button
+              type="button"
+              data-testid="admin-header-language-desktop"
+              onClick={toggleLanguage}
+              className={`hidden md:flex ${UTIL_ICON_BTN} relative`}
+              title={isBn ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
+              aria-label={isBn ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
+            >
+              <Globe className="w-[18px] h-[18px] text-[#0F766E] dark:text-teal-400" strokeWidth={1.9} />
+              <span className="absolute -bottom-0.5 -right-0.5 px-1 rounded bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-[8.5px] font-black leading-[13px] tracking-tight">
+                {isBn ? 'BN' : 'EN'}
+              </span>
+            </button>
+
+            {/* Notifications Bell (40x40, visible on both Mobile Row 1 and Desktop; badge on Bell ONLY) */}
+            <div
+              ref={notifRef}
+              onMouseEnter={handleNotifMouseEnter}
+              onMouseLeave={handleNotifMouseLeave}
+              className="relative shrink-0"
+            >
+              <button
+                type="button"
+                data-testid="admin-header-notifications-btn"
+                onClick={() => {
+                  setIsProfileMenuOpen(false);
+                  setIsNotifOpen((prev) => !prev);
+                }}
+                className={`relative ${UTIL_ICON_BTN}`}
+                aria-label={isBn ? 'বিজ্ঞপ্তি' : 'Notifications'}
+                aria-expanded={isNotifOpen}
+              >
+                <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                {unreadCount > 0 && (
+                  <span
+                    data-testid="header-notif-badge"
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums ring-2 ring-white dark:ring-slate-900"
+                  >
+                    {isBn ? toBanglaDigits(unreadCount) : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {isNotifOpen && (
+                <div className="absolute right-0 mt-2 w-[calc(100vw-24px)] max-w-[380px] sm:w-96 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden z-50">
+                  <div className="px-4 py-3 bg-slate-900 dark:bg-slate-950 text-white flex items-center justify-between border-b border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-sky-400" />
+                      <span className="font-bold text-xs">{isBn ? 'বিজ্ঞপ্তি' : 'Notifications'}</span>
+                      {unreadCount > 0 && (
+                        <span className="px-1.5 py-0.5 bg-[#0F766E] text-white text-[10px] font-bold rounded-full tabular-nums">
+                          {isBn ? `${toBanglaDigits(unreadCount)}টি নতুন` : `${unreadCount} New`}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsNotifOpen(false)}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                      aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-400">
+                        {isBn ? 'কোনো নতুন বিজ্ঞপ্তি নেই।' : 'No notifications yet.'}
+                      </div>
+                    ) : (
+                      notifications.slice(0, 20).map((n) => {
+                        const timeStr = new Date(n.createdAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        });
+                        return (
+                          <div
+                            key={n.id}
+                            onClick={() => {
+                              onMarkNotificationRead(n.id);
+                              if (n.type === 'order') {
+                                if (n.id.startsWith('live-pending-') && onOpenPendingOrders) {
+                                  onOpenPendingOrders();
+                                } else {
+                                  onSelectTab('orders');
+                                }
+                              }
+                              if (n.type === 'stock') {
+                                if (onOpenLowStockInventory) onOpenLowStockInventory();
+                                else onSelectTab('inventory');
+                              }
+                              if (n.type === 'review') onSelectTab('reviews');
+                              if (n.type === 'payment') onSelectTab('payments');
+                              setIsNotifOpen(false);
+                            }}
+                            className={`p-3.5 text-xs transition-colors cursor-pointer flex items-start gap-3 ${
+                              n.isRead
+                                ? 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                                : 'bg-sky-50/60 dark:bg-sky-950/40 hover:bg-sky-50 dark:hover:bg-sky-950/60 font-medium'
+                            }`}
+                          >
+                            <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
+                              {getNotifIcon(n.type)}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-1 mb-0.5">
+                                <p className="font-bold text-slate-800 dark:text-slate-100 truncate">{n.title}</p>
+                                <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                  {isBn ? toBanglaDigits(timeStr) : timeStr}
+                                </span>
+                              </div>
+                              <p className="text-slate-600 dark:text-slate-300 text-[11px] leading-relaxed line-clamp-2">
+                                {n.message}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {notifications.length > 0 && (
+                    <div className="p-2 bg-slate-50 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800 text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          notifications.forEach((n) => onMarkNotificationRead(n.id));
+                          setIsNotifOpen(false);
+                        }}
+                        className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        {isBn ? 'সব পঠিত করুন' : 'Mark All as Read'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Profile Avatar & Dropdown Menu (Mobile houses View Store, Fraud Checker, Dark Mode, Language here) */}
+          <div ref={profileRef} className="relative md:pl-2 md:border-l border-slate-200 dark:border-slate-800 shrink-0">
+            <button
+              type="button"
+              data-testid="admin-header-profile-btn"
+              onClick={() => {
+                setIsNotifOpen(false);
+                setIsProfileMenuOpen((prev) => !prev);
+              }}
+              className="h-10 min-w-[40px] px-1 md:px-1.5 rounded-xl flex items-center justify-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              aria-label={isBn ? 'অ্যাকাউন্ট মেনু' : 'Account menu'}
+              aria-expanded={isProfileMenuOpen}
+            >
+              <div className="w-8 h-8 rounded-full bg-[#0F766E] text-white font-bold flex items-center justify-center text-xs shadow-xs shrink-0">
+                {currentStaff?.name ? currentStaff.name.charAt(0).toUpperCase() : 'A'}
+              </div>
+              <div className="hidden xl:block text-left">
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight truncate max-w-[116px]">
+                  {currentStaff?.name || 'Staff User'}
+                </p>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 capitalize">
+                  {currentRole.replace('_', ' ')}
+                </p>
+              </div>
+            </button>
+
+            {isProfileMenuOpen && (
+              <div
+                data-testid="admin-header-profile-menu"
+                className="absolute right-0 mt-2 w-64 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden z-50 py-1.5"
+              >
+                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {currentStaff?.name || 'Staff User'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {currentStaff?.email || currentRole.replace('_', ' ')}
+                  </p>
+                </div>
+
+                {/* Mobile & Quick Menu Utility Rows */}
+                <div className="py-1 border-b border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    data-testid="profile-menu-view-store"
+                    onClick={() => {
+                      setIsProfileMenuOpen(false);
+                      onNavigateToStore();
+                    }}
+                    className="w-full min-h-[42px] md:min-h-[38px] text-left px-4 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Store className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                    <span>{isBn ? 'স্টোর দেখুন' : 'View Store'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="profile-menu-fraud-checker"
+                    onClick={() => {
+                      setIsProfileMenuOpen(false);
+                      setIsFraudQuickCheckOpen(true);
+                    }}
+                    className="w-full min-h-[42px] md:min-h-[38px] text-left px-4 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                    <span>{isBn ? 'ফ্রড চেকার' : 'Fraud Checker'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="profile-menu-dark-mode"
+                    onClick={() => {
+                      toggleTheme();
+                    }}
+                    className="w-full min-h-[42px] md:min-h-[38px] text-left px-4 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center justify-between gap-2.5 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {isDark ? (
+                        <Sun className="w-4 h-4 text-amber-500 shrink-0" />
+                      ) : (
+                        <Moon className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                      )}
+                      <span>
+                        {isDark
+                          ? isBn
+                            ? 'লাইট মোড'
+                            : 'Light Mode'
+                          : isBn
+                          ? 'ডার্ক মোড'
+                          : 'Dark Mode'}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                      {isDark ? (isBn ? 'চালু' : 'On') : isBn ? 'বন্ধ' : 'Off'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="profile-menu-language"
+                    onClick={() => {
+                      toggleLanguage();
+                    }}
+                    className="w-full min-h-[42px] md:min-h-[38px] text-left px-4 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center justify-between gap-2.5 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Globe className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                      <span>{isBn ? 'ভাষা পরিবর্তন' : 'Language'}</span>
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E6F4F1] dark:bg-teal-950/60 text-[#0F766E] dark:text-teal-300">
+                      {isBn ? 'বাংলা → EN' : 'EN → বাংলা'}
+                    </span>
+                  </button>
+
+                  {onOpenAddProduct && (
+                    <button
+                      type="button"
+                      data-testid="profile-menu-add-product"
+                      onClick={() => {
+                        setIsProfileMenuOpen(false);
+                        onOpenAddProduct();
+                      }}
+                      className="w-full min-h-[42px] md:min-h-[38px] text-left px-4 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 text-[#F2A007] shrink-0" />
+                      <span>{isBn ? 'পণ্য যোগ করুন' : 'Add Product'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Account Actions */}
+                <div className="py-1">
+                  {onOpenChangePassword && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsProfileMenuOpen(false);
+                        onOpenChangePassword();
+                      }}
+                      className="w-full min-h-[42px] md:min-h-[38px] text-left px-4 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Key className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span>{isBn ? 'পাসওয়ার্ড পরিবর্তন' : 'Change Password'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsProfileMenuOpen(false);
+                      onLogout();
+                    }}
+                    className="w-full min-h-[42px] md:min-h-[38px] text-left px-4 py-2 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-bold flex items-center gap-2.5 cursor-pointer transition-colors"
+                    title={isBn ? 'লগ আউট করুন' : 'Log Out & Return to Home'}
+                  >
+                    <LogOut className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span>{isBn ? 'লগ আউট' : 'Log Out'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Mobile Compact Bottom Sheet (< 640px only; Desktop uses anchored dropdown above) */}
+      {/* Mobile Row 2: Full-width rounded search bar (< md only) */}
+      <div className="md:hidden px-3 pb-2.5">
+        <button
+          type="button"
+          onClick={openGlobalSearch}
+          data-testid="admin-header-search-mobile"
+          aria-label={isBn ? 'গ্লোবাল সার্চ' : 'Global Search'}
+          aria-expanded={isGlobalSearchOpen}
+          className="w-full h-10 px-3.5 rounded-full bg-slate-50 dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2.5 text-left transition-colors cursor-pointer"
+        >
+          <Search className="w-4 h-4 text-slate-400 shrink-0" strokeWidth={2} />
+          <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex-1">
+            {searchPlaceholder}
+          </span>
+        </button>
+      </div>
+
+      {/* Mobile Compact Bottom Sheet (< md only; Desktop md+ uses anchored dropdown above) */}
       {isFraudQuickCheckOpen && (
         <div
-          className="sm:hidden fixed inset-0 z-50 bg-slate-900/40 flex items-end justify-center"
+          data-testid="admin-header-fraud-mobile-sheet"
+          className="md:hidden fixed inset-0 z-50 bg-slate-900/40 flex items-end justify-center"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setIsFraudQuickCheckOpen(false);
             }
           }}
         >
-          <div className="w-full max-h-[86vh] overflow-y-auto bg-[#FFF9EC] rounded-t-2xl border-t border-[#EAE0C8] shadow-2xl p-4 space-y-3">
+          <div className="w-full max-h-[86vh] overflow-y-auto bg-[#FFF9EC] rounded-t-2xl border-t border-[#EAE0C8] shadow-2xl p-4 pb-[calc(env(safe-area-inset-bottom)+16px)] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-8 h-8 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
@@ -693,6 +837,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
           </div>
         </div>
       )}
+
       {/* Global Search Spotlight Modal / Mobile Full-Screen Sheet */}
       <AdminGlobalSearchModal
         isOpen={isGlobalSearchOpen}

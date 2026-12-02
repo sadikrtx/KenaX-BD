@@ -19,7 +19,7 @@ export const OrderStatusTabs: React.FC<OrderStatusTabsProps> = ({
       <div
         role="tablist"
         aria-label="Order Status Navigation"
-        className="flex items-center gap-1 overflow-x-auto px-3 sm:px-5 no-scrollbar scroll-smooth"
+        className="flex items-center gap-1 overflow-x-auto md:overflow-visible md:flex-wrap px-3 sm:px-5 no-scrollbar scroll-smooth"
       >
         {ORDER_STATUS_TABS.map((tab) => {
           const isActive = activeTab === tab.id;

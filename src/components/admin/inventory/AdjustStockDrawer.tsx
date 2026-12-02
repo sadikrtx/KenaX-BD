@@ -331,6 +331,30 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
 
     const chosenSupplier = suppliers.find((s) => s.id === selectedSupplierId);
 
+    // Check if routing a returned order directly to Damage (N3)
+    const selectedReturnedMatch = productReturnedOrders.find((r) => r.order.id === selectedOrderId);
+    let routeReturnedOrderToDamage: StockAdjustmentPayload['routeReturnedOrderToDamage'];
+    if (
+      movementType === 'damage' &&
+      selectedReturnedMatch &&
+      selectedReturnedMatch.order.returnStockDisposition !== 'damaged'
+    ) {
+      routeReturnedOrderToDamage = {
+        orderId: selectedReturnedMatch.order.id,
+        qty: Math.max(1, Math.round(Number(deltaQty) || selectedReturnedMatch.qty)),
+      };
+    }
+
+    // Block 0-change (or non-reducing) damage entries with a clear 1-line explanation
+    if (movementType === 'damage' && !routeReturnedOrderToDamage && previewDiff >= 0) {
+      setErrorMsg(
+        isBn
+          ? 'ড্যামেজ এন্ট্রিতে স্টক কমপক্ষে ১টি কমতে হবে — ০ পরিবর্তনে ড্যামেজ সেভ করা যাবে না।'
+          : 'Damage entries must reduce stock by at least 1 unit — 0-change damage cannot be saved.'
+      );
+      return;
+    }
+
     // Compute per-variant changes if variant mode active
     let variantChanges: StockAdjustmentPayload['variantChanges'];
     let cleanVariants: ProductVariant[] | undefined;
@@ -357,22 +381,12 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
         .filter((vc) => vc.changeAmount !== 0 || isVerifyMode);
     }
 
-    // Check if routing a returned order directly to Damage (N3)
-    const selectedReturnedMatch = productReturnedOrders.find((r) => r.order.id === selectedOrderId);
-    let routeReturnedOrderToDamage: StockAdjustmentPayload['routeReturnedOrderToDamage'];
-    let damagedDelta = movementType === 'damage' ? Math.abs(previewDiff) || Math.max(0, Math.round(Number(deltaQty) || 0)) : undefined;
-
-    if (
-      movementType === 'damage' &&
-      selectedReturnedMatch &&
-      selectedReturnedMatch.order.returnStockDisposition !== 'damaged'
-    ) {
-      routeReturnedOrderToDamage = {
-        orderId: selectedReturnedMatch.order.id,
-        qty: Math.max(1, Math.round(Number(deltaQty) || selectedReturnedMatch.qty)),
-      };
-      damagedDelta = routeReturnedOrderToDamage.qty;
-    }
+    const damagedDelta =
+      movementType === 'damage'
+        ? routeReturnedOrderToDamage
+          ? routeReturnedOrderToDamage.qty
+          : Math.abs(previewDiff)
+        : undefined;
 
     setSubmitting(true);
     try {

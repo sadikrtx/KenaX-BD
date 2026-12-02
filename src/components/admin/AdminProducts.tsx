@@ -33,6 +33,10 @@ import {
 } from 'lucide-react';
 import { AdminProductPriorityManager } from './AdminProductPriorityManager';
 import {
+  MobileActionOverflowMenu,
+  type MobileOverflowActionItem,
+} from './MobileActionOverflowMenu';
+import {
   BrandRecord,
   CartActivity,
   Order,
@@ -60,7 +64,8 @@ import {
   getOptimizedImageUrl,
   extractGoogleDriveFileId,
 } from '../../utils/imageOptimizer';
-import { getProductStockStatus } from '../../utils/stockUtils';
+import { getProductStockStatus, getAuthoritativeProductStock, isPlaceholderStock999 } from '../../utils/stockUtils';
+import { isGibberishOrEmptyText, isGibberishText } from '../../utils/catalogueSanitizer';
 import { computeProductOrderAndCartCounters } from '../../utils/inventoryEngine';
 import { computeUnifiedReturnAndDamageStats } from '../../utils/returnAnalytics';
 import { searchProductsInFirestore } from '../../lib/firestorePagination';
@@ -1015,9 +1020,9 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
 
   const renderStockCell = (product: Product) => {
     const status = getProductStockStatus(product);
-    const qty = Math.max(0, Math.round(Number(product.stock ?? 0)));
-    const isLowStock = status === 'in_stock' && qty > 0 && qty <= lowStockThreshold;
-    const isUncountedPlaceholder = status === 'in_stock' && qty === 999;
+    const qty = getAuthoritativeProductStock(product);
+    const isUncountedPlaceholder = isPlaceholderStock999(product);
+    const isLowStock = status === 'in_stock' && !isUncountedPlaceholder && qty > 0 && qty <= lowStockThreshold;
 
     const statusBadge =
       status === 'out_of_stock' ? (
@@ -1069,23 +1074,119 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
 
   const renderDisplayBrand = (product: Product): string => {
     const raw = String(product.brand || '').trim();
-    // Fix 8: Do not repeat the default placeholder "KenaX Verified" across all rows
-    if (!raw || raw.toLowerCase() === 'kenax verified') return '—';
+    if (!raw) return '—';
     return raw;
   };
 
+  const mobileOverflowActions: MobileOverflowActionItem[] = [
+    {
+      id: 'sort-popularity',
+      label: isBn ? 'জনপ্রিয়তা অনুযায়ী সাজান' : 'Sort by Popularity',
+      icon: (
+        <Flame
+          className={`w-4 h-4 ${
+            sortByPopularity ? 'text-[#F2A007] fill-[#F2A007]' : 'text-[#F2A007]'
+          }`}
+        />
+      ),
+      active: sortByPopularity,
+      onClick: () => {
+        setSortByPopularity((prev) => {
+          const next = !prev;
+          setProductSort(
+            next ? { key: 'popularity', dir: 'desc' } : { key: 'default', dir: 'desc' }
+          );
+          return next;
+        });
+      },
+    },
+    {
+      id: 'priority-ranking',
+      label: showPriorityManager
+        ? isBn
+          ? 'র‍্যাংকিং ম্যানেজার লুকান'
+          : 'Hide Priority Manager'
+        : isBn
+        ? 'পেইজ অগ্রাধিকার ও র‍্যাংকিং'
+        : 'Page Priority & Ranking',
+      icon: <ArrowUpDown className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />,
+      active: showPriorityManager,
+      tone: 'primary',
+      onClick: () => setShowPriorityManager((prev) => !prev),
+    },
+    ...(isSuperAdmin
+      ? [
+          {
+            id: 'staff-info',
+            label: isBn ? 'স্টাফ তথ্য (খরচ ও লাভ)' : 'Staff Info (Cost & Profit)',
+            icon: <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+            active: showStaffCostColumn,
+            tone: 'amber' as const,
+            onClick: () => setShowStaffCostColumn((prev) => !prev),
+          },
+        ]
+      : []),
+    ...(hasActiveFilters
+      ? [
+          {
+            id: 'reset-filters',
+            label: isBn ? 'সব ফিল্টার মুছুন' : 'Reset Filters',
+            icon: <RotateCcw className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+            tone: 'danger' as const,
+            onClick: resetAllFilters,
+          },
+        ]
+      : []),
+  ];
+
   return (
-    <div className="bg-[#FFF9EC] dark:bg-slate-950/60 rounded-3xl border border-[#EAE0C8] dark:border-slate-800 p-3 sm:p-5 space-y-5 min-w-0 max-w-full overflow-x-hidden">
-      {/* Non-blocking copy toast */}
+    <div className="bg-[#FFF9EC] dark:bg-slate-950/60 rounded-3xl border border-[#EAE0C8] dark:border-slate-800 p-3 sm:p-5 space-y-4 sm:space-y-5 min-w-0 max-w-full overflow-x-hidden">
+      {/* Non-blocking copy toast (lifted above mobile bottom nav) */}
       {copyToast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 max-w-sm bg-[#0F766E] text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-xs sm:text-sm font-semibold"
+          className="fixed bottom-20 md:bottom-5 right-4 sm:right-5 z-50 max-w-sm bg-[#0F766E] text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-xs sm:text-sm font-semibold"
         >
           <CheckCircle className="w-4 h-4 shrink-0" />
           <span className="truncate">{copyToast}</span>
         </div>
       )}
+
+      {/* Products Page Header: Title + Mobile Overflow Menu + Marigold Primary Add Product Button */}
+      <div
+        data-testid="products-page-header"
+        className="flex flex-col md:flex-row md:items-center md:justify-between gap-3"
+      >
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
+              {isBn ? 'পণ্য তালিকা' : 'Products'}
+            </h2>
+            <span className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 text-xs font-bold text-[#0F766E] dark:text-teal-400 tabular-nums shrink-0">
+              {formatNum(stockMetrics.all, isBn)}
+            </span>
+          </div>
+
+          <MobileActionOverflowMenu
+            items={mobileOverflowActions}
+            ariaLabel={isBn ? 'পণ্য পৃষ্ঠার আরও অ্যাকশন' : 'More product actions'}
+            sheetTitle={isBn ? 'পণ্য অ্যাকশন' : 'Product Actions'}
+            testId="products-mobile-overflow"
+          />
+        </div>
+
+        {canCreate && (
+          <button
+            type="button"
+            data-testid="products-page-add-btn"
+            onClick={onOpenAddProduct}
+            className="w-full md:w-auto min-h-[44px] md:min-h-[40px] px-4 py-2.5 md:py-2 rounded-xl bg-[#F2A007] hover:bg-[#D98F06] active:bg-[#C27F05] text-slate-950 font-extrabold text-sm md:text-xs inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+            <span>{isBn ? '+ পণ্য যোগ করুন' : '+ Add Product'}</span>
+          </button>
+        )}
+      </div>
 
       {/* Quick Inventory Status Pills */}
       <div className="flex flex-wrap items-center gap-2">
@@ -1208,10 +1309,14 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
         isBn={isBn}
       />
 
-      {/* Filters & Action Bar (Single Add Product button in header on desktop; sm:hidden fallback only on phones) */}
-      <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 space-y-3">
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5">
-          <div className="relative flex-1 min-w-0 lg:max-w-md">
+      {/* Filters & Action Bar — Clean stacked rows on mobile (zero overlap, zero horizontal scroll) */}
+      <div
+        data-testid="products-filter-toolbar"
+        className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 space-y-3"
+      >
+        {/* Row 1: Search Bar on its OWN full-width row on mobile */}
+        <div className="w-full">
+          <div className="relative w-full lg:max-w-lg">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
               type="text"
@@ -1222,7 +1327,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                   ? 'পণ্যের নাম, SKU (#KB-...), ব্র্যান্ড বা ক্যাটাগরি খুঁজুন'
                   : 'Search by product title, SKU (#KB-...), brand or category'
               }
-              className="w-full pl-9 pr-8 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white bg-[#FFF9EC]/50 dark:bg-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E]"
+              className="w-full min-h-[42px] lg:min-h-[38px] pl-9 pr-9 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white bg-[#FFF9EC]/50 dark:bg-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
             />
             {searchQuery && (
               <button
@@ -1231,33 +1336,112 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                 aria-label={isBn ? 'অনুসন্ধান মুছুন' : 'Clear search'}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             )}
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Unified Taxonomy Source Category filter (synced with Categories tab) */}
-            <select
-              value={categoryFilter}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                setSubcategoryPathFilter(null);
-              }}
-              aria-label={isBn ? 'ক্যাটাগরি ফিল্টার' : 'Category filter'}
-              className="px-2.5 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
-            >
-              <option value="all">
-                {isBn
-                  ? `সকল ক্যাটাগরি (${formatNum(availableCategories.length, true)})`
-                  : `All Categories (${availableCategories.length})`}
+        {/* Row 2: Filter Selects cleanly stacked in responsive grid on phones, wrapping row on desktop */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-stretch lg:items-center gap-2.5">
+          {/* Unified Taxonomy Source Category filter (synced with Categories tab) */}
+          <select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setSubcategoryPathFilter(null);
+            }}
+            aria-label={isBn ? 'ক্যাটাগরি ফিল্টার' : 'Category filter'}
+            className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+          >
+            <option value="all">
+              {isBn
+                ? `সকল ক্যাটাগরি (${formatNum(availableCategories.length, true)})`
+                : `All Categories (${availableCategories.length})`}
+            </option>
+            {availableCategories.map((c) => (
+              <option key={c.id} value={c.name}>
+                {c.name} ({formatNum(c.count, isBn)})
               </option>
-              {availableCategories.map((c) => (
-                <option key={c.id} value={c.name}>
-                  {c.name} ({formatNum(c.count, isBn)})
+            ))}
+          </select>
+
+          {/* Brand filter */}
+          <select
+            value={brandFilter}
+            onChange={(e) => setBrandFilter(e.target.value)}
+            aria-label={isBn ? 'ব্র্যান্ড ফিল্টার' : 'Brand filter'}
+            className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+          >
+            <option value="all">{isBn ? 'সব ব্র্যান্ড' : 'All Brands'}</option>
+            {activeBrandFilterOptions.map(({ brand, count }) => (
+              <option key={brand.id} value={brand.id}>
+                {brand.name} ({formatNum(count, isBn)})
+              </option>
+            ))}
+            <option value="__unbranded__">
+              {isBn
+                ? `ব্র্যান্ড নেই (${formatNum(unbrandedProductsCount, true)})`
+                : `No Brand (${unbrandedProductsCount})`}
+            </option>
+          </select>
+
+          {/* Supplier filter (strictly RBAC-gated) */}
+          {canViewSupplier && (
+            <select
+              value={supplierFilter}
+              onChange={(e) => setSupplierFilter(e.target.value)}
+              aria-label={isBn ? 'সাপ্লায়ার ফিল্টার' : 'Supplier filter'}
+              className="w-full lg:w-auto lg:max-w-[220px] min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+            >
+              <option value="all">{isBn ? 'সব সাপ্লায়ার' : 'All Suppliers'}</option>
+              {supplierFilterOptions.options.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.name} ({formatNum(opt.count, isBn)})
+                </option>
+              ))}
+              <option value="__unsourced__">
+                {isBn
+                  ? `সাপ্লায়ার ছাড়া (${formatNum(supplierFilterOptions.unsourcedCount, true)})`
+                  : `No Supplier (${supplierFilterOptions.unsourcedCount})`}
+              </option>
+            </select>
+          )}
+
+          {/* Stock Status Filter */}
+          <select
+            value={stockFilter}
+            onChange={(e) => setStockFilter(e.target.value)}
+            aria-label={isBn ? 'স্টক অবস্থা ফিল্টার' : 'Stock status filter'}
+            className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+          >
+            <option value="all">{isBn ? 'সকল স্টক অবস্থা' : 'All Statuses'}</option>
+            <option value="in_stock">{isBn ? 'ইন স্টক' : 'In Stock'}</option>
+            <option value="out_of_stock">{isBn ? 'আউট অফ স্টক' : 'Out of Stock'}</option>
+            <option value="upcoming">{isBn ? 'আপকামিং' : 'Upcoming'}</option>
+          </select>
+
+          {/* Data-driven Badge filter */}
+          {availableBadgeOptions.length > 0 && (
+            <select
+              value={baseTagFilter}
+              onChange={(e) => setBaseTagFilter(e.target.value)}
+              aria-label={isBn ? 'ব্যাজ ফিল্টার' : 'Badge filter'}
+              className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+            >
+              <option value="all">{isBn ? 'সকল ব্যাজ' : 'All Badges'}</option>
+              {availableBadgeOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>
+          )}
+        </div>
+
+        {/* Active Subcategory / Variant Chips (when applied) */}
+        {(subcategoryPathFilter || variantTypeFilter) && (
+          <div className="flex flex-wrap items-center gap-2">
             {subcategoryPathFilter && (
               <button
                 type="button"
@@ -1285,181 +1469,101 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
+          </div>
+        )}
 
-            {/* Brand filter (Part 1f: All Brands / each active brand / No Brand) */}
-            <select
-              value={brandFilter}
-              onChange={(e) => setBrandFilter(e.target.value)}
-              aria-label={isBn ? 'ব্র্যান্ড ফিল্টার' : 'Brand filter'}
-              className="px-2.5 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
-            >
-              <option value="all">{isBn ? 'সব ব্র্যান্ড' : 'All Brands'}</option>
-              {activeBrandFilterOptions.map(({ brand, count }) => (
-                <option key={brand.id} value={brand.id}>
-                  {brand.name} ({formatNum(count, isBn)})
-                </option>
-              ))}
-              <option value="__unbranded__">
-                {isBn
-                  ? `ব্র্যান্ড নেই (${formatNum(unbrandedProductsCount, true)})`
-                  : `No Brand (${unbrandedProductsCount})`}
-              </option>
-            </select>
+        {/* Row 3: Desktop Secondary Action Buttons (Mobile accesses these cleanly via top-right "⋯" menu) */}
+        <div className="hidden md:flex flex-wrap items-center gap-2 pt-2.5 border-t border-[#EAE0C8]/70 dark:border-slate-800">
+          {/* Sort by Popularity Switch */}
+          <button
+            type="button"
+            onClick={() => {
+              setSortByPopularity((prev) => {
+                const next = !prev;
+                setProductSort(next ? { key: 'popularity', dir: 'desc' } : { key: 'default', dir: 'desc' });
+                return next;
+              });
+            }}
+            className={`px-3 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer border ${
+              sortByPopularity
+                ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-[#EAE0C8] dark:border-slate-700 hover:border-[#0F766E]'
+            }`}
+            title={
+              isBn
+                ? 'কাস্টমারদের কার্ট যোগ এবং অর্ডার সংখ্যার ভিত্তিতে পণ্য সাজান'
+                : 'Sort products by customer cart additions and orders'
+            }
+          >
+            <Flame
+              className={`w-3.5 h-3.5 shrink-0 ${
+                sortByPopularity ? 'text-[#F2A007] fill-[#F2A007]' : 'text-[#F2A007]'
+              }`}
+            />
+            <span>{isBn ? 'জনপ্রিয়তা অনুযায়ী সাজান' : 'Sort by Popularity'}</span>
+          </button>
 
-            {/* Supplier filter (strictly RBAC-gated to staff with products.view + suppliers.view) */}
-            {canViewSupplier && (
-              <select
-                value={supplierFilter}
-                onChange={(e) => setSupplierFilter(e.target.value)}
-                aria-label={isBn ? 'সাপ্লায়ার ফিল্টার' : 'Supplier filter'}
-                className="px-2.5 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E] max-w-[200px]"
-              >
-                <option value="all">{isBn ? 'সব সাপ্লায়ার' : 'All Suppliers'}</option>
-                {supplierFilterOptions.options.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.name} ({formatNum(opt.count, isBn)})
-                  </option>
-                ))}
-                <option value="__unsourced__">
-                  {isBn
-                    ? `সাপ্লায়ার ছাড়া (${formatNum(supplierFilterOptions.unsourcedCount, true)})`
-                    : `No Supplier (${supplierFilterOptions.unsourcedCount})`}
-                </option>
-              </select>
-            )}
+          {/* Page Priority & Ranking in Deep Teal #0F766E */}
+          <button
+            type="button"
+            onClick={() => setShowPriorityManager(!showPriorityManager)}
+            title={priorityTooltip}
+            aria-label={priorityTooltip}
+            className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 border ${
+              showPriorityManager
+                ? 'bg-[#0B5D56] text-white border-[#F2A007]'
+                : 'bg-[#0F766E] hover:bg-[#0B5D56] text-white border-[#0F766E]'
+            }`}
+          >
+            <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {showPriorityManager
+                ? isBn
+                  ? 'র‍্যাংকিং ম্যানেজার লুকান'
+                  : 'Hide Priority Manager'
+                : isBn
+                ? 'পেইজ অগ্রাধিকার ও র‍্যাংকিং'
+                : 'Page Priority & Ranking'}
+            </span>
+          </button>
 
-            <select
-              value={stockFilter}
-              onChange={(e) => setStockFilter(e.target.value)}
-              aria-label={isBn ? 'স্টক অবস্থা ফিল্টার' : 'Stock status filter'}
-              className="px-2.5 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
-            >
-              <option value="all">{isBn ? 'সকল স্টক অবস্থা' : 'All Statuses'}</option>
-              <option value="in_stock">{isBn ? 'ইন স্টক' : 'In Stock'}</option>
-              <option value="out_of_stock">{isBn ? 'আউট অফ স্টক' : 'Out of Stock'}</option>
-              <option value="upcoming">{isBn ? 'আপকামিং' : 'Upcoming'}</option>
-            </select>
-
-            {/* Fix 4: Data-driven Badge filter */}
-            {availableBadgeOptions.length > 0 && (
-              <select
-                value={baseTagFilter}
-                onChange={(e) => setBaseTagFilter(e.target.value)}
-                aria-label={isBn ? 'ব্যাজ ফিল্টার' : 'Badge filter'}
-                className="px-2.5 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
-              >
-                <option value="all">{isBn ? 'সকল ব্যাজ' : 'All Badges'}</option>
-                {availableBadgeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {/* Sort by Popularity Switch */}
+          {/* Super-Admin-only Staff Cost column toggle */}
+          {isSuperAdmin && (
             <button
               type="button"
-              onClick={() => {
-                setSortByPopularity((prev) => {
-                  const next = !prev;
-                  setProductSort(next ? { key: 'popularity', dir: 'desc' } : { key: 'default', dir: 'desc' });
-                  return next;
-                });
-              }}
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer border ${
-                sortByPopularity
-                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-[#EAE0C8] dark:border-slate-700 hover:border-[#0F766E]'
-              }`}
+              onClick={() => setShowStaffCostColumn((prev) => !prev)}
+              aria-pressed={showStaffCostColumn}
               title={
                 isBn
-                  ? 'কাস্টমারদের কার্ট যোগ এবং অর্ডার সংখ্যার ভিত্তিতে পণ্য সাজান'
-                  : 'Sort products by customer cart additions and orders'
+                  ? 'শুধুমাত্র সুপার অ্যাডমিনের জন্য আসল খরচ ও লাভের কলাম দেখান বা লুকান'
+                  : 'Super Admin only: show or hide original cost and profit column'
               }
-            >
-              <Flame
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  sortByPopularity ? 'text-[#F2A007] fill-[#F2A007]' : 'text-[#F2A007]'
-                }`}
-              />
-              <span>{isBn ? 'জনপ্রিয়তা অনুযায়ী সাজান' : 'Sort by Popularity'}</span>
-            </button>
-
-            {/* Fix 10: Page Priority & Ranking in Deep Teal #0F766E with explanatory tooltip & aria-label */}
-            <button
-              type="button"
-              onClick={() => setShowPriorityManager(!showPriorityManager)}
-              title={priorityTooltip}
-              aria-label={priorityTooltip}
-              className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 border ${
-                showPriorityManager
-                  ? 'bg-[#0B5D56] text-white border-[#F2A007]'
-                  : 'bg-[#0F766E] hover:bg-[#0B5D56] text-white border-[#0F766E]'
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer border shrink-0 ${
+                showStaffCostColumn
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-[#EAE0C8] dark:border-slate-700 hover:border-[#0F766E]'
               }`}
             >
-              <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {showPriorityManager
-                  ? isBn
-                    ? 'র‍্যাংকিং ম্যানেজার লুকান'
-                    : 'Hide Priority Manager'
-                  : isBn
-                  ? 'পেইজ অগ্রাধিকার ও র‍্যাংকিং'
-                  : 'Page Priority & Ranking'}
-              </span>
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>{isBn ? 'স্টাফ তথ্য' : 'Staff Info'}</span>
+              {showStaffCostColumn ? (
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+              )}
             </button>
+          )}
 
-            {/* Fix 6: Super-Admin-only Staff Cost column toggle (default OFF; hidden for all other roles) */}
-            {isSuperAdmin && (
-              <button
-                type="button"
-                onClick={() => setShowStaffCostColumn((prev) => !prev)}
-                aria-pressed={showStaffCostColumn}
-                title={
-                  isBn
-                    ? 'শুধুমাত্র সুপার অ্যাডমিনের জন্য আসল খরচ ও লাভের কলাম দেখান বা লুকান'
-                    : 'Super Admin only: show or hide original cost and profit column'
-                }
-                className={`px-3 py-2 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer border shrink-0 ${
-                  showStaffCostColumn
-                    ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-[#EAE0C8] dark:border-slate-700 hover:border-[#0F766E]'
-                }`}
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>{isBn ? 'স্টাফ তথ্য' : 'Staff Info'}</span>
-                {showStaffCostColumn ? (
-                  <Eye className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                )}
-              </button>
-            )}
-
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={resetAllFilters}
-                className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-400 border border-[#0F766E]/30 hover:bg-[#0F766E] hover:text-white transition-colors inline-flex items-center gap-1 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{isBn ? 'ফিল্টার মুছুন' : 'Reset'}</span>
-              </button>
-            )}
-
-            {/* Mobile-only Add Product button (Header button is hidden below sm, so never duplicated) */}
-            {canCreate && (
-              <button
-                type="button"
-                onClick={onOpenAddProduct}
-                className="sm:hidden px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{isBn ? 'নতুন পণ্য যোগ করুন' : 'Add Product'}</span>
-              </button>
-            )}
-          </div>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-400 border border-[#0F766E]/30 hover:bg-[#0F766E] hover:text-white transition-colors inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{isBn ? 'ফিল্টার মুছুন' : 'Reset'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1630,6 +1734,14 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                                   >
                                     <ImageOff className="w-2.5 h-2.5 shrink-0" />
                                     <span>{isBn ? 'ছবি নেই' : 'No image'}</span>
+                                  </span>
+                                )}
+                                {(isGibberishOrEmptyText(product.description) || isGibberishText(product.shortDescription)) && (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                                    title={isBn ? 'পণ্যের বিবরণ অসম্পূর্ণ বা এলোমেলো' : 'Product description is missing or needs editing'}
+                                  >
+                                    <span>{isBn ? 'বিবরণ বাকি' : 'Copy pending'}</span>
                                   </span>
                                 )}
                                 <button

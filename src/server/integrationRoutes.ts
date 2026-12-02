@@ -2201,6 +2201,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         lastTestedAt: now,
         lastTestOk: true,
         lastTestMessageBn: testRes.messageBn,
+        lastSuccessAt: now,
         lastActivityAt: prevRec?.lastActivityAt || null,
         lastActivitySummary: prevRec?.lastActivitySummary || null,
         publicConfig: finalPublic,
@@ -2247,6 +2248,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       customConn.lastTestedAt = now;
       customConn.lastTestOk = true;
       customConn.lastTestMessageBn = testRes.messageBn;
+      customConn.lastSuccessAt = now;
       store.writeRegistry(reg);
       await syncPermissionSectionToFirestore(customConn.permissionsSectionKey, true, actorName);
     } else if (customCourier) {
@@ -2258,6 +2260,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       customCourier.lastTestedAt = now;
       customCourier.lastTestOk = true;
       customCourier.lastTestMessageBn = testRes.messageBn;
+      customCourier.lastSuccessAt = now;
       store.writeRegistry(reg);
       await syncPermissionSectionToFirestore('DeliveryAndCouriers', true, actorName);
     }
@@ -2318,6 +2321,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         rec.lastTestedAt = now;
         rec.lastTestOk = true;
         rec.lastTestMessageBn = testRes.messageBn;
+        rec.lastSuccessAt = now;
         if (testRes.publicPatch) rec.publicConfig = { ...rec.publicConfig, ...testRes.publicPatch };
         if (testRes.extraMetrics) rec.extraMetrics = { ...(rec.extraMetrics || {}), ...testRes.extraMetrics };
         rec.updatedAt = now;
@@ -2327,12 +2331,14 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         customConn.lastTestedAt = now;
         customConn.lastTestOk = true;
         customConn.lastTestMessageBn = testRes.messageBn;
+        customConn.lastSuccessAt = now;
         store.writeRegistry(reg);
       } else if (customCourier) {
         customCourier.status = testRes.status;
         customCourier.lastTestedAt = now;
         customCourier.lastTestOk = true;
         customCourier.lastTestMessageBn = testRes.messageBn;
+        customCourier.lastSuccessAt = now;
         store.writeRegistry(reg);
       }
       logAction(req, 'Integration Test Passed', id, `${displayName} পরীক্ষা সফল: ${testRes.messageBn}`);
@@ -2508,6 +2514,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       rec.lastTestedAt = now;
       rec.lastTestOk = true;
       rec.lastTestMessageBn = testRes.messageBn;
+      rec.lastSuccessAt = now;
       if (testRes.publicPatch) rec.publicConfig = { ...rec.publicConfig, ...testRes.publicPatch };
       if (testRes.extraMetrics) rec.extraMetrics = { ...(rec.extraMetrics || {}), ...testRes.extraMetrics };
       rec.updatedAt = now;
@@ -2518,6 +2525,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       customConn.lastTestedAt = now;
       customConn.lastTestOk = true;
       customConn.lastTestMessageBn = testRes.messageBn;
+      customConn.lastSuccessAt = now;
       store.writeRegistry(reg);
     } else if (customCourier) {
       customCourier.disconnected = false;
@@ -2525,6 +2533,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       customCourier.lastTestedAt = now;
       customCourier.lastTestOk = true;
       customCourier.lastTestMessageBn = testRes.messageBn;
+      customCourier.lastSuccessAt = now;
       store.writeRegistry(reg);
     }
 
@@ -2590,6 +2599,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       rec.lastTestedAt = now;
       rec.lastTestOk = true;
       rec.lastTestMessageBn = testRes.messageBn;
+      rec.lastSuccessAt = now;
       if (testRes.publicPatch) rec.publicConfig = { ...rec.publicConfig, ...testRes.publicPatch };
       if (testRes.extraMetrics) rec.extraMetrics = { ...(rec.extraMetrics || {}), ...testRes.extraMetrics };
       rec.updatedAt = now;
@@ -2601,6 +2611,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       customConn.lastTestedAt = now;
       customConn.lastTestOk = true;
       customConn.lastTestMessageBn = testRes.messageBn;
+      customConn.lastSuccessAt = now;
       store.writeRegistry(reg);
     } else if (customCourier) {
       customCourier.secretMeta = secretMeta;
@@ -2609,6 +2620,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       customCourier.lastTestedAt = now;
       customCourier.lastTestOk = true;
       customCourier.lastTestMessageBn = testRes.messageBn;
+      customCourier.lastSuccessAt = now;
       store.writeRegistry(reg);
     }
 

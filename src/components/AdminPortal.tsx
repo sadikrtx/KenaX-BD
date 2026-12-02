@@ -6,6 +6,7 @@ import {
   VALID_ADMIN_TABS,
 } from './admin/AdminSidebar';
 import { AdminHeader } from './admin/AdminHeader';
+import { AdminMobileBottomNav } from './admin/AdminMobileBottomNav';
 import { AdminSectionSkeleton } from './admin/AdminSectionSkeleton';
 import { adminDataCache } from '../lib/adminCache';
 import { getCollectionTotalCount } from '../lib/firestorePagination';
@@ -132,17 +133,21 @@ const ProductEditorPage = lazyWithRetry(() => import('./admin/products/ProductEd
 const ProductPerformancePage = lazyWithRetry(() => import('./admin/products/ProductPerformancePage').then(m => ({ default: m.ProductPerformancePage })));
 const CustomerPerformancePage = lazyWithRetry(() => import('./admin/customers/CustomerPerformancePage').then(m => ({ default: m.CustomerPerformancePage })));
 import { normalizeCustomerPhone } from './admin/customers/customerIdentityEngine';
-import {
-  triggerOrderStatusChangeWorkflow,
-  triggerSuperAdminAuditAlert,
-} from '../lib/emailService';
-import {
-  triggerTelegramOrderStatusChange,
-  triggerTelegramNewProductWorkflow,
-  triggerTelegramProductDiscountWorkflow,
-  triggerTelegramCouponWorkflow,
-} from '../lib/telegramBotService';
-import { triggerWhatsAppEvent } from '../lib/whatsappService';
+// Lazy-loaded notification services: keeps ~250 KB out of AdminPortal initial bundle
+const triggerOrderStatusChangeWorkflow = (...args: any[]) =>
+  import('../lib/emailService').then((m) => (m.triggerOrderStatusChangeWorkflow as any)(...args));
+const triggerSuperAdminAuditAlert = (...args: any[]) =>
+  import('../lib/emailService').then((m) => (m.triggerSuperAdminAuditAlert as any)(...args));
+const triggerTelegramOrderStatusChange = (...args: any[]) =>
+  import('../lib/telegramBotService').then((m) => (m.triggerTelegramOrderStatusChange as any)(...args));
+const triggerTelegramNewProductWorkflow = (...args: any[]) =>
+  import('../lib/telegramBotService').then((m) => (m.triggerTelegramNewProductWorkflow as any)(...args));
+const triggerTelegramProductDiscountWorkflow = (...args: any[]) =>
+  import('../lib/telegramBotService').then((m) => (m.triggerTelegramProductDiscountWorkflow as any)(...args));
+const triggerTelegramCouponWorkflow = (...args: any[]) =>
+  import('../lib/telegramBotService').then((m) => (m.triggerTelegramCouponWorkflow as any)(...args));
+const triggerWhatsAppEvent = (...args: any[]) =>
+  import('../lib/whatsappService').then((m) => (m.triggerWhatsAppEvent as any)(...args));
 
 import {
   Product,
@@ -217,6 +222,9 @@ import {
 import {
   buildAdminUrlWithDestination,
   hasDeliveryPermission,
+  isAdminRoutePath,
+  parseAdminTabFromLocation,
+  resolveAdminTabAlias,
 } from '../utils/adminRoutingGuard';
 import { recordAdminTabVisit } from '../utils/adminGlobalSearch';
 
@@ -407,8 +415,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const [currentTab, setCurrentTab] = useState<AdminTab>(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
-      const urlTab = params.get('tab');
+      const urlTab = parseAdminTabFromLocation(window.location.pathname, window.location.search);
       if (urlTab) {
         if (isMergedOrderSecurityTab(urlTab)) return MERGED_ORDER_SECURITY_TAB_ID;
         if (isRelocatedSettingsTab(urlTab)) return SETTINGS_MAIN_TAB_ID;
@@ -419,7 +426,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         localStorage.setItem('kenax_admin_active_tab', 'overview');
         return 'overview';
       }
-      const savedTab = localStorage.getItem('kenax_admin_active_tab');
+      const savedTab = resolveAdminTabAlias(localStorage.getItem('kenax_admin_active_tab'));
       if (savedTab) {
         if (isMergedOrderSecurityTab(savedTab)) return MERGED_ORDER_SECURITY_TAB_ID;
         if (isRelocatedSettingsTab(savedTab)) return SETTINGS_MAIN_TAB_ID;
@@ -431,12 +438,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         return 'overview';
       }
     } catch {}
-    if (isMergedOrderSecurityTab(initialTab)) return MERGED_ORDER_SECURITY_TAB_ID;
-    if (isRelocatedSettingsTab(initialTab)) return SETTINGS_MAIN_TAB_ID;
-    if (isLegacyCostsTab(initialTab)) return ACCOUNTING_MAIN_TAB_ID;
-    if (isMergedOffersCouponsTab(initialTab)) return MERGED_OFFERS_COUPONS_TAB_ID;
-    if (isMergedPaymentsAdvanceTab(initialTab)) return MERGED_PAYMENTS_ADVANCE_TAB_ID;
-    return initialTab && VALID_ADMIN_TABS.has(initialTab) ? initialTab : 'overview';
+    const normalizedInitial = resolveAdminTabAlias(initialTab) as AdminTab;
+    if (isMergedOrderSecurityTab(normalizedInitial)) return MERGED_ORDER_SECURITY_TAB_ID;
+    if (isRelocatedSettingsTab(normalizedInitial)) return SETTINGS_MAIN_TAB_ID;
+    if (isLegacyCostsTab(normalizedInitial)) return ACCOUNTING_MAIN_TAB_ID;
+    if (isMergedOffersCouponsTab(normalizedInitial)) return MERGED_OFFERS_COUPONS_TAB_ID;
+    if (isMergedPaymentsAdvanceTab(normalizedInitial)) return MERGED_PAYMENTS_ADVANCE_TAB_ID;
+    return normalizedInitial && VALID_ADMIN_TABS.has(normalizedInitial) ? normalizedInitial : 'overview';
   });
   const [ordersInitialSearch, setOrdersInitialSearch] = useState<string>('');
   const [fraudInitialReport, setFraudInitialReport] = useState<CourierFraudReport | null>(null);
@@ -523,31 +531,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   // Sync initialTab prop when passed explicitly (valid tabs only)
   useEffect(() => {
-    if (!initialTab || !VALID_ADMIN_TABS.has(initialTab)) return;
-    if (isMergedOrderSecurityTab(initialTab)) {
-      const section = resolveOrderSecurityTargetSection(initialTab);
+    const resolvedInitial = resolveAdminTabAlias(initialTab) as AdminTab;
+    if (!resolvedInitial || !VALID_ADMIN_TABS.has(resolvedInitial)) return;
+    if (isMergedOrderSecurityTab(resolvedInitial)) {
+      const section = resolveOrderSecurityTargetSection(resolvedInitial);
       if (section) setPendingOrderSecuritySection(section);
       if (currentTab !== MERGED_ORDER_SECURITY_TAB_ID) {
         setCurrentTab(MERGED_ORDER_SECURITY_TAB_ID);
       }
       return;
     }
-    if (isRelocatedSettingsTab(initialTab)) {
-      const subTab = resolveSettingsSubTabFromRoute(initialTab);
+    if (isRelocatedSettingsTab(resolvedInitial)) {
+      const subTab = resolveSettingsSubTabFromRoute(resolvedInitial);
       if (subTab) setSettingsSubTabOverride(subTab);
       if (currentTab !== SETTINGS_MAIN_TAB_ID) {
         setCurrentTab(SETTINGS_MAIN_TAB_ID);
       }
       return;
     }
-    if (isLegacyCostsTab(initialTab)) {
+    if (isLegacyCostsTab(resolvedInitial)) {
       if (currentTab !== ACCOUNTING_MAIN_TAB_ID) {
         setCurrentTab(ACCOUNTING_MAIN_TAB_ID);
       }
       return;
     }
-    if (isMergedOffersCouponsTab(initialTab)) {
-      const subTab = resolveOffersCouponsSubTabFromRoute(initialTab);
+    if (isMergedOffersCouponsTab(resolvedInitial)) {
+      const subTab = resolveOffersCouponsSubTabFromRoute(resolvedInitial);
       if (subTab) setOffersCouponsSubTabOverride(subTab);
       if (currentTab !== MERGED_OFFERS_COUPONS_TAB_ID) {
         setCurrentTab(MERGED_OFFERS_COUPONS_TAB_ID);
@@ -834,15 +843,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         const params = new URLSearchParams(window.location.search);
         const urlView = params.get('view');
         const isStillAdmin =
-          pathname === '/admin' ||
-          pathname === '/admin-dashboard' ||
-          pathname === '/admin-portal' ||
+          isAdminRoutePath(pathname) ||
           hash === '#admin' ||
           urlView === 'admin' ||
           urlView === 'admin-dashboard';
         if (!isStillAdmin) return;
 
-        const urlTab = params.get('tab');
+        const urlTab = parseAdminTabFromLocation(window.location.pathname, window.location.search);
         if (urlTab && VALID_ADMIN_TABS.has(urlTab)) {
           const isMergedTarget = isMergedOrderSecurityTab(urlTab);
           const isSettingsTarget = isRelocatedSettingsTab(urlTab);
@@ -942,9 +949,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setInternalCartActivities(items || []);
   };
 
-  // Reuse App.tsx's single real-time cartActivities subscription when provided; only subscribe locally if mounted standalone
+  // Scope Cart Activities subscription strictly to the Cart Activities tab (never wastes reads on Overview/Orders/COD)
+  const needsCartActivitiesSync = currentTab === 'cart-activities';
   useEffect(() => {
-    if (hasParentCartSync) return;
+    if (!needsCartActivitiesSync) return;
 
     let isMounted = true;
     let snapshotReceived = false;
@@ -964,13 +972,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.clearTimeout(fallbackTimer);
       unsub();
     };
-  }, [hasParentCartSync]);
+  }, [needsCartActivitiesSync]);
 
-  const rawCartsList = hasParentCartSync
-    ? cartActivities || []
-    : cartActivities && cartActivities.length > 0
-      ? cartActivities
-      : internalCartActivities;
+  const rawCartsList = internalCartActivities.length > 0
+    ? internalCartActivities
+    : cartActivities || [];
   const activeCartsList = rawCartsList.filter((c) => c && c.items && c.items.length > 0 && (c.totalItems === undefined || c.totalItems > 0));
   const liveCartsCount = activeCartsList.filter((c) => c.status === 'active').length;
 
@@ -1233,8 +1239,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const [internalVariantTypes, setInternalVariantTypes] = useState<VariantLibraryType[]>(DEFAULT_VARIANT_TYPES);
+  const needsVariantTypesSync =
+    currentTab === 'variants' || currentTab === 'products' || currentTab === 'product-edit';
   useEffect(() => {
     if (passedVariantTypes && passedVariantTypes.length > 0) return;
+    if (!needsVariantTypesSync) return;
     let isMounted = true;
     let snapshotReceived = false;
     if (hasActiveSuperAdminAuth || activeRole === 'super_admin' || activeRole === 'admin') {
@@ -1260,7 +1269,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.clearTimeout(timer);
       unsub();
     };
-  }, [passedVariantTypes]);
+  }, [passedVariantTypes, needsVariantTypesSync]);
 
   const variantTypes =
     passedVariantTypes && passedVariantTypes.length > 0 ? passedVariantTypes : internalVariantTypes;
@@ -1290,7 +1299,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [storedBrands, setStoredBrands] = useState<BrandRecord[]>([]);
   const [brandsHydrated, setBrandsHydrated] = useState(false);
 
+  const needsBrandsSync =
+    currentTab === 'brands' ||
+    currentTab === 'brand-performance' ||
+    currentTab === 'products' ||
+    currentTab === 'product-edit';
   useEffect(() => {
+    if (!needsBrandsSync) return;
     let isMounted = true;
     let snapshotReceived = false;
     const unsub = subscribeToBrands((live) => {
@@ -1319,7 +1334,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.clearTimeout(timer);
       unsub();
     };
-  }, []);
+  }, [needsBrandsSync]);
 
   const brands = useMemo(
     () => mergeBrandsWithProducts(storedBrands, products),
@@ -1359,12 +1374,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [blockedIps, setBlockedIps] = useState<BlockedIpEntry[]>([]);
   const [ipBlockingRules, setIpBlockingRules] = useState<IpBlockingRule[]>([]);
 
+  const needsIpSecuritySync =
+    isMergedOrderSecurityTab(currentTab) ||
+    currentTab === 'orders' ||
+    currentTab === 'confirmed-orders';
   useEffect(() => {
     if (activeRole !== 'super_admin' && !hasActiveSuperAdminAuth) {
       setBlockedIps([]);
       setIpBlockingRules([]);
       return;
     }
+    if (!needsIpSecuritySync) return;
     const unsubIps = subscribeToBlockedIps((list) => setBlockedIps(list));
     const unsubRules = subscribeToIpBlockingRules((list) => setIpBlockingRules(list));
     seedDefaultIpBlockingRulesIfEmpty(currentStaff?.name || 'Super Admin').catch(() => {});
@@ -1372,7 +1392,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       unsubIps();
       unsubRules();
     };
-  }, [activeRole, hasActiveSuperAdminAuth, currentStaff?.name]);
+  }, [activeRole, hasActiveSuperAdminAuth, currentStaff?.name, needsIpSecuritySync]);
 
   // Dedicated Landing Pages & Incomplete Orders Subscriptions + 30-day Purge + Auto "পরে অর্ডার করেছে" Sync
   const hasParentLandingPagesSync = Array.isArray(passedLandingPages);
@@ -1384,25 +1404,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const purgedExpiredLeadsRef = useRef(false);
   const syncedConvertedLeadKeysRef = useRef<Set<string>>(new Set());
 
+  const needsIncompleteOrdersSync =
+    currentTab === 'incomplete-orders' ||
+    currentTab === 'landing-pages' ||
+    currentTab === 'orders' ||
+    currentTab === 'confirmed-orders';
   useEffect(() => {
     if (!currentStaff) {
       setInternalLandingPages([]);
       setIncompleteOrders([]);
       return;
     }
-    const unsubLp = hasParentLandingPagesSync
-      ? null
-      : subscribeToLandingPages((list) => {
-          setInternalLandingPages(list);
-        });
-    const unsubInc = subscribeToIncompleteOrders((list) => {
-      setIncompleteOrders(list);
-    });
+    const unsubLp =
+      hasParentLandingPagesSync || currentTab !== 'landing-pages'
+        ? null
+        : subscribeToLandingPages((list) => {
+            setInternalLandingPages(list);
+          });
+    const unsubInc = needsIncompleteOrdersSync
+      ? subscribeToIncompleteOrders((list) => {
+          setIncompleteOrders(list);
+        })
+      : null;
     return () => {
       if (unsubLp) unsubLp();
-      unsubInc();
+      if (unsubInc) unsubInc();
     };
-  }, [currentStaff?.id, hasParentLandingPagesSync]);
+  }, [currentStaff?.id, hasParentLandingPagesSync, currentTab, needsIncompleteOrdersSync]);
 
   // Automatic 30-day retention purge once per admin session
   useEffect(() => {
@@ -1481,6 +1509,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       (sum, it) => sum + Number(it.total || Number(it.price || 0) * Number(it.quantity || 1)),
       0
     );
+
+    if (lead.convertedOrderId) {
+      const existingConverted = orders.find(
+        (o) =>
+          o.id === lead.convertedOrderId ||
+          o.siteOrderNumber === lead.convertedOrderId
+      );
+      if (existingConverted) {
+        setPendingOpenOrderId(existingConverted.id);
+        navigateAdminTab('orders', {
+          extraParams: { orderId: existingConverted.id, orderMode: 'view' },
+        });
+        return;
+      }
+    }
 
     const prefillOrder: Order = {
       id: lead.id,
@@ -2665,6 +2708,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       : Math.max(0, prevStock + changeAmount);
     const effectiveDelta = details ? details.changeAmount : newStock - prevStock;
 
+    // Data-layer guard: refuse 0-change (or non-reducing) damage entries
+    if (
+      details?.movementType === 'damage' &&
+      !details.routeReturnedOrderToDamage &&
+      effectiveDelta >= 0
+    ) {
+      throw new Error(
+        'ড্যামেজ এন্ট্রিতে স্টক কমপক্ষে ১টি কমতে হবে — ০ পরিবর্তনে ড্যামেজ সেভ করা যাবে না।'
+      );
+    }
+
     const updatedProduct: Product = {
       ...prod,
       stock: newStock,
@@ -3548,6 +3602,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   useHistoryModal(Boolean(pendingTabNavigation), () => setPendingTabNavigation(null), 'admin-unsaved-guard-modal');
   useHistoryModal(isMobileMenuOpen, () => setIsMobileMenuOpen(false), 'admin-mobile-sidebar');
 
+  // Keep frequently revisited core tabs mounted in hidden containers once opened
+  // so re-opening Overview, Orders, or Payments (COD/Advance) is 0ms instant with preserved state.
+  const [visitedCoreTabs, setVisitedCoreTabs] = useState<{
+    overview: boolean;
+    orders: boolean;
+    paymentsAdvance: boolean;
+  }>(() => ({
+    overview: currentTab === 'overview',
+    orders: currentTab === 'orders',
+    paymentsAdvance: isMergedPaymentsAdvanceTab(currentTab),
+  }));
+
+  useEffect(() => {
+    setVisitedCoreTabs((prev) => {
+      const nextOverview = prev.overview || currentTab === 'overview';
+      const nextOrders = prev.orders || currentTab === 'orders';
+      const nextPayments = prev.paymentsAdvance || isMergedPaymentsAdvanceTab(currentTab);
+      if (
+        nextOverview === prev.overview &&
+        nextOrders === prev.orders &&
+        nextPayments === prev.paymentsAdvance
+      ) {
+        return prev;
+      }
+      return {
+        overview: nextOverview,
+        orders: nextOrders,
+        paymentsAdvance: nextPayments,
+      };
+    });
+  }, [currentTab]);
+
   const activeSkeletonVariant: 'dashboard' | 'table' | 'settings' | 'cards' =
     currentTab === 'overview' ||
     currentTab === 'performance' ||
@@ -3654,43 +3740,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           }}
         />
 
-        {/* Tab Body */}
-        <main className="flex-1 min-w-0 p-2 sm:p-4 lg:p-5 w-full max-w-[99%] 2xl:max-w-[1720px] mx-auto">
+        {/* Tab Body (extra bottom padding on mobile so fixed bottom nav never covers content) */}
+        <main className="flex-1 min-w-0 p-2 sm:p-4 lg:p-5 pb-24 md:pb-5 w-full max-w-[99%] 2xl:max-w-[1720px] mx-auto">
           <Suspense fallback={<AdminSectionSkeleton variant={activeSkeletonVariant} />}>
-            {currentTab === 'overview' && (
-            <AdminOverview
-              orders={orders}
-              products={products}
-              customers={customers}
-              activityLogs={activityLogs}
-              expenses={expenses}
-              otherProfits={otherProfits}
-              onAddExpense={handleAddExpense}
-              onSelectTab={navigateAdminTab}
-              onViewOrder={(order) => {
-                setPendingOpenOrderId(order.id);
-                navigateAdminTab('orders', { extraParams: { orderId: order.id, orderMode: 'view' } });
-              }}
-              onPrintInvoice={(order) => setSelectedInvoiceOrder(order)}
-              onOpenPendingOrders={() => {
-                setPendingOrdersTabOverride('pending');
-                navigateAdminTab('orders');
-              }}
-              onOpenLowStockInventory={() => {
-                setPendingInventoryFilter('low_or_out');
-                navigateAdminTab('inventory');
-              }}
-              onOpenCreateOrder={() => {
-                setPendingOpenCreateOrder(true);
-                navigateAdminTab('orders');
-              }}
-              isInitialLoading={ordersLoaded === false || productsLoaded === false}
-              currentRole={activeRole}
-              currentStaff={currentStaff}
-              lowStockThreshold={settings.lowStockThreshold ?? 5}
-              totalCustomersCount={totalCustomersCount}
-              settings={settings}
-            />
+            {(currentTab === 'overview' || visitedCoreTabs.overview) && (
+            <div className={currentTab === 'overview' ? '' : 'hidden'}>
+              <AdminOverview
+                orders={orders}
+                products={products}
+                customers={customers}
+                activityLogs={activityLogs}
+                expenses={expenses}
+                otherProfits={otherProfits}
+                onAddExpense={handleAddExpense}
+                onSelectTab={navigateAdminTab}
+                onViewOrder={(order) => {
+                  setPendingOpenOrderId(order.id);
+                  navigateAdminTab('orders', { extraParams: { orderId: order.id, orderMode: 'view' } });
+                }}
+                onPrintInvoice={(order) => setSelectedInvoiceOrder(order)}
+                onOpenPendingOrders={() => {
+                  setPendingOrdersTabOverride('pending');
+                  navigateAdminTab('orders');
+                }}
+                onOpenLowStockInventory={() => {
+                  setPendingInventoryFilter('low_or_out');
+                  navigateAdminTab('inventory');
+                }}
+                onOpenCreateOrder={() => {
+                  setPendingOpenCreateOrder(true);
+                  navigateAdminTab('orders');
+                }}
+                isInitialLoading={ordersLoaded === false || productsLoaded === false}
+                currentRole={activeRole}
+                currentStaff={currentStaff}
+                lowStockThreshold={settings.lowStockThreshold ?? 5}
+                totalCustomersCount={totalCustomersCount}
+                settings={settings}
+              />
+            </div>
           )}
 
           {currentTab === 'performance' && (
@@ -3727,12 +3815,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             />
           )}
 
-          {(currentTab === 'orders' || currentTab === 'confirmed-orders') && (
-            <AdminOrders
-              key={`${currentTab}_${ordersInitialSearch}`}
-              orders={orders}
-              products={products}
-              staffList={staffList}
+          {(currentTab === 'orders' || currentTab === 'confirmed-orders' || visitedCoreTabs.orders) && (
+            <div className={currentTab === 'orders' || currentTab === 'confirmed-orders' ? '' : 'hidden'}>
+              <AdminOrders
+                key={`${currentTab === 'confirmed-orders' ? 'confirmed-orders' : 'orders'}_${ordersInitialSearch}`}
+                orders={orders}
+                products={products}
+                staffList={staffList}
+                isLoading={ordersLoaded === false}
               initialScope={currentTab === 'confirmed-orders' ? 'confirmed' : 'pending'}
               isConfirmedOrdersTab={currentTab === 'confirmed-orders'}
               initialSearchQuery={currentTab === 'orders' ? ordersInitialSearch : ''}
@@ -3803,27 +3893,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onPrintInvoice={(order) => setSelectedInvoiceOrder(order)}
               onAddOrder={async (newOrd) => {
                 adminDataCache.invalidateCollection(cacheScope, 'orders');
-                const saved = onAddOrder ? await onAddOrder(newOrd) : undefined;
-                const finalId = (saved && typeof saved === 'object' && 'id' in saved ? saved.id : newOrd.id) || newOrd.id;
                 const activeLead = convertingIncompleteLeadRef.current;
+                const orderPayload: Order = activeLead
+                  ? {
+                      ...newOrd,
+                      id: 'KB-PENDING',
+                      isIncompleteOrder: false,
+                      convertedFromIncompleteId: activeLead.id,
+                    }
+                  : newOrd;
+                const saved = onAddOrder ? await onAddOrder(orderPayload) : undefined;
+                const persistedId =
+                  saved && typeof saved === 'object' && 'id' in saved ? String(saved.id || '').trim() : '';
+                if (!persistedId || persistedId.includes('PENDING')) {
+                  throw new Error('অর্ডারটি সংরক্ষণ করা যায়নি — পুনরায় চেষ্টা করুন।');
+                }
                 if (activeLead) {
                   convertingIncompleteLeadRef.current = null;
                   setPendingCreateOrderPrefill(null);
                   upsertIncompleteOrderInDB({
                     ...activeLead,
                     status: 'converted_manual',
-                    convertedOrderId: finalId,
+                    convertedOrderId: persistedId,
                     convertedAt: new Date().toISOString(),
                     updatedAt: new Date().toISOString(),
                   }).catch(() => {});
                   recordAuditLog(
                     'Incomplete Order Converted',
                     'orders',
-                    finalId,
-                    `অসম্পূর্ণ লিড (${activeLead.customerMobile || activeLead.customerName || activeLead.id}) থেকে অর্ডার ${finalId} তৈরি করা হয়েছে`
+                    persistedId,
+                    `অসম্পূর্ণ লিড (${activeLead.customerMobile || activeLead.customerName || activeLead.id}) থেকে অর্ডার ${persistedId} তৈরি করা হয়েছে`
                   );
                 } else {
-                  recordAuditLog('Manual Order Created', 'orders', finalId, `Created manual order ${finalId} for ${newOrd.customerName} (৳${newOrd.totalAmount})`);
+                  recordAuditLog('Manual Order Created', 'orders', persistedId, `Created manual order ${persistedId} for ${newOrd.customerName} (৳${newOrd.totalAmount})`);
                 }
                 return saved;
               }}
@@ -3834,9 +3936,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               blockedIps={blockedIps}
               onBlockIp={handleBlockIpEntry}
               activityLogs={activityLogs}
+              stockLogs={stockLogs}
+              incompleteOrders={incompleteOrders}
+              cartActivities={activeCartsList}
+              onCancelCreatePrefill={() => {
+                convertingIncompleteLeadRef.current = null;
+                setPendingCreateOrderPrefill(null);
+              }}
               onRecordAudit={recordAuditLog}
               cacheScope={cacheScope}
-            />
+              />
+            </div>
           )}
 
           {isMergedOrderSecurityTab(currentTab) && (
@@ -3886,9 +3996,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <AdminIncompleteOrders
               incompleteOrders={incompleteOrders}
               landingPages={landingPages}
+              orders={orders}
               currentRole={activeRole}
               currentStaff={currentStaff}
               onConvertToOrder={handleConvertIncompleteToOrder}
+              onRecoverLead={async (lead) => {
+                const nowIso = new Date().toISOString();
+                await upsertIncompleteOrderInDB({
+                  ...lead,
+                  status: 'recovered',
+                  recoveredAt: nowIso,
+                  updatedAt: nowIso,
+                });
+              }}
               onDeleteLead={deleteIncompleteOrderFromDB}
               onOpenOrder={(orderId) => {
                 setPendingOpenOrderId(orderId);
@@ -3901,6 +4021,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <AdminCartActivities
               cartActivities={activeCartsList}
               products={products}
+              orders={orders}
               currentRole={activeRole}
               currentStaff={currentStaff}
               onRefresh={handleRefreshCartActivities}
@@ -3918,8 +4039,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <AdminWishlistActivities
               customers={customers}
               products={products}
+              orders={orders}
               categories={categories}
               currentRole={activeRole}
+              onUpdateProduct={onUpdateProduct}
               onRefresh={() =>
                 getCustomersFromDB().then((data) => {
                   if (data && data.length > 0) setCustomers(data);
@@ -4424,6 +4547,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   `Moved ${productIds.length} products to ${[targetPath.category, targetPath.subcategory, targetPath.subSubcategory].filter(Boolean).join(' > ')}`
                 );
               }}
+              hideEmptyCategoriesInStorefront={Boolean(settings.hideEmptyCategoriesInStorefront)}
+              onToggleHideEmptyInStorefront={(next) => {
+                onUpdateSettings({
+                  ...settings,
+                  hideEmptyCategoriesInStorefront: next,
+                });
+                recordAuditLog(
+                  'Storefront Empty Category Toggle',
+                  'settings',
+                  'Categories',
+                  `Set hideEmptyCategoriesInStorefront=${next}`
+                );
+              }}
               currentRole={activeRole}
               currentStaff={currentStaff}
             />
@@ -4646,57 +4782,60 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             />
           )}
 
-          {isMergedPaymentsAdvanceTab(currentTab) && (
-            <AdminPaymentsAdvanceHub
-              orders={orders}
-              products={products}
-              onVerifyPayment={handleVerifyPayment}
-              onUpdateOrderStatus={handleUpdateOrderStatus}
-              onUpdateOrder={onUpdateOrder}
-              onOpenOrderDetails={(order) => {
-                setPendingOpenOrderId(order.id);
-                navigateAdminTab('orders', { extraParams: { orderId: order.id, orderMode: 'view' } });
-              }}
-              onOpenInvoice={(ord) => setSelectedInvoiceOrder(ord)}
-              currentRole={activeRole}
-              currentStaff={currentStaff}
-              effectivePermissions={getEffectiveRolePermissions(activeRole)}
-              settings={settings}
-              onUpdateSettings={onUpdateSettings}
-              onRecordAuditLog={recordAuditLog}
-              onSelectTab={navigateAdminTab}
-              onOpenCourierKhata={(courierKey) => {
-                const targetCourier =
-                  courierKey === 'steadfast' ||
-                  courierKey === 'pathao' ||
-                  courierKey === 'redx' ||
-                  courierKey === 'carrybee'
-                    ? courierKey
-                    : 'all';
-                setCourierKhataInitialFilter(targetCourier);
-                navigateAdminTab('courier-khata', {
-                  extraParams: targetCourier !== 'all' ? { courier: targetCourier } : undefined,
-                });
-              }}
-              targetSubTab={paymentsAdvanceSubTabOverride}
-              onSubTabChange={(subTab) => {
-                setPaymentsAdvanceSubTabOverride(subTab);
-                savePaymentsAdvanceSubTab(subTab);
-                try {
-                  const syncedUrl = buildAdminUrlWithDestination(window.location.href, {
-                    tab: MERGED_PAYMENTS_ADVANCE_TAB_ID,
-                    extraParams: { subtab: subTab },
+          {(isMergedPaymentsAdvanceTab(currentTab) || visitedCoreTabs.paymentsAdvance) && (
+            <div className={isMergedPaymentsAdvanceTab(currentTab) ? '' : 'hidden'}>
+              <AdminPaymentsAdvanceHub
+                orders={orders}
+                products={products}
+                ordersLoading={ordersLoaded === false}
+                onVerifyPayment={handleVerifyPayment}
+                onUpdateOrderStatus={handleUpdateOrderStatus}
+                onUpdateOrder={onUpdateOrder}
+                onOpenOrderDetails={(order) => {
+                  setPendingOpenOrderId(order.id);
+                  navigateAdminTab('orders', { extraParams: { orderId: order.id, orderMode: 'view' } });
+                }}
+                onOpenInvoice={(ord) => setSelectedInvoiceOrder(ord)}
+                currentRole={activeRole}
+                currentStaff={currentStaff}
+                effectivePermissions={getEffectiveRolePermissions(activeRole)}
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                onRecordAuditLog={recordAuditLog}
+                onSelectTab={navigateAdminTab}
+                onOpenCourierKhata={(courierKey) => {
+                  const targetCourier =
+                    courierKey === 'steadfast' ||
+                    courierKey === 'pathao' ||
+                    courierKey === 'redx' ||
+                    courierKey === 'carrybee'
+                      ? courierKey
+                      : 'all';
+                  setCourierKhataInitialFilter(targetCourier);
+                  navigateAdminTab('courier-khata', {
+                    extraParams: targetCourier !== 'all' ? { courier: targetCourier } : undefined,
                   });
-                  replaceNavHistory(syncedUrl, {
-                    routeKey: `admin:${MERGED_PAYMENTS_ADVANCE_TAB_ID}`,
-                    extraState: {
-                      adminTab: MERGED_PAYMENTS_ADVANCE_TAB_ID,
-                      paymentsAdvanceSubTab: subTab,
-                    },
-                  });
-                } catch {}
-              }}
-            />
+                }}
+                targetSubTab={paymentsAdvanceSubTabOverride}
+                onSubTabChange={(subTab) => {
+                  setPaymentsAdvanceSubTabOverride(subTab);
+                  savePaymentsAdvanceSubTab(subTab);
+                  try {
+                    const syncedUrl = buildAdminUrlWithDestination(window.location.href, {
+                      tab: MERGED_PAYMENTS_ADVANCE_TAB_ID,
+                      extraParams: { subtab: subTab },
+                    });
+                    replaceNavHistory(syncedUrl, {
+                      routeKey: `admin:${MERGED_PAYMENTS_ADVANCE_TAB_ID}`,
+                      extraState: {
+                        adminTab: MERGED_PAYMENTS_ADVANCE_TAB_ID,
+                        paymentsAdvanceSubTab: subTab,
+                      },
+                    });
+                  } catch {}
+                }}
+              />
+            </div>
           )}
 
           {currentTab === 'payment-gateways' && (
@@ -4949,6 +5088,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           {currentTab === 'logs' && (
             <AdminActivityLogs
               logs={activityLogs}
+              orders={orders}
               currentRole={activeRole}
               currentStaff={currentStaff}
               cacheScope={cacheScope}
@@ -5217,6 +5357,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </Suspense>
         </main>
       </div>
+
+      {/* Fixed Phone-Only Bottom Navigation Bar (Dashboard, Orders, Products) */}
+      <AdminMobileBottomNav
+        currentTab={currentTab}
+        onSelectTab={navigateAdminTab}
+      />
 
       {/* Printable Invoice Modal (Mounted lazily only when an invoice is opened) */}
       {selectedInvoiceOrder && (

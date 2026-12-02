@@ -9,6 +9,12 @@ import type {
   VariantLibraryValue,
   VariantTypeKind,
 } from '../types/index.ts';
+import {
+  canonicalizeColorKey,
+  getAuthoritativeProductStock,
+  isInvalidNumericColorName,
+  sanitizeProductTextTypos,
+} from './catalogueSanitizer.ts';
 
 // ============================================================================
 // SINGLE SOURCE OF TRUTH FOR PRODUCT VARIATIONS ACROSS KENAX BD
@@ -500,16 +506,27 @@ export function resolveProductVariantSchema(
   };
 
   const addAxisValue = (axis: ProductVariantAxis, val: ProductVariantAxisValue) => {
-    const display = formatVariantValueDisplay(val, axis.unit, axis.kind).toLowerCase();
+    const fixedLabel = sanitizeProductTextTypos(val.label || '').trim();
+    if (!fixedLabel) return;
+    if (axis.kind === 'color' && isInvalidNumericColorName(fixedLabel)) return;
+    const normalizedVal: ProductVariantAxisValue =
+      fixedLabel !== val.label ? { ...val, label: fixedLabel } : val;
+    const display = formatVariantValueDisplay(normalizedVal, axis.unit, axis.kind).toLowerCase();
     if (!display) return;
-    const existing = axis.values.find(
-      (item) => formatVariantValueDisplay(item, axis.unit, axis.kind).toLowerCase() === display
-    );
+    const colorCanon = axis.kind === 'color' ? canonicalizeColorKey(fixedLabel) : '';
+    const existing = axis.values.find((item) => {
+      const itemDisp = formatVariantValueDisplay(item, axis.unit, axis.kind).toLowerCase();
+      if (itemDisp === display) return true;
+      if (axis.kind === 'color' && colorCanon && canonicalizeColorKey(item.label) === colorCanon) {
+        return true;
+      }
+      return false;
+    });
     if (!existing) {
-      axis.values.push(val);
+      axis.values.push(normalizedVal);
     } else {
-      if (val.colorHex && !existing.colorHex) existing.colorHex = val.colorHex;
-      if (val.imageUrl && !existing.imageUrl) existing.imageUrl = val.imageUrl;
+      if (normalizedVal.colorHex && !existing.colorHex) existing.colorHex = normalizedVal.colorHex;
+      if (normalizedVal.imageUrl && !existing.imageUrl) existing.imageUrl = normalizedVal.imageUrl;
     }
   };
 
@@ -517,8 +534,8 @@ export function resolveProductVariantSchema(
   if (Array.isArray(product.colors) && product.colors.length > 0) {
     const colorAxis = ensureAxis('রং', 'color');
     product.colors.forEach((c: ColorVariation) => {
-      const label = String(c?.name || c?.colorName || '').trim();
-      if (!label) return;
+      const label = sanitizeProductTextTypos(String(c?.name || c?.colorName || '')).trim();
+      if (!label || isInvalidNumericColorName(label)) return;
       addAxisValue(colorAxis, {
         label,
         colorHex: resolveVariantColorHex(label, c.hexCode || c.colorCode),
@@ -531,8 +548,8 @@ export function resolveProductVariantSchema(
   if (Array.isArray(product.colorVariants) && product.colorVariants.length > 0) {
     const colorAxis = ensureAxis('রং', 'color');
     product.colorVariants.forEach((cv: any) => {
-      const label = String(cv?.colorName || cv?.name || '').trim();
-      if (!label) return;
+      const label = sanitizeProductTextTypos(String(cv?.colorName || cv?.name || '')).trim();
+      if (!label || isInvalidNumericColorName(label)) return;
       addAxisValue(colorAxis, {
         label,
         colorHex: resolveVariantColorHex(label, cv?.hexCode || cv?.colorCode),
@@ -708,6 +725,14 @@ function doesValueCandidateMatchLibraryValue(
 
   if (targetDisplay && candDisplay && targetDisplay === candDisplay) return true;
   if (libraryType.kind !== 'measurement' && targetRaw && candRaw && targetRaw === candRaw) {
+    return true;
+  }
+  if (
+    (libraryType.kind === 'color' || axisKind === 'color') &&
+    targetRaw &&
+    candRaw &&
+    canonicalizeColorKey(targetRaw) === canonicalizeColorKey(candRaw)
+  ) {
     return true;
   }
   return false;
@@ -890,11 +915,18 @@ export function mergeVariantLibraryWithProducts(
       }
 
       for (const axVal of axis.values) {
-        const rawLabel = String(axVal?.label || '').trim();
+        const rawLabel = sanitizeProductTextTypos(String(axVal?.label || '')).trim();
         if (!rawLabel) continue;
+        if (targetType.kind === 'color' && isInvalidNumericColorName(rawLabel)) continue;
 
         const alreadyPresent = targetType.values.some((lv) =>
-          doesValueCandidateMatchLibraryValue(axVal, axis.unit, axis.kind, lv, targetType!)
+          doesValueCandidateMatchLibraryValue(
+            { ...axVal, label: rawLabel },
+            axis.unit,
+            axis.kind,
+            lv,
+            targetType!
+          )
         );
         if (alreadyPresent) continue;
 
@@ -1246,7 +1278,7 @@ export function findMatchingProductVariant(
       ? Math.max(0, matchedVariant.stock)
       : variants.length > 0 && !matchedVariant
       ? variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0)
-      : Math.max(0, Number(product.stock) || 0);
+      : getAuthoritativeProductStock(product);
 
   const effectiveSku = matchedVariant?.sku || product.sku || '';
 

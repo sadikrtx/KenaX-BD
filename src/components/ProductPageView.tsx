@@ -39,6 +39,7 @@ import { getOptimizedImageUrl, NEUTRAL_PRODUCT_PLACEHOLDER, markImageLoaded, get
 import {
   resolveProductVideoMedia,
   getSynchronouslyResolvedVideoMedia,
+  resolveProductOriginalImages,
   saveReviewToDB,
   getReviewsFromDB,
   subscribeToReviews,
@@ -46,7 +47,9 @@ import {
 import { Review } from '../types';
 import { uploadCustomerReviewPhoto, resolveGoogleDriveUrl, getDriveDirectImageUrl, handleImageErrorFallback } from '../lib/googleDriveService';
 import { ProductVideoPlayer } from './ProductVideoPlayer';
-import { getProductStockStatus, getStockStatusInfo } from '../utils/stockUtils';
+import { getProductStockStatus, getStockStatusInfo, isPlaceholderStock999, getAuthoritativeProductStock } from '../utils/stockUtils';
+import { isGibberishOrEmptyText } from '../utils/catalogueSanitizer';
+import { formatTaka, toBanglaDigits } from '../utils/formatters';
 import { HighlightIcon } from './HighlightIcon';
 import { DEFAULT_PRODUCT_HIGHLIGHTS } from '../utils/highlightConstants';
 import { useLanguage } from '../context/LanguageContext';
@@ -252,14 +255,28 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   const selectedColor = selectedColorAxis ? selectedAxes[selectedColorAxis.typeName] || '' : '';
   const selectedSize = selectedSizeAxis ? selectedAxes[selectedSizeAxis.typeName] || '' : '';
 
-  // Real available stock cap for currently selected variant (or base product if no variants)
+  const isUnverifiedStock999 = useMemo(() => isPlaceholderStock999(product), [product]);
+
+  // Single source of truth for real available stock cap (Admin === Storefront):
+  // - Placeholder 999 stock is treated as unverified (0 orderable until verified by owner)
+  // - Products with explicit variant rows use the matched variant's stock
+  // - Products with color/size axes but NO per-variant rows inherit base product.stock directly
   const effectiveMaxStock = useMemo(() => {
-    if (axes.length > 0 && allRequiredAxesSelected) {
+    if (isUnverifiedStock999) return 0;
+    if (axes.length > 0 && normalizedVariants.length > 0 && allRequiredAxesSelected) {
       return Math.max(0, Number(matchedVariant ? activeStock : 0));
     }
-    const raw = axes.length > 0 ? activeStock : product.stock;
-    return Math.max(0, Number(raw ?? product.stock ?? 0));
-  }, [axes.length, allRequiredAxesSelected, matchedVariant, activeStock, product.stock]);
+    const raw = axes.length > 0 ? activeStock : getAuthoritativeProductStock(product);
+    return Math.max(0, Number(raw ?? getAuthoritativeProductStock(product) ?? 0));
+  }, [
+    isUnverifiedStock999,
+    axes.length,
+    normalizedVariants.length,
+    allRequiredAxesSelected,
+    matchedVariant,
+    activeStock,
+    product,
+  ]);
 
   // Keep quantity clamped whenever the active variant or stock changes
   useEffect(() => {
@@ -273,9 +290,33 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     [activeUnitPrice, activeOriginalPrice]
   );
 
+  const [resolvedFullProduct, setResolvedFullProduct] = useState<Product>(product);
+
+  useEffect(() => {
+    setResolvedFullProduct(product);
+    const hasUnresolvedMedia =
+      (Array.isArray(product?.images) &&
+        product.images.some((img) => typeof img === 'string' && img.startsWith('media://'))) ||
+      (Array.isArray(product?.colors) &&
+        product.colors.some((c) => typeof c?.imageUrl === 'string' && c.imageUrl.startsWith('media://')));
+    if (!hasUnresolvedMedia) return;
+
+    let cancelled = false;
+    resolveProductOriginalImages(product)
+      .then((hydrated) => {
+        if (!cancelled && hydrated) {
+          setResolvedFullProduct(hydrated);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [product]);
+
   const galleryMapping = useMemo(
-    () => buildGalleryAndColorMap(product, variantTypes),
-    [product, variantTypes]
+    () => buildGalleryAndColorMap(resolvedFullProduct, variantTypes),
+    [resolvedFullProduct, variantTypes]
   );
 
   // List of valid product images (deduplicated & includes every colour-variant image)
@@ -870,6 +911,16 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     }
 
     if (!product.isPreOrder) {
+      if (isUnverifiedStock999) {
+        setVariationError(
+          t(
+            'এই পণ্যের স্টক যাচাই বাকি আছে — এই মুহূর্তে অর্ডার করা যাচ্ছে না।',
+            'Stock verification is pending for this item — ordering is temporarily unavailable.'
+          )
+        );
+        return false;
+      }
+
       if (
         normalizedVariants.length > 0 &&
         allRequiredAxesSelected &&
@@ -1134,6 +1185,27 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     () => resolvePageBlocks('product', siteSettings).filter((b) => b.enabled !== false),
     [siteSettings]
   );
+  const productGalleryBlock = useMemo(
+    () => productBlocks.find((b) => b.type === 'product_gallery'),
+    [productBlocks]
+  );
+  const productInfoConfigBlock = useMemo(
+    () => productBlocks.find((b) => b.type === 'product_info'),
+    [productBlocks]
+  );
+  const enableImageZoom = productGalleryBlock?.enableImageZoom !== false;
+  const variantSelectorStyle = productInfoConfigBlock?.variantSelectorStyle || 'button';
+  const stockDisplayMode = productInfoConfigBlock?.stockDisplayMode || 'exact';
+  const lowStockThreshold =
+    typeof productInfoConfigBlock?.lowStockThreshold === 'number' &&
+    Number.isFinite(productInfoConfigBlock.lowStockThreshold)
+      ? Math.max(0, Math.round(productInfoConfigBlock.lowStockThreshold))
+      : typeof siteSettings?.lowStockThreshold === 'number'
+      ? Math.max(0, Math.round(siteSettings.lowStockThreshold))
+      : 5;
+  const showLowStockUrgency = productInfoConfigBlock?.showLowStockUrgency !== false;
+  const showDeliveryInfo = productInfoConfigBlock?.showDeliveryInfo !== false;
+  const showShareButtons = productInfoConfigBlock?.showShareButtons !== false;
 
   const resolveSimilarItemsForBlock = useCallback(
     (block: StorePageBlock): Product[] => {
@@ -1180,10 +1252,14 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     (!matchedVariant || activeStock <= 0);
   const isOrderUnavailable =
     !isPreOrder &&
-    (productStockStatus === 'out_of_stock' ||
+    (isUnverifiedStock999 ||
+      productStockStatus === 'out_of_stock' ||
       productStockStatus === 'upcoming' ||
       isVariantUnavailable);
-  const effectiveZoomScale = Math.max(isZooming ? 2.2 : 1, touchZoomScale);
+  const effectiveZoomScale = enableImageZoom ? Math.max(isZooming ? 2.2 : 1, touchZoomScale) : 1;
+  const isBn = language === 'bn';
+  const hasValidDescription = !isGibberishOrEmptyText(product.description);
+  const hasValidShortDescription = !isGibberishOrEmptyText(product.shortDescription);
 
   const openReviewsSection = () => {
     setActiveTab('reviews');
@@ -1197,13 +1273,20 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
         <h3 className="sf-serif text-base sm:text-lg font-bold text-[#1B1B1B] mb-2.5 sm:mb-3">
           {t('প্রোডাক্ট বিবরণ', 'Product Overview')}
         </h3>
-        <div className="break-words overflow-hidden [&_img]:max-w-full [&_img]:h-auto [&_table]:w-full [&_table]:block [&_table]:overflow-x-auto">
-          <FormattedText
-            content={product.description}
-            fallback={`${product.name} is crafted with carefully selected materials and quality-checked before dispatch.`}
-            className="text-sm text-[#5C5A57] leading-relaxed break-words"
-          />
-        </div>
+        {hasValidDescription ? (
+          <div className="break-words overflow-hidden [&_img]:max-w-full [&_img]:h-auto [&_table]:w-full [&_table]:block [&_table]:overflow-x-auto">
+            <FormattedText
+              content={product.description}
+              className="text-sm text-[#5C5A57] leading-relaxed break-words"
+            />
+          </div>
+        ) : (
+          <div className="p-4 rounded-xl bg-[#FAF6F0] border border-[#EDE7DD] text-xs sm:text-sm text-[#5C5A57] flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-[#B45309] shrink-0" />
+            <span className="font-semibold text-[#1B1B1B]">{t('বিবরণ বাকি', 'Description pending')}</span>
+            <span>— {t('এই পণ্যের বিস্তারিত বিবরণ এখনো যোগ করা হয়নি।', 'Product details have not been added yet.')}</span>
+          </div>
+        )}
       </div>
 
       {/* Key Highlights */}
@@ -1950,13 +2033,15 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                     className="relative aspect-square rounded-xl bg-[#FAF6F0] border border-[#EDE7DD] overflow-hidden flex items-center justify-center group"
                   >
                     <div
-                      className="relative w-full h-full flex items-center justify-center overflow-hidden cursor-zoom-in select-none touch-pan-y"
-                      onMouseMove={handleMouseMoveZoom}
-                      onMouseEnter={handleMouseMoveZoom}
-                      onMouseLeave={handleMouseLeaveZoom}
-                      onTouchStart={handleGalleryTouchStart}
-                      onTouchMove={handleGalleryTouchMove}
-                      onTouchEnd={handleGalleryTouchEnd}
+                      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none touch-pan-y ${
+                        enableImageZoom ? 'cursor-zoom-in' : ''
+                      }`}
+                      onMouseMove={enableImageZoom ? handleMouseMoveZoom : undefined}
+                      onMouseEnter={enableImageZoom ? handleMouseMoveZoom : undefined}
+                      onMouseLeave={enableImageZoom ? handleMouseLeaveZoom : undefined}
+                      onTouchStart={enableImageZoom ? handleGalleryTouchStart : undefined}
+                      onTouchMove={enableImageZoom ? handleGalleryTouchMove : undefined}
+                      onTouchEnd={enableImageZoom ? handleGalleryTouchEnd : undefined}
                     >
                       <img
                         src={getOptimizedImageUrl(currentDisplayImage, 1800)}
@@ -2107,9 +2192,11 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                   </div>
                 </div>
               </div>
-              <p className="sm:hidden text-[11px] text-[#9A968F] mt-1.5 text-center">
-                {t('বড় করে দেখতে ছবিতে ডাবল-ট্যাপ বা পিঞ্চ করুন', 'Double-tap or pinch image to zoom')}
-              </p>
+              {enableImageZoom && (
+                <p className="sm:hidden text-[11px] text-[#9A968F] mt-1.5 text-center">
+                  {t('বড় করে দেখতে ছবিতে ডাবল-ট্যাপ বা পিঞ্চ করুন', 'Double-tap or pinch image to zoom')}
+                </p>
+              )}
 
               {/* Dedicated Product Video Box Directly Under Product Image Gallery */}
               {hasVideo && product.videoUrl && (
@@ -2258,15 +2345,27 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
                   <span
                     className={`inline-flex items-center gap-1.5 font-semibold ${
-                      productStockStatus === 'in_stock'
+                      isUnverifiedStock999
+                        ? 'text-[#B45309]'
+                        : productStockStatus === 'in_stock'
                         ? 'text-[#1E7A46]'
                         : productStockStatus === 'upcoming'
                         ? 'text-[#B45309]'
                         : 'text-[#B91C1C]'
                     }`}
                   >
-                    <CheckCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{language === 'bn' ? stockStatusInfo.labelBn : stockStatusInfo.labelEn}</span>
+                    {isUnverifiedStock999 ? (
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {isUnverifiedStock999
+                        ? t('স্টক যাচাই প্রয়োজন', 'Stock verification pending')
+                        : language === 'bn'
+                        ? stockStatusInfo.labelBn
+                        : stockStatusInfo.labelEn}
+                    </span>
                   </span>
                 </div>
 
@@ -2274,11 +2373,11 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 <div className="py-2 border-y border-[#EDE7DD]">
                   <div className="flex flex-wrap items-baseline gap-2.5 sm:gap-3">
                     <span className="sf-serif text-2xl sm:text-4xl font-bold text-[#0E6B5C]">
-                      ৳ {(activeUnitPrice * quantity).toLocaleString('en-BD')}
+                      {formatTaka(activeUnitPrice * quantity, isBn)}
                     </span>
                     {activeOriginalPrice > activeUnitPrice && (
                       <span className="text-sm sm:text-lg text-[#9A968F] line-through font-medium">
-                        ৳ {(activeOriginalPrice * quantity).toLocaleString('en-BD')}
+                        {formatTaka(activeOriginalPrice * quantity, isBn)}
                       </span>
                     )}
                     {computedDiscountPct > 0 && (
@@ -2296,7 +2395,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                     )}
                     {quantity > 1 && (
                       <span className="text-xs text-[#5C5A57] font-medium">
-                        (৳{activeUnitPrice.toLocaleString('en-BD')} × {quantity})
+                        ({formatTaka(activeUnitPrice, isBn)} × {isBn ? toBanglaDigits(quantity) : quantity})
                       </span>
                     )}
                   </div>
@@ -2324,8 +2423,8 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                   )}
                 </div>
 
-                {/* Short Description */}
-                {product.shortDescription && product.shortDescription.trim() !== '' && (
+                {/* Short Description (suppress gibberish text; never fabricate copy) */}
+                {hasValidShortDescription && product.shortDescription && (
                   <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#EDE7DD]">
                     <FormattedText
                       content={product.shortDescription}
@@ -2351,7 +2450,48 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         </div>
                       </div>
 
-                      {isColor ? (
+                      {variantSelectorStyle === 'dropdown' ? (
+                        <select
+                          data-testid={`variant-dropdown-${ax.typeName}`}
+                          value={activeVal}
+                          onChange={(e) => {
+                            const chosenDisplay = e.target.value;
+                            if (!chosenDisplay) return;
+                            const foundVal = ax.values.find(
+                              (v) => formatVariantValueDisplay(v, ax.unit, ax.kind) === chosenDisplay
+                            );
+                            handleSelectAxisOption(
+                              ax.typeName,
+                              chosenDisplay,
+                              isColor,
+                              foundVal?.imageUrl
+                            );
+                          }}
+                          className="w-full sm:w-auto min-w-[200px] h-10 px-3 rounded-xl border border-[#0E6B5C]/40 bg-white text-xs sm:text-sm font-semibold text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C] cursor-pointer"
+                        >
+                          <option value="">{t('সিলেক্ট করুন', 'Select')}</option>
+                          {ax.values.map((val) => {
+                            const displayVal = formatVariantValueDisplay(val, ax.unit, ax.kind);
+                            const outOfStock = isVariantChoiceOutOfStock(
+                              product,
+                              ax.typeName,
+                              displayVal,
+                              selectedAxes,
+                              variantTypes
+                            );
+                            return (
+                              <option
+                                key={displayVal}
+                                value={displayVal}
+                                disabled={outOfStock && activeVal !== displayVal}
+                              >
+                                {displayVal}
+                                {outOfStock ? ` (${t('স্টক নেই', 'Out')})` : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      ) : isColor ? (
                         <div
                           className="flex flex-wrap items-start gap-3"
                           onMouseEnter={() => setIsPaused(true)}
@@ -2508,24 +2648,45 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                           +
                         </button>
                       </div>
-                      {(axes.length === 0 || (allRequiredAxesSelected && matchedVariant)) && (
-                        <span
-                          className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
-                            isPreOrder
-                              ? 'bg-[#F2A007] text-[#1B1B1B]'
+                      {(axes.length === 0 || allRequiredAxesSelected) &&
+                        (isPreOrder || stockDisplayMode !== 'hide') && (
+                          <span
+                            data-testid="product-stock-badge"
+                            className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
+                              isPreOrder
+                                ? 'bg-[#F2A007] text-[#1B1B1B]'
+                                : isUnverifiedStock999
+                                ? 'bg-amber-50 text-[#B45309] border border-amber-200'
+                                : effectiveMaxStock > 0
+                                ? 'bg-[#ECF5F3] text-[#0E6B5C]'
+                                : 'bg-rose-50 text-[#B91C1C]'
+                            }`}
+                          >
+                            {isPreOrder
+                              ? 'প্রি অর্ডার চলছে'
+                              : isUnverifiedStock999
+                              ? t('স্টক যাচাই প্রয়োজন', 'Verify stock')
                               : effectiveMaxStock > 0
-                              ? 'bg-[#ECF5F3] text-[#0E6B5C]'
-                              : 'bg-rose-50 text-[#B91C1C]'
-                          }`}
-                        >
-                          {isPreOrder
-                            ? 'প্রি অর্ডার চলছে'
-                            : effectiveMaxStock > 0
-                            ? t(`স্টকে আছে: ${effectiveMaxStock}টি`, `In Stock: ${effectiveMaxStock}`)
-                            : t('স্টক নেই', 'Out of stock')}
-                        </span>
-                      )}
+                              ? stockDisplayMode === 'in_stock_only'
+                                ? t('স্টকে আছে', 'In Stock')
+                                : t(`স্টকে আছে: ${toBanglaDigits(effectiveMaxStock)}টি`, `In Stock: ${effectiveMaxStock}`)
+                              : t('স্টকে নেই', 'Out of stock')}
+                          </span>
+                        )}
                     </div>
+                    {showLowStockUrgency &&
+                      !isPreOrder &&
+                      !isUnverifiedStock999 &&
+                      effectiveMaxStock > 0 &&
+                      effectiveMaxStock <= lowStockThreshold &&
+                      (axes.length === 0 || allRequiredAxesSelected) && (
+                        <p
+                          data-testid="product-low-stock-urgency"
+                          className="text-xs font-bold text-[#B45309] mt-1.5"
+                        >
+                          {t(`মাত্র ${toBanglaDigits(effectiveMaxStock)}টি বাকি`, `Only ${effectiveMaxStock} left`)}
+                        </p>
+                      )}
                   </div>
                 </div>
 
@@ -2547,7 +2708,25 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
                 {/* Primary CTA (ONE solid Deep Teal button) + Quiet Secondary Add to Cart — ref tracked for Part E sticky order bar */}
                 <div ref={buyAreaRef} className="pt-1 sm:pt-2 space-y-2.5 sm:space-y-3">
-                  {productStockStatus === 'out_of_stock' ? (
+                  {isUnverifiedStock999 && !isPreOrder ? (
+                    <div className="flex items-center gap-2.5 sm:gap-3">
+                      <button
+                        disabled
+                        className="flex-1 py-3 sm:py-3.5 px-5 sm:px-6 rounded-xl bg-amber-50 text-[#B45309] font-semibold text-sm flex items-center justify-center gap-2 border border-amber-200 cursor-not-allowed"
+                      >
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>{t('স্টক যাচাই প্রয়োজন', 'Stock Verification Pending')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleWishlist(product)}
+                        className="h-11 w-11 sm:h-12 sm:w-12 shrink-0 rounded-xl border-[1.5px] border-[#0E6B5C] bg-white text-[#0E6B5C] hover:bg-[#ECF5F3] flex items-center justify-center transition-colors cursor-pointer"
+                        aria-label="Wishlist"
+                      >
+                        <Heart className={`w-5 h-5 ${isWishlisted ? 'fill-[#0E6B5C]' : ''}`} />
+                      </button>
+                    </div>
+                  ) : productStockStatus === 'out_of_stock' ? (
                     <div className="flex items-center gap-2.5 sm:gap-3">
                       <button
                         disabled
@@ -2597,7 +2776,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                             {isPreOrder
                               ? 'প্রি অর্ডার করুন'
                               : orderButtonCustomLabel || t('অর্ডার করুন', 'Order Now')}{' '}
-                            — ৳{(activeUnitPrice * quantity).toLocaleString('en-BD')}
+                            — {formatTaka(activeUnitPrice * quantity, isBn)}
                           </span>
                         </button>
 
@@ -2652,44 +2831,52 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                             <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                             <span>WhatsApp</span>
                           </a>
-                          <button
-                            type="button"
-                            onClick={handleShareClick}
-                            className="inline-flex items-center justify-center gap-1 py-1.5 sm:py-0 rounded-lg bg-[#FAF6F0] sm:bg-transparent hover:underline cursor-pointer"
-                          >
-                            <Share2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>{copiedLink ? t('কপি হয়েছে', 'Copied') : t('শেয়ার', 'Share')}</span>
-                          </button>
+                          {showShareButtons && (
+                            <button
+                              type="button"
+                              onClick={handleShareClick}
+                              data-testid="product-share-btn"
+                              className="inline-flex items-center justify-center gap-1 py-1.5 sm:py-0 rounded-lg bg-[#FAF6F0] sm:bg-transparent hover:underline cursor-pointer"
+                            >
+                              <Share2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{copiedLink ? t('কপি হয়েছে', 'Copied') : t('শেয়ার', 'Share')}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Tidy 3-Row Trust List */}
-                <div className="pt-3 sm:pt-4 border-t border-[#EDE7DD] space-y-2 sm:space-y-2.5 text-xs sm:text-sm text-[#5C5A57]">
-                  <div className="flex items-start sm:items-center gap-2.5">
-                    <Truck className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-0.5 sm:mt-0" />
-                    <span className="leading-snug">
-                      {t(
-                        `ক্যাশ অন ডেলিভারি — ঢাকায় ৳${safeInsideDhaka}${safeSubDhaka !== null ? `, সাব-ঢাকা ৳${safeSubDhaka}` : ''}, ঢাকার বাইরে ৳${safeOutsideDhaka}${unifiedDelivery.isFreeDeliveryEnabled ? ` (৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')}+ অর্ডারে ফ্রি)` : ''}`,
-                        `Cash on Delivery — Inside Dhaka ৳${safeInsideDhaka}${safeSubDhaka !== null ? `, Sub-Dhaka ৳${safeSubDhaka}` : ''}, Outside Dhaka ৳${safeOutsideDhaka}${unifiedDelivery.isFreeDeliveryEnabled ? ` (Free over ৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')})` : ''}`
-                      )}
-                    </span>
+                {/* Tidy 3-Row Trust List (toggled via product_info.showDeliveryInfo) */}
+                {showDeliveryInfo && (
+                  <div
+                    data-testid="product-delivery-info-block"
+                    className="pt-3 sm:pt-4 border-t border-[#EDE7DD] space-y-2 sm:space-y-2.5 text-xs sm:text-sm text-[#5C5A57]"
+                  >
+                    <div className="flex items-start sm:items-center gap-2.5">
+                      <Truck className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-0.5 sm:mt-0" />
+                      <span className="leading-snug">
+                        {t(
+                          `ক্যাশ অন ডেলিভারি — ঢাকায় ৳${safeInsideDhaka}${safeSubDhaka !== null ? `, সাব-ঢাকা ৳${safeSubDhaka}` : ''}, ঢাকার বাইরে ৳${safeOutsideDhaka}${unifiedDelivery.isFreeDeliveryEnabled ? ` (৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')}+ অর্ডারে ফ্রি)` : ''}`,
+                          `Cash on Delivery — Inside Dhaka ৳${safeInsideDhaka}${safeSubDhaka !== null ? `, Sub-Dhaka ৳${safeSubDhaka}` : ''}, Outside Dhaka ৳${safeOutsideDhaka}${unifiedDelivery.isFreeDeliveryEnabled ? ` (Free over ৳${unifiedDelivery.freeDeliveryThreshold.toLocaleString('en-BD')})` : ''}`
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-start sm:items-center gap-2.5">
+                      <RotateCcw className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-0.5 sm:mt-0" />
+                      <span className="leading-snug">
+                        {t('৭ দিনের সহজ রিটার্ন ও এক্সচেঞ্জ সুবিধা', '7-day easy return & exchange policy')}
+                      </span>
+                    </div>
+                    <div className="flex items-start sm:items-center gap-2.5">
+                      <ShieldCheck className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-0.5 sm:mt-0" />
+                      <span className="leading-snug">
+                        {t('ডেলিভারির আগে প্রতিটি পণ্যের মান যাচাই করা হয়', 'Every item is quality-checked before dispatch')}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex items-start sm:items-center gap-2.5">
-                    <RotateCcw className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-0.5 sm:mt-0" />
-                    <span className="leading-snug">
-                      {t('৭ দিনের সহজ রিটার্ন ও এক্সচেঞ্জ সুবিধা', '7-day easy return & exchange policy')}
-                    </span>
-                  </div>
-                  <div className="flex items-start sm:items-center gap-2.5">
-                    <ShieldCheck className="w-4 h-4 text-[#0E6B5C] shrink-0 mt-0.5 sm:mt-0" />
-                    <span className="leading-snug">
-                      {t('ডেলিভারির আগে প্রতিটি পণ্যের মান যাচাই করা হয়', 'Every item is quality-checked before dispatch')}
-                    </span>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
           );

@@ -587,11 +587,13 @@ export function buildSidebarNavGroups(params: {
   isBn: boolean;
   gatedTabs: GatedTabsSnapshot['gatedTabs'];
   counts: SidebarRuntimeCounts;
+  currentRole?: UserRole;
 }): BuiltSidebarNavGroup[] {
-  const { isBn, gatedTabs, counts } = params;
+  const { isBn, gatedTabs, counts, currentRole } = params;
+  const isSuperAdmin = currentRole === 'super_admin';
   return ADMIN_NAV_SECTION_DEFS.map((section) => {
     const visibleSectionItems = section.items
-      .filter((item) => !item.gatedKey || gatedTabs[item.gatedKey] !== false)
+      .filter((item) => isSuperAdmin || !item.gatedKey || gatedTabs[item.gatedKey] !== false)
       .map((item) => {
         const badgeInfo = getBadgeForItem(item.id, isBn, counts);
         return {

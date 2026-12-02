@@ -137,6 +137,12 @@ export const TelegramVisualTemplateEditor: React.FC<TelegramVisualTemplateEditor
   const [selectedOrderId, setSelectedOrderId] = useState<string>(() => orders[0]?.id || '');
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
+  useEffect(() => {
+    if (orders.length > 0 && (!selectedOrderId || !orders.some((o) => o.id === selectedOrderId))) {
+      setSelectedOrderId(orders[0].id);
+    }
+  }, [orders, selectedOrderId]);
+
   // Sync blocks when switching to a different template
   useEffect(() => {
     const serialized = serializeLineBlocksToTelegramHtml(blocks);
@@ -246,7 +252,7 @@ export const TelegramVisualTemplateEditor: React.FC<TelegramVisualTemplateEditor
   };
 
   const selectedOrder = useMemo(
-    () => orders.find((o) => o.id === selectedOrderId) || null,
+    () => orders.find((o) => o.id === selectedOrderId) || orders[0] || null,
     [orders, selectedOrderId]
   );
 

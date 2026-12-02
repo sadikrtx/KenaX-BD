@@ -288,7 +288,7 @@ export function filterPermittedGroups<
   return groups
     .map((group) => {
       const visibleItems = group.items.filter((item) => {
-        if (item.gatedKey && gatedTabs && gatedTabs[item.gatedKey] === false) {
+        if (currentRole !== 'super_admin' && item.gatedKey && gatedTabs && gatedTabs[item.gatedKey] === false) {
           return false;
         }
         if (item.id === MERGED_ORDER_SECURITY_TAB_ID) {

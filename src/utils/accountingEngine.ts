@@ -343,17 +343,125 @@ export function isDateInPeriod(ymd: string, range: AccountingPeriodRange): boole
 // FINAL-TOTAL RULE & CORRECTION RIGHT (Owner's explicit rules, 2026-11-23)
 // ============================================================================
 
+export type OrderLedgerCollectionStage =
+  | 'cod_pending'
+  | 'cod_partial'
+  | 'collected'
+  | 'prepaid';
+
 export interface AutomaticOrderIncomeRow {
   orderId: string;
   customerName: string;
-  deliveredDate: string; // YYYY-MM-DD in Asia/Dhaka
-  /** Exact CURRENT final total of the delivered order (never superseded amounts) */
+  deliveredDate: string; // YYYY-MM-DD in Asia/Dhaka (confirmed/collected/delivered effective date)
+  /** Exact CURRENT final total of the order (never superseded amounts) */
   originalFinalTotal: number;
-  /** Linked Super Admin correction adjustments (+/−) attached to this order */
+  /** Linked Super Admin manual correction adjustments (+/−) attached to this order */
   adjustments: AccountingIncome[];
   adjustmentTotal: number;
   /** Effective net order income = originalFinalTotal + adjustmentTotal */
   effectiveTotal: number;
+  /** Order ledger stage: COD আদায় বাকি vs partial vs collected cash vs prepaid */
+  ledgerStage: OrderLedgerCollectionStage;
+  /** Human-readable Bengali payment/collection status badge */
+  ledgerStatusLabelBn: string;
+  /** Collected cash / prepaid portion (৳) */
+  collectedAmount: number;
+  /** Uncollected COD receivable portion ("COD আদায় বাকি", ৳) */
+  codPendingAmount: number;
+  /** Canonical payment method when collected ('Cash' | 'bKash' | 'Bank Transfer' | 'Other') */
+  paymentMethod: 'Cash' | 'bKash' | 'Bank Transfer' | 'Other';
+}
+
+export const AUTO_ORDER_LEDGER_ORIGINS = new Set([
+  'order_confirmed_auto',
+  'order_cod_settled_offset',
+  'order_reversal_auto',
+  'COD Collection',
+]);
+
+/**
+ * Maps any raw order/collection payment method string into the strict Accounting
+ * paymentMethod enum allowed by Firestore rules: 'Cash' | 'bKash' | 'Bank Transfer' | 'Other'.
+ */
+export function mapOrderPaymentMethodToAccounting(
+  rawMethod?: string | null
+): 'Cash' | 'bKash' | 'Bank Transfer' | 'Other' {
+  const m = String(rawMethod || '').trim().toLowerCase();
+  if (!m) return 'Cash';
+  if (
+    m.includes('bkash') ||
+    m.includes('বিকাশ') ||
+    m.includes('nagad') ||
+    m.includes('নগদ') ||
+    m.includes('rocket') ||
+    m.includes('রকেট') ||
+    m.includes('upay') ||
+    m.includes('mobile') ||
+    m.includes('মোবাইল')
+  ) {
+    return 'bKash';
+  }
+  if (
+    m.includes('bank') ||
+    m.includes('ব্যাংক') ||
+    m.includes('card') ||
+    m.includes('ssl') ||
+    m.includes('transfer')
+  ) {
+    return 'Bank Transfer';
+  }
+  if (m.includes('cash') || m.includes('নগদ টাকা') || m.includes('ক্যাশ') || m === 'cod') {
+    return 'Cash';
+  }
+  return 'Other';
+}
+
+export function isOrderAccountingConfirmedStage(orderStatus?: string | null): boolean {
+  const stage = normalizeCanonicalStage(orderStatus);
+  return (
+    stage === 'Confirmed' ||
+    stage === 'Processing' ||
+    stage === 'Shipped' ||
+    stage === 'Delivered'
+  );
+}
+
+export function isOrderAccountingReversedStage(orderStatus?: string | null): boolean {
+  const stage = normalizeCanonicalStage(orderStatus);
+  if (stage === 'Returned' || stage === 'Cancelled') return true;
+  const raw = String(orderStatus || '').trim().toLowerCase();
+  return (
+    raw === 'rejected' ||
+    raw === 'refunded' ||
+    raw === 'fake' ||
+    raw === 'fake order' ||
+    raw === 'spam' ||
+    raw === 'failed delivery' ||
+    raw === 'delivery failed'
+  );
+}
+
+/**
+ * Resolves the date an order was Confirmed (timeline Confirmed -> confirmedAt -> createdAt -> updatedAt).
+ */
+export function resolveOrderConfirmedYmd(order: Order): string {
+  const timeline = Array.isArray(order.timeline) ? order.timeline : [];
+  for (let i = 0; i < timeline.length; i++) {
+    const ev = timeline[i];
+    if (normalizeCanonicalStage(ev?.status) === 'Confirmed' && ev?.timestamp) {
+      const ymd = toDhakaYmd(ev.timestamp);
+      if (ymd) return ymd;
+    }
+  }
+  if (order.confirmedAt) {
+    const ymd = toDhakaYmd(order.confirmedAt);
+    if (ymd) return ymd;
+  }
+  return (
+    toDhakaYmd(order.createdAt || (order as any).date) ||
+    toDhakaYmd(order.updatedAt) ||
+    getTodayDhakaYmd()
+  );
 }
 
 /**
@@ -368,7 +476,7 @@ export function resolveOrderDeliveredYmd(order: Order): string {
       if (ymd) return ymd;
     }
   }
-  return toDhakaYmd(order.updatedAt) || toDhakaYmd(order.createdAt);
+  return toDhakaYmd(order.updatedAt) || toDhakaYmd(order.createdAt || (order as any).date);
 }
 
 /**
@@ -381,11 +489,318 @@ export function resolveOrderCurrentFinalTotal(order: Order): number {
   return Math.max(0, Number(fin.totalAmount || 0));
 }
 
+function sanitizeLedgerDocKey(orderId: string): string {
+  return String(orderId || '')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]/g, '_')
+    .slice(0, 80);
+}
+
+export function getOrderConfirmLedgerDocId(orderId: string): string {
+  return `ord_sale_${sanitizeLedgerDocKey(orderId)}`;
+}
+
+export function getOrderReversalLedgerDocId(orderId: string): string {
+  return `ord_rev_${sanitizeLedgerDocKey(orderId)}`;
+}
+
+export function getOrderCodSettleOffsetDocId(orderId: string, entryKey: string): string {
+  return `ord_settle_${sanitizeLedgerDocKey(orderId)}_${sanitizeLedgerDocKey(entryKey)}`.slice(
+    0,
+    140
+  );
+}
+
+export function getOrderCodLegacyCollectDocId(orderId: string): string {
+  return `ord_codcol_${sanitizeLedgerDocKey(orderId)}`;
+}
+
 /**
- * Computes automatic delivered-order income rows for a period (or all-time when range is null).
- * - Deduplicates orders by `id` (each delivered order counted EXACTLY ONCE).
- * - Only canonical `Delivered` orders count as income.
- * - Attaches linked `order_adjustment` entries from `incomes` without mutating the order.
+ * Pure deterministic ledger posting builder for a single order.
+ * Generates idempotent `/incomes` documents compliant with Firestore rules:
+ *  - Confirmed/active non-test order -> posts order total under "COD আদায় বাকি" (or prepaid method).
+ *  - COD collected -> moves collected amount from "COD আদায় বাকি" (negative offset) into collected cash method.
+ *  - Returned/Cancelled -> posts a matching reversal doc so stored net = 0 (never deletes history).
+ */
+export function buildOrderLedgerSyncDocs(params: {
+  order: Order;
+  existingIncomes: AccountingIncome[];
+  actorName: string;
+  actorEmail?: string;
+  nowIso?: string;
+}): AccountingIncome[] {
+  const { order, existingIncomes = [], actorName, actorEmail } = params;
+  if (!order || !order.id) return [];
+  if (
+    (order as any).isTest === true ||
+    (order as any).isTestOrder === true ||
+    (order as any).dataMode === 'test' ||
+    order.isIncompleteOrder
+  ) {
+    return [];
+  }
+
+  const nowIso = params.nowIso || new Date().toISOString();
+  const safeActor = (actorName || 'System').slice(0, 120);
+  const existingById = new Map<string, AccountingIncome>();
+  const orderExistingDocs: AccountingIncome[] = [];
+  for (const inc of existingIncomes) {
+    if (!inc || !inc.id) continue;
+    existingById.set(inc.id, inc);
+    if (inc.linkedOrderId === order.id) {
+      orderExistingDocs.push(inc);
+    }
+  }
+
+  const toWrite: AccountingIncome[] = [];
+  const confirmDocId = getOrderConfirmLedgerDocId(order.id);
+  const reversalDocId = getOrderReversalLedgerDocId(order.id);
+  const orderTotal = Math.round(resolveOrderCurrentFinalTotal(order));
+
+  const isConfirmedActive = isOrderAccountingConfirmedStage(order.orderStatus);
+  const isReversed = isOrderAccountingReversedStage(order.orderStatus);
+
+  // 1. Returned / Cancelled / Rejected / Fake -> reverse any posted amount cleanly
+  if (isReversed) {
+    const hasSaleDoc = existingById.has(confirmDocId);
+    const hasCodDocs = orderExistingDocs.some(
+      (d) =>
+        d.sourceOrigin === 'COD Collection' ||
+        d.sourceOrigin === 'order_confirmed_auto' ||
+        d.sourceName === 'COD আদায়'
+    );
+    if ((hasSaleDoc || hasCodDocs) && !existingById.has(reversalDocId)) {
+      const netAutoPosted = orderExistingDocs
+        .filter(
+          (d) =>
+            AUTO_ORDER_LEDGER_ORIGINS.has(d.sourceOrigin || '') ||
+            d.sourceName === 'COD আদায়' ||
+            d.sourceName === 'COD আদায় বাতিল'
+        )
+        .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+
+      if (Math.round(netAutoPosted) !== 0) {
+        const revDate =
+          toDhakaYmd(order.updatedAt) ||
+          toDhakaYmd(order.createdAt || (order as any).date) ||
+          getTodayDhakaYmd();
+        toWrite.push({
+          id: reversalDocId,
+          entryKind: 'order_adjustment',
+          sourceName: 'অর্ডার রিভার্সাল (রিটার্ন/বাতিল)',
+          title: `অর্ডার রিভার্সাল — #${order.id}`,
+          sourceOrigin: 'order_reversal_auto',
+          paymentMethod: 'Other',
+          reference: `ORDER_REVERSAL:${order.id}`,
+          amount: -Math.round(netAutoPosted),
+          date: revDate,
+          linkedOrderId: order.id,
+          linkedOrderOriginalTotal: orderTotal,
+          note: `অর্ডার #${order.id} (${order.orderStatus}) হওয়ায় হিসাবখাতার আয় স্বয়ংক্রিয়ভাবে রিভার্স করা হয়েছে।`,
+          createdBy: safeActor,
+          ...(actorEmail ? { createdByEmail: actorEmail } : {}),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+    return toWrite;
+  }
+
+  // Only Confirmed / Processing / Shipped / Delivered orders post sales
+  if (!isConfirmedActive || orderTotal <= 0) {
+    return [];
+  }
+
+  const isCod = isCodOrderForCollection(order);
+  const codLedger = isCod ? computeOrderCodLedger(order) : null;
+  const confirmedYmd = resolveOrderConfirmedYmd(order);
+
+  // 2. Post initial confirmed-order sale entry (idempotent by deterministic doc ID)
+  if (!existingById.has(confirmDocId)) {
+    const initialMethod = isCod
+      ? 'Other'
+      : mapOrderPaymentMethodToAccounting(order.paymentMethod);
+    const initialSource = isCod ? 'COD আদায় বাকি' : 'অর্ডার বিক্রয় (অগ্রিম পরিশোধ)';
+
+    const saleDoc: AccountingIncome = {
+      id: confirmDocId,
+      entryKind: 'order_adjustment',
+      sourceName: initialSource,
+      title: isCod
+        ? `COD আদায় বাকি — #${order.id}`
+        : `অর্ডার বিক্রয় — #${order.id}`,
+      sourceOrigin: 'order_confirmed_auto',
+      paymentMethod: initialMethod,
+      reference: `ORDER_CONFIRM:${order.id}`,
+      amount: orderTotal,
+      date: confirmedYmd,
+      linkedOrderId: order.id,
+      linkedOrderOriginalTotal: orderTotal,
+      note: isCod
+        ? `অর্ডার #${order.id} (${order.deliveryName || order.customerName || 'কাস্টমার'}) কনফার্ম হওয়ায় COD আদায় বাকি হিসেবে হিসাবখাতায় যুক্ত হয়েছে।`
+        : `অর্ডার #${order.id} (${order.deliveryName || order.customerName || 'কাস্টমার'}) অগ্রিম পরিশোধিত বিক্রয় হিসেবে হিসাবখাতায় যুক্ত হয়েছে।`,
+      createdBy: safeActor,
+      ...(actorEmail ? { createdByEmail: actorEmail } : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    toWrite.push(saleDoc);
+    existingById.set(saleDoc.id, saleDoc);
+    orderExistingDocs.push(saleDoc);
+  }
+
+  // 3. For COD orders with recorded collection(s), move collected amount out of "COD আদায় বাকি"
+  //    into collected cash under the recorded method (zero double-counting!)
+  if (isCod && codLedger) {
+    // 3a. Structured codCollections entries
+    if (codLedger.entries.length > 0) {
+      for (const entry of codLedger.entries) {
+        const entryAmt = Math.round(Number(entry.amount) || 0);
+        if (entryAmt <= 0) continue;
+        const entryDate =
+          entry.collectedDateYmd || toDhakaYmd(entry.collectedAt) || confirmedYmd;
+        const offsetId = getOrderCodSettleOffsetDocId(order.id, entry.id);
+
+        if (!existingById.has(offsetId)) {
+          const isCollect = entry.type === 'collect';
+          const offsetDoc: AccountingIncome = {
+            id: offsetId,
+            entryKind: 'order_adjustment',
+            sourceName: isCollect
+              ? 'COD আদায় বাকি → নগদ স্থানান্তর'
+              : 'COD আদায় বাতিল → বাকি পুনঃস্থাপন',
+            title: isCollect
+              ? `COD আদায় বাকি সমন্বয় — #${order.id}`
+              : `COD বাকি পুনঃস্থাপন — #${order.id}`,
+            sourceOrigin: 'order_cod_settled_offset',
+            paymentMethod: 'Other',
+            reference: `COD_SETTLE_OFFSET:${entry.id}`,
+            amount: isCollect ? -entryAmt : entryAmt,
+            date: entryDate,
+            linkedOrderId: order.id,
+            linkedOrderOriginalTotal: orderTotal,
+            note: isCollect
+              ? `অর্ডার #${order.id} এর ৳${entryAmt.toLocaleString('en-BD')} COD আদায় হওয়ায় "COD আদায় বাকি" থেকে আদায়কৃত অর্থে স্থানান্তরিত।`
+              : `অর্ডার #${order.id} এর ৳${entryAmt.toLocaleString('en-BD')} COD আদায় বাতিল হওয়ায় পুনরায় "COD আদায় বাকি"-তে যুক্ত।`,
+            createdBy: safeActor,
+            ...(actorEmail ? { createdByEmail: actorEmail } : {}),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          toWrite.push(offsetDoc);
+          existingById.set(offsetDoc.id, offsetDoc);
+        }
+
+        // Also ensure collected cash doc exists if missing (e.g. legacy/backfill sync)
+        const hasCashDoc = orderExistingDocs.some(
+          (d) =>
+            d.reference === entry.id ||
+            (entry.accountingIncomeId && d.id === entry.accountingIncomeId)
+        );
+        if (!hasCashDoc) {
+          const cashId =
+            entry.accountingIncomeId ||
+            `ord_codcash_${sanitizeLedgerDocKey(order.id)}_${sanitizeLedgerDocKey(entry.id)}`.slice(
+              0,
+              140
+            );
+          if (!existingById.has(cashId)) {
+            const isCollect = entry.type === 'collect';
+            const method = mapOrderPaymentMethodToAccounting(
+              (entry as any).paymentMethod || 'Cash'
+            );
+            const cashDoc: AccountingIncome = {
+              id: cashId,
+              entryKind: 'order_adjustment',
+              sourceName: isCollect ? 'COD আদায়' : 'COD আদায় বাতিল',
+              title: isCollect
+                ? `COD আদায় — #${order.id}`
+                : `COD আদায় বাতিল — #${order.id}`,
+              sourceOrigin: 'COD Collection',
+              paymentMethod: method,
+              reference: entry.id,
+              amount: isCollect ? entryAmt : -entryAmt,
+              date: entryDate,
+              linkedOrderId: order.id,
+              linkedOrderOriginalTotal: orderTotal,
+              note: isCollect
+                ? `COD টাকা আদায় (অর্ডার #${order.id})`
+                : `COD আদায় বাতিল (অর্ডার #${order.id})`,
+              createdBy: entry.staffName || safeActor,
+              ...(actorEmail ? { createdByEmail: actorEmail } : {}),
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+            toWrite.push(cashDoc);
+            existingById.set(cashDoc.id, cashDoc);
+          }
+        }
+      }
+    } else if (codLedger.isLegacyCollected && codLedger.collectedAmount > 0) {
+      // 3b. Legacy already-Paid Delivered COD order without codCollections array
+      const legacyDate =
+        codLedger.lastCollectedDateYmd || resolveOrderDeliveredYmd(order) || confirmedYmd;
+      const legacyOffsetId = getOrderCodSettleOffsetDocId(order.id, 'legacy');
+      const legacyCashId = getOrderCodLegacyCollectDocId(order.id);
+      const collectedAmt = Math.round(codLedger.collectedAmount);
+
+      if (!existingById.has(legacyOffsetId)) {
+        toWrite.push({
+          id: legacyOffsetId,
+          entryKind: 'order_adjustment',
+          sourceName: 'COD আদায় বাকি → নগদ স্থানান্তর',
+          title: `COD আদায় বাকি সমন্বয় — #${order.id}`,
+          sourceOrigin: 'order_cod_settled_offset',
+          paymentMethod: 'Other',
+          reference: `COD_SETTLE_OFFSET:legacy_${order.id}`,
+          amount: -collectedAmt,
+          date: legacyDate,
+          linkedOrderId: order.id,
+          linkedOrderOriginalTotal: orderTotal,
+          note: `পূর্বের আদায়কৃত অর্ডার #${order.id} এর ৳${collectedAmt.toLocaleString('en-BD')} "COD আদায় বাকি" থেকে আদায়কৃত নগদে স্থানান্তরিত।`,
+          createdBy: safeActor,
+          ...(actorEmail ? { createdByEmail: actorEmail } : {}),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+      if (!existingById.has(legacyCashId)) {
+        toWrite.push({
+          id: legacyCashId,
+          entryKind: 'order_adjustment',
+          sourceName: 'COD আদায়',
+          title: `COD আদায় — #${order.id}`,
+          sourceOrigin: 'COD Collection',
+          paymentMethod: 'Cash',
+          reference: `legacy_paid_${order.id}`,
+          amount: collectedAmt,
+          date: legacyDate,
+          linkedOrderId: order.id,
+          linkedOrderOriginalTotal: orderTotal,
+          note: `পূর্বের আদায়কৃত COD অর্ডার #${order.id} (ব্যাকফিল)।`,
+          createdBy: safeActor,
+          ...(actorEmail ? { createdByEmail: actorEmail } : {}),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+  }
+
+  return toWrite;
+}
+
+/**
+ * Computes automatic order income rows for a period (or all-time when range is null).
+ * - Deduplicates orders by `id` (each non-test order counted EXACTLY ONCE).
+ * - Confirmed / Processing / Shipped / Delivered orders count in the ledger:
+ *    - Uncollected COD orders appear clearly as "COD আদায় বাকি".
+ *    - Collected COD orders appear under their collected cash method (zero double-counting).
+ *    - Full prepaid orders appear under their prepaid method.
+ *    - Returned / Cancelled / Rejected / Fake orders contribute ৳0 net.
+ * - Attaches linked manual Super Admin `order_adjustment` entries without double-counting
+ *   auto-generated order sync / COD offset / reversal docs.
  */
 export function computeDeliveredOrderIncomes(
   orders: Order[],
@@ -396,7 +811,12 @@ export function computeDeliveredOrderIncomes(
   originalOrderIncomeTotal: number;
   orderAdjustmentsTotal: number;
   effectiveOrderIncomeTotal: number;
-  /** Delivered COD amount still held by courier (কুরিয়ার পাওনা — NOT cash income yet) */
+  /** Collected cash + prepaid order income */
+  collectedOrderIncomeTotal: number;
+  /** Confirmed/In-Transit/Delivered COD receivable ("COD আদায় বাকি") */
+  codPendingIncomeTotal: number;
+  codPendingOrderCount: number;
+  /** Delivered COD amount still held by courier (কুরিয়ার পাওনা) */
   courierReceivableTotal: number;
   courierReceivableCount: number;
 } {
@@ -404,7 +824,12 @@ export function computeDeliveredOrderIncomes(
   const uniqueOrders = new Map<string, Order>();
   for (const o of orders || []) {
     if (!o || !o.id) continue;
-    if ((o as any).isTest === true || (o as any).isTestOrder === true || (o as any).dataMode === 'test') {
+    if (
+      (o as any).isTest === true ||
+      (o as any).isTestOrder === true ||
+      (o as any).dataMode === 'test' ||
+      o.isIncompleteOrder
+    ) {
       continue;
     }
     uniqueOrders.set(o.id, o);
@@ -423,185 +848,184 @@ export function computeDeliveredOrderIncomes(
   const rows: AutomaticOrderIncomeRow[] = [];
   let originalOrderIncomeTotal = 0;
   let orderAdjustmentsTotal = 0;
+  let collectedOrderIncomeTotal = 0;
+  let codPendingIncomeTotal = 0;
+  let codPendingOrderCount = 0;
   let courierReceivableTotal = 0;
   let courierReceivableCount = 0;
 
   for (const order of uniqueOrders.values()) {
-    // Only Delivered (or legacy Completed) orders are eligible
-    if (normalizeCanonicalStage(order.orderStatus) !== 'Delivered') continue;
+    // Returned / Cancelled / Pending / Incomplete orders do NOT contribute active order income
+    if (!isOrderAccountingConfirmedStage(order.orderStatus)) continue;
 
-    const deliveredDate = resolveOrderDeliveredYmd(order);
+    const orderTotal = resolveOrderCurrentFinalTotal(order);
+    if (orderTotal <= 0) continue;
+
+    const stage = normalizeCanonicalStage(order.orderStatus);
+    const confirmedDate = resolveOrderConfirmedYmd(order);
+    const deliveredDate = stage === 'Delivered' ? resolveOrderDeliveredYmd(order) : confirmedDate;
     const isCod = isCodOrderForCollection(order);
+
+    // Filter out auto-generated ledger sync docs so ONLY manual Super Admin adjustments show as corrections
+    const allOrderAdj = (adjByOrder.get(order.id) || []).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    const manualCorrections = allOrderAdj.filter(
+      (a) =>
+        !AUTO_ORDER_LEDGER_ORIGINS.has(a.sourceOrigin || '') &&
+        a.sourceName !== 'COD আদায়' &&
+        a.sourceName !== 'COD আদায় বাতিল' &&
+        a.sourceName !== 'COD আদায় বাকি' &&
+        !String(a.id || '').startsWith('ord_sale_') &&
+        !String(a.id || '').startsWith('ord_settle_') &&
+        !String(a.id || '').startsWith('ord_rev_') &&
+        !String(a.id || '').startsWith('ord_cod')
+    );
 
     if (isCod) {
       const ledger = computeOrderCodLedger(order);
 
-      // Track uncollected Delivered COD strictly as কুরিয়ার পাওনা (NOT cash income)
-      if (ledger.remainingAmount > 0) {
+      // Track Delivered-but-uncollected COD for courier receivable summary
+      if (stage === 'Delivered' && ledger.remainingAmount > 0) {
         courierReceivableTotal += ledger.remainingAmount;
         courierReceivableCount += 1;
       }
 
-      const allOrderAdj = (adjByOrder.get(order.id) || []).sort((a, b) =>
-        (b.createdAt || '').localeCompare(a.createdAt || '')
+      // Resolve latest collected method from stored COD income doc or entry
+      const codIncomeDoc = allOrderAdj.find(
+        (a) => a.sourceOrigin === 'COD Collection' || a.sourceName === 'COD আদায়'
       );
+      const collectedMethod: 'Cash' | 'bKash' | 'Bank Transfer' | 'Other' =
+        codIncomeDoc?.paymentMethod
+          ? mapOrderPaymentMethodToAccounting(codIncomeDoc.paymentMethod)
+          : 'Cash';
 
-      // Case 1: Order uses the immutable COD collection/reversal ledger
-      if (ledger.entries.length > 0) {
-        // Non-COD manual order adjustments (kept as adjustments)
-        const codRefIds = new Set(ledger.entries.map((e) => e.id));
-        const nonCodAdjustments = allOrderAdj.filter(
-          (a) =>
-            !a.reference ||
-            (!codRefIds.has(a.reference) &&
-              a.sourceName !== 'COD আদায়' &&
-              a.sourceName !== 'COD আদায় বাতিল')
-        );
-        const codAccountingEntries = allOrderAdj.filter(
-          (a) =>
-            (a.reference && codRefIds.has(a.reference)) ||
-            a.sourceName === 'COD আদায়' ||
-            a.sourceName === 'COD আদায় বাতিল'
-        );
+      const collectedAmount = Math.min(
+        orderTotal,
+        Math.max(0, Math.round(ledger.collectedAmount + ledger.advancePaid))
+      );
+      const codPendingAmount = Math.max(0, Math.round(orderTotal - collectedAmount));
 
-        // Compute net COD cash collected within the active accounting period (by collection/reversal date!)
-        // Deduplicates between AccountingIncome docs and order.codCollections by reference === entry.id
-        const accountedRefs = new Set<string>();
-        let periodCodCashTotal = 0;
-        let latestCodDateInRange = '';
+      // Effective date: collection date if fully collected, otherwise confirmed/delivered date
+      const effectiveDate =
+        codPendingAmount === 0
+          ? ledger.lastCollectedDateYmd || deliveredDate || confirmedDate
+          : confirmedDate || deliveredDate;
 
-        for (const inc of codAccountingEntries) {
-          const ymd = toDhakaYmd(inc.date);
-          if (inc.reference) accountedRefs.add(inc.reference);
-          if (range && !isDateInPeriod(ymd, range)) continue;
-          periodCodCashTotal += Number(inc.amount) || 0;
-          if (!latestCodDateInRange || ymd > latestCodDateInRange) {
-            latestCodDateInRange = ymd;
-          }
-        }
+      if (range && !isDateInPeriod(effectiveDate, range)) continue;
 
-        // Fallback for any codCollections entry whose AccountingIncome doc has not synced yet
-        for (const e of ledger.entries) {
-          if (accountedRefs.has(e.id)) continue;
-          const ymd = e.collectedDateYmd || toDhakaYmd(e.collectedAt);
-          if (range && !isDateInPeriod(ymd, range)) continue;
-          const signed =
-            e.type === 'collect'
-              ? Math.max(0, Math.round(Number(e.amount) || 0))
-              : -Math.max(0, Math.round(Number(e.amount) || 0));
-          periodCodCashTotal += signed;
-          if (!latestCodDateInRange || ymd > latestCodDateInRange) {
-            latestCodDateInRange = ymd;
-          }
-        }
+      const periodManualCorrections = manualCorrections.filter(
+        (a) => !range || isDateInPeriod(toDhakaYmd(a.date), range)
+      );
+      const adjustmentTotal = periodManualCorrections.reduce(
+        (sum, a) => sum + (Number(a.amount) || 0),
+        0
+      );
+      const effectiveTotal = orderTotal + adjustmentTotal;
 
-        // Also include verified delivery advance on delivery-only COD orders if delivered in range
-        const periodAdvancePortion =
-          ledger.advancePaid > 0 && (!range || isDateInPeriod(deliveredDate, range))
-            ? ledger.advancePaid
-            : 0;
+      const ledgerStage: OrderLedgerCollectionStage =
+        codPendingAmount === 0
+          ? 'collected'
+          : collectedAmount > 0
+          ? 'cod_partial'
+          : 'cod_pending';
 
-        const periodNonCodAdj = nonCodAdjustments.filter(
-          (a) => !range || isDateInPeriod(toDhakaYmd(a.date), range)
-        );
-        const nonCodAdjTotal = periodNonCodAdj.reduce(
-          (sum, a) => sum + (Number(a.amount) || 0),
-          0
-        );
+      const methodBn =
+        collectedMethod === 'Cash'
+          ? 'নগদ'
+          : collectedMethod === 'bKash'
+          ? 'বিকাশ'
+          : collectedMethod === 'Bank Transfer'
+          ? 'ব্যাংক'
+          : 'অন্যান্য';
+      const ledgerStatusLabelBn =
+        ledgerStage === 'collected'
+          ? `আদায় সম্পন্ন (${methodBn})`
+          : ledgerStage === 'cod_partial'
+          ? `আংশিক আদায় (${methodBn}) · COD বাকি`
+          : 'COD আদায় বাকি';
 
-        const baseIncome = periodCodCashTotal + periodAdvancePortion;
-        const effectiveTotal = baseIncome + nonCodAdjTotal;
-
-        if (baseIncome !== 0 || nonCodAdjTotal !== 0) {
-          originalOrderIncomeTotal += baseIncome;
-          orderAdjustmentsTotal += nonCodAdjTotal;
-          rows.push({
-            orderId: order.id,
-            customerName: order.deliveryName || order.customerName || '—',
-            deliveredDate: latestCodDateInRange || deliveredDate,
-            originalFinalTotal: baseIncome,
-            adjustments: periodNonCodAdj,
-            adjustmentTotal: nonCodAdjTotal,
-            effectiveTotal,
-          });
-        }
-        continue;
+      originalOrderIncomeTotal += orderTotal;
+      orderAdjustmentsTotal += adjustmentTotal;
+      collectedOrderIncomeTotal += collectedAmount;
+      if (codPendingAmount > 0) {
+        codPendingIncomeTotal += codPendingAmount;
+        codPendingOrderCount += 1;
       }
 
-      // Case 2: Legacy COD order already Paid before codCollections existed (preserve historical accounting 100%)
-      if (ledger.isLegacyCollected) {
-        const effectiveDate = ledger.lastCollectedDateYmd || deliveredDate;
-        if (range && !isDateInPeriod(effectiveDate, range)) continue;
-
-        const originalFinalTotal = resolveOrderCurrentFinalTotal(order);
-        const adjustmentTotal = allOrderAdj.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
-        const effectiveTotal = originalFinalTotal + adjustmentTotal;
-
-        originalOrderIncomeTotal += originalFinalTotal;
-        orderAdjustmentsTotal += adjustmentTotal;
-        rows.push({
-          orderId: order.id,
-          customerName: order.deliveryName || order.customerName || '—',
-          deliveredDate: effectiveDate,
-          originalFinalTotal,
-          adjustments: allOrderAdj,
-          adjustmentTotal,
-          effectiveTotal,
-        });
-        continue;
-      }
-
-      // Case 3: Delivered COD order NOT YET COLLECTED -> stays in কুরিয়ার পাওনা, NOT cash income!
-      // If it had a verified delivery advance, only the collected advance counts as income.
-      if (ledger.advancePaid > 0 && (!range || isDateInPeriod(deliveredDate, range))) {
-        const adjustmentTotal = allOrderAdj.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
-        const effectiveTotal = ledger.advancePaid + adjustmentTotal;
-        originalOrderIncomeTotal += ledger.advancePaid;
-        orderAdjustmentsTotal += adjustmentTotal;
-        rows.push({
-          orderId: order.id,
-          customerName: order.deliveryName || order.customerName || '—',
-          deliveredDate,
-          originalFinalTotal: ledger.advancePaid,
-          adjustments: allOrderAdj,
-          adjustmentTotal,
-          effectiveTotal,
-        });
-      }
+      rows.push({
+        orderId: order.id,
+        customerName: order.deliveryName || order.customerName || '—',
+        deliveredDate: effectiveDate,
+        originalFinalTotal: orderTotal,
+        adjustments: periodManualCorrections,
+        adjustmentTotal,
+        effectiveTotal,
+        ledgerStage,
+        ledgerStatusLabelBn,
+        collectedAmount,
+        codPendingAmount,
+        paymentMethod: ledgerStage === 'cod_pending' ? 'Other' : collectedMethod,
+      });
       continue;
     }
 
-    // Non-COD (Full Prepaid) Delivered order: unchanged
-    if (range && !isDateInPeriod(deliveredDate, range)) continue;
+    // Non-COD (Full Prepaid) Confirmed/Delivered order
+    const effectiveDate = confirmedDate || deliveredDate;
+    if (range && !isDateInPeriod(effectiveDate, range)) continue;
 
-    const originalFinalTotal = resolveOrderCurrentFinalTotal(order);
-    const adjustments = (adjByOrder.get(order.id) || []).sort((a, b) =>
-      (b.createdAt || '').localeCompare(a.createdAt || '')
+    const periodManualCorrections = manualCorrections.filter(
+      (a) => !range || isDateInPeriod(toDhakaYmd(a.date), range)
     );
-    const adjustmentTotal = adjustments.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
-    const effectiveTotal = originalFinalTotal + adjustmentTotal;
+    const adjustmentTotal = periodManualCorrections.reduce(
+      (sum, a) => sum + (Number(a.amount) || 0),
+      0
+    );
+    const effectiveTotal = orderTotal + adjustmentTotal;
+    const prepaidMethod = mapOrderPaymentMethodToAccounting(order.paymentMethod);
 
-    originalOrderIncomeTotal += originalFinalTotal;
+    originalOrderIncomeTotal += orderTotal;
     orderAdjustmentsTotal += adjustmentTotal;
+    collectedOrderIncomeTotal += orderTotal;
+
+    const prepaidMethodBn =
+      prepaidMethod === 'Cash'
+        ? 'নগদ'
+        : prepaidMethod === 'bKash'
+        ? 'বিকাশ'
+        : prepaidMethod === 'Bank Transfer'
+        ? 'ব্যাংক'
+        : 'অন্যান্য';
 
     rows.push({
       orderId: order.id,
       customerName: order.deliveryName || order.customerName || '—',
-      deliveredDate,
-      originalFinalTotal,
-      adjustments,
+      deliveredDate: effectiveDate,
+      originalFinalTotal: orderTotal,
+      adjustments: periodManualCorrections,
       adjustmentTotal,
       effectiveTotal,
+      ledgerStage: 'prepaid',
+      ledgerStatusLabelBn: `অগ্রিম পরিশোধ (${prepaidMethodBn})`,
+      collectedAmount: orderTotal,
+      codPendingAmount: 0,
+      paymentMethod: prepaidMethod,
     });
   }
 
-  rows.sort((a, b) => b.deliveredDate.localeCompare(a.deliveredDate) || b.orderId.localeCompare(a.orderId));
+  rows.sort(
+    (a, b) =>
+      b.deliveredDate.localeCompare(a.deliveredDate) || b.orderId.localeCompare(a.orderId)
+  );
 
   return {
     rows,
     originalOrderIncomeTotal,
     orderAdjustmentsTotal,
     effectiveOrderIncomeTotal: originalOrderIncomeTotal + orderAdjustmentsTotal,
+    collectedOrderIncomeTotal,
+    codPendingIncomeTotal,
+    codPendingOrderCount,
     courierReceivableTotal,
     courierReceivableCount,
   };

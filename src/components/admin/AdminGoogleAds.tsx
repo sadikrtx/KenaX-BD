@@ -1644,8 +1644,13 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                           : 'Temporarily paused — storefront tracking stops when saved.'}
                   </p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {!savedHasAnyId && <Lock className="h-4 w-4 text-slate-400" />}
+                <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                  {!savedHasAnyId && (
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                      <Lock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                      <span>{isBn ? 'G-XXXXXXXXXX বসালেই চালু হবে' : 'Activates once G-XXXXXXXXXX is saved'}</span>
+                    </span>
+                  )}
                   <ToggleSwitch
                     checked={savedHasAnyId && Boolean(draft.enabled)}
                     disabled={!savedHasAnyId}
@@ -2399,12 +2404,20 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                           : 'Loads browser tracking tags (gtag.js / GTM) on storefront pages.'}
                     </p>
                   </div>
-                  <ToggleSwitch
-                    checked={savedHasAnyId && Boolean(draft.enabled)}
-                    disabled={!savedHasAnyId}
-                    onChange={(next) => setDraft((prev) => ({ ...prev, enabled: next }))}
-                    ariaLabel={isBn ? 'গুগল ট্র্যাকিং চালু বা বন্ধ' : 'Enable Google Tracking'}
-                  />
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                    {!savedHasAnyId && (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                        <Lock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                        <span>{isBn ? 'G-XXXXXXXXXX বসালেই চালু হবে' : 'Activates once G-XXXXXXXXXX is saved'}</span>
+                      </span>
+                    )}
+                    <ToggleSwitch
+                      checked={savedHasAnyId && Boolean(draft.enabled)}
+                      disabled={!savedHasAnyId}
+                      onChange={(next) => setDraft((prev) => ({ ...prev, enabled: next }))}
+                      ariaLabel={isBn ? 'গুগল ট্র্যাকিং চালু বা বন্ধ' : 'Enable Google Tracking'}
+                    />
+                  </div>
                 </div>
 
                 {/* Enhanced Conversions Toggle */}

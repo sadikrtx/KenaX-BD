@@ -532,8 +532,12 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
     }
 
     const cleanSlug =
-      editorSlug.trim().toLowerCase().replace(/[^a-z0-9\u0980-\u09FF-]/g, '-') ||
-      buildPolicySlugFromName(cleanTitle, policies.length + 1);
+      editorSlug
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '') || buildPolicySlugFromName(cleanTitle, policies.length + 1);
 
     const nowIso = new Date().toISOString();
     const savedPolicy: StorePolicy = {

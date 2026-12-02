@@ -62,6 +62,7 @@ import {
   hasLegacyFooterPlaceholders,
   invalidateEmailCache,
   isGmailSidebarTabVisible,
+  isSmtpAuthFailureMessage,
   isTemplateBlankDraft,
   purgeExpiredEmailLogs,
   renderEmailTemplate,
@@ -77,10 +78,68 @@ import {
   GMAIL_TRIGGER_DEFINITIONS,
 } from '../../lib/gmailPermissions';
 import {
+  connectIntegration,
   dispatchIntegrationsUpdated,
   INTEGRATIONS_UPDATED_EVENT,
 } from '../../lib/integrationsApiClient';
 import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver';
+
+const GMAIL_ALERTS_SNAPSHOT_KEY = 'kenax_gmail_alerts_snapshot_v1';
+
+interface GmailAlertsSnapshot {
+  settings: GmailAlertSettings;
+  templates: Record<string, EmailTemplate>;
+  logs: EmailLog[];
+  hubDisconnected: boolean;
+  hubLastError?: string;
+}
+
+function readGmailAlertsSnapshot(): GmailAlertsSnapshot | null {
+  try {
+    const raw = localStorage.getItem(GMAIL_ALERTS_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as GmailAlertsSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+function writeGmailAlertsSnapshot(snap: GmailAlertsSnapshot): void {
+  try {
+    const safeSettings: GmailAlertSettings = {
+      ...snap.settings,
+      smtpPass: '',
+      webhookUrl: '',
+    };
+    localStorage.setItem(
+      GMAIL_ALERTS_SNAPSHOT_KEY,
+      JSON.stringify({
+        settings: safeSettings,
+        templates: snap.templates,
+        logs: (snap.logs || []).slice(0, 60),
+        hubDisconnected: Boolean(snap.hubDisconnected),
+        hubLastError: snap.hubLastError || '',
+      })
+    );
+  } catch {}
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(fallback), ms);
+    promise
+      .then((res) => {
+        window.clearTimeout(timer);
+        resolve(res);
+      })
+      .catch(() => {
+        window.clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+}
 
 interface AdminGmailAlertsProps {
   currentRole: UserRole;
@@ -162,17 +221,30 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
 }) => {
   const isStrictSuperAdmin = currentRole === 'super_admin';
 
-  // Core data state
-  const [loading, setLoading] = useState(true);
+  const initialSnap = useMemo(() => readGmailAlertsSnapshot(), []);
+
+  // Core data state (hydrates synchronously from non-secret cache for instant 0ms tab shell render)
+  const [refreshing, setRefreshing] = useState(true);
   const [subView, setSubView] = useState<SubView>('templates');
-  const [settings, setSettings] = useState<GmailAlertSettings>(DEFAULT_GMAIL_SETTINGS);
-  const [rawDbSettings, setRawDbSettings] = useState<GmailAlertSettings | null>(null);
-  const [templates, setTemplates] = useState<Record<string, EmailTemplate>>(DEFAULT_EMAIL_TEMPLATES);
-  const [logs, setLogs] = useState<EmailLog[]>([]);
+  const [settings, setSettings] = useState<GmailAlertSettings>(
+    initialSnap?.settings ? { ...DEFAULT_GMAIL_SETTINGS, ...initialSnap.settings } : DEFAULT_GMAIL_SETTINGS
+  );
+  const [rawDbSettings, setRawDbSettings] = useState<GmailAlertSettings | null>(
+    initialSnap?.settings || null
+  );
+  const [templates, setTemplates] = useState<Record<string, EmailTemplate>>(
+    initialSnap?.templates ? { ...DEFAULT_EMAIL_TEMPLATES, ...initialSnap.templates } : DEFAULT_EMAIL_TEMPLATES
+  );
+  const [logs, setLogs] = useState<EmailLog[]>(initialSnap?.logs || []);
   const [permissions, setPermissions] = useState<GmailPermissionsConfig>(() =>
-    buildDefaultGmailPermissions(DEFAULT_GMAIL_SETTINGS)
+    buildDefaultGmailPermissions(initialSnap?.settings || DEFAULT_GMAIL_SETTINGS)
   );
   const [toast, setToast] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [showAppPassModal, setShowAppPassModal] = useState(false);
+  const [reentryEmail, setReentryEmail] = useState('');
+  const [reentryAppPass, setReentryAppPass] = useState('');
+  const [savingAppPass, setSavingAppPass] = useState(false);
+  const [appPassError, setAppPassError] = useState<string | null>(null);
 
   // §1 Templates View filters
   const [templateSearch, setTemplateSearch] = useState('');
@@ -237,27 +309,43 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
     }, 4500);
   }, []);
 
-  const [hubDisconnected, setHubDisconnected] = useState(false);
+  const [hubDisconnected, setHubDisconnected] = useState(Boolean(initialSnap?.hubDisconnected));
+  const [hubLastError, setHubLastError] = useState<string>(initialSnap?.hubLastError || '');
 
   const hydrateAll = useCallback(async () => {
-    setLoading(true);
+    setRefreshing(true);
     try {
       invalidateEmailCache();
       const [loadedSettings, loadedTemplates, loadedLogs, hubRes] = await Promise.all([
-        getActiveGmailSettings(),
-        getActiveEmailTemplates(),
-        getEmailLogsFromDB(250).catch(() => [] as EmailLog[]),
-        resolveCanonicalIntegrationsHub().catch(() => null),
+        withTimeout(getActiveGmailSettings(), 3500, settings),
+        withTimeout(getActiveEmailTemplates(), 3500, templates),
+        withTimeout(getEmailLogsFromDB(250).catch(() => [] as EmailLog[]), 3500, logs),
+        withTimeout(resolveCanonicalIntegrationsHub().catch(() => null), 3000, null),
       ]);
-      const loadedPerms = await getActiveGmailPermissions(loadedSettings);
+      const loadedPerms = await withTimeout(
+        getActiveGmailPermissions(loadedSettings),
+        2000,
+        buildDefaultGmailPermissions(loadedSettings)
+      );
       const gmailHub = hubRes?.integrations?.find((x) => x.id === 'gmail');
-      setHubDisconnected(Boolean(gmailHub?.disconnected));
+      const nextHubDisconnected = Boolean(gmailHub?.disconnected);
+      const nextHubError = String(gmailHub?.lastError || '').trim();
+      setHubDisconnected(nextHubDisconnected);
+      setHubLastError(nextHubError);
 
       setRawDbSettings(loadedSettings);
       setSettings(loadedSettings);
       setTemplates(loadedTemplates);
       setLogs(loadedLogs);
       setPermissions(loadedPerms);
+
+      writeGmailAlertsSnapshot({
+        settings: loadedSettings,
+        templates: loadedTemplates,
+        logs: loadedLogs,
+        hubDisconnected: nextHubDisconnected,
+        hubLastError: nextHubError,
+      });
 
       // Footer defaults/prefill (using corrected F1 values if Firestore still held old placeholders)
       const prefill = getCorrectedFooterValues(loadedSettings);
@@ -293,7 +381,7 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
     } catch (err: any) {
       notify('error', err?.message || 'Gmail ডেটা লোড করা যায়নি।');
     } finally {
-      setLoading(false);
+      setRefreshing(false);
     }
   }, [isStrictSuperAdmin, notify]);
 
@@ -322,9 +410,23 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
     () => !hubDisconnected && isGmailSidebarTabVisible(settings),
     [hubDisconnected, settings]
   );
+  const effectiveSettingsForState = useMemo(() => {
+    if (!hubLastError) return settings;
+    if (settings.lastError) return settings;
+    return { ...settings, lastError: hubLastError };
+  }, [settings, hubLastError]);
+
   const connectionInfo = useMemo(
-    () => deriveGmailConnectionState(settings, logs),
-    [settings, logs]
+    () => deriveGmailConnectionState(effectiveSettingsForState, logs),
+    [effectiveSettingsForState, logs]
+  );
+
+  const hasVisibleAuthFailure = useMemo(
+    () =>
+      Boolean(connectionInfo.hasAuthError) ||
+      isSmtpAuthFailureMessage(connectionInfo.lastError) ||
+      isSmtpAuthFailureMessage(hubLastError),
+    [connectionInfo, hubLastError]
   );
   const canEdit = useMemo(() => canEditGmailTemplates(permissions), [permissions]);
   const canSendTest = useMemo(() => canSendGmailTestEmail(permissions), [permissions]);
@@ -686,6 +788,28 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
         isTest: true,
         overrideTemplates: { ...templates, [editingTemplate.id]: draftTpl },
       });
+      const recordedAttempts = res.attempts && res.attempts.length > 0 ? res.attempts : [res.log];
+      setLogs((prev) => {
+        const seen = new Set(recordedAttempts.map((a) => a.id));
+        const next = [...recordedAttempts, ...prev.filter((p) => !seen.has(p.id))];
+        writeGmailAlertsSnapshot({
+          settings,
+          templates,
+          logs: next,
+          hubDisconnected,
+          hubLastError,
+        });
+        return next;
+      });
+      const nowIso = new Date().toISOString();
+      if (res.success) {
+        setSettings((prev) => ({ ...prev, lastSuccessAt: nowIso, lastError: '' }));
+        setHubLastError('');
+      } else {
+        const failErr = res.log?.error || 'টেস্ট ইমেইল পাঠানো ব্যর্থ হয়েছে।';
+        setSettings((prev) => ({ ...prev, lastError: failErr, lastErrorAt: nowIso }));
+        setHubLastError(failErr);
+      }
       setShowTestConfirm(false);
       if (res.success) {
         notify('success', `${recipient}-এ টেস্ট ইমেইল পাঠানো হয়েছে।`);
@@ -697,6 +821,82 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
       notify('error', err?.message || 'টেস্ট ইমেইল পাঠানো যায়নি।');
     } finally {
       setSendingTest(false);
+    }
+  };
+
+  const handleOpenAppPassModal = () => {
+    setReentryEmail(settings.smtpUser || settings.senderEmail || '');
+    setReentryAppPass('');
+    setAppPassError(null);
+    setShowAppPassModal(true);
+  };
+
+  const handleSaveReenteredAppPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = reentryEmail.trim();
+    const cleanPass = reentryAppPass.replace(/\s+/g, '').trim();
+    if (!cleanEmail || !cleanPass) {
+      setAppPassError('প্রেরকের Gmail এবং ১৬-অক্ষরের App Password দুটোই দিন।');
+      return;
+    }
+    setSavingAppPass(true);
+    setAppPassError(null);
+    try {
+      const res = await connectIntegration(
+        'gmail',
+        {
+          method: 'smtp',
+          senderEmail: cleanEmail,
+          senderName: settings.senderName || 'KenaX BD Official',
+        },
+        {
+          smtpPass: cleanPass,
+        }
+      );
+      const nowIso = new Date().toISOString();
+      if (res.ok) {
+        const nextSettings: GmailAlertSettings = {
+          ...settings,
+          isConnected: true,
+          connectionMethod: 'smtp',
+          senderEmail: cleanEmail,
+          smtpUser: cleanEmail,
+          lastSuccessAt: nowIso,
+          lastError: '',
+          lastErrorAt: '',
+        };
+        await saveGmailAlertSettingsToDB(nextSettings).catch(() => {});
+        invalidateEmailCache();
+        setSettings(nextSettings);
+        setHubLastError('');
+        setShowAppPassModal(false);
+        setReentryAppPass('');
+        notify('success', res.result?.messageBn || 'Gmail App Password যাচাই ও সংযুক্ত হয়েছে।');
+      } else {
+        const failErr = res.result?.messageBn || res.error || 'SMTP লগইন ব্যর্থ হয়েছে — আবার পরীক্ষা করুন।';
+        setAppPassError(failErr);
+        setSettings((prev) => ({ ...prev, lastError: failErr, lastErrorAt: nowIso }));
+        setHubLastError(failErr);
+        const failLog: EmailLog = {
+          id: `email-auth-fail-${Date.now()}`,
+          to: cleanEmail,
+          recipientRole: 'Super Admin',
+          type: 'super_admin_audit_alert',
+          templateName: 'SMTP Authentication Check',
+          subject: 'Gmail SMTP Credential Verification',
+          status: 'Failed',
+          actorName: currentStaff?.name || 'Owner',
+          actorRole: currentRole,
+          timestamp: nowIso,
+          error: failErr,
+          deliveryMethod: 'smtp',
+        };
+        setLogs((prev) => [failLog, ...prev]);
+      }
+    } catch (err: any) {
+      setAppPassError(err?.message || 'App Password যাচাই করা যায়নি।');
+    } finally {
+      setSavingAppPass(false);
     }
   };
 
@@ -948,17 +1148,8 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
     }
   };
 
-  if (loading) {
-    return (
-      <div className="p-8 flex items-center justify-center gap-2 text-sm text-slate-600">
-        <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
-        <span>লোড হচ্ছে...</span>
-      </div>
-    );
-  }
-
-  // Disconnected state guard (§0A Visibility Gate)
-  if (!isTabActiveInIntegration) {
+  // Disconnected state guard (§0A Visibility Gate) — only after initial snapshot/refresh confirms disconnection
+  if (!refreshing && !isTabActiveInIntegration) {
     return (
       <div className="max-w-2xl mx-auto my-8 p-6 rounded-2xl bg-white border border-slate-200 shadow-2xs text-center space-y-4">
         <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
@@ -996,13 +1187,21 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
             </h1>
             <span
               className={`px-2.5 py-0.5 rounded-lg border text-xs font-semibold ${
-                connectionInfo.status === 'connected'
-                  ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
-                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                hasVisibleAuthFailure
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : connectionInfo.status === 'connected'
+                    ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
               }`}
             >
-              {connectionInfo.labelBn}
+              {hasVisibleAuthFailure ? 'লগইন ব্যর্থ' : connectionInfo.labelBn}
             </span>
+            {refreshing && (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" />
+                <span>আপডেট হচ্ছে...</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -1062,6 +1261,102 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
           </button>
         ))}
       </div>
+
+      {hasVisibleAuthFailure && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-sm font-bold text-rose-900">
+                Gmail লগইন ব্যর্থ হয়েছে — অ্যাপ পাসওয়ার্ড আবার দিন
+              </div>
+              <div className="text-xs text-rose-700 break-all">
+                {connectionInfo.lastError || hubLastError}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleOpenAppPassModal}
+            className="h-9 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+          >
+            অ্যাপ পাসওয়ার্ড আবার দিন
+          </button>
+        </div>
+      )}
+
+      {showAppPassModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveReenteredAppPassword}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Gmail অ্যাপ পাসওয়ার্ড আবার দিন
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAppPassModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  প্রেরকের Gmail
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={reentryEmail}
+                  onChange={(e) => setReentryEmail(e.target.value)}
+                  placeholder="yourstore@gmail.com"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  নতুন ১৬-অক্ষরের Google App Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={reentryAppPass}
+                  onChange={(e) => setReentryAppPass(e.target.value)}
+                  placeholder="••••••••••••••••"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+              </div>
+              {appPassError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {appPassError}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAppPassModal(false)}
+                className="h-9 px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={savingAppPass}
+                className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {savingAppPass ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                <span>যাচাই ও সংরক্ষণ করুন</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {toast && (
         <div
@@ -2373,7 +2668,7 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
                 disabled={!canEdit}
                 value={footerTrustText}
                 onChange={(e) => setFooterTrustText(e.target.value)}
-                placeholder="✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery"
+                placeholder="Cash on Delivery • 24-48h Nationwide Delivery"
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
               />
             </div>

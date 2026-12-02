@@ -925,8 +925,10 @@ export function buildDeletionTombstone(params: {
   actorRole: string;
   actorId?: string;
   nowIso?: string;
+  reason?: string;
 }): ActivityLog {
   const nowIso = params.nowIso || new Date().toISOString();
+  const cleanReason = String(params.reason || '').trim();
   const modeLabelBn =
     params.mode === 'auto'
       ? 'নিজে থেকে (মেয়াদ অনুযায়ী)'
@@ -938,7 +940,7 @@ export function buildDeletionTombstone(params: {
     params.actorEmail ? ` (${params.actorEmail})` : ''
   } · কখন: ${dhakaTime} · ধরন: ${modeLabelBn}${
     params.retentionDays ? ` · মেয়াদ: ${toBnNumber(params.retentionDays)} দিন` : ''
-  }`;
+  }${cleanReason ? ` · কারণ: ${cleanReason}` : ''}`;
 
   return {
     id: `tombstone-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -962,6 +964,7 @@ export function buildDeletionTombstone(params: {
       deletedBy: params.actorName || 'Super Admin',
       deletedByEmail: params.actorEmail ? params.actorEmail.trim().toLowerCase() : undefined,
       deletedAt: nowIso,
+      ...(cleanReason ? { reason: cleanReason } : {}),
     },
   };
 }

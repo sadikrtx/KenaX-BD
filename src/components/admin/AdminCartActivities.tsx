@@ -25,15 +25,18 @@ import {
   PieChart as PieChartIcon,
   TrendingUp,
   History,
+  AlertTriangle,
   ExternalLink,
 } from 'lucide-react';
-import { CartActivity, CartActivityItem, UserRole, StaffUser, Product } from '../../types';
+import { CartActivity, CartActivityItem, Order, UserRole, StaffUser, Product } from '../../types';
 import { resolveOriginalImageMedia, getSynchronouslyResolvedMedia } from '../../lib/firebase';
 import {
   extractGoogleDriveFileId,
   getOptimizedImageUrl,
 } from '../../utils/imageOptimizer';
 import { useLanguage } from '../../context/LanguageContext';
+import { resolveOrderByAnyId } from '../../utils/orderIntegrityAudit';
+import { computeOrderFinancials } from '../../utils/orderStatusMachine';
 
 type CartStatus = 'active' | 'contacted' | 'converted' | 'abandoned';
 type DateRangePreset = 'all' | 'today' | '7d' | '30d' | 'custom';
@@ -1056,6 +1059,7 @@ const DailyCartTrendCard: React.FC<DailyTrendProps> = ({
 interface AdminCartActivitiesProps {
   cartActivities: CartActivity[];
   products?: Product[];
+  orders?: Order[];
   currentRole: UserRole;
   currentStaff?: StaffUser | null;
   onRefresh?: () => void;
@@ -1080,6 +1084,7 @@ interface AdminCartActivitiesProps {
 export const AdminCartActivities: React.FC<AdminCartActivitiesProps> = ({
   cartActivities = [],
   products = [],
+  orders = [],
   currentRole,
   currentStaff,
   onRefresh,
@@ -1949,6 +1954,16 @@ export const AdminCartActivities: React.FC<AdminCartActivitiesProps> = ({
                     const hasMoreItems = cart.items.length > 2;
                     const unitCount = getCartUnitCount(cart);
                     const linkedOrderId = extractConvertedOrderId(cart);
+                    const linkedOrder = linkedOrderId
+                      ? resolveOrderByAnyId(orders, linkedOrderId)
+                      : null;
+                    const linkedOrderRealTotal = linkedOrder
+                      ? computeOrderFinancials(linkedOrder).totalAmount
+                      : null;
+                    const hasOrderValueDiff =
+                      linkedOrderRealTotal !== null &&
+                      Math.round(Number(cart.totalAmount || 0)) !==
+                        Math.round(linkedOrderRealTotal);
 
                     return (
                       <tr
@@ -2074,6 +2089,32 @@ export const AdminCartActivities: React.FC<AdminCartActivitiesProps> = ({
                           <div className="text-sm font-black text-slate-900 dark:text-white">
                             {formatTaka(cart.totalAmount, isBn)}
                           </div>
+                          {linkedOrder && linkedOrderRealTotal !== null && (
+                            <div
+                              className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-bold border ${
+                                hasOrderValueDiff
+                                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                                  : 'bg-teal-50 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800 text-[#0F766E] dark:text-teal-300'
+                              }`}
+                              title={
+                                hasOrderValueDiff
+                                  ? isBn
+                                    ? `কার্টের মোট মূল্য ও প্রকৃত অর্ডারের মূল্য ভিন্ন (পার্থক্য ${formatTaka(Math.abs(cart.totalAmount - linkedOrderRealTotal), true)})`
+                                    : `Cart value differs from actual order total (diff ${formatTaka(Math.abs(cart.totalAmount - linkedOrderRealTotal), false)})`
+                                  : isBn
+                                  ? 'প্রকৃত অর্ডারের মোট মূল্য'
+                                  : 'Actual linked order total'
+                              }
+                            >
+                              {hasOrderValueDiff
+                                ? isBn
+                                  ? `কার্ট ${formatTaka(cart.totalAmount, true)} → অর্ডার ${formatTaka(linkedOrderRealTotal, true)}`
+                                  : `Cart ${formatTaka(cart.totalAmount, false)} → Order ${formatTaka(linkedOrderRealTotal, false)}`
+                                : isBn
+                                ? `অর্ডার ${formatTaka(linkedOrderRealTotal, true)}`
+                                : `Order ${formatTaka(linkedOrderRealTotal, false)}`}
+                            </div>
+                          )}
                           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
                             {isBn
                               ? `${formatNumber(cart.items.length, true)}টি পণ্য · ${formatNumber(unitCount, true)} ইউনিট`
@@ -2127,17 +2168,38 @@ export const AdminCartActivities: React.FC<AdminCartActivitiesProps> = ({
                               </select>
                             )}
 
-                            {cart.status === 'converted' && linkedOrderId && onOpenOrder && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenOrder(linkedOrderId)}
-                                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
-                              >
-                                <span>
-                                  {isBn ? `অর্ডার #${linkedOrderId}` : `Order #${linkedOrderId}`}
+                            {cart.status === 'converted' && linkedOrderId && (
+                              linkedOrder ? (
+                                onOpenOrder ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenOrder(linkedOrder.id)}
+                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+                                  >
+                                    <span>
+                                      {isBn ? `অর্ডার #${linkedOrder.id}` : `Order #${linkedOrder.id}`}
+                                    </span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </button>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-400">
+                                    #{linkedOrder.id}
+                                  </span>
+                                )
+                              ) : (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10.5px] font-bold"
+                                  title={
+                                    isBn
+                                      ? `অর্ডার #${linkedOrderId} অর্ডার তালিকায় পাওয়া যাচ্ছে না`
+                                      : `Order #${linkedOrderId} not found in Orders`
+                                  }
+                                >
+                                  <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                  <span className="font-mono">#{linkedOrderId}</span>
+                                  <span>{isBn ? 'পাওয়া যাচ্ছে না' : 'Not found'}</span>
                                 </span>
-                                <ExternalLink className="w-3 h-3" />
-                              </button>
+                              )
                             )}
                           </div>
                         </td>
@@ -2223,6 +2285,16 @@ export const AdminCartActivities: React.FC<AdminCartActivitiesProps> = ({
                 const hasMoreItems = cart.items.length > 2;
                 const unitCount = getCartUnitCount(cart);
                 const linkedOrderId = extractConvertedOrderId(cart);
+                const linkedOrder = linkedOrderId
+                  ? resolveOrderByAnyId(orders, linkedOrderId)
+                  : null;
+                const linkedOrderRealTotal = linkedOrder
+                  ? computeOrderFinancials(linkedOrder).totalAmount
+                  : null;
+                const hasOrderValueDiff =
+                  linkedOrderRealTotal !== null &&
+                  Math.round(Number(cart.totalAmount || 0)) !==
+                    Math.round(linkedOrderRealTotal);
 
                 return (
                   <div key={cart.id} className="p-4 space-y-3 bg-white dark:bg-slate-900">
@@ -2262,6 +2334,27 @@ export const AdminCartActivities: React.FC<AdminCartActivitiesProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {linkedOrder && linkedOrderRealTotal !== null && (
+                      <div
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold tabular-nums flex items-center justify-between gap-2 ${
+                          hasOrderValueDiff
+                            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                            : 'bg-teal-50 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800 text-[#0F766E] dark:text-teal-300'
+                        }`}
+                      >
+                        <span>
+                          {hasOrderValueDiff
+                            ? isBn
+                              ? `কার্ট ${formatTaka(cart.totalAmount, true)} → অর্ডার ${formatTaka(linkedOrderRealTotal, true)}`
+                              : `Cart ${formatTaka(cart.totalAmount, false)} → Order ${formatTaka(linkedOrderRealTotal, false)}`
+                            : isBn
+                            ? `অর্ডার মূল্য: ${formatTaka(linkedOrderRealTotal, true)}`
+                            : `Order Total: ${formatTaka(linkedOrderRealTotal, false)}`}
+                        </span>
+                        <span className="font-mono text-[10.5px]">#{linkedOrder.id}</span>
+                      </div>
+                    )}
 
                     {/* Labelled Age & Last Activity (Full date + time) */}
                     <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums bg-[#FFF9EC]/60 dark:bg-slate-800/60 p-2.5 rounded-xl border border-[#EAE0C8]/80 dark:border-slate-700">
@@ -2348,15 +2441,29 @@ export const AdminCartActivities: React.FC<AdminCartActivitiesProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                       <div className="flex items-center gap-2">
                         {renderStatusTextIndicator(cart.status)}
-                        {cart.status === 'converted' && linkedOrderId && onOpenOrder && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenOrder(linkedOrderId)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E] dark:text-teal-400 underline cursor-pointer"
-                          >
-                            #{linkedOrderId}
-                            <ExternalLink className="w-3 h-3" />
-                          </button>
+                        {cart.status === 'converted' && linkedOrderId && (
+                          linkedOrder ? (
+                            onOpenOrder ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenOrder(linkedOrder.id)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E] dark:text-teal-400 underline cursor-pointer"
+                              >
+                                #{linkedOrder.id}
+                                <ExternalLink className="w-3 h-3" />
+                              </button>
+                            ) : (
+                              <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-400">
+                                #{linkedOrder.id}
+                              </span>
+                            )
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10.5px] font-bold">
+                              <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                              <span className="font-mono">#{linkedOrderId}</span>
+                              <span>{isBn ? 'পাওয়া যাচ্ছে না' : 'Not found'}</span>
+                            </span>
+                          )
                         )}
                       </div>
 

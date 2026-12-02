@@ -69,6 +69,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
   const [confirmMode, setConfirmMode] = useState<'manual_expired' | 'manual_all' | null>(null);
   const [confirmChecked, setConfirmChecked] = useState(false);
   const [confirmText, setConfirmText] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
   const [hasExportedBeforeDelete, setHasExportedBeforeDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -208,10 +209,19 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
       : [];
 
   const openConfirmModal = (mode: 'manual_expired' | 'manual_all') => {
+    const targets = mode === 'manual_all' ? nonTombstoneLogs : retentionForecast.candidates;
     setConfirmMode(mode);
     setConfirmChecked(false);
     setConfirmText('');
-    setHasExportedBeforeDelete(false);
+    setDeleteReason('');
+    if (targets.length > 0) {
+      const csv = buildActivityLogsCsv(targets, isBn);
+      const suffix = mode === 'manual_all' ? 'all-backup' : `older-than-${retentionSettings.retentionDays}d`;
+      triggerCsvDownload(csv, `kenax-activity-logs-${suffix}-${new Date().toISOString().slice(0, 10)}.csv`);
+      setHasExportedBeforeDelete(true);
+    } else {
+      setHasExportedBeforeDelete(false);
+    }
   };
 
   const closeConfirmModal = () => {
@@ -219,6 +229,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
     setConfirmMode(null);
     setConfirmChecked(false);
     setConfirmText('');
+    setDeleteReason('');
     setHasExportedBeforeDelete(false);
   };
 
@@ -232,8 +243,14 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
 
   const normalizedConfirmInput = confirmText.trim().toLowerCase();
   const isConfirmWordValid = normalizedConfirmInput === 'মুছুন' || normalizedConfirmInput === 'delete';
+  const hasDeleteReason = deleteReason.trim().length >= 3;
   const canExecuteDelete =
-    !isDeleting && modalTargets.length > 0 && confirmChecked && isConfirmWordValid;
+    !isDeleting &&
+    modalTargets.length > 0 &&
+    hasExportedBeforeDelete &&
+    hasDeleteReason &&
+    confirmChecked &&
+    isConfirmWordValid;
 
   const handleExecuteDelete = async () => {
     if (!confirmMode || !canExecuteDelete) return;
@@ -250,6 +267,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
         actorRole: 'super_admin',
         actorId: currentStaff?.id,
         nowIso,
+        reason: deleteReason.trim(),
       });
 
       const { deletedCount, tombstone: savedTombstone } = await deleteActivityLogsFromDB(
@@ -275,6 +293,7 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
       setConfirmMode(null);
       setConfirmChecked(false);
       setConfirmText('');
+      setDeleteReason('');
     } catch (err: any) {
       setStatusMessage({
         type: 'error',
@@ -445,11 +464,18 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                 </p>
               </div>
 
-              {/* Export First Button */}
-              <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70">
-                <span className="font-semibold text-slate-800">
-                  {t('মুছার আগে ব্যাকআপ রাখতে চান?', 'Want to back up before deleting?')}
-                </span>
+              {/* Auto-downloaded CSV Backup Status + Re-download Button */}
+              <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-teal-200 bg-teal-50/60">
+                <div className="min-w-0">
+                  <span
+                    data-testid="retention-auto-backup-badge"
+                    className="font-bold text-[#0F766E] block"
+                  >
+                    {hasExportedBeforeDelete
+                      ? t('CSV ব্যাকআপ স্বয়ংক্রিয়ভাবে ডাউনলোড হয়েছে', 'CSV backup downloaded automatically')
+                      : t('মুছার আগে ব্যাকআপ ডাউনলোড করুন', 'Download CSV backup first')}
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={handleExportBeforeDelete}
@@ -462,6 +488,22 @@ export const ActivityLogRetentionCard: React.FC<ActivityLogRetentionCardProps> =
                       : t('আগে ব্যাকআপ ডাউনলোড করুন', 'Download backup first')}
                   </span>
                 </button>
+              </div>
+
+              {/* Required Deletion Reason */}
+              <div className="space-y-1.5">
+                <label htmlFor="retention-delete-reason" className="block font-semibold text-slate-800">
+                  {t('মুছে ফেলার কারণ', 'Deletion reason')} <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="retention-delete-reason"
+                  data-testid="retention-delete-reason-input"
+                  type="text"
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder={t('যেমন: পুরনো ডাটা আর্কাইভ করা হয়েছে', 'e.g. Archived old logs')}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-hidden focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
+                />
               </div>
 
               {/* Double Confirmation Step 1: Checkbox */}

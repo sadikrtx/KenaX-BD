@@ -45,9 +45,15 @@ import {
   resolveLandingPagePaymentMethods,
   toBanglaDigits,
 } from '../lib/landingPageHelpers.ts';
+import { formatTakaBn } from '../utils/formatters.ts';
+import {
+  isLandingPageContentIncomplete,
+  isPlaceholderStock999,
+} from '../utils/catalogueSanitizer.ts';
 import { buildPhoneCustomerId } from '../utils/customerPhoneIdentity.ts';
 import {
   checkIpBlockedForCheckout,
+  resolveProductOriginalImages,
   incrementLandingPageVisitInDB,
   upsertIncompleteOrderInDB,
 } from '../lib/firebase.ts';
@@ -166,14 +172,40 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     [siteSettings?.storePolicies]
   );
 
+  const [resolvedGalleryProduct, setResolvedGalleryProduct] = useState<Product | null>(product);
+
+  useEffect(() => {
+    setResolvedGalleryProduct(product);
+    if (!product) return;
+    const hasUnresolvedMedia =
+      (Array.isArray(product.images) &&
+        product.images.some((img) => typeof img === 'string' && img.startsWith('media://'))) ||
+      (Array.isArray(product.colors) &&
+        product.colors.some((c) => typeof c?.imageUrl === 'string' && c.imageUrl.startsWith('media://')));
+    if (!hasUnresolvedMedia) return;
+
+    let cancelled = false;
+    resolveProductOriginalImages(product)
+      .then((hydrated) => {
+        if (!cancelled && hydrated) {
+          setResolvedGalleryProduct(hydrated);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [product]);
+
   // Gallery images
   const galleryImages = useMemo(() => {
-    if (!product) return [];
+    const targetProduct = resolvedGalleryProduct || product;
+    if (!targetProduct) return [];
     const list: string[] = [];
     const candidates = [
       ...(page.hero?.galleryImages || []),
-      ...(product.images || []),
-      ...(product.colors?.map((c) => c.imageUrl).filter(Boolean) || []),
+      ...(targetProduct.images || []),
+      ...(targetProduct.colors?.map((c) => c.imageUrl).filter(Boolean) || []),
     ];
     for (const img of candidates) {
       const clean = String(img || '').trim();
@@ -182,7 +214,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       }
     }
     return list;
-  }, [page.hero?.galleryImages, product]);
+  }, [page.hero?.galleryImages, resolvedGalleryProduct, product]);
 
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
   const [overrideVariantImage, setOverrideVariantImage] = useState<string | null>(null);
@@ -833,6 +865,14 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     }
 
     setFormError('');
+    if (!isPreviewMode && (page.status !== 'active' || isLandingPageContentIncomplete(page).incomplete)) {
+      setFormError('এই অফার পেজটি বর্তমানে অর্ডারের জন্য উপলব্ধ নয়।');
+      return;
+    }
+    if (!isPreOrder && isPlaceholderStock999(product)) {
+      setFormError('এই পণ্যের স্টক যাচাই বাকি আছে — এই মুহূর্তে অর্ডার করা যাচ্ছে না।');
+      return;
+    }
     const cleanName = customerName.trim();
     const cleanPhone = cleanBDPhoneNumber(customerMobile.trim());
     const cleanAddress = fullAddress.trim();
@@ -949,6 +989,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     try {
       const opEval = await evaluateOrderProtectionOnServer({
         phone: cleanPhone,
+        customerName: cleanName,
         fullAddress: cleanAddress,
         isTestOrder: false,
       });
@@ -1283,7 +1324,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
               <div className="flex justify-between gap-2 pt-2 border-t border-stone-200">
                 <span className="font-bold text-slate-900">সর্বমোট মূল্য:</span>
                 <span className="font-bold text-[#0F766E]">
-                  ৳{toBanglaDigits(placedOrder.totalAmount)}
+                  {formatTakaBn(placedOrder.totalAmount)}
                 </span>
               </div>
             </div>
@@ -1985,7 +2026,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                             >
                               <div className="truncate">{z.name}</div>
                               <div className="font-extrabold mt-0.5" style={{ color: themeHex }}>
-                                ৳{toBanglaDigits(z.charge)}
+                                {formatTakaBn(z.charge)}
                               </div>
                             </button>
                           );

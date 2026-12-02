@@ -11,6 +11,8 @@ import {
   Phone,
   Plug,
   Loader2,
+  Trash2,
+  X,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
@@ -40,6 +42,13 @@ interface ChatBotSettingsPanelProps {
   lastSavedAt?: string;
   onSaveAll: () => Promise<void>;
   onNavigateToIntegration?: () => void;
+  testDataCounts: {
+    conversations: number;
+    unanswered: number;
+    memories: number;
+  };
+  purgingTestData: boolean;
+  onPurgeAllTestData: () => Promise<void>;
 }
 
 function formatSavedTime(iso?: string): string {
@@ -66,11 +75,17 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   lastSavedAt,
   onSaveAll,
   onNavigateToIntegration,
+  testDataCounts,
+  purgingTestData,
+  onPurgeAllTestData,
 }) => {
   const storeChannels = useMemo(() => resolveStoreProfileChannels(siteSettings), [siteSettings]);
+  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
   const [selectedProfileBrainId, setSelectedProfileBrainId] = useState<string>(
     draft.aiBotActiveBrainId || brains[0]?.id || 'brain-gemini-default'
   );
+  const totalBotTestItems =
+    testDataCounts.conversations + testDataCounts.unanswered + testDataCounts.memories;
 
   const selectedBrain = brains.find((b) => b.id === selectedProfileBrainId) || brains[0];
   const selectedProfile: ChatBotProfileConfig = selectedBrain
@@ -105,23 +120,25 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Unsaved-changes sticky save bar */}
+      {/* Unified single-status Save Bar */}
       <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs">
-          {hasUnsavedChanges ? (
+          {saving ? (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] bg-[#0F766E]/10 px-2.5 py-1 rounded-lg">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>সংরক্ষণ হচ্ছে...</span>
+            </span>
+          ) : hasUnsavedChanges ? (
             <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 bg-[#FFF9EC] border border-[#F2A007]/40 px-2.5 py-1 rounded-lg">
               <AlertTriangle className="w-3.5 h-3.5 text-[#F2A007]" />
-              <span>অসংরক্ষিত পরিবর্তন আছে</span>
+              <span>পরিবর্তন এখনো সেভ হয়নি — সেভ করতে ডানের বাটনে চাপুন</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] bg-[#0F766E]/10 px-2.5 py-1 rounded-lg">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>সব পরিবর্তন সংরক্ষিত</span>
+              <span>সংরক্ষিত · {formatSavedTime(lastSavedAt)}</span>
             </span>
           )}
-          <span className="text-slate-500 dark:text-slate-400">
-            শেষ সংরক্ষণ: {formatSavedTime(lastSavedAt)}
-          </span>
         </div>
 
         <button
@@ -470,6 +487,78 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Dedicated Bottom Danger Zone — Purges ONLY ChatBot test records; NEVER deletes orders */}
+      <div className="rounded-2xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/50 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-sm font-bold text-rose-900 dark:text-rose-200">
+            Danger Zone — চ্যাটবট টেস্ট ডেটা মুছুন
+          </h2>
+          <p className="text-xs text-rose-700 dark:text-rose-300">
+            শুধু চ্যাটবটের টেস্ট কথোপকথন ({testDataCounts.conversations}টি), মেমরি ({testDataCounts.memories}টি) ও উত্তর না পাওয়া প্রশ্ন ({testDataCounts.unanswered}টি) মুছবে — কোনো অর্ডার কখনোই মুছবে না।
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={totalBotTestItems === 0 || purgingTestData}
+          onClick={() => setConfirmPurgeOpen(true)}
+          className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>সব টেস্ট ডেটা মুছুন ({totalBotTestItems})</span>
+        </button>
+      </div>
+
+      {confirmPurgeOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                চ্যাটবট টেস্ট ডেটা মুছবেন?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmPurgeOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700 dark:text-slate-300">
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1 text-rose-900">
+                <div>• চ্যাটবট কথোপকথন: <strong>{testDataCounts.conversations}টি</strong></div>
+                <div>• টেস্ট কাস্টমার মেমরি: <strong>{testDataCounts.memories}টি</strong></div>
+                <div>• উত্তর না পাওয়া প্রশ্ন তালিকা: <strong>{testDataCounts.unanswered}টি</strong></div>
+              </div>
+              <p className="font-semibold text-[#0F766E]">
+                গ্যারান্টি: স্টোরের কোনো অর্ডার, কাস্টমার বা হিসাব মোছা হবে না।
+              </p>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmPurgeOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={purgingTestData}
+                  onClick={async () => {
+                    await onPurgeAllTestData();
+                    setConfirmPurgeOpen(false);
+                  }}
+                  className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {purgingTestData && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>হ্যাঁ, {totalBotTestItems}টি চ্যাটবট ডেটা মুছুন</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

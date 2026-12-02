@@ -187,6 +187,31 @@ export function sanitizeLandingPageSlugTyping(rawInput: string): string {
     .slice(0, 80);
 }
 
+export function isGibberishLandingPageSlug(rawSlug: string): boolean {
+  const cleaned = sanitizeLandingPageSlugTyping(rawSlug || '').replace(/-+$/g, '');
+  if (!cleaned) return false;
+  // Contains Bangla characters -> treat as intentional Bangla word/phrase
+  if (/[\u0980-\u09FF]/.test(cleaned)) return false;
+  const tokens = cleaned.split('-').filter(Boolean);
+  if (tokens.length === 0) return false;
+
+  for (const token of tokens) {
+    // Same character repeated 3+ times consecutively (e.g. "aaa", "rrtrt" doesn't repeat 3x, "zzzz" does)
+    if (/(.)\1{2,}/.test(token)) {
+      return true;
+    }
+    // Pure ASCII letter token of length >= 4 without any vowel (e.g. "rrtrt", "sdfgh", "bcdfg", "zxvc")
+    if (/^[a-z]{4,}$/.test(token) && !/[aeiouy]/.test(token)) {
+      return true;
+    }
+    // 6+ consecutive consonants inside a token (keyboard mash)
+    if (/[bcdfghjklmnpqrstvwxz]{6,}/.test(token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function validateLandingPageSlug(
   candidateSlug: string,
   allPages: LandingPageRecord[],
@@ -212,6 +237,13 @@ export function validateLandingPageSlug(
       valid: false,
       normalizedSlug,
       errorBn: 'কমপক্ষে ২ অক্ষরের একটি স্লাগ লিখুন।',
+    };
+  }
+  if (isGibberishLandingPageSlug(normalizedSlug)) {
+    return {
+      valid: false,
+      normalizedSlug,
+      errorBn: 'অর্থবোধক স্লাগ লিখুন (যেমন: eid-panjabi-offer) — অর্থহীন অক্ষরের স্লাগ ব্যবহার করা যাবে না।',
     };
   }
   const normalizedLower = normalizedSlug.toLowerCase();

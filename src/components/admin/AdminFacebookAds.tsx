@@ -1067,10 +1067,10 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       } else {
         showNotice(
           t(
-            `${eventName} ব্রাউজার টেস্ট রেকর্ড হয়েছে (${res.message})`,
-            `${eventName} test recorded (${res.message})`
+            `${eventName} টেস্ট ব্যর্থ: ${res.message || 'CAPI সার্ভার এন্ডপয়েন্ট পাওয়া যায়নি'}`,
+            `${eventName} test failed: ${res.message || 'CAPI server endpoint unavailable'}`
           ),
-          'success'
+          'error'
         );
       }
     } catch {
@@ -1780,9 +1780,12 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
             <div className="rounded-xl border border-slate-200 overflow-hidden">
               {!savedPixelValid && !draftPixelIsValid ? (
                 <div className="flex items-center justify-between gap-3 bg-slate-50 px-4 py-3 text-slate-500">
-                  <div className="flex items-center gap-2.5 text-sm font-medium">
+                  <div className="flex items-center gap-2.5 text-sm font-medium flex-wrap">
                     <Lock className="h-4 w-4 shrink-0 text-slate-400" />
                     <span>{t('২. CAPI টোকেন দিন', '2. Add CAPI Token')}</span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[10.5px] font-bold">
+                      {t('আবশ্যক', 'Required')}
+                    </span>
                   </div>
                   <span className="text-xs text-slate-500">
                     {t('আগে ১ নম্বর ধাপ সম্পন্ন করুন', 'Complete Step 1 first')}
@@ -1790,10 +1793,13 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                 </div>
               ) : activeStep !== 2 && savedHasToken ? (
                 <div className="flex items-center justify-between gap-3 bg-emerald-50/50 px-4 py-3">
-                  <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900">
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900 flex-wrap">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
                     <span>
                       {t('২. CAPI টোকেন দিন — টোকেন সংযুক্ত আছে', '2. Add CAPI Token — Connected')}
+                    </span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10.5px] font-bold">
+                      {t('আবশ্যক', 'Required')}
                     </span>
                   </div>
                   <button
@@ -1806,11 +1812,14 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                 </div>
               ) : activeStep !== 2 ? (
                 <div className="flex items-center justify-between gap-3 bg-white px-4 py-3">
-                  <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-800">
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-800 flex-wrap">
                     <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-700">
                       {t('২', '2')}
                     </span>
                     <span>{t('CAPI টোকেন দিন', 'Add CAPI Token')}</span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[10.5px] font-bold">
+                      {t('আবশ্যক', 'Required')}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -1823,13 +1832,16 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
               ) : (
                 <div className="p-4 space-y-4 bg-white">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0F766E] text-xs font-bold text-white">
                         {t('২', '2')}
                       </span>
                       <h3 className="text-sm font-bold text-slate-900">
                         {t('CAPI টোকেন দিন', 'Add CAPI Token')}
                       </h3>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[10.5px] font-bold">
+                        {t('আবশ্যক', 'Required')}
+                      </span>
                     </div>
                   </div>
 

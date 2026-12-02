@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Send,
   AlertTriangle,
@@ -90,10 +90,16 @@ export const TelegramLiveTestPanel: React.FC<TelegramLiveTestPanelProps> = ({
   const [selectedOrderId, setSelectedOrderId] = useState<string>(() => orders[0]?.id || '');
   const [sending, setSending] = useState(false);
 
+  useEffect(() => {
+    if (orders.length > 0 && (!selectedOrderId || !orders.some((o) => o.id === selectedOrderId))) {
+      setSelectedOrderId(orders[0].id);
+    }
+  }, [orders, selectedOrderId]);
+
   const effectiveChatId = selectedChatId || destinationOptions[0]?.chatId || '';
   const selectedTemplate =
     settings.templates?.[selectedTemplateId] || DEFAULT_TELEGRAM_TEMPLATES[selectedTemplateId];
-  const selectedOrder = orders.find((o) => o.id === selectedOrderId) || null;
+  const selectedOrder = orders.find((o) => o.id === selectedOrderId) || orders[0] || null;
 
   const preview = useMemo(
     () =>

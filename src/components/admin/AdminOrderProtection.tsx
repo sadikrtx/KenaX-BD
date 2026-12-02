@@ -67,10 +67,13 @@ const ALL_STRIKE_EVENTS: OrderProtectionStrikeEvent[] = [
   'failed_order',
   'invalid_attempts',
   'fraud_history',
+  'same_ip_velocity',
+  'same_phone_velocity',
+  'gibberish_pattern',
 ];
 
 const ACTION_LABELS_EN: Record<OrderProtectionAction, string> = {
-  warning_popup: 'Warning Popup',
+  warning_popup: 'Warning Popup / Flag',
   advance_delivery: 'No COD, Advance Delivery Fee',
   advance_full: 'No COD, Full Advance Payment',
   block_order: 'Block Order',
@@ -80,6 +83,9 @@ const STRIKE_EVENT_LABELS_EN: Record<OrderProtectionStrikeEvent, string> = {
   failed_order: 'Fake / Cancelled / Returned Order',
   invalid_attempts: 'Repeated Invalid Phone or Incomplete Address',
   fraud_history: 'High Return History in Fraud Checker',
+  same_ip_velocity: 'Multiple Orders from Same IP in Short Window',
+  same_phone_velocity: 'Multiple Orders from Same Phone in Short Window',
+  gibberish_pattern: 'Gibberish / Nonsense Name or Address Pattern',
 };
 
 function getActionBadgeStyle(action: OrderProtectionAction): string {
@@ -117,6 +123,7 @@ interface RuleFormState {
   strikeEvents: OrderProtectionStrikeEvent[];
   strikeThreshold: number;
   windowDays: number;
+  windowHours?: number;
   fraudReturnRateThreshold: number;
   action: OrderProtectionAction;
   popupTitle: string;
@@ -132,6 +139,7 @@ function buildEmptyRuleForm(): RuleFormState {
     strikeEvents: ['failed_order'],
     strikeThreshold: 2,
     windowDays: 30,
+    windowHours: undefined,
     fraudReturnRateThreshold: 40,
     action: defaultAction,
     popupTitle: DEFAULT_ORDER_PROTECTION_TEXTS[defaultAction].title,
@@ -260,6 +268,7 @@ export const AdminOrderProtection: React.FC<AdminOrderProtectionProps> = ({
           : ['failed_order'],
       strikeThreshold: rule.strikeThreshold || 1,
       windowDays: rule.windowDays || 30,
+      windowHours: rule.windowHours,
       fraudReturnRateThreshold: rule.fraudReturnRateThreshold ?? 40,
       action: rule.action,
       popupTitle: rule.popupTitle || DEFAULT_ORDER_PROTECTION_TEXTS[rule.action].title,
@@ -325,6 +334,7 @@ export const AdminOrderProtection: React.FC<AdminOrderProtectionProps> = ({
         strikeEvents: ruleForm.strikeEvents,
         strikeThreshold: ruleForm.strikeThreshold,
         windowDays: ruleForm.windowDays,
+        ...(ruleForm.windowHours ? { windowHours: ruleForm.windowHours } : {}),
         fraudReturnRateThreshold: ruleForm.fraudReturnRateThreshold,
         action: ruleForm.action,
         popupTitle: ruleForm.popupTitle.trim(),
@@ -717,7 +727,13 @@ export const AdminOrderProtection: React.FC<AdminOrderProtectionProps> = ({
                         </span>
                         <span>•</span>
                         <span>
-                          {isBn ? `সময়: ${rule.windowDays} দিন` : `Window: ${rule.windowDays} days`}
+                          {rule.windowHours
+                            ? isBn
+                              ? `সময়: ${rule.windowHours} ঘণ্টা`
+                              : `Window: ${rule.windowHours} hrs`
+                            : isBn
+                              ? `সময়: ${rule.windowDays} দিন`
+                              : `Window: ${rule.windowDays} days`}
                         </span>
                         {rule.strikeEvents.includes('fraud_history') && (
                           <>
@@ -1240,24 +1256,47 @@ export const AdminOrderProtection: React.FC<AdminOrderProtectionProps> = ({
                         className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 tabular-nums focus:outline-none focus:border-[#8B0000]"
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                        {isBn ? 'সময়সীমা (দিন)' : 'Time Window (Days)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={365}
-                        value={ruleForm.windowDays}
-                        onChange={(e) =>
-                          setRuleForm((p) => ({
-                            ...p,
-                            windowDays: Math.max(1, parseInt(e.target.value || '1', 10) || 1),
-                          }))
-                        }
-                        className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 tabular-nums focus:outline-none focus:border-[#8B0000]"
-                      />
-                    </div>
+                    {ruleForm.strikeEvents.some(
+                      (e) => e === 'same_ip_velocity' || e === 'same_phone_velocity'
+                    ) ? (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                          {isBn ? 'সময়সীমা (ঘণ্টা)' : 'Time Window (Hours)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={720}
+                          value={ruleForm.windowHours ?? 24}
+                          onChange={(e) =>
+                            setRuleForm((p) => ({
+                              ...p,
+                              windowHours: Math.max(1, parseInt(e.target.value || '1', 10) || 1),
+                            }))
+                          }
+                          className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 tabular-nums focus:outline-none focus:border-[#8B0000]"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                          {isBn ? 'সময়সীমা (দিন)' : 'Time Window (Days)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={ruleForm.windowDays}
+                          onChange={(e) =>
+                            setRuleForm((p) => ({
+                              ...p,
+                              windowDays: Math.max(1, parseInt(e.target.value || '1', 10) || 1),
+                            }))
+                          }
+                          className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 tabular-nums focus:outline-none focus:border-[#8B0000]"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Optional Fraud Return Rate Threshold */}

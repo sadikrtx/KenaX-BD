@@ -14,6 +14,9 @@ import {
   Truck,
   Phone,
   ListTree,
+  ShoppingBag,
+  Tag,
+  Sparkles,
 } from 'lucide-react';
 import { Category, Product, CustomerRecord, StaffUser, SiteSettings } from '../types';
 import { useLanguage } from '../context/LanguageContext';
@@ -114,8 +117,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         ...c,
         subcategories: (c.subcategories || []).filter((s) => typeof s === 'string' || !s.hidden),
       }));
+    const hideEmpty = Boolean(siteSettings?.hideEmptyCategoriesInStorefront);
     const nonEmpty =
-      products && products.length > 0
+      hideEmpty && products && products.length > 0
         ? sorted.filter((c) => countProductsForCategory(products, c.name) > 0)
         : sorted;
     if (!q) return nonEmpty;
@@ -124,7 +128,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         c.name.toLowerCase().includes(q) ||
         (c.banglaName && c.banglaName.toLowerCase().includes(q))
     );
-  }, [categoryFilter, categories, products]);
+  }, [categoryFilter, categories, products, siteSettings?.hideEmptyCategoriesInStorefront]);
 
   const isHomeActive = currentView === 'home';
   const isShopActive = currentView === 'shop';
@@ -216,44 +220,95 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
                   )}
 
-                  {action === 'shop' && <LayoutGrid className="w-5 h-5 mb-0.5" />}
-                  {action === 'search' && <Search className="w-5 h-5 mb-0.5" />}
-                  {action === 'home' && <Home className="w-5 h-5 mb-0.5" />}
-                  {action === 'categories' && <ListTree className="w-5 h-5 mb-0.5" />}
-                  {action === 'track' && <Truck className="w-5 h-5 mb-0.5" />}
-                  {action === 'contact' && <Phone className="w-5 h-5 mb-0.5" />}
-                  {action === 'cart' && (
-                    <div className="relative">
-                      <ShoppingCart className="w-5 h-5 mb-0.5" />
-                      {cartCount > 0 && (
-                        <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
-                          {cartCount > 99 ? '99+' : cartCount}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {action === 'wishlist' && (
-                    <div className="relative">
-                      <Heart className="w-5 h-5 mb-0.5" />
-                      {wishlistCount > 0 && (
-                        <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
-                          {wishlistCount > 99 ? '99+' : wishlistCount}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {action === 'account' &&
-                    (currentCustomer ? (
-                      <div className="w-5 h-5 rounded-full bg-[#0E6B5C] text-white flex items-center justify-center mb-0.5 text-[10px] font-bold">
-                        {currentCustomer.name ? (
-                          currentCustomer.name.charAt(0).toUpperCase()
-                        ) : (
-                          <User className="w-3.5 h-3.5" />
+                  {(() => {
+                    const iconKey = btn.mobileNavIcon;
+                    const customIconNode =
+                      iconKey && iconKey !== 'auto'
+                        ? iconKey === 'home' ? <Home className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'shop' ? <ShoppingBag className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'search' ? <Search className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'cart' ? <ShoppingCart className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'user' ? <User className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'grid' ? <LayoutGrid className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'truck' ? <Truck className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'phone' ? <Phone className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'heart' ? <Heart className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'tag' ? <Tag className="w-5 h-5 mb-0.5" />
+                        : iconKey === 'sparkles' ? <Sparkles className="w-5 h-5 mb-0.5" />
+                        : null
+                        : null;
+
+                    if (customIconNode) {
+                      if (action === 'cart') {
+                        return (
+                          <div className="relative">
+                            {customIconNode}
+                            {cartCount > 0 && (
+                              <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
+                                {cartCount > 99 ? '99+' : cartCount}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      }
+                      if (action === 'wishlist') {
+                        return (
+                          <div className="relative">
+                            {customIconNode}
+                            {wishlistCount > 0 && (
+                              <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
+                                {wishlistCount > 99 ? '99+' : wishlistCount}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      }
+                      return customIconNode;
+                    }
+
+                    return (
+                      <>
+                        {action === 'shop' && <LayoutGrid className="w-5 h-5 mb-0.5" />}
+                        {action === 'search' && <Search className="w-5 h-5 mb-0.5" />}
+                        {action === 'home' && <Home className="w-5 h-5 mb-0.5" />}
+                        {action === 'categories' && <ListTree className="w-5 h-5 mb-0.5" />}
+                        {action === 'track' && <Truck className="w-5 h-5 mb-0.5" />}
+                        {action === 'contact' && <Phone className="w-5 h-5 mb-0.5" />}
+                        {action === 'cart' && (
+                          <div className="relative">
+                            <ShoppingCart className="w-5 h-5 mb-0.5" />
+                            {cartCount > 0 && (
+                              <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
+                                {cartCount > 99 ? '99+' : cartCount}
+                              </span>
+                            )}
+                          </div>
                         )}
-                      </div>
-                    ) : (
-                      <LogIn className="w-5 h-5 mb-0.5" />
-                    ))}
+                        {action === 'wishlist' && (
+                          <div className="relative">
+                            <Heart className="w-5 h-5 mb-0.5" />
+                            {wishlistCount > 0 && (
+                              <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
+                                {wishlistCount > 99 ? '99+' : wishlistCount}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {action === 'account' &&
+                          (currentCustomer ? (
+                            <div className="w-5 h-5 rounded-full bg-[#0E6B5C] text-white flex items-center justify-center mb-0.5 text-[10px] font-bold">
+                              {currentCustomer.name ? (
+                                currentCustomer.name.charAt(0).toUpperCase()
+                              ) : (
+                                <User className="w-3.5 h-3.5" />
+                              )}
+                            </div>
+                          ) : (
+                            <LogIn className="w-5 h-5 mb-0.5" />
+                          ))}
+                      </>
+                    );
+                  })()}
 
                   <span className="text-[10px] tracking-tight leading-none truncate max-w-[64px]">
                     {labelText}

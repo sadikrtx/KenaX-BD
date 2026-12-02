@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
   Tag,
@@ -835,30 +834,21 @@ export const OfferPopupModal: React.FC<OfferPopupModalProps> = ({
 
   return (
     <>
-      <AnimatePresence>
         {isOpen && currentSlide && !excludedView && (
           <div
-            className="fixed inset-0 z-[100] flex items-center justify-center p-4 overflow-y-auto"
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
             role="dialog"
             aria-modal="true"
             aria-label={t('স্পেশাল অফার', 'Special Offer')}
           >
             {/* Softly dimmed, slightly blurred backdrop */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.22, ease: 'easeOut' }}
+            <div
               onClick={handleClose}
-              className="fixed inset-0 bg-slate-950/65 backdrop-blur-[3px] cursor-pointer"
+              className="fixed inset-0 bg-slate-950/65 backdrop-blur-[3px] cursor-pointer transition-opacity duration-200"
             />
 
             {/* Centred Modal Card — max 92vw / 88vh, smooth 250ms fade + gentle scale-up */}
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            <div
               onMouseEnter={() => setIsPaused(true)}
               onMouseLeave={(e) => {
                 finishMouseDrag(e.clientX, e.clientY);
@@ -935,30 +925,23 @@ export const OfferPopupModal: React.FC<OfferPopupModalProps> = ({
                 forceLayout="responsive"
                 isPreview={isPreview}
               />
-            </motion.div>
+            </div>
           </div>
         )}
-      </AnimatePresence>
 
       {/* P6 — Floating "অফার" / "Offers" Button in bottom-left free corner after visitor closes popup */}
-      <AnimatePresence>
         {showFloatingButton && (
-          <motion.button
+          <button
             type="button"
-            initial={{ opacity: 0, scale: 0.85, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.85, y: 12 }}
-            transition={{ duration: 0.2 }}
             onClick={handleReopenFromFloatingButton}
-            className="fixed bottom-20 left-4 sm:bottom-6 sm:left-6 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#F2A007] hover:bg-[#d98e06] text-slate-950 font-extrabold text-xs sm:text-sm shadow-lg shadow-amber-900/20 border border-amber-300/80 cursor-pointer active:scale-95 transition-all"
+            className="fixed bottom-20 left-4 sm:bottom-6 sm:left-6 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#F2A007] hover:bg-[#d98e06] text-slate-950 font-extrabold text-xs sm:text-sm shadow-lg shadow-amber-900/20 border border-amber-300/80 cursor-pointer active:scale-95 transition-all animate-in fade-in zoom-in-95 duration-200"
             aria-label={t('অফার দেখুন', 'View Offers')}
             title={t('স্পেশাল অফার দেখুন', 'View Special Offers')}
           >
             <Gift className="w-4 h-4 text-slate-950 shrink-0" />
             <span>{t('অফার', 'Offers')}</span>
-          </motion.button>
+          </button>
         )}
-      </AnimatePresence>
     </>
   );
 };

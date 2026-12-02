@@ -14,8 +14,10 @@ import {
   PieChart as PieChartIcon,
   TrendingUp,
   ArrowRightLeft,
+  Bell,
 } from 'lucide-react';
-import { Category, CustomerRecord, Product, UserRole } from '../../types';
+import { Category, CustomerRecord, Order, Product, UserRole } from '../../types';
+import { normalizeCustomerPhone } from './customers/customerIdentityEngine';
 import {
   extractGoogleDriveFileId,
   getOptimizedImageUrl,
@@ -807,13 +809,15 @@ const WishlistTrendCard: React.FC<WishlistTrendProps> = ({
 };
 
 /* ============================================================================
- * C4: Wishlist-to-Order Conversion Summary (Honest no-linkage state — never fabricated)
+ * C4: Wishlist-to-Order Conversion Summary (Computed from real orders)
  * ========================================================================== */
 const WishlistConversionCard: React.FC<{
   shoppersCount: number;
   itemsCount: number;
+  convertedCount: number | null;
+  conversionRatePct: number | null;
   isBn: boolean;
-}> = ({ shoppersCount, itemsCount, isBn }) => {
+}> = ({ shoppersCount, itemsCount, convertedCount, conversionRatePct, isBn }) => {
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between min-w-0">
       <div className="flex items-center justify-between gap-2 mb-4">
@@ -844,26 +848,26 @@ const WishlistConversionCard: React.FC<{
           </span>
         </div>
 
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+        <div className="p-3 rounded-xl bg-[#FFF9EC]/75 dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700">
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block">
             {isBn ? 'পরবর্তীতে অর্ডারকৃত' : 'Later Ordered'}
           </span>
-          <span className="text-lg font-black text-slate-900 dark:text-white mt-1 block">—</span>
+          <span className="text-lg font-black text-[#0F766E] dark:text-teal-400 mt-1 block">
+            {convertedCount !== null ? formatNumber(convertedCount, isBn) : '—'}
+          </span>
         </div>
 
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+        <div className="p-3 rounded-xl bg-[#FFF9EC]/75 dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700">
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block">
             {isBn ? 'রূপান্তরের হার' : 'Conversion Rate'}
           </span>
-          <span className="text-lg font-black text-slate-900 dark:text-white mt-1 block">—</span>
+          <span className="text-lg font-black text-[#0F766E] dark:text-teal-400 mt-1 block">
+            {conversionRatePct !== null
+              ? `${isBn ? toBnDigits(conversionRatePct) : conversionRatePct}%`
+              : '—'}
+          </span>
         </div>
       </div>
-
-      <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
-        {isBn
-          ? 'উইশলিস্ট রেকর্ডে সংরক্ষণের তারিখ বা অর্ডারের সরাসরি সংযোগ ডেটা নেই, তাই রূপান্তরের হার হিসাব করা হয়নি।'
-          : 'No wishlist-to-order linkage or save timestamp exists in wishlist records, so conversion rate is unavailable.'}
-      </p>
     </div>
   );
 };
@@ -874,18 +878,22 @@ const WishlistConversionCard: React.FC<{
 interface AdminWishlistActivitiesProps {
   customers: CustomerRecord[];
   products: Product[];
+  orders?: Order[];
   categories?: Category[];
   currentRole: UserRole;
   onRefresh?: () => Promise<void> | void;
   onSelectCustomer?: (customer: CustomerRecord) => void;
+  onUpdateProduct?: (product: Product) => void;
 }
 
 export const AdminWishlistActivities: React.FC<AdminWishlistActivitiesProps> = ({
   customers = [],
   products = [],
+  orders = [],
   categories = [],
   onRefresh,
   onSelectCustomer,
+  onUpdateProduct,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
@@ -897,6 +905,7 @@ export const AdminWishlistActivities: React.FC<AdminWishlistActivitiesProps> = (
   const [stockFilter, setStockFilter] = useState<StockFilterValue>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [selectedRow, setSelectedRow] = useState<WishlistEntryRow | null>(null);
+  const [notifyOverrideMap, setNotifyOverrideMap] = useState<Record<string, boolean>>({});
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -1034,6 +1043,95 @@ export const AdminWishlistActivities: React.FC<AdminWishlistActivitiesProps> = (
     [dateScopedEntries]
   );
   const outOfStockCount = Math.max(0, totalSavedItems - inStockCount);
+
+  // Real wishlist-to-order conversion computed from orders
+  const { entryConvertedMap, productConversionStats, totalConvertedCount, conversionRatePct } =
+    useMemo(() => {
+      const validOrders = (orders || []).filter(
+        (o) =>
+          o &&
+          !o.isFakeOrder &&
+          !o.isTest &&
+          !o.isTestOrder &&
+          o.orderStatus !== 'Cancelled'
+      );
+
+      const matchesCustomerOrder = (cust: CustomerRecord, order: Order): boolean => {
+        if (cust.id && order.customerId && cust.id === order.customerId) return true;
+        const custPhone = normalizeCustomerPhone(cust.mobile);
+        const ordPhone = normalizeCustomerPhone(
+          order.customerMobile || order.deliveryMobile || order.phone || ''
+        );
+        if (custPhone && ordPhone && custPhone === ordPhone) return true;
+        const custEmail = (cust.email || '').trim().toLowerCase();
+        const ordEmail = (order.customerEmail || '').trim().toLowerCase();
+        if (custEmail && ordEmail && custEmail === ordEmail) return true;
+        return false;
+      };
+
+      const matchesProductInOrder = (prod: Product, order: Order): boolean => {
+        return (order.items || []).some(
+          (item) =>
+            (prod.id && item.productId === prod.id) ||
+            (prod.sku && item.sku && prod.sku.toLowerCase() === item.sku.toLowerCase()) ||
+            (prod.name &&
+              item.productName &&
+              prod.name.trim().toLowerCase() === item.productName.trim().toLowerCase())
+        );
+      };
+
+      const eMap = new Map<string, boolean>();
+      const pStats = new Map<string, { saves: number; converted: number; pct: number }>();
+      let convertedTotal = 0;
+
+      dateScopedEntries.forEach((entry) => {
+        const pid = entry.liveProduct.id || entry.product.id || entry.product.name;
+        const cur = pStats.get(pid) || { saves: 0, converted: 0, pct: 0 };
+        cur.saves += 1;
+
+        const hasOrdered = validOrders.some(
+          (ord) => matchesCustomerOrder(entry.customer, ord) && matchesProductInOrder(entry.liveProduct, ord)
+        );
+        eMap.set(entry.rowKey, hasOrdered);
+        if (hasOrdered) {
+          cur.converted += 1;
+          convertedTotal += 1;
+        }
+        cur.pct = cur.saves > 0 ? Math.round((cur.converted / cur.saves) * 1000) / 10 : 0;
+        pStats.set(pid, cur);
+      });
+
+      const rate =
+        dateScopedEntries.length > 0
+          ? Math.round((convertedTotal / dateScopedEntries.length) * 1000) / 10
+          : null;
+
+      return {
+        entryConvertedMap: eMap,
+        productConversionStats: pStats,
+        totalConvertedCount: dateScopedEntries.length > 0 ? convertedTotal : null,
+        conversionRatePct: rate,
+      };
+    }, [orders, dateScopedEntries]);
+
+  const handleToggleNotifyProduct = (prod: Product) => {
+    const pid = prod.id;
+    const currentVal =
+      pid && pid in notifyOverrideMap
+        ? notifyOverrideMap[pid]
+        : Boolean(prod.notifyOnPriceDropOrRestock);
+    const nextVal = !currentVal;
+    if (pid) {
+      setNotifyOverrideMap((prev) => ({ ...prev, [pid]: nextVal }));
+    }
+    if (onUpdateProduct) {
+      onUpdateProduct({
+        ...prod,
+        notifyOnPriceDropOrRestock: nextVal,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  };
 
   // Filtered table entries
   const filteredEntries = useMemo(() => {
@@ -1291,6 +1389,8 @@ export const AdminWishlistActivities: React.FC<AdminWishlistActivitiesProps> = (
         <WishlistConversionCard
           shoppersCount={scopedShoppersCount}
           itemsCount={totalSavedItems}
+          convertedCount={totalConvertedCount}
+          conversionRatePct={conversionRatePct}
           isBn={isBn}
         />
       </div>
@@ -1406,13 +1506,15 @@ export const AdminWishlistActivities: React.FC<AdminWishlistActivitiesProps> = (
                 <th className="py-3 px-4">{isBn ? 'ক্যাটাগরি' : 'Category'}</th>
                 <th className="py-3 px-4 text-right">{isBn ? 'মূল্য' : 'Price'}</th>
                 <th className="py-3 px-4">{isBn ? 'স্টক স্ট্যাটাস' : 'Stock Status'}</th>
+                <th className="py-3 px-4">{isBn ? 'রূপান্তর হার' : 'Conversion'}</th>
+                <th className="py-3 px-4">{isBn ? 'দাম কমলে/স্টক এলে জানান' : 'Price/Restock Alert'}</th>
                 <th className="py-3 px-4 text-right">{isBn ? 'অ্যাকশন' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs text-slate-700 dark:text-slate-300">
               {filteredEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 px-4 text-center">
+                  <td colSpan={8} className="py-10 px-4 text-center">
                     {isTrulyEmpty ? (
                       <p className="text-xs font-bold text-slate-600 dark:text-slate-400">
                         {isBn
@@ -1532,6 +1634,61 @@ export const AdminWishlistActivities: React.FC<AdminWishlistActivitiesProps> = (
                         </span>
                       </td>
 
+                      {/* Conversion % */}
+                      <td className="py-3.5 px-4 align-middle whitespace-nowrap tabular-nums">
+                        {(() => {
+                          const pid = entry.liveProduct.id || entry.product.id || entry.product.name;
+                          const stat = productConversionStats.get(pid);
+                          const isOrdered = entryConvertedMap.get(entry.rowKey);
+                          const pctText = stat
+                            ? `${isBn ? toBnDigits(stat.pct) : stat.pct}%`
+                            : '0%';
+                          return (
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {pctText}
+                              </span>
+                              {isOrdered && (
+                                <span className="text-[10px] font-semibold text-[#0F766E] dark:text-teal-400">
+                                  {isBn ? 'অর্ডারকৃত' : 'Ordered'}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </td>
+
+                      {/* Per-product Alert Toggle (Default OFF) */}
+                      <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                        {(() => {
+                          const pid = entry.liveProduct.id;
+                          const notifyOn =
+                            pid && pid in notifyOverrideMap
+                              ? notifyOverrideMap[pid]
+                              : Boolean(entry.liveProduct.notifyOnPriceDropOrRestock);
+                          return (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={notifyOn}
+                              aria-label={isBn ? 'দাম কমলে/স্টক এলে জানান' : 'Notify on price drop or restock'}
+                              onClick={() => handleToggleNotifyProduct(entry.liveProduct)}
+                              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                                notifyOn
+                                  ? 'bg-[#0F766E] border-[#0F766E]'
+                                  : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                  notifyOn ? 'translate-x-4' : 'translate-x-0.5'
+                                }`}
+                              />
+                            </button>
+                          );
+                        })()}
+                      </td>
+
                       {/* Actions (existing quick-view & shopper profile — no new contact actions) */}
                       <td className="py-3.5 px-4 align-middle text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
@@ -1649,8 +1806,48 @@ export const AdminWishlistActivities: React.FC<AdminWishlistActivitiesProps> = (
                           {(entry.liveProduct.sku || entry.product.sku)
                             ? ` · ${entry.liveProduct.sku || entry.product.sku}`
                             : ''}
+                          {(() => {
+                            const pid = entry.liveProduct.id || entry.product.id || entry.product.name;
+                            const stat = productConversionStats.get(pid);
+                            return stat
+                              ? ` · ${isBn ? 'রূপান্তর' : 'Conv'}: ${isBn ? toBnDigits(stat.pct) : stat.pct}%`
+                              : '';
+                          })()}
                         </p>
                       </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] py-1">
+                      <span className="font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
+                        <Bell className="w-3 h-3 text-[#0F766E]" />
+                        {isBn ? 'দাম কমলে/স্টক এলে জানান' : 'Price/Restock Alert'}
+                      </span>
+                      {(() => {
+                        const pid = entry.liveProduct.id;
+                        const notifyOn =
+                          pid && pid in notifyOverrideMap
+                            ? notifyOverrideMap[pid]
+                            : Boolean(entry.liveProduct.notifyOnPriceDropOrRestock);
+                        return (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={notifyOn}
+                            onClick={() => handleToggleNotifyProduct(entry.liveProduct)}
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                              notifyOn
+                                ? 'bg-[#0F766E] border-[#0F766E]'
+                                : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                notifyOn ? 'translate-x-4' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })()}
                     </div>
 
                     <div className="flex items-center gap-2 pt-1">

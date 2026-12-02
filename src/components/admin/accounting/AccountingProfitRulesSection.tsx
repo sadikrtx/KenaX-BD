@@ -118,10 +118,24 @@ export const AccountingProfitRulesSection: React.FC<AccountingProfitRulesSection
     [activePartners, draftShares]
   );
 
-  // Calculator state ("লাভ ভাগের হিসাব")
+  // Calculator state ("লাভ ভাগের হিসাব") — always defaults to actual period net profit (never hardcoded 100)
+  const [hasManualCalcAmount, setHasManualCalcAmount] = useState(false);
   const [calcAmountInput, setCalcAmountInput] = useState<string>(
-    periodNetProfit > 0 ? String(Math.round(periodNetProfit)) : '100'
+    String(Math.round(Number(periodNetProfit) || 0))
   );
+
+  // Keep default distributable profit synced with real period net profit when period changes or data loads
+  useEffect(() => {
+    setHasManualCalcAmount(false);
+    setCalcAmountInput(String(Math.round(Number(periodNetProfit) || 0)));
+  }, [range.labelBn, range.from, range.to]);
+
+  useEffect(() => {
+    if (!hasManualCalcAmount) {
+      setCalcAmountInput(String(Math.round(Number(periodNetProfit) || 0)));
+    }
+  }, [periodNetProfit, hasManualCalcAmount]);
+
   const [distDate, setDistDate] = useState<string>(getTodayDhakaYmd());
   const [distNote, setDistNote] = useState<string>('');
   const [savingDist, setSavingDist] = useState(false);
@@ -576,7 +590,10 @@ export const AccountingProfitRulesSection: React.FC<AccountingProfitRulesSection
               type="number"
               step="any"
               value={calcAmountInput}
-              onChange={(e) => setCalcAmountInput(e.target.value)}
+              onChange={(e) => {
+                setHasManualCalcAmount(true);
+                setCalcAmountInput(e.target.value);
+              }}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-base font-extrabold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
             />
           </div>

@@ -48,6 +48,7 @@ import {
   setBulkNodesVisibility,
   slugifyCategoryName,
   sortCategoriesByOrder,
+  suggestOrphanCategoryNode,
   toggleNodeFeaturedInCategory,
   toggleNodeVisibilityInCategory,
   updateNodeInCategory,
@@ -81,6 +82,8 @@ export interface CategoriesWorkspaceProps {
     productIds: string[],
     targetPath: { category: string; subcategory?: string; subSubcategory?: string }
   ) => void;
+  hideEmptyCategoriesInStorefront?: boolean;
+  onToggleHideEmptyInStorefront?: (next: boolean) => void;
   currentRole: UserRole;
   currentStaff: StaffUser | null;
 }
@@ -323,9 +326,13 @@ export const CategoriesWorkspace: React.FC<CategoriesWorkspaceProps> = ({
   onNavigateToProducts,
   onOpenProductEdit,
   onReassignProductsCategory,
+  hideEmptyCategoriesInStorefront = false,
+  onToggleHideEmptyInStorefront,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
+  const [matchingOrphanId, setMatchingOrphanId] = useState<string | null>(null);
+  const [orphanTargetNodeId, setOrphanTargetNodeId] = useState<string>('');
 
   const [viewMode, setViewMode] = useState<'table' | 'card'>(() => {
     try {
@@ -1798,6 +1805,34 @@ export const CategoriesWorkspace: React.FC<CategoriesWorkspaceProps> = ({
               </div>
             </div>
 
+            {onToggleHideEmptyInStorefront && (
+              <div className="pt-2.5 border-t border-[#EFE9DC] dark:border-[#2A2620] flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {isBn
+                    ? 'খালি ক্যাটাগরি স্টোরফ্রন্টে লুকান'
+                    : 'Hide empty categories on storefront'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(hideEmptyCategoriesInStorefront)}
+                  data-testid="toggle-hide-empty-categories"
+                  onClick={() => onToggleHideEmptyInStorefront(!hideEmptyCategoriesInStorefront)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    hideEmptyCategoriesInStorefront
+                      ? 'bg-[#0F766E] border-[#0F766E]'
+                      : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      hideEmptyCategoriesInStorefront ? 'translate-x-5.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+
             {/* Bulk Show / Hide Selection Bar (appears cleanly when ≥1 node is checked) */}
             {selectedIds.size > 0 && (
               <div className="pt-2.5 border-t border-[#EFE9DC] dark:border-[#2A2620] flex flex-wrap items-center justify-between gap-2">
@@ -2239,35 +2274,111 @@ export const CategoriesWorkspace: React.FC<CategoriesWorkspaceProps> = ({
             </div>
 
             {summary.orphans.length > 0 && (
-              <div className="mt-3 divide-y divide-[#F4EFE4] dark:divide-[#2B261F] max-h-64 overflow-y-auto">
-                {summary.orphans.map(({ product, missingLevels }) => (
-                  <div
-                    key={product.id}
-                    className="py-2.5 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {product.name}
+              <div className="mt-3 divide-y divide-[#F4EFE4] dark:divide-[#2B261F] max-h-80 overflow-y-auto">
+                {summary.orphans.map((orphan) => {
+                  const { product, missingLevels } = orphan;
+                  const allDestinations = flattenTreeNodes(tree);
+                  const suggested = suggestOrphanCategoryNode(orphan, tree);
+                  const isConfirming = matchingOrphanId === product.id;
+                  const chosenNode =
+                    allDestinations.find((n) => n.id === orphanTargetNodeId) ||
+                    suggested ||
+                    allDestinations[0] ||
+                    null;
+
+                  return (
+                    <div key={product.id} className="py-2.5 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {product.name}
+                          </div>
+                          <div className="text-[11px] text-[#B45309] dark:text-[#FBBF24] truncate">
+                            {missingLevels
+                              .map((m) => `${getTierLabel(m.level, isBn)}: "${m.value}"`)
+                              .join(' · ')}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onReassignProductsCategory && allDestinations.length > 0 && (
+                            <button
+                              type="button"
+                              data-testid={`orphan-match-btn-${product.id}`}
+                              onClick={() => {
+                                if (isConfirming) {
+                                  setMatchingOrphanId(null);
+                                  return;
+                                }
+                                setMatchingOrphanId(product.id);
+                                setOrphanTargetNodeId(suggested?.id || allDestinations[0]?.id || '');
+                              }}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#E6F4F1] dark:bg-[#132B27] text-[#0F766E] dark:text-[#5EEAD4] border border-[#B9E2DA] dark:border-[#1E4B44] hover:bg-[#0F766E] hover:text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                            >
+                              <span>{isBn ? 'মিলিয়ে দিন' : 'Match'}</span>
+                            </button>
+                          )}
+                          {onOpenProductEdit && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenProductEdit(product)}
+                              aria-label={isBn ? 'পণ্য এডিট' : 'Edit product'}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-[#0F766E]/35 text-[#0F766E] dark:text-[#5EEAD4] hover:bg-[#E6F4F1] dark:hover:bg-[#132B27] text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
+                            >
+                              <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[#B45309] dark:text-[#FBBF24] truncate">
-                        {missingLevels
-                          .map((m) => `${getTierLabel(m.level, isBn)}: "${m.value}"`)
-                          .join(' · ')}
-                      </div>
+
+                      {isConfirming && chosenNode && onReassignProductsCategory && (
+                        <div className="p-2.5 rounded-xl bg-[#FFF9EC] dark:bg-[#23201B] border border-[#E6DFD1] dark:border-[#342F28] space-y-2">
+                          <select
+                            value={chosenNode.id}
+                            onChange={(e) => setOrphanTargetNodeId(e.target.value)}
+                            aria-label={isBn ? 'সঠিক ক্যাটাগরি নির্বাচন' : 'Select matching category'}
+                            className="w-full min-h-[36px] px-2.5 rounded-lg border border-[#DDD5C4] dark:border-[#38322A] bg-white dark:bg-[#1C1A17] text-xs font-semibold text-slate-900 dark:text-slate-100"
+                          >
+                            {allDestinations.map((dest) => (
+                              <option key={dest.id} value={dest.id}>
+                                {dest.pathNames.join(' › ')}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setMatchingOrphanId(null)}
+                              className="min-h-[32px] px-2.5 rounded-lg border border-[#DDD5C4] dark:border-[#38322A] text-slate-600 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                            >
+                              {isBn ? 'বাতিল' : 'Cancel'}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`orphan-match-confirm-${product.id}`}
+                              onClick={() => {
+                                onReassignProductsCategory([product.id], {
+                                  category: chosenNode.pathNames[0] || '',
+                                  subcategory: chosenNode.pathNames[1] || '',
+                                  subSubcategory: chosenNode.pathNames.slice(2).join(' > '),
+                                });
+                                setMatchingOrphanId(null);
+                                showToast(
+                                  isBn
+                                    ? `"${product.name}" → ${chosenNode.pathNames.join(' › ')}-এ মেলানো হয়েছে`
+                                    : `Matched "${product.name}" to ${chosenNode.pathNames.join(' › ')}`
+                                );
+                              }}
+                              className="min-h-[32px] px-3 rounded-lg bg-[#0F766E] hover:bg-[#0B5D57] text-white text-xs font-bold cursor-pointer"
+                            >
+                              {isBn ? 'নিশ্চিত করুন' : 'Confirm'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    {onOpenProductEdit && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenProductEdit(product)}
-                        aria-label={isBn ? 'পণ্য এডিট' : 'Edit product'}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-[#0F766E]/35 text-[#0F766E] dark:text-[#5EEAD4] hover:bg-[#E6F4F1] dark:hover:bg-[#132B27] text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
-                      >
-                        <span>{isBn ? 'এডিট' : 'Edit'}</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

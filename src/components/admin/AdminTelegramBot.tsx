@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Link2,
+  Loader2,
 } from 'lucide-react';
 import type {
   Order,
@@ -33,6 +34,7 @@ import {
   type TelegramLogFigures,
 } from '../../lib/telegramAutomationHelpers.ts';
 import {
+  connectIntegration,
   dispatchIntegrationsUpdated,
   INTEGRATIONS_UPDATED_EVENT,
   isJsonApiResponse,
@@ -71,6 +73,10 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
   const [saving, setSaving] = useState(false);
   const [sendingBriefing, setSendingBriefing] = useState(false);
   const [runningRetries, setRunningRetries] = useState(false);
+  const [statusLoaded, setStatusLoaded] = useState(false);
+  const [guideBotToken, setGuideBotToken] = useState('');
+  const [guideChatId, setGuideChatId] = useState('');
+  const [connectingBot, setConnectingBot] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   const [destinations, setDestinations] = useState<
@@ -140,6 +146,7 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
             localStorage.removeItem('kenax_telegram_bot_username');
           }
         } catch {}
+        setStatusLoaded(true);
         return;
       }
     } catch {}
@@ -167,6 +174,7 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
         quietQueueCount: 0,
       });
     } catch {}
+    setStatusLoaded(true);
   }, []);
 
   const loadLogsAndSummary = useCallback(async () => {
@@ -396,6 +404,87 @@ export const AdminTelegramBot: React.FC<AdminTelegramBotProps> = ({
           <ExternalLink className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {/* Single Guided Setup Card when Telegram is not yet connected */}
+      {statusLoaded && !destinations.connected && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const token = guideBotToken.trim();
+            const chatId = guideChatId.trim();
+            if (!token) {
+              notify('error', 'প্রথমে BotFather থেকে পাওয়া Telegram Bot Token দিন।');
+              return;
+            }
+            setConnectingBot(true);
+            try {
+              const res = await connectIntegration(
+                'telegram',
+                { superAdminChatId: chatId },
+                { botToken: token }
+              );
+              if (res.ok) {
+                setGuideBotToken('');
+                notify('success', res.result?.messageBn || 'Telegram বট সফলভাবে সংযুক্ত হয়েছে।');
+                await loadIntegrationStatus();
+              } else {
+                notify('error', res.result?.messageBn || res.error || 'Bot Token যাচাই করা যায়নি।');
+              }
+            } catch (err: any) {
+              notify('error', err?.message || 'Telegram সংযুক্ত করা যায়নি।');
+            } finally {
+              setConnectingBot(false);
+            }
+          }}
+          className="rounded-2xl bg-white border border-[#EAE0C8] p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
+              টেলিগ্রাম সংযুক্ত করুন
+            </h2>
+            <span className="text-xs font-semibold text-[#0F766E]">
+              এক ধাপেই Bot যাচাই ও সেভ হবে
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Telegram Bot Token (মাস্কড)
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={guideBotToken}
+                onChange={(e) => setGuideBotToken(e.target.value)}
+                placeholder="123456789:AAH••••••••••••••"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Super Admin Chat ID (ঐচ্ছিক)
+              </label>
+              <input
+                type="text"
+                value={guideChatId}
+                onChange={(e) => setGuideChatId(e.target.value)}
+                placeholder="যেমন: 5192837465"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={connectingBot}
+              className="h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {connectingBot ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>সংযুক্ত ও যাচাই করুন</span>
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Inline Toast Notice */}
       {notice && (

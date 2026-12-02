@@ -436,6 +436,11 @@ async function buildIntegrationsFromFirestoreAndSnapshot(
       lastTestedAt,
       lastTestOk,
       lastTestMessageBn,
+      lastSuccessAt:
+        snapRec?.lastSuccessAt ||
+        snapRec?.lastActivityAt ||
+        (lastTestOk === true ? lastTestedAt : null) ||
+        null,
       lastActivityAt: snapRec?.lastActivityAt || null,
       lastActivitySummary: snapRec?.lastActivitySummary || null,
       callCount: snapRec?.callCount,

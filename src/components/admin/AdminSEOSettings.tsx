@@ -523,11 +523,14 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
             </div>
           </div>
 
-          {/* Summary Card 3: প্রিভিউ */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
+          {/* Summary Card 3: শেয়ার প্রিভিউ */}
+          <div
+            data-testid="seo-share-preview"
+            className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3"
+          >
             <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
               <Eye className="w-4 h-4 text-[#0F766E]" />
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">প্রিভিউ</h3>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">শেয়ার প্রিভিউ</h3>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1081,6 +1084,42 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 <span>noindex চালু থাকলে গুগল সার্চে স্টোর দেখা যাবে না</span>
               </div>
             )}
+          </div>
+
+          {/* LIVE SHARE PREVIEW CARD WHILE EDITING */}
+          <div
+            data-testid="seo-share-preview"
+            className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3"
+          >
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <Eye className="w-4 h-4 text-[#0F766E]" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">শেয়ার প্রিভিউ</h3>
+            </div>
+
+            <div className="max-w-md rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <div className="h-36 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
+                {previewOgImage ? (
+                  <img
+                    src={previewOgImage}
+                    alt={ogImageAlt || 'OG Preview'}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <ImageIcon className="w-6 h-6 text-slate-400" />
+                )}
+              </div>
+              <div className="p-3 bg-slate-100/80 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 space-y-0.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500 truncate">
+                  {previewHostname}
+                </div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
+                  {previewOgTitle}
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
+                  {previewOgDescription}
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* STICKY ACTION BAR ONLY WHILE EDITING (§2) */}

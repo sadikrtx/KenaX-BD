@@ -80,6 +80,24 @@ const DISPLAY_GROUPS: DisplayGroupDef[] = [
   { id: 'files_security', titleBn: 'ফাইল ও নিরাপত্তা', titleEn: 'Files & Security', kinds: ['files', 'security'] },
 ];
 
+function formatIntegrationCallTime(iso?: string | null, isBn = true): string {
+  if (!iso) return isBn ? 'এখনো হয়নি' : 'Not yet';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return isBn ? 'এখনো হয়নি' : 'Not yet';
+  try {
+    return new Intl.DateTimeFormat(isBn ? 'bn-BD' : 'en-GB', {
+      timeZone: 'Asia/Dhaka',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(d);
+  } catch {
+    return d.toLocaleString();
+  }
+}
+
 export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> = ({
   settings,
   orders,
@@ -87,7 +105,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   onNavigateToPermissions,
   onNavigateToTab,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
+  const isBn = language === 'bn';
   const isSuperAdmin =
     !currentUserRole || currentUserRole === 'super_admin' || currentUserRole === 'owner';
 
@@ -526,16 +545,28 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
               : 'contents'
           }
         >
-        {/* Left: Official Logo + 1-line Name */}
+        {/* Left: Official Logo + Full Name + Last Successful Call */}
         <div className="flex items-center gap-3 min-w-0 flex-1">
           <IntegrationLogo id={item.id} size="md" />
           <div className="min-w-0">
-            <span className="text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate block">
+            <span className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-snug break-words block">
               {item.name}
             </span>
             {item.id === 'payverify' && isConnected && payverifyKeyLast4 && (
-              <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-300">
+              <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-300 block">
                 Key: set ••••{payverifyKeyLast4}
+              </span>
+            )}
+            {(isConnected || isPartial) && (
+              <span
+                data-testid={`integration-last-success-${item.id}`}
+                className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mt-0.5 tabular-nums"
+              >
+                {t('সর্বশেষ সফল কল:', 'Last successful call:')}{' '}
+                {formatIntegrationCallTime(
+                  item.lastSuccessAt || item.lastActivityAt || (item.lastTestOk ? item.lastTestedAt : null),
+                  isBn
+                )}
               </span>
             )}
           </div>

@@ -29,6 +29,7 @@ import {
   CreditCard,
   AlertTriangle,
   CheckSquare,
+  Star,
 } from 'lucide-react';
 import type {
   Order,
@@ -61,6 +62,7 @@ import {
   getOrderRiskInfo,
 } from './orderHelpers';
 import { isUnifiedTestOrder } from '../../../utils/salesAnalytics';
+import { detectTestLookingOrderHint } from '../../../utils/orderIntegrityAudit';
 
 interface OrderTableProps {
   orders: Order[];
@@ -101,6 +103,7 @@ interface OrderTableProps {
   onPrintInvoice: (order: Order) => void;
   onUnfakeOrder: (order: Order) => void;
   onQuickCompleteOrder?: (order: Order) => void;
+  onRequestReview?: (order: Order) => void;
 }
 
 const FULFILLMENT_OPTIONS = [
@@ -161,6 +164,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   onPrintInvoice,
   onUnfakeOrder,
   onQuickCompleteOrder,
+  onRequestReview,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
@@ -548,6 +552,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                       getOrderSourceInfo(order).sourceKey === 'chatbot'
                   );
                   const isTestOrd = isUnifiedTestOrder(order);
+                  const testHint = !isTestOrd ? detectTestLookingOrderHint(order) : null;
                   const isLandingOrder =
                     getOrderSourceInfo(order).sourceKey === 'landing_page';
                   const botSourceTooltip = order.botName
@@ -602,6 +607,15 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                             {isTestOrd && (
                               <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-[#F2A007]/20 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 border border-[#F2A007]/40 text-[9.5px] font-bold shrink-0">
                                 টেস্ট
+                              </span>
+                            )}
+                            {testHint?.flagged && (
+                              <span
+                                data-testid="admin-order-test-hint-badge"
+                                title={`সম্ভাব্য টেস্ট অর্ডার: ${testHint.reasonsBn.join(' · ')} (স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়নি)`}
+                                className="inline-flex items-center px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-dashed border-amber-400 text-[9.5px] font-bold shrink-0"
+                              >
+                                টেস্ট?
                               </span>
                             )}
                             {Boolean(
@@ -951,7 +965,9 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                     </td>
                   );
 
-                case 'actions':
+                case 'actions': {
+                  const isReviewEligible =
+                    order.orderStatus === 'Delivered' || order.orderStatus === 'Completed';
                   return (
                     <td key={colId} className="py-2.5 pl-1.5 pr-3 align-middle text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center gap-0.5">
@@ -964,6 +980,30 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                           <Eye className="w-4 h-4" />
                         </button>
 
+                        {onRequestReview && (
+                          <button
+                            type="button"
+                            disabled={!isReviewEligible}
+                            onClick={() => {
+                              if (isReviewEligible) onRequestReview(order);
+                            }}
+                            title={
+                              isReviewEligible
+                                ? 'রিভিউ চান'
+                                : 'শুধু ডেলিভার্ড অর্ডারের জন্য প্রযোজ্য'
+                            }
+                            aria-label="রিভিউ চান"
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                              isReviewEligible
+                                ? 'text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 cursor-pointer'
+                                : 'text-slate-300 bg-slate-50 border border-slate-100 cursor-not-allowed'
+                            }`}
+                          >
+                            <Star className="w-3 h-3" />
+                            <span>রিভিউ চান</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={(e) => toggleRowPopover(order.id, 'actions', e.currentTarget)}
@@ -975,6 +1015,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                       </div>
                     </td>
                   );
+                }
 
                 default:
                   return null;
@@ -1302,6 +1343,32 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                 <Clock className="w-3.5 h-3.5 text-slate-500" />
                 <span>View Order Timeline</span>
               </button>
+
+              {onRequestReview && (
+                <button
+                  type="button"
+                  disabled={activeOrder.orderStatus !== 'Delivered' && activeOrder.orderStatus !== 'Completed'}
+                  title={
+                    activeOrder.orderStatus === 'Delivered' || activeOrder.orderStatus === 'Completed'
+                      ? 'রিভিউ চান'
+                      : 'শুধু ডেলিভার্ড অর্ডারের জন্য প্রযোজ্য'
+                  }
+                  onClick={() => {
+                    if (activeOrder.orderStatus === 'Delivered' || activeOrder.orderStatus === 'Completed') {
+                      onRequestReview(activeOrder);
+                      setOpenPopover(null);
+                    }
+                  }}
+                  className={`w-full px-3 py-1.5 flex items-center gap-2 ${
+                    activeOrder.orderStatus === 'Delivered' || activeOrder.orderStatus === 'Completed'
+                      ? 'text-[#0F766E] hover:bg-teal-50 cursor-pointer font-medium'
+                      : 'text-slate-300 cursor-not-allowed'
+                  }`}
+                >
+                  <Star className="w-3.5 h-3.5" />
+                  <span>রিভিউ চান</span>
+                </button>
+              )}
 
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 

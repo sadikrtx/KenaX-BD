@@ -38,6 +38,7 @@ export interface Dealer {
   businessType: DealerBusinessType;
   contactPerson?: string;
   category: DealerCategory;
+  catalogCategory?: string;
   status: DealerStatus;
   paymentTerms: DealerPaymentTerms;
   creditLimit?: number; // Maximum allowable payable/due in BDT

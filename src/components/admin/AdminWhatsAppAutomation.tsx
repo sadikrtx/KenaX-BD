@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   Link2,
+  Loader2,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   CustomerRecord,
@@ -41,6 +43,7 @@ import {
   dispatchIntegrationsUpdated,
   INTEGRATIONS_UPDATED_EVENT,
   isJsonApiResponse,
+  testIntegration,
 } from '../../lib/integrationsApiClient';
 import { resolveCanonicalAlertChannels } from '../../lib/notificationChannelsResolver';
 import { WhatsAppInboxPanel } from './whatsapp/WhatsAppInboxPanel';
@@ -83,6 +86,30 @@ export const AdminWhatsAppAutomation: React.FC<AdminWhatsAppAutomationProps> = (
   const [liveWebhooks, setLiveWebhooks] = useState<WebhookLogEntry[]>([]);
   const [webhookRetention, setWebhookRetention] = useState<WebhookRetentionConfig>(DEFAULT_RETENTION);
   const [configStatus, setConfigStatus] = useState<WhatsAppConfigStatusPayload | null>(null);
+  const [verifyingToken, setVerifyingToken] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleVerifyMetaToken = async () => {
+    setVerifyingToken(true);
+    setVerifyResult(null);
+    try {
+      const res = await testIntegration('whatsapp');
+      setVerifyResult({
+        ok: Boolean(res?.ok),
+        text:
+          res?.result?.messageBn ||
+          res?.error ||
+          (res?.ok ? 'WhatsApp Token যাচাই সফল হয়েছে।' : 'WhatsApp Token যাচাই ব্যর্থ হয়েছে।'),
+      });
+    } catch (err: any) {
+      setVerifyResult({
+        ok: false,
+        text: err?.message || 'WhatsApp Token যাচাই করা যায়নি।',
+      });
+    } finally {
+      setVerifyingToken(false);
+    }
+  };
 
   const [pinnedChats, setPinnedChats] = useState<string[]>([]);
   const [customNames, setCustomNames] = useState<Record<string, string>>({});
@@ -325,15 +352,48 @@ export const AdminWhatsAppAutomation: React.FC<AdminWhatsAppAutomationProps> = (
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleGoToIntegration}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#0F766E] text-[#0F766E] hover:bg-[#FFF9EC] text-xs font-bold transition-colors cursor-pointer self-start md:self-auto shrink-0"
-          >
-            <span>Integration-এ যান</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={handleVerifyMetaToken}
+              disabled={verifyingToken}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {verifyingToken ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5" />
+              )}
+              <span>টোকেন যাচাই করুন</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGoToIntegration}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#0F766E] text-[#0F766E] hover:bg-[#FFF9EC] text-xs font-bold transition-colors cursor-pointer"
+            >
+              <span>Integration-এ যান</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
+
+        {verifyResult && (
+          <div
+            className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+              verifyResult.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}
+          >
+            {verifyResult.ok ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            )}
+            <span>{verifyResult.text}</span>
+          </div>
+        )}
 
         {/* Non-destructive warning if stored businessNumber is a placeholder */}
         {placeholderWarning && (

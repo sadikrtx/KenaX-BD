@@ -488,6 +488,87 @@ export function getEffectiveRolePermissions(roleId: UserRole | string | undefine
   return [];
 }
 
+export interface CanonicalStaffPermissionSummary {
+  roleGrantedCount: number;
+  extraOverrideCount: number;
+  grantedCount: number;
+  totalCount: number;
+  isFullAccess: boolean;
+  effectiveKeys: string[];
+  extraOverrideKeys: string[];
+}
+
+/**
+ * Single Source of Truth for Staff & Roles permission counts.
+ * Both AdminRolesPermissions and AdminStaff compute base grants strictly from the live role
+ * definition (`getEffectiveRolePermissions` + `getAllActivePermissions`). Any explicit per-staff
+ * override keys (stored in `permissionOverrides` / `extraPermissions`) are reported separately
+ * as `extraOverrideCount` so the same person never displays two conflicting counts across tabs.
+ */
+export function computeCanonicalStaffPermissionSummary(
+  roleId: UserRole | string | undefined | null,
+  explicitOverrides?: readonly string[] | null,
+  permissionsList: readonly PermissionDefinition[] = getAllActivePermissions()
+): CanonicalStaffPermissionSummary {
+  const validKeySet = new Set(permissionsList.map((p) => p.id));
+  const totalCount = permissionsList.length;
+  const cleanRole = String(roleId || 'moderator').trim().toLowerCase();
+
+  if (cleanRole === 'super_admin') {
+    const allKeys = permissionsList.map((p) => p.id);
+    return {
+      roleGrantedCount: totalCount,
+      extraOverrideCount: 0,
+      grantedCount: totalCount,
+      totalCount,
+      isFullAccess: true,
+      effectiveKeys: allKeys,
+      extraOverrideKeys: [],
+    };
+  }
+
+  const rawRolePerms = getEffectiveRolePermissions(cleanRole);
+  if (rawRolePerms.includes('*')) {
+    const allKeys = permissionsList.map((p) => p.id);
+    return {
+      roleGrantedCount: totalCount,
+      extraOverrideCount: 0,
+      grantedCount: totalCount,
+      totalCount,
+      isFullAccess: true,
+      effectiveKeys: allKeys,
+      extraOverrideKeys: [],
+    };
+  }
+
+  const roleValidKeys = Array.from(
+    new Set(rawRolePerms.filter((k) => typeof k === 'string' && validKeySet.has(k)))
+  );
+  const roleKeySet = new Set(roleValidKeys);
+
+  const extraOverrideKeys = Array.isArray(explicitOverrides)
+    ? Array.from(
+        new Set(
+          explicitOverrides.filter(
+            (k): k is string =>
+              typeof k === 'string' && validKeySet.has(k) && !roleKeySet.has(k)
+          )
+        )
+      )
+    : [];
+
+  const effectiveKeys = [...roleValidKeys, ...extraOverrideKeys];
+  return {
+    roleGrantedCount: roleValidKeys.length,
+    extraOverrideCount: extraOverrideKeys.length,
+    grantedCount: roleValidKeys.length,
+    totalCount,
+    isFullAccess: effectiveKeys.length >= totalCount,
+    effectiveKeys,
+    extraOverrideKeys,
+  };
+}
+
 export function isDynamicRoleConfigActive(): boolean {
   return hasLoadedStoredRoleConfig;
 }

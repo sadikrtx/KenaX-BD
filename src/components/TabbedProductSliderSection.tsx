@@ -85,10 +85,15 @@ export const TabbedProductSliderSection: React.FC<TabbedProductSliderSectionProp
                 : def.defaultLabel
               : rawName || sec.id;
             const items = getProductsForTabSection(products, sec);
+            const tabLimit =
+              typeof sec.limit === 'number' && Number.isFinite(sec.limit) && sec.limit > 0
+                ? Math.round(sec.limit)
+                : maxSlidesPerTab;
             return {
               id: sec.id as HomeCollectionTabId,
               label: isDefaultUnchanged ? localizedDefault : rawName || localizedDefault,
               items,
+              limit: tabLimit,
             };
           })
           .filter((tab) => tab.items.length > 0);
@@ -108,10 +113,11 @@ export const TabbedProductSliderSection: React.FC<TabbedProductSliderSectionProp
             ...tab,
             label: isDefaultUnchanged ? localizedDefault : customLabel,
             items,
+            limit: maxSlidesPerTab,
           };
         })
         .filter((tab) => tab.items.length > 0);
-    }, [isSectionEnabled, sectionConfig, tabs, products, language]);
+    }, [isSectionEnabled, sectionConfig, tabs, products, language, maxSlidesPerTab]);
 
     const [activeTabId, setActiveTabId] = useState<HomeCollectionTabId | null>(
       () => visibleTabs[0]?.id ?? null
@@ -134,7 +140,7 @@ export const TabbedProductSliderSection: React.FC<TabbedProductSliderSectionProp
     );
 
     const activeItems = useMemo(
-      () => (activeTab ? activeTab.items.slice(0, maxSlidesPerTab) : []),
+      () => (activeTab ? activeTab.items.slice(0, activeTab.limit || maxSlidesPerTab) : []),
       [activeTab, maxSlidesPerTab]
     );
 

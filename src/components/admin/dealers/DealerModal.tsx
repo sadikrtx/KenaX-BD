@@ -30,6 +30,7 @@ import {
 interface DealerModalProps {
   dealer: Dealer | null; // null for new dealer, Dealer for edit
   existingDealers: Dealer[];
+  catalogCategories?: string[];
   onSave: (dealerData: Omit<Dealer, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onClose: () => void;
 }
@@ -50,6 +51,7 @@ function isValidBdPhone(raw: string): boolean {
 export const DealerModal: React.FC<DealerModalProps> = ({
   dealer,
   existingDealers,
+  catalogCategories = [],
   onSave,
   onClose,
 }) => {
@@ -65,6 +67,7 @@ export const DealerModal: React.FC<DealerModalProps> = ({
     area: string;
     businessType: DealerBusinessType;
     category: DealerCategory;
+    catalogCategory: string;
     status: DealerStatus;
     paymentTerms: DealerPaymentTerms;
     creditLimit: string;
@@ -94,6 +97,7 @@ export const DealerModal: React.FC<DealerModalProps> = ({
     area: '',
     businessType: 'wholesale',
     category: 'General',
+    catalogCategory: '',
     status: 'active',
     paymentTerms: 'credit_15',
     creditLimit: '',
@@ -132,6 +136,7 @@ export const DealerModal: React.FC<DealerModalProps> = ({
         area: dealer.area || '',
         businessType: dealer.businessType || 'wholesale',
         category: dealer.category || 'General',
+        catalogCategory: dealer.catalogCategory || '',
         status: dealer.status || 'active',
         paymentTerms: dealer.paymentTerms || 'credit_15',
         creditLimit:
@@ -207,6 +212,7 @@ export const DealerModal: React.FC<DealerModalProps> = ({
         area: formData.area.trim() || undefined,
         businessType: formData.businessType,
         category: formData.category,
+        catalogCategory: formData.catalogCategory.trim() || undefined,
         status: formData.status,
         paymentTerms: formData.paymentTerms,
         creditLimit: parsedCreditLimit > 0 ? parsedCreditLimit : undefined,
@@ -457,6 +463,41 @@ export const DealerModal: React.FC<DealerModalProps> = ({
                     <option value="corporate">কর্পোরেট ডিলার</option>
                     <option value="other">অন্যান্য</option>
                   </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      পণ্যের ক্যাটাগরি (ঐচ্ছিক)
+                    </label>
+                    {formData.catalogCategory.trim() &&
+                      catalogCategories.length > 0 &&
+                      !catalogCategories.some(
+                        (c) => c.trim().toLowerCase() === formData.catalogCategory.trim().toLowerCase()
+                      ) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10.5px] font-bold">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>ক্যাটাগরি মিল নেই</span>
+                        </span>
+                      )}
+                  </div>
+                  <input
+                    type="text"
+                    list="dealer-catalog-category-list"
+                    placeholder="স্টোরের ক্যাটাগরি বাছাই করুন বা লিখুন"
+                    value={formData.catalogCategory}
+                    onChange={(e) =>
+                      setFormData({ ...formData, catalogCategory: e.target.value })
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-slate-900 text-sm font-medium focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 outline-none"
+                  />
+                  {catalogCategories.length > 0 && (
+                    <datalist id="dealer-catalog-category-list">
+                      {catalogCategories.map((cat) => (
+                        <option key={cat} value={cat} />
+                      ))}
+                    </datalist>
+                  )}
                 </div>
               </div>
             </section>

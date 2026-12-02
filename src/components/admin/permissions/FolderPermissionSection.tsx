@@ -133,14 +133,19 @@ export const FolderPermissionSection: React.FC<FolderPermissionSectionProps> = (
     }
   };
 
+  const effectiveStatusTone =
+    !isCustomSection && errorMsg ? 'error' : statusTone;
+  const effectiveStatusLabel =
+    !isCustomSection && errorMsg ? 'সমস্যা আছে' : statusLabel;
+
   const statusBadgeCls =
-    statusTone === 'disconnected'
+    effectiveStatusTone === 'disconnected'
       ? 'bg-slate-100 text-slate-700 border-slate-300'
-      : statusTone === 'error'
+      : effectiveStatusTone === 'error'
         ? 'bg-rose-50 text-rose-700 border-rose-200'
-        : statusTone === 'warning'
+        : effectiveStatusTone === 'warning'
           ? 'bg-amber-50 text-amber-800 border-amber-200'
-          : statusTone === 'custom'
+          : effectiveStatusTone === 'custom'
             ? 'bg-teal-50 text-[#0F766E] border-teal-200'
             : 'bg-emerald-50 text-emerald-700 border-emerald-200';
 
@@ -152,7 +157,7 @@ export const FolderPermissionSection: React.FC<FolderPermissionSectionProps> = (
         isFocused ? 'border-[#0F766E] ring-2 ring-[#0F766E]/20' : 'border-[#EAE0C8]'
       }`}
     >
-      {/* Clean Header: Official Logo + Name + সংযুক্ত badge ONLY (plus Delete for custom section) */}
+      {/* Clean Header: Official Logo + Name + status badge (plus Delete for custom section) */}
       <div className="px-4 sm:px-6 py-4 bg-[#FFF9EC] border-b border-[#EAE0C8] flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <IntegrationLogo id={iconKey} size="sm" />
@@ -160,7 +165,7 @@ export const FolderPermissionSection: React.FC<FolderPermissionSectionProps> = (
           <span
             className={`px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold shrink-0 ${statusBadgeCls}`}
           >
-            {statusLabel}
+            {effectiveStatusLabel}
           </span>
         </div>
 

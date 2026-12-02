@@ -318,11 +318,16 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                     const blockedForMeta = connectionState.isMetaCloudActive && !approved;
                     return (
                       <option key={tpl.id} value={tpl.id} disabled={blockedForMeta}>
-                        {getTemplateTitleBn(tpl)} {approved ? '(Meta অনুমোদিত)' : '(খসড়া)'}
+                        {getTemplateTitleBn(tpl)} {approved ? '(Meta অনুমোদিত)' : '(খসড়া — বন্ধ)'}
                       </option>
                     );
                   })}
                 </select>
+                {connectionState.isMetaCloudActive && allTemplates.some((tpl) => !isTemplateApprovedForMeta(tpl)) && (
+                  <p className="text-[11px] text-slate-500">
+                    খসড়া টেমপ্লেট Meta অনুমোদন ছাড়া সিলেক্ট করা যাবে না।
+                  </p>
+                )}
               </div>
             );
           })}

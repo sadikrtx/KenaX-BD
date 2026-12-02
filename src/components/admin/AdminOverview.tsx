@@ -40,6 +40,10 @@ import {
   UserRole,
 } from '../../types';
 import { AdminTab } from './AdminSidebar';
+import {
+  MobileActionOverflowMenu,
+  type MobileOverflowActionItem,
+} from './MobileActionOverflowMenu';
 import { getOptimizedImageUrl, handleImageError } from '../../utils/imageOptimizer';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -414,6 +418,15 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   const averageOrderValue = computeUnifiedAverageOrderValue(
     finSalesSummary.grossSales,
     finSalesSummary.validOrdersCount
+  );
+  const excludedHeroOrders = useMemo(
+    () => finFilteredOrders.filter((o) => isNonRevenueOrder(o)),
+    [finFilteredOrders]
+  );
+  const excludedHeroOrdersCount = excludedHeroOrders.length;
+  const excludedHeroOrdersAmount = useMemo(
+    () => excludedHeroOrders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0),
+    [excludedHeroOrders]
   );
 
   const lowStockProducts = useMemo(
@@ -1570,8 +1583,113 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
             )}
           </div>
 
-          {/* Middle & Right: Stock Pill + Create Order + Cash Chip + Test Toggle + Live Timestamp */}
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {/* Mobile Tidy Action Row: ONE primary action + ONE "⋯" overflow menu */}
+          <div className="flex md:hidden items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {perms.canCreateOrders ? (
+                <button
+                  type="button"
+                  onClick={handleTriggerCreateOrder}
+                  className="flex-1 min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>{isBn ? 'অর্ডার তৈরি' : 'Create Order'}</span>
+                </button>
+              ) : perms.canViewFinancials ? (
+                <button
+                  type="button"
+                  onClick={handleDownloadOverviewReceipt}
+                  disabled={isGeneratingReceipt}
+                  className="flex-1 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>{isBn ? 'রসিদ ডাউনলোড' : 'Download Receipt'}</span>
+                </button>
+              ) : null}
+            </div>
+
+            <MobileActionOverflowMenu
+              testId="overview-mobile-overflow"
+              ariaLabel={isBn ? 'ড্যাশবোর্ডের আরও অ্যাকশন' : 'More dashboard actions'}
+              sheetTitle={isBn ? 'ড্যাশবোর্ড অ্যাকশন' : 'Dashboard Actions'}
+              items={([
+                ...(perms.canViewInventory || perms.canViewProducts
+                  ? [
+                      {
+                        id: 'low-stock',
+                        label: isBn ? 'কম স্টক পণ্য দেখুন' : 'Low Stock Products',
+                        icon: <Package className="w-4 h-4 text-amber-600" />,
+                        badge: formatDashboardNumber(lowStockProducts.length, isBn),
+                        tone: lowStockProducts.length > 0 ? ('amber' as const) : ('default' as const),
+                        onClick: handleTriggerLowStock,
+                      },
+                    ]
+                  : []),
+                ...(perms.canViewFinancials
+                  ? [
+                      {
+                        id: 'cash-balance',
+                        label: `${isBn ? 'হাতে নগদ' : 'Cash Balance'}: ${formatDashboardTaka(totalMoneyReceived, isBn)}`,
+                        icon: <Wallet className="w-4 h-4 text-[#0F766E]" />,
+                        tone: 'primary' as const,
+                        onClick: () => onSelectTab('payments'),
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'exclude-test',
+                  label: isBn ? 'টেস্ট অর্ডার বাদে দেখুন' : 'Exclude Test Orders',
+                  icon: <Filter className="w-4 h-4 text-amber-600" />,
+                  active: excludeTestOrders,
+                  badge:
+                    detectedTestOrdersCount > 0
+                      ? formatDashboardNumber(detectedTestOrdersCount, isBn)
+                      : undefined,
+                  onClick: () => setExcludeTestOrders((prev) => !prev),
+                },
+                ...(perms.canViewFinancials
+                  ? [
+                      {
+                        id: 'download-receipt',
+                        label: isGeneratingReceipt
+                          ? isBn
+                            ? 'রসিদ তৈরি হচ্ছে...'
+                            : 'Generating Receipt...'
+                          : isBn
+                          ? 'রসিদ ডাউনলোড'
+                          : 'Download Receipt',
+                        icon: <Download className="w-4 h-4 text-[#0F766E]" />,
+                        disabled: isGeneratingReceipt,
+                        onClick: handleDownloadOverviewReceipt,
+                      },
+                      {
+                        id: 'view-receipt',
+                        label: isBn ? 'রসিদ প্রিভিউ দেখুন' : 'View Receipt',
+                        icon: <Receipt className="w-4 h-4 text-[#0F766E]" />,
+                        onClick: () => setIsReceiptModalOpen(true),
+                      },
+                    ]
+                  : []),
+                ...(perms.canManageCosts
+                  ? [
+                      {
+                        id: 'log-cost',
+                        label: isBn ? 'খরচ যুক্ত করুন' : 'Log Cost',
+                        icon: <Plus className="w-4 h-4 text-[#F2A007]" />,
+                        tone: 'amber' as const,
+                        onClick: () => {
+                          setModalError(null);
+                          setIsDeliveryModalOpen(true);
+                        },
+                      },
+                    ]
+                  : []),
+              ] satisfies MobileOverflowActionItem[])}
+            />
+          </div>
+
+          {/* Desktop Middle & Right: Stock Pill + Create Order + Cash Chip + Test Toggle */}
+          <div className="hidden md:flex flex-wrap items-center gap-2 min-w-0">
             {(perms.canViewInventory || perms.canViewProducts) && (
               <button
                 type="button"
@@ -1650,10 +1768,9 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Quick Utility Actions (Receipt Download / Preview / Log Cost) + Live Timestamp */}
-        {/* All Costs button lives only in Financial Section Header (A5) */}
+        {/* Row 2: Desktop Quick Utility Actions + Live Timestamp (Mobile shows clean timestamp only) */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="hidden md:flex flex-wrap items-center gap-2">
             {perms.canViewFinancials && (
               <>
                 <button
@@ -1861,11 +1978,18 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block">
-                    {isBn ? 'মোট বিক্রয় (গ্রস)' : 'Gross Sales'}
+                    {isBn ? 'মোট বিক্রয় (সক্রিয় অর্ডার)' : 'Gross Sales (Active Orders)'}
                   </span>
                   <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-2 tabular-nums">
                     {formatDashboardTaka(finSalesSummary.grossSales, isBn)}
                   </h3>
+                  {excludedHeroOrdersCount > 0 && (
+                    <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                      {isBn
+                        ? `− রিটার্ন/বাতিল বাদ: ${formatDashboardNumber(excludedHeroOrdersCount, true)}টি (${formatDashboardTaka(excludedHeroOrdersAmount, true)})`
+                        : `Excl. ${excludedHeroOrdersCount} returned/cancelled (${formatDashboardTaka(excludedHeroOrdersAmount, false)})`}
+                    </p>
+                  )}
                 </div>
                 <div className="w-9 h-9 rounded-xl bg-[#E6F4F1] dark:bg-teal-950/70 text-[#0F766E] dark:text-teal-400 flex items-center justify-center shrink-0">
                   <TrendingUp className="w-4 h-4" />
@@ -1913,7 +2037,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                     </div>
                   )}
                   <div className="pt-1.5 border-t border-[#E6DAC0] dark:border-slate-700 flex items-center justify-between font-bold text-slate-900 dark:text-white">
-                    <span>{isBn ? 'মোট বিক্রয় (গ্রস)' : 'Total Gross Sales'}</span>
+                    <span>{isBn ? 'মোট বিক্রয় (সক্রিয় অর্ডার)' : 'Gross Sales (Active Orders)'}</span>
                     <span>{formatDashboardTaka(finSalesSummary.grossSales, isBn)}</span>
                   </div>
                 </div>
@@ -1921,7 +2045,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
             </div>
           )}
 
-          {/* KPI 2: Total Orders + Unified Avg Order Value (B1) */}
+          {/* KPI 2: Active Orders (same denominator as Gross Sales & AOV) + Total Orders context */}
           {perms.canViewOrders && (
             <button
               type="button"
@@ -1931,11 +2055,20 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               <div className="flex items-start justify-between gap-2 w-full">
                 <div className="min-w-0">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block">
-                    {isBn ? 'মোট অর্ডার' : 'Total Orders'}
+                    {isBn ? 'সক্রিয় অর্ডার' : 'Active Orders'}
                   </span>
                   <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-2 tabular-nums">
-                    {formatDashboardNumber(finFilteredOrders.length, isBn)}
+                    {formatDashboardNumber(finSalesSummary.validOrdersCount, isBn)}
                   </h3>
+                  <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                    {excludedHeroOrdersCount > 0
+                      ? isBn
+                        ? `মোট ${formatDashboardNumber(finFilteredOrders.length, true)}টি · রিটার্ন/বাতিল ${formatDashboardNumber(excludedHeroOrdersCount, true)}টি`
+                        : `Total ${finFilteredOrders.length} · ${excludedHeroOrdersCount} returned/cancelled`
+                      : isBn
+                        ? `মোট অর্ডার: ${formatDashboardNumber(finFilteredOrders.length, true)}টি`
+                        : `Total orders: ${finFilteredOrders.length}`}
+                  </p>
                 </div>
                 <div className="w-9 h-9 rounded-xl bg-[#FFF6DF] dark:bg-amber-950/60 text-[#B46900] dark:text-[#F2A007] flex items-center justify-center shrink-0">
                   <ShoppingCart className="w-4 h-4" />
@@ -1945,7 +2078,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               <div className="mt-3 pt-3 border-t border-[#F1E8D3] dark:border-slate-800 space-y-1 text-xs tabular-nums w-full">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-600 dark:text-slate-300 truncate">
-                    {isBn ? 'গড় অর্ডার মূল্য:' : 'Avg Order Value:'}{' '}
+                    {isBn ? 'গড় অর্ডার (সক্রিয়):' : 'Avg / active order:'}{' '}
                     <strong className="text-[#0F766E] dark:text-teal-400">
                       {formatDashboardTaka(averageOrderValue, isBn)}
                     </strong>
@@ -1957,8 +2090,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                 </div>
                 <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate">
                   {isBn
-                    ? 'সক্রিয় বিক্রয় ÷ সক্রিয় অর্ডার (বাতিল/ফেরত বাদে)'
-                    : 'Active sales ÷ active orders (excl. cancelled/returned)'}
+                    ? `সক্রিয় বিক্রয় ÷ ${formatDashboardNumber(finSalesSummary.validOrdersCount, true)} সক্রিয় অর্ডার`
+                    : `Active sales ÷ ${finSalesSummary.validOrdersCount} active orders`}
                 </p>
               </div>
             </button>

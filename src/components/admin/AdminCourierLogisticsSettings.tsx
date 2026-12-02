@@ -17,6 +17,7 @@ import {
   DEFAULT_SUB_DHAKA_AREAS,
   SINGLE_COURIER_REGISTRY,
   createDefaultCourierProfile,
+  deduplicateSubDhakaAreas,
   getAllRegisteredCouriers,
   getConfiguredDeliveryZones,
   getCourierKhataStoredData,
@@ -54,11 +55,30 @@ interface WeightTierRule {
   extraFee: number;
 }
 
-const DEFAULT_WEIGHT_TIERS: WeightTierRule[] = [
+export const DEFAULT_WEIGHT_TIERS: WeightTierRule[] = [
   { id: 'wt_0_1', label: '০–১ কেজি', minKg: 0, maxKg: 1, extraFee: 0 },
   { id: 'wt_1_2', label: '১–২ কেজি', minKg: 1, maxKg: 2, extraFee: 20 },
+  { id: 'wt_2_3', label: '২–৩ কেজি', minKg: 2, maxKg: 3, extraFee: 30 },
   { id: 'wt_3_plus', label: '৩+ কেজি', minKg: 3, maxKg: null, extraFee: 40 },
 ];
+
+export function normalizeWeightTiers(saved?: WeightTierRule[] | null): WeightTierRule[] {
+  if (!Array.isArray(saved) || saved.length === 0) {
+    return DEFAULT_WEIGHT_TIERS.map((t) => ({ ...t }));
+  }
+  const list = saved.map((t) => ({ ...t }));
+  const has2to3 = list.some(
+    (t) =>
+      t.id === 'wt_2_3' ||
+      (Number(t.minKg) === 2 && Number(t.maxKg) === 3) ||
+      String(t.label || '').includes('২–৩') ||
+      String(t.label || '').includes('2-3')
+  );
+  if (!has2to3) {
+    list.push({ id: 'wt_2_3', label: '২–৩ কেজি', minKg: 2, maxKg: 3, extraFee: 30 });
+  }
+  return list.sort((a, b) => Number(a.minKg || 0) - Number(b.minKg || 0));
+}
 
 export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettingsProps> = ({
   settings,
@@ -104,20 +124,18 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
   const [zoneDefaultCouriers, setZoneDefaultCouriers] = useState<Record<string, string>>(() => ({
     ...((settings as any)?.courierCredentials?.zoneDefaultCouriers || {}),
   }));
-  const [subDhakaAreas, setSubDhakaAreas] = useState<string[]>(() => {
-    const stored = (settings as any)?.courierCredentials?.subDhakaAreas;
-    return Array.isArray(stored) && stored.length > 0 ? stored : DEFAULT_SUB_DHAKA_AREAS;
-  });
+  const [subDhakaAreas, setSubDhakaAreas] = useState<string[]>(() =>
+    deduplicateSubDhakaAreas((settings as any)?.courierCredentials?.subDhakaAreas)
+  );
   const [newSubAreaInput, setNewSubAreaInput] = useState('');
 
   // 4. Compact Weight-tier schema (locked by default)
   const [weightTierEnabled, setWeightTierEnabled] = useState<boolean>(
     Boolean((settings as any)?.courierCredentials?.weightTierEnabled)
   );
-  const [weightTiers, setWeightTiers] = useState<WeightTierRule[]>(() => {
-    const saved = (settings as any)?.courierCredentials?.weightTiers;
-    return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_WEIGHT_TIERS;
-  });
+  const [weightTiers, setWeightTiers] = useState<WeightTierRule[]>(() =>
+    normalizeWeightTiers((settings as any)?.courierCredentials?.weightTiers)
+  );
   const [isEditingWeights, setIsEditingWeights] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
@@ -165,13 +183,11 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
     const creds = (settings as any)?.courierCredentials || {};
     setZoneDefaultCouriers({ ...(creds.zoneDefaultCouriers || {}) });
     if (Array.isArray(creds.subDhakaAreas) && creds.subDhakaAreas.length > 0) {
-      setSubDhakaAreas(creds.subDhakaAreas);
+      setSubDhakaAreas(deduplicateSubDhakaAreas(creds.subDhakaAreas));
     }
     if (!isEditingWeights) {
       setWeightTierEnabled(Boolean(creds.weightTierEnabled));
-      if (Array.isArray(creds.weightTiers) && creds.weightTiers.length > 0) {
-        setWeightTiers(creds.weightTiers);
-      }
+      setWeightTiers(normalizeWeightTiers(creds.weightTiers));
     }
   }, [settings, isEditingZones, isEditingWeights, editingRateCourierIds]);
 
@@ -372,11 +388,7 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
   const handleCancelWeightsSection = () => {
     const creds = (settings as any)?.courierCredentials || {};
     setWeightTierEnabled(Boolean(creds.weightTierEnabled));
-    setWeightTiers(
-      Array.isArray(creds.weightTiers) && creds.weightTiers.length > 0
-        ? creds.weightTiers
-        : DEFAULT_WEIGHT_TIERS
-    );
+    setWeightTiers(normalizeWeightTiers(creds.weightTiers));
     setIsEditingWeights(false);
   };
 
@@ -474,8 +486,8 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
     e.preventDefault();
     const clean = newSubAreaInput.trim();
     if (!clean) return;
-    if (!subDhakaAreas.some((a) => a.toLowerCase() === clean.toLowerCase())) {
-      const nextAreas = [...subDhakaAreas, clean];
+    const nextAreas = deduplicateSubDhakaAreas([...subDhakaAreas, clean]);
+    if (nextAreas.length > subDhakaAreas.length) {
       setSubDhakaAreas(nextAreas);
       setNewSubAreaInput('');
       await persistSetup(
@@ -1084,7 +1096,7 @@ export const AdminCourierLogisticsSettings: React.FC<AdminCourierLogisticsSettin
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {weightTiers.map((tier, idx) => (
             <div
               key={tier.id}

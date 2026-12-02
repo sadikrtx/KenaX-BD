@@ -74,8 +74,9 @@ export const AboutView: React.FC<AboutViewProps> = ({
   // Store's live top categories with their real images/links only
   const liveCategories = useMemo(() => {
     const visible = (categories || []).filter((c) => c && !c.hidden);
+    const hideEmpty = Boolean(siteSettings?.hideEmptyCategoriesInStorefront);
     const filtered =
-      products.length > 0
+      hideEmpty && products.length > 0
         ? visible.filter((c) => countProductsForCategory(products, c.name) > 0)
         : visible;
 

@@ -151,6 +151,14 @@ export function normalizePromoCard(
         : buildButtonLinkFromDestination(dest.destinationType, dest.destinationValue),
     showOnDesktop: src.showOnDesktop !== false,
     showOnMobile: src.showOnMobile !== false,
+    customBgColor:
+      typeof src.customBgColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.customBgColor.trim())
+        ? src.customBgColor.trim()
+        : '',
+    customTextColor:
+      typeof src.customTextColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.customTextColor.trim())
+        ? src.customTextColor.trim()
+        : '',
   };
 }
 

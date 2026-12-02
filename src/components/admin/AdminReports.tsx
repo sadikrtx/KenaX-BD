@@ -686,9 +686,11 @@ export const AdminReports: React.FC<AdminReportsProps> = ({
                 টেস্ট অর্ডার অন্তর্ভুক্ত ({formatReportCount(dataset.includedTestOrdersCount)}টি) — স্টেটমেন্ট পরীক্ষাধীন হিসেবে চিহ্নিত হবে
               </span>
             </span>
-          ) : dataset.detectedTestOrdersTotal > 0 ? (
+          ) : dataset.excludedTestOrderIds.length > 0 || dataset.detectedTestOrdersTotal > 0 ? (
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-              {formatReportCount(dataset.detectedTestOrdersTotal)}টি টেস্ট অর্ডার হিসাবের বাইরে রাখা হয়েছে
+              {dataset.excludedTestOrderIds.length > 0
+                ? `টেস্ট অর্ডার বাদ: ${dataset.excludedTestOrderIds.join(', ')}`
+                : `${formatReportCount(dataset.detectedTestOrdersTotal)}টি টেস্ট অর্ডার হিসাবের বাইরে রাখা হয়েছে`}
             </span>
           ) : null}
         </div>

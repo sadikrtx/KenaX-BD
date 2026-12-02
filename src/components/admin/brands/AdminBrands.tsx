@@ -488,7 +488,8 @@ export const AdminBrands: React.FC<AdminBrandsProps> = ({
                   <th className="py-2.5 pl-4 pr-2 w-14">{isBn ? 'লোগো' : 'Logo'}</th>
                   <th className="py-2.5 px-3">{isBn ? 'ব্র্যান্ডের নাম' : 'Brand Name'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{isBn ? 'পণ্য সংখ্যা' : 'Products'}</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{isBn ? 'মোট বিক্রি' : 'Total Sales'}</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{isBn ? 'বিক্রয় (ডেলিভার্ড)' : 'Sales (Delivered)'}</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{isBn ? 'বিক্রয় (সব অর্ডার)' : 'Sales (All Orders)'}</th>
                   <th className="py-2.5 px-3 text-center whitespace-nowrap">{isBn ? 'অবস্থা' : 'Status'}</th>
                   <th className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">{isBn ? 'অ্যাকশন' : 'Actions'}</th>
                 </tr>
@@ -498,6 +499,8 @@ export const AdminBrands: React.FC<AdminBrandsProps> = ({
                   const m = metricsByBrandId[brand.id] || {
                     productCount: 0,
                     totalSales: 0,
+                    deliveredSales: 0,
+                    allOrdersSales: 0,
                     eligibleOrderCount: 0,
                     unitsSold: 0,
                   };
@@ -534,8 +537,12 @@ export const AdminBrands: React.FC<AdminBrandsProps> = ({
                         {isBn ? `${fmtNum(m.productCount, true)}টি` : fmtNum(m.productCount, false)}
                       </td>
 
+                      <td className="py-2 px-3 text-right align-middle tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
+                        {fmtTaka(m.deliveredSales, isBn)}
+                      </td>
+
                       <td className="py-2 px-3 text-right align-middle tabular-nums font-semibold text-[#0F766E] whitespace-nowrap">
-                        {fmtTaka(m.totalSales, isBn)}
+                        {fmtTaka(m.allOrdersSales, isBn)}
                       </td>
 
                       <td className="py-2 px-3 text-center align-middle whitespace-nowrap">
@@ -660,6 +667,8 @@ export const AdminBrands: React.FC<AdminBrandsProps> = ({
             const m = metricsByBrandId[brand.id] || {
               productCount: 0,
               totalSales: 0,
+              deliveredSales: 0,
+              allOrdersSales: 0,
               eligibleOrderCount: 0,
               unitsSold: 0,
             };
@@ -692,8 +701,16 @@ export const AdminBrands: React.FC<AdminBrandsProps> = ({
                             : `Used in ${m.productCount} products`}
                         </span>
                         <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="font-semibold text-emerald-700">
+                          {isBn
+                            ? `বিক্রয় (ডেলিভার্ড): ${fmtTaka(m.deliveredSales, true)}`
+                            : `Sales (Delivered): ${fmtTaka(m.deliveredSales, false)}`}
+                        </span>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
                         <span className="font-semibold text-[#0F766E]">
-                          {isBn ? `মোট বিক্রি: ${fmtTaka(m.totalSales, true)}` : `Total sales: ${fmtTaka(m.totalSales, false)}`}
+                          {isBn
+                            ? `বিক্রয় (সব অর্ডার): ${fmtTaka(m.allOrdersSales, true)}`
+                            : `Sales (All Orders): ${fmtTaka(m.allOrdersSales, false)}`}
                         </span>
                       </div>
                     </div>

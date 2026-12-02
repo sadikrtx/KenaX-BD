@@ -34,6 +34,8 @@ import {
   Product,
 } from '../../types';
 import { HeroSlideFrame } from '../HeroBanner';
+import { BrandColorInput } from './BrandColorInput';
+import { isDisallowedExternalHeroImage } from '../../utils/catalogueSanitizer';
 import {
   checkHeroTextContrastWarning,
   compressAndMeasureImageDataUrl,
@@ -690,24 +692,30 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                     </span>
 
                     {/* Real Thumbnail with Deep Teal fallback */}
-                    <div className="w-16 h-11 sm:w-20 sm:h-12 rounded-lg overflow-hidden bg-[#0F766E] border border-slate-200 shrink-0 relative">
-                      {slide.image ? (
-                        <img
-                          src={slide.image}
-                          alt={displayHeadline}
-                          style={{
-                            objectPosition: `${slide.focalPoint?.x ?? 50}% ${
-                              slide.focalPoint?.y ?? 50
-                            }%`,
-                          }}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-white/80">
-                          <ImageIcon className="w-4 h-4" />
+                    {(() => {
+                      const hasValidSlideImg = Boolean(slide.image && !isDisallowedExternalHeroImage(slide.image));
+                      return (
+                        <div className="w-16 h-11 sm:w-20 sm:h-12 rounded-lg overflow-hidden bg-[#0F766E] border border-slate-200 shrink-0 relative">
+                          {hasValidSlideImg ? (
+                            <img
+                              src={slide.image}
+                              alt={displayHeadline}
+                              style={{
+                                objectPosition: `${slide.focalPoint?.x ?? 50}% ${
+                                  slide.focalPoint?.y ?? 50
+                                }%`,
+                              }}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex flex-col items-center justify-center text-white/90 px-1 text-center">
+                              <ImageIcon className="w-3.5 h-3.5 mb-0.5" />
+                              <span className="text-[9px] leading-tight font-bold">ছবি বাকি</span>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })()}
 
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -720,6 +728,11 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                           <span className={`w-1.5 h-1.5 rounded-full ${lifecycle.dotClass}`} />
                           {lifecycle.labelBn}
                         </span>
+                        {(!slide.image || isDisallowedExternalHeroImage(slide.image)) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                            hero ছবি বাকি
+                          </span>
+                        )}
                         <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600">
                           {sType === 'image_only'
                             ? 'শুধু ছবি'
@@ -960,7 +973,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                     onClick={() => desktopInputRef.current?.click()}
                     className="relative h-32 rounded-xl overflow-hidden border-2 border-dashed border-slate-300 hover:border-[#0F766E] bg-white flex flex-col items-center justify-center cursor-pointer group transition-colors"
                   >
-                    {currentSlide.image ? (
+                    {currentSlide.image && !isDisallowedExternalHeroImage(currentSlide.image) ? (
                       <>
                         <img
                           src={currentSlide.image}
@@ -978,8 +991,9 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                     ) : (
                       <div className="text-center p-3">
                         <Upload className="w-6 h-6 text-[#0F766E] mx-auto mb-1" />
-                        <p className="text-xs font-semibold text-slate-700">
-                          ট্যাপ করুন বা ছবি টেনে আনুন
+                        <p className="text-xs font-bold text-amber-800 mb-0.5">hero ছবি বাকি</p>
+                        <p className="text-[11px] font-medium text-slate-600">
+                          স্টোর মিডিয়া বা নিজের পণ্যের ছবি আপলোড করুন
                         </p>
                       </div>
                     )}
@@ -1452,8 +1466,8 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                         </div>
                       </div>
 
-                      {/* U1: Text Colour per slide (সাদা / গাঢ়) */}
-                      <div className="space-y-1.5">
+                      {/* U1: Text Colour per slide (সাদা / গাঢ় + কাস্টম রং) */}
+                      <div className="space-y-2">
                         <label className="block text-xs font-bold text-slate-800">
                           লেখার রঙ
                         </label>
@@ -1467,11 +1481,14 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                             <button
                               key={tc.id}
                               type="button"
-                              onClick={() => updateCurrentSlide({ textColorMode: tc.id })}
+                              onClick={() =>
+                                updateCurrentSlide({ textColorMode: tc.id, customTextColor: '' })
+                              }
                               className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                                !currentSlide.customTextColor &&
                                 (currentSlide.textColorMode ||
                                   (currentSlideType === 'text_beside_image' ? 'dark' : 'light')) ===
-                                tc.id
+                                  tc.id
                                   ? 'bg-[#0F766E] text-white shadow-xs'
                                   : 'text-slate-700 hover:bg-white'
                               }`}
@@ -1480,6 +1497,19 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                             </button>
                           ))}
                         </div>
+                        <BrandColorInput
+                          label="কাস্টম লেখার রং"
+                          value={currentSlide.customTextColor || ''}
+                          defaultValue={
+                            (currentSlide.textColorMode ||
+                              (currentSlideType === 'text_beside_image' ? 'dark' : 'light')) ===
+                            'dark'
+                              ? '#1B1B1B'
+                              : '#FFFFFF'
+                          }
+                          onChange={(hex) => updateCurrentSlide({ customTextColor: hex })}
+                          testId="hero-slide-custom-text-color"
+                        />
                       </div>
                     </div>
 

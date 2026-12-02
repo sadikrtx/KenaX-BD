@@ -54,9 +54,9 @@ async function writeSalesPopConfigToFirestore(config: SalesPopConfig): Promise<S
   return sanitized;
 }
 
-export async function fetchPublicSalesPopFeed(): Promise<PublicSalesPopFeedResponse | null> {
+export async function fetchPublicSalesPopFeed(preview = false): Promise<PublicSalesPopFeedResponse | null> {
   try {
-    const res = await fetch('/api/sales-pop/public', {
+    const res = await fetch(`/api/sales-pop/public${preview ? '?preview=1' : ''}`, {
       method: 'GET',
       headers: getEnvApiHeaders(),
     });
@@ -77,10 +77,10 @@ export async function fetchPublicSalesPopFeed(): Promise<PublicSalesPopFeedRespo
   if (!fsConfig) return null;
   return {
     config: {
-      enabled: fsConfig.enabled,
+      enabled: preview ? true : fsConfig.enabled,
       sourceMode: fsConfig.sourceMode,
       position: fsConfig.position,
-      initialDelaySeconds: fsConfig.initialDelaySeconds,
+      initialDelaySeconds: preview ? 0 : fsConfig.initialDelaySeconds,
       displayDurationSeconds: fsConfig.displayDurationSeconds,
       gapBetweenSeconds:
         fsConfig.gapBetweenUnit === 'minutes'

@@ -74,15 +74,40 @@ export const ActivityLogCharts: React.FC<ActivityLogChartsProps> = ({
 
     const total = filteredLogs.length;
 
-    const moduleSlices = Array.from(modMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([key, value], idx) => ({
-        key,
-        labelBn: getModuleLabel(key, isBn),
-        value,
-        pct: total > 0 ? Math.round((value / total) * 1000) / 10 : 0,
-        color: getModuleColor(key, idx),
-      }));
+    const allocateRoundedIntegerPercentages = (counts: number[], denom: number): number[] => {
+      if (denom <= 0 || counts.length === 0) return counts.map(() => 0);
+      const sumCounts = counts.reduce((s, c) => s + Math.max(0, c), 0);
+      if (sumCounts <= 0) return counts.map(() => 0);
+      const targetTotal = Math.round((sumCounts / denom) * 100);
+      const exact = counts.map((c, idx) => {
+        const raw = (Math.max(0, c) / denom) * 100;
+        const floor = Math.floor(raw);
+        return { idx, count: Math.max(0, c), floor, remainder: raw - floor };
+      });
+      const result = exact.map((e) => e.floor);
+      let remaining = targetTotal - result.reduce((s, v) => s + v, 0);
+      const sorted = [...exact].sort(
+        (a, b) => b.remainder - a.remainder || b.count - a.count || a.idx - b.idx
+      );
+      for (let i = 0; i < sorted.length && remaining > 0; i++) {
+        result[sorted[i].idx] += 1;
+        remaining -= 1;
+      }
+      return result;
+    };
+
+    const sortedModules = Array.from(modMap.entries()).sort((a, b) => b[1] - a[1]);
+    const modulePcts = allocateRoundedIntegerPercentages(
+      sortedModules.map(([, v]) => v),
+      total
+    );
+    const moduleSlices = sortedModules.map(([key, value], idx) => ({
+      key,
+      labelBn: getModuleLabel(key, isBn),
+      value,
+      pct: modulePcts[idx] ?? 0,
+      color: getModuleColor(key, idx),
+    }));
 
     const dailyBars = Array.from(dayMap.entries())
       .sort((a, b) => a[0].localeCompare(b[0]))
@@ -103,16 +128,20 @@ export const ActivityLogCharts: React.FC<ActivityLogChartsProps> = ({
         count: info.count,
       }));
 
-    const actorBars = Array.from(actorMap.entries())
+    const sortedActors = Array.from(actorMap.entries())
       .sort((a, b) => b[1].count - a[1].count)
-      .slice(0, 6)
-      .map(([key, info]) => ({
-        key,
-        label: info.label,
-        isMuse: info.isMuse,
-        count: info.count,
-        pct: total > 0 ? Math.round((info.count / total) * 1000) / 10 : 0,
-      }));
+      .slice(0, 6);
+    const actorPcts = allocateRoundedIntegerPercentages(
+      sortedActors.map(([, info]) => info.count),
+      total
+    );
+    const actorBars = sortedActors.map(([key, info], idx) => ({
+      key,
+      label: info.label,
+      isMuse: info.isMuse,
+      count: info.count,
+      pct: actorPcts[idx] ?? 0,
+    }));
 
     return { total, moduleSlices, dailyBars, actionBars, actorBars };
   }, [filteredLogs, isBn]);

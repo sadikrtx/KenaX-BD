@@ -1,4 +1,10 @@
 import type { Product } from '../types/index.ts';
+import {
+  getAuthoritativeProductStock,
+  isPlaceholderStock999,
+} from './catalogueSanitizer.ts';
+
+export { getAuthoritativeProductStock, isPlaceholderStock999 };
 
 export type StockStatus = 'in_stock' | 'out_of_stock' | 'upcoming';
 
@@ -8,7 +14,8 @@ export function getProductStockStatus(product?: Partial<Product> | null): StockS
   
   if (product.stockStatus === 'out_of_stock') return 'out_of_stock';
   if (product.stockStatus === 'upcoming') return 'upcoming';
-  if (typeof product.stock === 'number' && product.stock <= 0) {
+  const authStock = getAuthoritativeProductStock(product);
+  if (typeof product.stock === 'number' && authStock <= 0) {
     return 'out_of_stock';
   }
   if (product.stockStatus === 'in_stock') return 'in_stock';

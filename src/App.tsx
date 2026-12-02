@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Header } from './components/Header';
-import { CategoryNav } from './components/CategoryNav';
 import {
   ProductReviewStatsContext,
   ProductCardDesignContext,
@@ -12,17 +11,41 @@ import {
   resolvePageBlocks,
   resolveProductCardConfig,
 } from './utils/storePageBuilder';
+import { buildStorefrontBrandCss } from './utils/brandColorEngine';
 import { type HomeCollectionTabId } from './utils/homeCollectionMatcher';
+import { resolveCanonicalEnglishPolicySlug } from './utils/policyRichTextEngine';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import {
-  ShopCatalogView,
+import type {
   ShopFilterState,
   ShopSortOption,
 } from './components/ShopCatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { resolveCartItemMaxStock } from './utils/deliveryZoneHelper';
+import {
+  AdminShellSkeleton,
+  LandingPageSkeleton,
+  ProductPageSkeleton,
+  StorefrontRouteSkeleton,
+} from './components/PageSkeletons';
+import {
+  clearAllCachedStaffOrders,
+  readCachedCategories,
+  readCachedLandingPages,
+  readCachedProducts,
+  readCachedSiteSettings,
+  readCachedStaffOrders,
+  writeCachedCategories,
+  writeCachedLandingPages,
+  writeCachedProducts,
+  writeCachedSiteSettings,
+  writeCachedStaffOrders,
+} from './lib/storefrontCache';
+
+const ShopCatalogView = lazyWithRetry(() =>
+  import('./components/ShopCatalogView').then((m) => ({ default: m.ShopCatalogView }))
+);
 
 const TrackOrderView = lazyWithRetry(() =>
   import('./components/TrackOrderView').then((m) => ({ default: m.TrackOrderView }))
@@ -59,8 +82,12 @@ const OrderSuccessPageView = lazyWithRetry(() =>
 const MaintenanceModal = lazyWithRetry(() =>
   import('./components/MaintenanceModal').then((m) => ({ default: m.MaintenanceModal }))
 );
-import { StorefrontChatLauncher } from './components/StorefrontChatLauncher';
-import { StorefrontXadikWidget } from './components/StorefrontXadikWidget';
+const StorefrontChatLauncher = lazyWithRetry(() =>
+  import('./components/StorefrontChatLauncher').then((m) => ({ default: m.StorefrontChatLauncher }))
+);
+const StorefrontXadikWidget = lazyWithRetry(() =>
+  import('./components/StorefrontXadikWidget').then((m) => ({ default: m.StorefrontXadikWidget }))
+);
 const OfferPopupModal = lazyWithRetry(() =>
   import('./components/OfferPopupModal').then((m) => ({ default: m.OfferPopupModal }))
 );
@@ -102,13 +129,11 @@ import {
   migrateMaintenanceSettings,
 } from './utils/maintenanceEngine';
 import { isProductPublished } from './utils/storefrontHelpers';
+import { normalizeCatalogProduct } from './utils/catalogueSanitizer';
 import {
   stripPrivateProductSupplierFields,
   stripPrivateProductSupplierFieldsList,
 } from './utils/supplierContactUtils';
-import heroEditorialImg from './assets/images/hero_editorial_fashion_1795335559008.jpg';
-import deliveryParcelImg from './assets/images/delivery_parcel_cod_1795335564061.jpg';
-import aboutStudioImg from './assets/images/about_studio_packing_1795335564505.jpg';
 
 import {
   Product,
@@ -201,6 +226,8 @@ import {
 import { addAddressWithoutDuplicates } from './utils/addressUtils';
 import {
   buildAdminUrlWithDestination,
+  isAdminRoutePath,
+  parseAdminTabFromLocation,
   resolveAdminGateState,
   resolveAdminPopStateAuth,
 } from './utils/adminRoutingGuard';
@@ -313,7 +340,7 @@ export default function App() {
       const urlView = params.get('view');
 
       // 1. Direct Multi-Page URL Pathname Routes
-      if (pathname === '/admin' || pathname === '/admin-dashboard' || pathname === '/admin-portal' || pathname === '/admin/dashboard') {
+      if (isAdminRoutePath(pathname)) {
         return 'admin-dashboard';
       }
       if (pathname === '/checkout') return 'checkout';
@@ -406,8 +433,7 @@ export default function App() {
   });
   const [adminInitialTab, setAdminInitialTab] = useState<any>(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
-      const urlTab = params.get('tab');
+      const urlTab = parseAdminTabFromLocation(window.location.pathname, window.location.search);
       if (urlTab) return urlTab;
       const savedTab = localStorage.getItem('kenax_admin_active_tab');
       if (savedTab) return savedTab;
@@ -733,11 +759,30 @@ export default function App() {
     return null;
   });
 
-  // Database Data States (Cloud Firestore Single Source of Truth — no browser-local shared caches)
-  const [products, setProducts] = useState<Product[]>([]);
-  const [productsLoaded, setProductsLoaded] = useState<boolean>(false);
-  const [landingPages, setLandingPages] = useState<LandingPageRecord[]>([]);
-  const [landingPagesLoaded, setLandingPagesLoaded] = useState<boolean>(false);
+  // Database Data States — Cloud Firestore Single Source of Truth with Stale-While-Revalidate hydration
+  // so repeat visits and reloads render real data immediately while live Firestore snapshots refresh silently.
+  const initialCachedProductsRef = useRef<Product[] | null>(null);
+  if (initialCachedProductsRef.current === null) {
+    initialCachedProductsRef.current = readCachedProducts() || [];
+  }
+  const [products, setProducts] = useState<Product[]>(() =>
+    initialCachedProductsRef.current!.map(normalizeCatalogProduct)
+  );
+  const [productsLoaded, setProductsLoaded] = useState<boolean>(
+    () => initialCachedProductsRef.current!.length > 0
+  );
+
+  const initialCachedLandingPagesRef = useRef<LandingPageRecord[] | null>(null);
+  if (initialCachedLandingPagesRef.current === null) {
+    initialCachedLandingPagesRef.current = readCachedLandingPages();
+  }
+  const [landingPages, setLandingPages] = useState<LandingPageRecord[]>(() => {
+    const cached = initialCachedLandingPagesRef.current;
+    return cached ? ensureUniqueLandingPageSlugs(cached).pages : [];
+  });
+  const [landingPagesLoaded, setLandingPagesLoaded] = useState<boolean>(
+    () => initialCachedLandingPagesRef.current !== null
+  );
   const [activeLandingPageSlug, setActiveLandingPageSlug] = useState<string>(() => {
     try {
       return extractLandingPageRouteParam(window.location.pathname, window.location.search).slug;
@@ -749,6 +794,7 @@ export default function App() {
   const applyNormalizedLandingPages = useCallback((rawPages: LandingPageRecord[]) => {
     const normalized = ensureUniqueLandingPageSlugs(rawPages);
     setLandingPages(normalized.pages);
+    writeCachedLandingPages(normalized.pages);
     if (normalized.changedPages.length > 0) {
       for (const changed of normalized.changedPages) {
         if (!migratedLandingPageSlugIdsRef.current.has(changed.id)) {
@@ -766,13 +812,26 @@ export default function App() {
     () => storefrontProducts.filter(isProductPublished),
     [storefrontProducts]
   );
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [ordersLoaded, setOrdersLoaded] = useState<boolean>(false);
-  const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
-  const [variantTypes, setVariantTypes] = useState<VariantLibraryType[]>(DEFAULT_VARIANT_TYPES);
-  const [siteSettings, setSiteSettings] = useState<SiteSettings>(() =>
-    sanitizeSiteSettings(INITIAL_WEBSITE_SETTINGS)
+
+  const initialStaffOrderScope = currentStaff ? `${currentStaff.id}:${currentStaff.role}` : '';
+  const initialCachedOrdersRef = useRef<Order[] | null>(null);
+  if (initialCachedOrdersRef.current === null) {
+    initialCachedOrdersRef.current = initialStaffOrderScope
+      ? readCachedStaffOrders(initialStaffOrderScope)
+      : null;
+  }
+  const [orders, setOrders] = useState<Order[]>(() => initialCachedOrdersRef.current || []);
+  const [ordersLoaded, setOrdersLoaded] = useState<boolean>(
+    () => initialCachedOrdersRef.current !== null
   );
+  const [categories, setCategories] = useState<Category[]>(
+    () => readCachedCategories() || INITIAL_CATEGORIES
+  );
+  const [variantTypes, setVariantTypes] = useState<VariantLibraryType[]>(DEFAULT_VARIANT_TYPES);
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
+    const cached = readCachedSiteSettings();
+    return sanitizeSiteSettings(cached ? { ...INITIAL_WEBSITE_SETTINGS, ...cached } : INITIAL_WEBSITE_SETTINGS);
+  });
 
   // Dynamically sync SEO Meta Tags, Store Profile Favicon/Share Image, and Advertising Pixels to DOM
   useEffect(() => {
@@ -833,7 +892,10 @@ export default function App() {
   });
 
   const handleOpenPolicy = (tab: string) => {
-    const cleanSlug = (tab || 'return').trim();
+    const rawSlug = (tab || 'return').trim();
+    const cleanSlug = /[\u0980-\u09FF]/.test(rawSlug)
+      ? resolveCanonicalEnglishPolicySlug(rawSlug)
+      : rawSlug;
     policyPageTabRef.current = cleanSlug;
     setPolicyPageTab(cleanSlug);
     if (currentViewRef.current === 'policy' && policyPageTab === cleanSlug) {
@@ -1055,6 +1117,11 @@ export default function App() {
 
   const productCardDesignConfig = useMemo(
     () => resolveProductCardConfig(siteSettings),
+    [siteSettings]
+  );
+
+  const storefrontBrandCss = useMemo(
+    () => buildStorefrontBrandCss(siteSettings),
     [siteSettings]
   );
 
@@ -2299,7 +2366,7 @@ export default function App() {
 
         const snap = loadNavViewSnapshot((event.state as any)?.__knxNavId);
 
-        if (pathname === '/admin' || pathname === '/admin-dashboard' || pathname === '/admin-portal' || pathname === '/admin/dashboard' || hash === '#admin' || urlView === 'admin' || urlView === 'admin-dashboard') {
+        if (isAdminRoutePath(pathname) || hash === '#admin' || urlView === 'admin' || urlView === 'admin-dashboard') {
           const resolvedAuth = resolveAdminPopStateAuth(currentStaffRef.current, loadStaffSession());
           setIsAdminPortalAuthenticated(resolvedAuth.authenticated);
           if (resolvedAuth.authenticated && resolvedAuth.staff) {
@@ -2308,7 +2375,7 @@ export default function App() {
               setCurrentRole(resolvedAuth.staff.role);
             }
           }
-          const popTab = urlParams.get('tab');
+          const popTab = parseAdminTabFromLocation(window.location.pathname, window.location.search);
           if (popTab) {
             setAdminInitialTab(popTab);
           }
@@ -2344,12 +2411,13 @@ export default function App() {
               setSelectedProductForDetail(lpResolution.product);
               currentViewRef.current = 'landing-page';
               setCurrentView('landing-page');
-              if (isLegacyQuery) {
+              const canonicalPath = buildCanonicalLandingPagePath(
+                lpResolution.page.slug,
+                window.location.search
+              );
+              const currentPathWithSearch = `${window.location.pathname}${window.location.search}`;
+              if (isLegacyQuery || currentPathWithSearch !== canonicalPath) {
                 try {
-                  const canonicalPath = buildCanonicalLandingPagePath(
-                    lpResolution.page.slug,
-                    window.location.search
-                  );
                   window.history.replaceState(window.history.state, '', canonicalPath);
                 } catch {}
               }
@@ -2423,9 +2491,18 @@ export default function App() {
           const slugFromPath = pathname.startsWith('/policy/')
             ? decodeURIComponent(pathname.slice('/policy/'.length)).trim()
             : '';
-          const pSlug = urlParams.get('policy') || urlParams.get('slug') || slugFromPath || snap?.policySlug || 'return';
-          setPolicyPageTab(pSlug);
-          policyPageTabRef.current = pSlug;
+          const rawPSlug = urlParams.get('policy') || urlParams.get('slug') || slugFromPath || snap?.policySlug || 'return';
+          const canonicalSlug = /[\u0980-\u09FF]/.test(rawPSlug)
+            ? resolveCanonicalEnglishPolicySlug(rawPSlug)
+            : rawPSlug;
+          if (canonicalSlug !== rawPSlug) {
+            try {
+              const targetUrl = `/policy/${encodeURIComponent(canonicalSlug)}`;
+              window.history.replaceState(window.history.state, '', targetUrl);
+            } catch {}
+          }
+          setPolicyPageTab(canonicalSlug);
+          policyPageTabRef.current = canonicalSlug;
           currentViewRef.current = 'policy';
           setCurrentView('policy');
           restoreNavScroll(snap?.scrollY ?? 0, snap?.mainScrollTop ?? 0);
@@ -2590,6 +2667,7 @@ export default function App() {
           : { ...prev, ...incomingSettings };
         const clean = sanitizeSiteSettings(merged, prev.customLogo);
         siteSettingsRef.current = clean;
+        writeCachedSiteSettings(clean);
         return clean;
       });
     };
@@ -2598,8 +2676,10 @@ export default function App() {
     const unsubscribeProducts = subscribeToProducts((liveProducts) => {
       productsReceived = true;
       if (isMounted && liveProducts) {
-        setProducts(liveProducts);
+        const normalized = liveProducts.map(normalizeCatalogProduct);
+        setProducts(normalized);
         setProductsLoaded(true);
+        writeCachedProducts(normalized);
       }
     });
 
@@ -2622,6 +2702,7 @@ export default function App() {
       categoriesReceived = true;
       if (isMounted && liveCategories && liveCategories.length > 0) {
         setCategories(liveCategories);
+        writeCachedCategories(liveCategories);
       }
     });
 
@@ -2641,7 +2722,7 @@ export default function App() {
           getProductsFromDB()
             .then((dbProducts) => {
               if (!isMounted) return;
-              if (dbProducts && dbProducts.length > 0) setProducts(dbProducts);
+              if (dbProducts && dbProducts.length > 0) setProducts(dbProducts.map(normalizeCatalogProduct));
               setProductsLoaded(true);
             })
             .catch(() => {
@@ -2706,7 +2787,7 @@ export default function App() {
         ]);
         if (!isMounted) return;
         if (freshProducts && freshProducts.length > 0) {
-          setProducts(freshProducts);
+          setProducts(freshProducts.map(normalizeCatalogProduct));
           setProductsLoaded(true);
         }
         if (freshLandingPages) {
@@ -2842,15 +2923,26 @@ export default function App() {
 
     let isMounted = true;
     let ordersReceived = false;
-    let cartActivitiesReceived = false;
-    let unsubCartActivities: (() => void) | null = null;
-    let cartFallbackTimer: number | null = null;
+    const staffScopeKey = currentStaff ? `${currentStaff.id}:${currentStaff.role}` : '';
 
-    // 1. Essential: Orders listener attaches immediately for Dashboard KPIs & Orders tab
+    // Hydrate cached staff-scoped orders immediately so admin tab reloads never flash empty/৳০
+    if (staffScopeKey) {
+      const cachedOrders = readCachedStaffOrders(staffScopeKey);
+      if (cachedOrders && cachedOrders.length > 0) {
+        setOrders(cachedOrders);
+        setOrdersLoaded(true);
+      }
+    }
+
+    // Essential: Orders listener attaches immediately for Dashboard KPIs, Orders, and Payments tabs.
+    // Non-essential Cart Activities listener is now scoped strictly to the Cart Activities tab inside AdminPortal.
     const unsubOrders = subscribeToOrders((liveOrders) => {
       ordersReceived = true;
       if (isMounted) {
-        if (liveOrders) setOrders(liveOrders);
+        if (liveOrders) {
+          setOrders(liveOrders);
+          if (staffScopeKey) writeCachedStaffOrders(staffScopeKey, liveOrders);
+        }
         setOrdersLoaded(true);
       }
     });
@@ -2859,7 +2951,10 @@ export default function App() {
       if (isMounted && !ordersReceived) {
         getOrdersFromDB()
           .then((dbOrders) => {
-            if (isMounted && dbOrders) setOrders(dbOrders);
+            if (isMounted && dbOrders) {
+              setOrders(dbOrders);
+              if (staffScopeKey) writeCachedStaffOrders(staffScopeKey, dbOrders);
+            }
           })
           .catch(() => {})
           .finally(() => {
@@ -2868,32 +2963,13 @@ export default function App() {
       }
     }, 1500);
 
-    // 2. Non-essential: Defer Cart Activities subscription until after initial Dashboard paint
-    const startCartActivitiesSync = () => {
-      if (!isMounted) return;
-      unsubCartActivities = subscribeToCartActivities((liveCartActivities) => {
-        cartActivitiesReceived = true;
-        if (isMounted && liveCartActivities) {
-          setCartActivities(liveCartActivities);
-        }
-      });
-      cartFallbackTimer = window.setTimeout(() => {
-        if (isMounted && !cartActivitiesReceived) {
-          getCartActivitiesFromDB()
-            .then((dbCartActivities) => {
-              if (isMounted && dbCartActivities) setCartActivities(dbCartActivities);
-            })
-            .catch(() => {});
-        }
-      }, 1500);
-    };
-
-    const deferCartTimer = window.setTimeout(startCartActivitiesSync, 650);
-
     const handleManualOrdersRefresh = () => {
       getOrdersFromDB()
         .then((dbOrders) => {
-          if (isMounted && dbOrders) setOrders(dbOrders);
+          if (isMounted && dbOrders) {
+            setOrders(dbOrders);
+            if (staffScopeKey) writeCachedStaffOrders(staffScopeKey, dbOrders);
+          }
         })
         .catch(() => {});
     };
@@ -2903,10 +2979,7 @@ export default function App() {
       isMounted = false;
       window.removeEventListener('kenax_orders_manual_refresh', handleManualOrdersRefresh);
       window.clearTimeout(ordersFallbackTimer);
-      window.clearTimeout(deferCartTimer);
-      if (cartFallbackTimer !== null) window.clearTimeout(cartFallbackTimer);
       unsubOrders();
-      if (unsubCartActivities) unsubCartActivities();
     };
   }, [currentStaff?.id, currentStaff?.role, currentView === 'admin-dashboard']);
 
@@ -3752,6 +3825,9 @@ export default function App() {
   const handleStaffLogout = () => {
     currentStaffRef.current = null;
     clearStaffSession();
+    clearAllCachedStaffOrders();
+    setOrders([]);
+    setOrdersLoaded(false);
     setIsAdminPortalAuthenticated(false);
     setCurrentStaff(null);
     setCurrentRole('customer');
@@ -4083,6 +4159,19 @@ export default function App() {
         ...updates,
       };
 
+      // Auto-sync order revenue / COD pending / return-cancel reversal into Accounting Ledger
+      import('./lib/accountingService')
+        .then(({ syncSingleOrderToAccountingLedger }) =>
+          syncSingleOrderToAccountingLedger(updatedOrder, {
+            staffName: activeStaffName,
+            staffEmail: currentStaff?.email,
+            staffRole: activeStaffRole,
+          })
+        )
+        .catch((accErr) => {
+          console.warn('[Accounting Ledger Sync Warning]:', accErr);
+        });
+
       // If marked as Fake Order: Dispatch high-priority alert across WhatsApp, Telegram, and Email
       if (status === 'Fake Order') {
         import('./lib/fakeOrderAlertService')
@@ -4212,19 +4301,49 @@ export default function App() {
         : newOrder.createdByStaffName,
     };
 
+    const rawId = String(sanitizedOrder.id || '').trim();
+    const isRealKbId = /^KB-\d{4,}$/i.test(rawId);
+    const isIncId = /^INC-\d{4,}$/i.test(rawId);
     const needsAtomicId =
-      !sanitizedOrder.id ||
-      sanitizedOrder.id === 'KB-PENDING' ||
-      sanitizedOrder.id === 'INC-PENDING';
+      !rawId ||
+      rawId === 'KB-PENDING' ||
+      rawId === 'INC-PENDING' ||
+      (!sanitizedOrder.isIncompleteOrder && !isRealKbId) ||
+      (sanitizedOrder.isIncompleteOrder && !isIncId);
 
     const savedOrder = needsAtomicId
       ? await createOrderTransactionallyInDB(
           sanitizedOrder,
-          sanitizedOrder.id === 'INC-PENDING' ? 'INC' : 'KB'
+          sanitizedOrder.isIncompleteOrder || rawId === 'INC-PENDING' ? 'INC' : 'KB'
         )
       : (await saveOrderToDB(sanitizedOrder), sanitizedOrder);
 
+    if (!savedOrder || !savedOrder.id || savedOrder.id.includes('PENDING')) {
+      throw new Error('অর্ডারটি ডাটাবেসে সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।');
+    }
+
     setOrders((prev) => [savedOrder, ...prev.filter((o) => o.id !== savedOrder.id)]);
+
+    // Auto-sync newly created order into Accounting Ledger if already in Confirmed/active stage
+    if (
+      !savedOrder.isIncompleteOrder &&
+      (normalizedStatus === 'Confirmed' ||
+        normalizedStatus === 'Processing' ||
+        normalizedStatus === 'Shipped' ||
+        normalizedStatus === 'Delivered')
+    ) {
+      import('./lib/accountingService')
+        .then(({ syncSingleOrderToAccountingLedger }) =>
+          syncSingleOrderToAccountingLedger(savedOrder, {
+            staffName: currentStaff?.name || 'Admin',
+            staffEmail: currentStaff?.email,
+            staffRole: currentStaff?.role || 'admin',
+          })
+        )
+        .catch((accErr) => {
+          console.warn('[Accounting New Order Sync Warning]:', accErr);
+        });
+    }
 
     // N3: Log reservation in stock history when an authenticated staff member creates an active order
     if (isInitialActiveReserve && currentStaff) {
@@ -4320,14 +4439,8 @@ export default function App() {
 
   if (adminGateState === 'loading') {
     return (
-      <div
-        data-testid="admin-auth-loading"
-        className="min-h-screen bg-[#FFF9EC] text-slate-800 flex items-center justify-center p-4"
-      >
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-6 py-5 flex items-center gap-3">
-          <span className="w-4 h-4 rounded-full border-2 border-[#0F766E] border-t-transparent animate-spin" />
-          <span className="text-sm font-bold text-slate-800">লোড হচ্ছে...</span>
-        </div>
+      <div data-testid="admin-auth-loading">
+        <AdminShellSkeleton />
       </div>
     );
   }
@@ -4346,11 +4459,18 @@ export default function App() {
               setCurrentRole(safeStaff.role);
               setIsAdminPortalAuthenticated(true);
               saveStaffSession(safeStaff, { preserveExpiry: true });
+              const cachedStaffOrders = readCachedStaffOrders(`${safeStaff.id}:${safeStaff.role}`);
+              if (cachedStaffOrders) {
+                setOrders(cachedStaffOrders);
+                setOrdersLoaded(true);
+              } else {
+                setOrders([]);
+                setOrdersLoaded(false);
+              }
               setIsAdminLoginOpen(false);
               let destUrl = '/admin';
               try {
-                const params = new URLSearchParams(window.location.search);
-                const intendedTab = params.get('tab');
+                const intendedTab = parseAdminTabFromLocation(window.location.pathname, window.location.search);
                 if (intendedTab) {
                   setAdminInitialTab(intendedTab);
                   destUrl = buildAdminUrlWithDestination(window.location.href, { tab: intendedTab });
@@ -4370,26 +4490,7 @@ export default function App() {
   if (adminGateState === 'portal') {
 
     return (
-      <React.Suspense
-        fallback={
-          <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col items-center justify-center p-4">
-            <div className="flex flex-col items-center gap-4 text-center max-w-sm">
-              <div className="w-16 h-16 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 shadow-xl shadow-sky-500/5">
-                <ShieldCheck className="w-8 h-8 animate-pulse" />
-              </div>
-              <div className="space-y-1.5">
-                <h3 className="text-base font-bold text-white">Loading Admin Portal...</h3>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Verifying staff credentials and loading management console
-                </p>
-              </div>
-              <div className="w-48 h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1">
-                <div className="h-full bg-sky-500 rounded-full animate-pulse w-3/4" />
-              </div>
-            </div>
-          </div>
-        }
-      >
+      <React.Suspense fallback={<AdminShellSkeleton />}>
         <AdminPortal
           products={products}
           orders={orders}
@@ -4508,7 +4609,10 @@ export default function App() {
   return (
     <ProductReviewStatsContext.Provider value={reviewStatsByProductId}>
       <ProductCardDesignContext.Provider value={productCardDesignConfig}>
-      <div className="storefront-root min-h-screen bg-[#FAF6F0] text-[#1B1B1B] flex flex-col sf-sans selection:bg-[#0E6B5C] selection:text-white">
+      <div className="storefront-root kx-storefront-root min-h-screen bg-[#FAF6F0] text-[#1B1B1B] flex flex-col sf-sans selection:bg-[#0E6B5C] selection:text-white">
+      {storefrontBrandCss && (
+        <style data-testid="storefront-brand-colors">{storefrontBrandCss}</style>
+      )}
       {/* Active Maintenance Mode Banner for Logged-in Staff */}
       {isMaintenanceActive && isStaffUser && (
         <div
@@ -4624,13 +4728,7 @@ export default function App() {
       {/* 2. Main Body Content Based on Active View */}
       <main className="flex-1">
         <div key={currentView} className="w-full kenax-view-fade">
-            <React.Suspense
-              fallback={
-                <div className="min-h-[45vh] flex items-center justify-center py-12">
-                  <div className="w-8 h-8 border-[3px] border-[#0E6B5C] border-t-transparent rounded-full animate-spin" />
-                </div>
-              }
-            >
+            <React.Suspense fallback={<StorefrontRouteSkeleton view={currentView} />}>
             {/* VIEW: Home — strictly driven by Store Design → হোমপেজ */}
         {currentView === 'home' && (() => {
           const homeBlocks = resolvePageBlocks('home', siteSettings).filter(
@@ -4641,140 +4739,38 @@ export default function App() {
 
           return (
             <div className="space-y-6 md:space-y-12 pb-12">
-              {firstHeroIdx === -1 && (
-                <CategoryNav
-                  categories={categories}
+              {homeBlocks.map((block, idx) => (
+                <StorefrontContentBlock
+                  key={block.id}
+                  block={block}
+                  siteSettings={siteSettings}
                   products={publishedProducts}
+                  categories={categories}
+                  orders={orders}
+                  coupons={INITIAL_COUPONS}
+                  wishlist={wishlist}
+                  reviewStatsByProductId={reviewStatsByProductId}
+                  currentRole={currentRole}
+                  isLoggedIn={Boolean(currentCustomer)}
                   selectedCategory={selectedCategory}
-                  displayStyle={siteSettings.categoryDisplayStyle || 'box'}
                   onSelectCategory={(cat) => {
                     handleSelectCategory(cat);
                     handleNavigate('shop');
                   }}
-                  onNavigate={handleNavigate}
+                  onNavigate={(view) => handleNavigate(view as any)}
+                  onOpenProductDetail={handleOpenProductDetail}
+                  onAddToCart={handleAddToCart}
+                  onBuyNow={handleBuyNow}
+                  onToggleWishlist={handleToggleWishlist}
+                  onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                  onViewAllCollection={handleOpenHomeCollectionInShop}
+                  onViewAllSliderSection={handleOpenProductSliderViewAll}
+                  onCopyCoupon={(code) => handleApplyCoupon(code, true)}
+                  onRecordSlideMetric={handleRecordHeroSlideMetric}
+                  suppressNativeTopOfferBar={idx <= 1}
+                  showTrustBadgesOnHero={unifiedTrustOn && idx === firstHeroIdx}
                 />
-              )}
-
-              {homeBlocks.map((block, idx) => (
-                <React.Fragment key={block.id}>
-                  <StorefrontContentBlock
-                    block={block}
-                    siteSettings={siteSettings}
-                    products={publishedProducts}
-                    categories={categories}
-                    orders={orders}
-                    coupons={INITIAL_COUPONS}
-                    wishlist={wishlist}
-                    reviewStatsByProductId={reviewStatsByProductId}
-                    currentRole={currentRole}
-                    isLoggedIn={Boolean(currentCustomer)}
-                    onSelectCategory={(cat) => {
-                      handleSelectCategory(cat);
-                      handleNavigate('shop');
-                    }}
-                    onNavigate={(view) => handleNavigate(view as any)}
-                    onOpenProductDetail={handleOpenProductDetail}
-                    onAddToCart={handleAddToCart}
-                    onBuyNow={handleBuyNow}
-                    onToggleWishlist={handleToggleWishlist}
-                    onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-                    onViewAllCollection={handleOpenHomeCollectionInShop}
-                    onViewAllSliderSection={handleOpenProductSliderViewAll}
-                    onCopyCoupon={(code) => handleApplyCoupon(code, true)}
-                    onRecordSlideMetric={handleRecordHeroSlideMetric}
-                    suppressNativeTopOfferBar={idx <= 1}
-                    showTrustBadgesOnHero={unifiedTrustOn && idx === firstHeroIdx}
-                  />
-                  {idx === firstHeroIdx && (
-                    <CategoryNav
-                      categories={categories}
-                      products={publishedProducts}
-                      selectedCategory={selectedCategory}
-                      displayStyle={siteSettings.categoryDisplayStyle || 'box'}
-                      onSelectCategory={(cat) => {
-                        handleSelectCategory(cat);
-                        handleNavigate('shop');
-                      }}
-                      onNavigate={handleNavigate}
-                    />
-                  )}
-                </React.Fragment>
               ))}
-
-            {/* Why Shop at KenaX BD — 3 Real-Photo Editorial Cards */}
-            <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-              <h2 className="sf-serif text-2xl sm:text-3xl font-bold text-[#1B1B1B] tracking-tight mb-6">
-                Why Shop at KenaX BD
-              </h2>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
-                <div className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden">
-                  <div className="aspect-[16/10] bg-[#FAF6F0] overflow-hidden">
-                    <img
-                      src={heroEditorialImg}
-                      alt="Curated Quality"
-                      width={800}
-                      height={500}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="p-5">
-                    <h3 className="sf-serif text-lg font-bold text-[#1B1B1B]">
-                      Curated Quality
-                    </h3>
-                    <p className="text-sm text-[#5C5A57] mt-1.5 leading-relaxed">
-                      Every item is inspected before dispatch so what arrives matches what you saw.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden">
-                  <div className="aspect-[16/10] bg-[#FAF6F0] overflow-hidden">
-                    <img
-                      src={deliveryParcelImg}
-                      alt="Cash on Delivery Across Bangladesh"
-                      width={800}
-                      height={500}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="p-5">
-                    <h3 className="sf-serif text-lg font-bold text-[#1B1B1B]">
-                      Cash on Delivery Nationwide
-                    </h3>
-                    <p className="text-sm text-[#5C5A57] mt-1.5 leading-relaxed">
-                      Pay in cash at your doorstep anywhere in Bangladesh with zero advance required.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden">
-                  <div className="aspect-[16/10] bg-[#FAF6F0] overflow-hidden">
-                    <img
-                      src={aboutStudioImg}
-                      alt="Careful Packing and 7-Day Easy Return"
-                      width={800}
-                      height={500}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="p-5">
-                    <h3 className="sf-serif text-lg font-bold text-[#1B1B1B]">
-                      7-Day Easy Return
-                    </h3>
-                    <p className="text-sm text-[#5C5A57] mt-1.5 leading-relaxed">
-                      Carefully packed at our Tangail studio with hassle-free exchanges and returns.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </section>
             </div>
           );
         })()}
@@ -4865,11 +4861,7 @@ export default function App() {
           })();
           const lpResolution = resolveLandingPageRoute(urlSlug, landingPages, storefrontProducts);
           if (!landingPagesLoaded || (lpResolution.kind === 'not_found' && !productsLoaded)) {
-            return (
-              <div className="min-h-screen bg-[#FFF9EC] flex items-center justify-center py-12">
-                <div className="w-8 h-8 border-4 border-[#0F766E] border-t-transparent rounded-full animate-spin" />
-              </div>
-            );
+            return <LandingPageSkeleton />;
           }
           if (lpResolution.kind === 'active') {
             return (
@@ -4979,11 +4971,7 @@ export default function App() {
           }
 
           if (resolvedProduct && !landingPagesLoaded) {
-            return (
-              <div className="min-h-[60vh] flex items-center justify-center py-12">
-                <div className="w-8 h-8 border-4 border-[#0F766E] border-t-transparent rounded-full animate-spin" />
-              </div>
-            );
+            return <ProductPageSkeleton />;
           }
 
           if (resolvedProduct) {
@@ -5044,11 +5032,7 @@ export default function App() {
           }
 
           if (!productsLoaded) {
-            return (
-              <div className="min-h-[50vh] flex items-center justify-center py-12">
-                <div className="w-8 h-8 border-4 border-[#0E6B5C] border-t-transparent rounded-full animate-spin" />
-              </div>
-            );
+            return <ProductPageSkeleton />;
           }
 
           return (
@@ -5671,21 +5655,25 @@ export default function App() {
 
       {/* Deferred Storefront Floating Widgets (Lazy-loaded on first interaction; hidden on Landing Pages) */}
       {deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
-        <StorefrontChatLauncher
-          currentCustomer={currentCustomer}
-          siteSettings={siteSettings}
-          onAddOrder={handleAddOrder}
-          products={publishedProducts}
-          onOpenProductDetail={handleOpenProductDetail}
-          orders={orders}
-          wishlist={wishlist}
-          cart={cart}
-        />
+        <React.Suspense fallback={null}>
+          <StorefrontChatLauncher
+            currentCustomer={currentCustomer}
+            siteSettings={siteSettings}
+            onAddOrder={handleAddOrder}
+            products={publishedProducts}
+            onOpenProductDetail={handleOpenProductDetail}
+            orders={orders}
+            wishlist={wishlist}
+            cart={cart}
+          />
+        </React.Suspense>
       )}
 
       {/* XADIK AI Storefront Widget (dynamically loaded ONLY when toggled ON with saved Widget ID) */}
-      {currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
-        <StorefrontXadikWidget />
+      {deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
+        <React.Suspense fallback={null}>
+          <StorefrontXadikWidget />
+        </React.Suspense>
       )}
       {/* Lightweight Storefront Toast (e.g. "রং / সাইজ বেছে নিন") */}
       {storefrontToastMsg && (

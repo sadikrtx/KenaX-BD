@@ -41,7 +41,9 @@ import {
 } from '../../lib/firestorePagination';
 import { adminDataCache } from '../../lib/adminCache';
 import { getEnvCollectionName } from '../../utils/envHelper';
+import { isUnifiedTestOrder } from '../../utils/salesAnalytics';
 import { useLanguage } from '../../context/LanguageContext';
+import { MobileActionOverflowMenu } from './MobileActionOverflowMenu';
 import {
   normalizeCustomerPhone,
   resolveCustomerIdentities,
@@ -361,7 +363,13 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
   // Note: Chip counts reflect everything above chipFilter so users can switch cleanly across chips!
   const testScopedIdentities = useMemo(() => {
     if (!excludeTest) return allIdentities;
-    return allIdentities.filter((idn) => !testKeySet.has(idn.identityKey));
+    return allIdentities
+      .filter((idn) => !testKeySet.has(idn.identityKey))
+      .map((idn) => {
+        const nonTestOrders = idn.orders.filter((o) => !isUnifiedTestOrder(o));
+        if (nonTestOrders.length === idn.orders.length) return idn;
+        return { ...idn, orders: nonTestOrders };
+      });
   }, [allIdentities, excludeTest, testKeySet]);
 
   const dateScopedIdentities = useMemo(
@@ -508,7 +516,34 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
   );
 
   // Charts Data (C1, C2, C3)
+  // Count each PERSON once in their strongest group (Ordered > Registered No Order > Subscriber Only)
   const segmentSlices: CustomerSegmentSlice[] = useMemo(() => {
+    const knownCustomerEmails = new Set<string>();
+    for (const idn of analyticsScopeIdentities) {
+      if (idn.email) {
+        const em = idn.email.trim().toLowerCase();
+        if (em) knownCustomerEmails.add(em);
+      }
+      for (const emRaw of idn.allEmails || []) {
+        const em = String(emRaw || '').trim().toLowerCase();
+        if (em) knownCustomerEmails.add(em);
+      }
+    }
+
+    const uniqueSubscriberOnlyEmails = new Set<string>();
+    let subscriberOnlyNoEmailCount = 0;
+    for (const sub of subscribers || []) {
+      const em = String(sub?.email || '').trim().toLowerCase();
+      if (!em) {
+        subscriberOnlyNoEmailCount += 1;
+        continue;
+      }
+      if (!knownCustomerEmails.has(em)) {
+        uniqueSubscriberOnlyEmails.add(em);
+      }
+    }
+    const subscriberOnlyCount = uniqueSubscriberOnlyEmails.size + subscriberOnlyNoEmailCount;
+
     const slices: CustomerSegmentSlice[] = [
       {
         id: 'ordered',
@@ -524,13 +559,13 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
       },
       {
         id: 'subscribers',
-        label: isBn ? 'সাবস্ক্রাইবার' : 'Subscribers',
-        value: subscribers.length,
+        label: isBn ? 'শুধু সাবস্ক্রাইবার' : 'Subscribers Only',
+        value: subscriberOnlyCount,
         color: '#14B8A6',
       },
     ];
     return slices;
-  }, [scopeMetrics, subscribers.length, isBn]);
+  }, [analyticsScopeIdentities, scopeMetrics, subscribers, isBn]);
 
   const topSpenders = useMemo(() => {
     return analyticsScopeIdentities
@@ -804,9 +839,9 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
 
       {/* Primary Chips + Search + Export Bar (S5 + S6 + Fix 7) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3">
-        {/* S5 Smart Chips in ONE Deep Teal System */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none max-w-full">
+        {/* Top Row: Smart Chips (clean wrapping on phone) + Primary CSV Export + Mobile Overflow */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 max-w-full">
             {(
               [
                 {
@@ -842,7 +877,7 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                   key={chip.id}
                   type="button"
                   onClick={() => setChipFilter(chip.id)}
-                  className={`px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-[#0F766E] text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -864,14 +899,44 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setCsvModalOpen(true)}
-            className="px-4 py-2 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{isBn ? 'CSV এক্সপোর্ট' : 'CSV Export'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCsvModalOpen(true)}
+              className="flex-1 md:flex-initial min-h-[40px] md:min-h-[36px] px-4 py-2 rounded-xl md:rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isBn ? 'CSV এক্সপোর্ট' : 'CSV Export'}</span>
+            </button>
+
+            <MobileActionOverflowMenu
+              testId="customers-mobile-overflow"
+              ariaLabel={isBn ? 'গ্রাহক তালিকার আরও অ্যাকশন' : 'More customer actions'}
+              sheetTitle={isBn ? 'গ্রাহক অ্যাকশন' : 'Customer Actions'}
+              items={[
+                {
+                  id: 'toggle-exclude-test',
+                  label: isBn ? 'টেস্ট কাস্টমার বাদ দিন' : 'Exclude Test Customers',
+                  icon: <ShieldCheck className="w-4 h-4 text-[#0F766E]" />,
+                  active: excludeTest,
+                  onClick: () => setExcludeTest((prev) => !prev),
+                },
+                {
+                  id: 'reset-customer-filters',
+                  label: isBn ? 'সব ফিল্টার রিসেট করুন' : 'Reset All Filters',
+                  icon: <Users className="w-4 h-4 text-slate-600" />,
+                  onClick: () => {
+                    setChipFilter('all');
+                    setSpecialFilter('all');
+                    setTagFilter('all');
+                    setAreaFilter('all');
+                    setSearchQuery('');
+                    setDateRange('all');
+                  },
+                },
+              ]}
+            />
+          </div>
         </div>
 
         {/* Customer-specific Controls (Search, Special Filters, Tag, Area, Sort) */}

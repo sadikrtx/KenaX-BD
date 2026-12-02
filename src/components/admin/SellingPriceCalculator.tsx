@@ -21,6 +21,8 @@ import {
   Layers,
   Lock,
   ChevronDown,
+  Bookmark,
+  Trash2,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import type { Product, SiteSettings } from '../../types';
@@ -33,6 +35,12 @@ import {
   roundToNearestEndingInNine,
   roundToNearestTen,
 } from '../../utils/lotCostEngine';
+import {
+  addSavedCalculationEntry,
+  loadSavedCalculations,
+  removeSavedCalculationEntry,
+  type SavedCalculationEntry,
+} from '../../utils/calculatorHistoryStore';
 import { LotCostCalculator } from './LotCostCalculator';
 
 export interface AppliedPricePayload {
@@ -656,6 +664,11 @@ export const SellingPriceCalculator: React.FC<SellingPriceCalculatorProps> = ({
 
   const [costBasisToApply, setCostBasisToApply] = useState<'total' | 'landed'>('total');
   const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
+  const [savedCalculations, setSavedCalculations] = useState<SavedCalculationEntry[]>(() =>
+    loadSavedCalculations()
+  );
+  const [saveTitle, setSaveTitle] = useState<string>('');
+  const [saveSuccessFlash, setSaveSuccessFlash] = useState<boolean>(false);
 
   useEffect(() => {
     return () => {
@@ -1003,6 +1016,60 @@ export const SellingPriceCalculator: React.FC<SellingPriceCalculatorProps> = ({
     });
   };
 
+  const handleSaveCalculation = () => {
+    if (!calc.hasCalculation) return;
+    const defaultName =
+      saveTitle.trim() ||
+      selectedProduct?.name ||
+      (isBn ? `হিসাব #${savedCalculations.length + 1}` : `Calculation #${savedCalculations.length + 1}`);
+    const nextList = addSavedCalculationEntry({
+      name: defaultName,
+      sellingPrice: Math.round(calc.finalSellingPrice || calc.recommendedRounded),
+      totalCost: Math.round(calc.totalTrueCost),
+      marginPercent: Number(calc.actualNetMargin.toFixed(1)),
+      inputsSnapshot: {
+        ...inputs,
+        isFinalPriceManual,
+        manualFinalPrice,
+      },
+    });
+    setSavedCalculations(nextList);
+    setSaveTitle('');
+    setSaveSuccessFlash(true);
+    setTimeout(() => setSaveSuccessFlash(false), 2000);
+  };
+
+  const handleLoadSavedCalculation = (entry: SavedCalculationEntry) => {
+    setSelectedProductId('');
+    setSelectedProductNoCostNote(false);
+    setIsSampleMode(false);
+    setMarginNotice(null);
+    const snap = entry.inputsSnapshot;
+    setInputs({
+      basePurchasePrice: snap.basePurchasePrice,
+      transportImportCost: snap.transportImportCost,
+      packagingCost: snap.packagingCost,
+      deliverySubsidy: snap.deliverySubsidy,
+      codFee: snap.codFee,
+      otherOpsCost: snap.otherOpsCost,
+      adCostMode: snap.adCostMode,
+      directAdCost: snap.directAdCost,
+      adsManagerCpo: snap.adsManagerCpo,
+      deliverySuccessRate: snap.deliverySuccessRate,
+      returnReserve: snap.returnReserve,
+      targetMarginPercent: snap.targetMarginPercent,
+      competitorPrice: snap.competitorPrice,
+      discountPercent: snap.discountPercent,
+    });
+    setMarginInputText(String(snap.targetMarginPercent));
+    setIsFinalPriceManual(Boolean(snap.isFinalPriceManual));
+    setManualFinalPrice(snap.manualFinalPrice || '');
+  };
+
+  const handleDeleteSavedCalculation = (id: string) => {
+    setSavedCalculations(removeSavedCalculationEntry(id));
+  };
+
   const toneStyles: Record<MarginStatusTone, string> = {
     loss: 'bg-[#FDF2F2] dark:bg-[#2F1618] border-[#F1C4C4] dark:border-[#63292D] text-[#991B1B] dark:text-[#FCA5A5]',
     low: 'bg-[#FEF8EC] dark:bg-[#2E2212] border-[#F1D59E] dark:border-[#5F451C] text-[#92400E] dark:text-[#FCD34D]',
@@ -1127,7 +1194,7 @@ export const SellingPriceCalculator: React.FC<SellingPriceCalculatorProps> = ({
                   htmlFor={`${uid}-product-picker`}
                   className="text-xs font-semibold text-slate-700 dark:text-slate-300 shrink-0"
                 >
-                  {isBn ? 'পণ্য নির্বাচন (প্রিফিল)' : 'Select Product (Prefill)'}
+                  {isBn ? 'পণ্য থেকে দাম বসান' : 'Load Price from Product'}
                 </label>
                 <div className="flex items-center gap-2 flex-1 min-w-0 max-w-md">
                   <select
@@ -2314,6 +2381,94 @@ export const SellingPriceCalculator: React.FC<SellingPriceCalculatorProps> = ({
               </table>
             </div>
           </section>
+
+          {/* Save Calculation + Saved Calculations List (name + date + total) */}
+          {!isEmbedded && (
+            <section
+              data-testid="calculator-saved-list"
+              className="bg-white dark:bg-[#1C1A17] rounded-2xl border border-[#E6DFD1] dark:border-[#2E2A24] shadow-2xs p-4 sm:p-5 space-y-3"
+            >
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Bookmark className="w-4 h-4 text-[#0F766E]" />
+                <span>{isBn ? 'সংরক্ষিত হিসাবসমূহ' : 'Saved Calculations'}</span>
+              </h3>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={saveTitle}
+                  onChange={(e) => setSaveTitle(e.target.value)}
+                  placeholder={isBn ? 'হিসাবের নাম (যেমন: ওয়াচ লট)' : 'Calculation name'}
+                  className="flex-1 min-h-[42px] px-3 py-1.5 rounded-xl border border-[#DDD5C4] dark:border-[#38322A] bg-[#FFFDF8] dark:bg-[#23201B] text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/35"
+                />
+                <button
+                  type="button"
+                  disabled={!calc.hasCalculation}
+                  onClick={handleSaveCalculation}
+                  data-testid="save-calculation-btn"
+                  className="min-h-[42px] px-3.5 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D57] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  <span>
+                    {saveSuccessFlash
+                      ? isBn
+                        ? 'সংরক্ষিত!'
+                        : 'Saved!'
+                      : isBn
+                      ? 'হিসাব সংরক্ষণ'
+                      : 'Save'}
+                  </span>
+                </button>
+              </div>
+
+              {savedCalculations.length > 0 ? (
+                <ul className="divide-y divide-[#F4EFE4] dark:divide-[#26221C] max-h-56 overflow-y-auto">
+                  {savedCalculations.map((item) => {
+                    const formattedDate = (() => {
+                      const d = new Date(item.createdAt);
+                      if (Number.isNaN(d.getTime())) return '—';
+                      return d.toLocaleDateString(isBn ? 'bn-BD' : 'en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      });
+                    })();
+                    return (
+                      <li
+                        key={item.id}
+                        className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSavedCalculation(item)}
+                          className="min-w-0 flex-1 text-left hover:text-[#0F766E] cursor-pointer"
+                        >
+                          <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {item.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {formattedDate} · {isBn ? 'মোট:' : 'Total:'} {fmtMoney(item.sellingPrice)}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedCalculation(item.id)}
+                          aria-label={isBn ? 'সংরক্ষিত হিসাব মুছুন' : 'Delete saved calculation'}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isBn ? 'এখনো কোনো হিসাব সংরক্ষিত নেই।' : 'No saved calculations yet.'}
+                </p>
+              )}
+            </section>
+          )}
         </div>
       </div>
 

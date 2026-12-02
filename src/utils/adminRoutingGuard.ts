@@ -135,3 +135,60 @@ export function hasDeliveryPermission(role: UserRole, permissions: string[]): bo
   if (role === 'super_admin') return true;
   return hasPermission(role, permissions, 'delivery.view');
 }
+
+export const ADMIN_TAB_ROUTE_ALIASES: Record<string, string> = {
+  sms: 'sms-gateway',
+  'sms-alert': 'sms-gateway',
+  'sms-alerts': 'sms-gateway',
+  'sms-gateway': 'sms-gateway',
+  'sms-settings': 'sms-gateway',
+  telegram: 'telegram-bot',
+  'telegram-bot': 'telegram-bot',
+  'telegram-alerts': 'telegram-bot',
+  whatsapp: 'whatsapp-automation',
+  'whatsapp-bot': 'whatsapp-automation',
+  'whatsapp-automation': 'whatsapp-automation',
+  gmail: 'gmail-alerts',
+  'gmail-alerts': 'gmail-alerts',
+  'email-alerts': 'gmail-alerts',
+  chatbot: 'chat-bot',
+  'chat-bot': 'chat-bot',
+  'ai-chatbot': 'chat-bot',
+};
+
+export function resolveAdminTabAlias(rawTab?: string | null): string {
+  const normalized = String(rawTab || '').trim().toLowerCase();
+  if (!normalized) return '';
+  return ADMIN_TAB_ROUTE_ALIASES[normalized] || normalized;
+}
+
+export function isAdminRoutePath(pathname?: string | null): boolean {
+  const clean = String(pathname || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!clean) return false;
+  return (
+    clean === '/admin' ||
+    clean === '/admin-dashboard' ||
+    clean === '/admin-portal' ||
+    clean.startsWith('/admin/')
+  );
+}
+
+export function parseAdminTabFromLocation(
+  pathname: string = '',
+  search: string = ''
+): string | null {
+  try {
+    const params = new URLSearchParams(search || '');
+    const queryTab = resolveAdminTabAlias(params.get('tab'));
+    if (queryTab) return queryTab;
+  } catch {}
+
+  const clean = String(pathname || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (clean.startsWith('/admin/')) {
+    const slug = clean.slice('/admin/'.length).split('/')[0] || '';
+    if (!slug || slug === 'dashboard') return null;
+    return resolveAdminTabAlias(slug);
+  }
+  return null;
+}
+

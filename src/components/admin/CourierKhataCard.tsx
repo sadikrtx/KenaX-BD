@@ -19,6 +19,7 @@ import {
   computeAgingBarSegments,
   formatBanglaTaka,
   getCourierBrandTheme,
+  getCourierRatingDisplay,
   getCourierSuccessDisplay,
   isCourierSettlementActionActive,
   toBanglaDigits,
@@ -67,7 +68,7 @@ export const CourierKhataCard: React.FC<CourierKhataCardProps> = ({
 }) => {
   const brand = getCourierBrandTheme(c.courierId, c.courierName);
   const logoUrl = String((c.profile as any)?.logoUrl || '').trim();
-  const rating = Math.max(1, Math.min(5, Math.round(Number(c.profile.starRating || 5))));
+  const ratingDisplay = getCourierRatingDisplay(c);
   const success = getCourierSuccessDisplay(c);
   const aging = computeAgingBarSegments(
     c.aging0to3Amount,
@@ -144,26 +145,36 @@ export const CourierKhataCard: React.FC<CourierKhataCardProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <div
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FFF9EC] border border-[#F2A007]/30"
-              aria-label={`রেটিং ${toBanglaDigits(rating)}/৫`}
-            >
-              <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-                {[1, 2, 3, 4, 5].map((starIdx) => (
-                  <Star
-                    key={starIdx}
-                    className={`w-3 h-3 ${
-                      starIdx <= rating
-                        ? 'fill-[#F2A007] text-[#F2A007]'
-                        : 'fill-transparent text-slate-300'
-                    }`}
-                  />
-                ))}
-              </span>
-              <span className="text-[11px] font-extrabold text-slate-800 tabular-nums">
-                {toBanglaDigits(rating)}/৫
-              </span>
-            </div>
+            {ratingDisplay.hasDeliveries ? (
+              <div
+                data-testid={`khata-rating-${c.courierId}`}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FFF9EC] border border-[#F2A007]/30"
+                aria-label={`রেটিং ${ratingDisplay.labelText}`}
+              >
+                <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((starIdx) => (
+                    <Star
+                      key={starIdx}
+                      className={`w-3 h-3 ${
+                        starIdx <= ratingDisplay.rating
+                          ? 'fill-[#F2A007] text-[#F2A007]'
+                          : 'fill-transparent text-slate-300'
+                      }`}
+                    />
+                  ))}
+                </span>
+                <span className="text-[11px] font-extrabold text-slate-800 tabular-nums">
+                  {ratingDisplay.labelText}
+                </span>
+              </div>
+            ) : (
+              <div
+                data-testid={`khata-rating-${c.courierId}`}
+                className="inline-flex items-center px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[10.5px] font-bold text-slate-600"
+              >
+                {ratingDisplay.labelText}
+              </div>
+            )}
 
             <button
               type="button"

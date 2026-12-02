@@ -502,17 +502,19 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
   // LAYOUT (গ): শুধু লেখা — clean colour band, no image
   const renderTextOnlyLayout = () => {
     const colors = resolveTextOnlyColors(
-      banner.bgPreset,
+      banner.customBgColor ? 'custom' : banner.bgPreset,
       banner.customBgColor,
       banner.textColorPreset
     );
     const surface: 'dark' | 'light' = banner.textColorPreset === 'dark' ? 'light' : 'dark';
     const align = banner.textAlign || 'center';
+    const resolvedTextHex = banner.customTextColor || colors.textHex;
+    const resolvedMutedHex = banner.customTextColor || colors.mutedTextHex;
 
     return (
       <div
         data-testid="mid-promo-text-only"
-        style={{ backgroundColor: colors.bgHex }}
+        style={{ backgroundColor: banner.customBgColor || colors.bgHex }}
         className={`w-full rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] ${
           effectiveMobile ? 'px-5 py-7' : 'px-8 py-10 sm:px-12 sm:py-12'
         } flex ${
@@ -523,7 +525,7 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
             : 'justify-start'
         }`}
       >
-        {renderTextBlock(surface, align, colors.textHex, colors.mutedTextHex)}
+        {renderTextBlock(surface, align, resolvedTextHex, resolvedMutedHex)}
       </div>
     );
   };
@@ -532,7 +534,11 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
   const renderImageBesideLayout = () => {
     const isDeepTeal = banner.panelTheme === 'deep_teal';
     const surface: 'dark' | 'light' = isDeepTeal ? 'dark' : 'light';
-    const panelBgCls = isDeepTeal ? 'bg-[#0E6B5C]' : 'bg-[#FFF9EC]';
+    const panelBgCls = banner.customBgColor
+      ? ''
+      : isDeepTeal
+      ? 'bg-[#0E6B5C]'
+      : 'bg-[#FFF9EC]';
     const imageOnLeft = banner.panelSide === 'image_left';
 
     const imageCol = (
@@ -549,13 +555,19 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
 
     const textCol = (
       <div
+        style={banner.customBgColor ? { backgroundColor: banner.customBgColor } : undefined}
         className={`${panelBgCls} ${
           effectiveMobile
             ? 'p-5'
             : 'lg:col-span-7 p-6 sm:p-8 lg:p-10 flex items-center'
         }`}
       >
-        {renderTextBlock(surface, 'left')}
+        {renderTextBlock(
+          surface,
+          'left',
+          banner.customTextColor || undefined,
+          banner.customTextColor || undefined
+        )}
       </div>
     );
 
@@ -612,6 +624,7 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
         data-testid="mid-promo-text-over-image"
         data-effective-position={effectivePos}
         data-mobile-fallback={mobilePlacement.fellBackToBottomCenter ? 'true' : 'false'}
+        style={banner.customBgColor ? { backgroundColor: banner.customBgColor } : undefined}
         className={`relative w-full ${heightCls} rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden bg-[#0E6B5C]`}
       >
         {/* Background Image */}
@@ -632,7 +645,12 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
             effectiveMobile ? 'p-5' : 'p-6 sm:p-9 lg:p-11'
           }`}
         >
-          {renderTextBlock('dark', effectiveAlign)}
+          {renderTextBlock(
+            'dark',
+            effectiveAlign,
+            banner.customTextColor || undefined,
+            banner.customTextColor || undefined
+          )}
         </div>
       </div>
     );

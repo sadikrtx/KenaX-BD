@@ -198,10 +198,13 @@ export const Header: React.FC<HeaderProps> = ({
   }, [siteSettings?.navigationItems]);
 
   const displayedCategories = useMemo(() => {
-    const visible = getVisibleStorefrontCategories(categories);
-    if (!products || products.length === 0) return visible;
-    return visible.filter((c) => countProductsForCategory(products, c.name) > 0);
-  }, [categories, products]);
+    const hideEmpty = Boolean(siteSettings?.hideEmptyCategoriesInStorefront);
+    if (hideEmpty && (!products || products.length === 0)) return [];
+    const list = getVisibleStorefrontCategories(categories, products, hideEmpty);
+    return hideEmpty
+      ? list.filter((c) => countProductsForCategory(products, c.name) > 0)
+      : list;
+  }, [categories, products, siteSettings?.hideEmptyCategoriesInStorefront]);
 
   const normalizeSubs = (subs?: (string | SubCategoryItem)[]): SubCategoryItem[] => {
     if (!subs) return [];
@@ -342,6 +345,14 @@ export const Header: React.FC<HeaderProps> = ({
     const showMenu = findBlock('header_menu')?.enabled !== false;
     const trustBlock = findBlock('header_trust_strip');
     const showTrustStrip = trustBlock ? trustBlock.enabled !== false : showHeaderTrustStrip;
+    const rawTrustText = (trustBlock?.body || siteSettings?.headerTrustStripText || '').trim();
+    const trustStripItems = rawTrustText
+      ? rawTrustText
+          .split('|')
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .slice(0, 4)
+      : [];
 
     const logoIdx = findIdx('header_logo', 1);
     const searchIdx = findIdx('header_search', 2);
@@ -362,6 +373,7 @@ export const Header: React.FC<HeaderProps> = ({
       showIcons,
       showMenu,
       showTrustStrip,
+      trustStripItems,
       logoOrder: logoIdx,
       searchOrder: searchIdx,
       iconsOrder: iconsIdx,
@@ -1566,18 +1578,35 @@ export const Header: React.FC<HeaderProps> = ({
     >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-4 overflow-x-auto scrollbar-none text-[11px] sm:text-xs text-[#5C5A57]">
         <div className="flex items-center gap-4 sm:gap-7 whitespace-nowrap">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <Truck className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
-            <span>{t('সারাদেশে ক্যাশ অন ডেলিভারি', 'Cash on Delivery Nationwide')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <RotateCcw className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
-            <span>{t('৭ দিনে সহজ রিটার্ন', '7-Day Easy Return')}</span>
-          </span>
-          <span className="hidden sm:inline-flex items-center gap-1.5 font-medium">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
-            <span>{t('১০০% অরিজিনাল কোয়ালিটি', '100% Genuine Quality')}</span>
-          </span>
+          {headerLayoutConfig.trustStripItems.length > 0 ? (
+            headerLayoutConfig.trustStripItems.map((itemText, idx) => {
+              const IconComp = idx === 0 ? Truck : idx === 1 ? RotateCcw : ShieldCheck;
+              return (
+                <span
+                  key={`${itemText}-${idx}`}
+                  className={`${idx >= 2 ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-1.5 font-medium`}
+                >
+                  <IconComp className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                  <span>{itemText}</span>
+                </span>
+              );
+            })
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Truck className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                <span>{t('সারাদেশে ক্যাশ অন ডেলিভারি', 'Cash on Delivery Nationwide')}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <RotateCcw className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                <span>{t('৭ দিনে সহজ রিটার্ন', '7-Day Easy Return')}</span>
+              </span>
+              <span className="hidden sm:inline-flex items-center gap-1.5 font-medium">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                <span>{t('১০০% অরিজিনাল কোয়ালিটি', '100% Genuine Quality')}</span>
+              </span>
+            </>
+          )}
         </div>
 
         <a

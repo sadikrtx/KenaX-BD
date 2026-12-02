@@ -31,6 +31,7 @@ import {
 
 interface DealerDirectoryViewProps {
   computation: UnifiedDealersComputation;
+  catalogCategories?: string[];
   onSelectDealer: (dealer: Dealer) => void;
   onEditDealer: (dealer: Dealer) => void;
   onQuickPayDealer: (dealer: Dealer) => void;
@@ -42,6 +43,7 @@ interface DealerDirectoryViewProps {
 
 export const DealerDirectoryView: React.FC<DealerDirectoryViewProps> = ({
   computation,
+  catalogCategories = [],
   onSelectDealer,
   onEditDealer,
   onQuickPayDealer,
@@ -465,19 +467,52 @@ export const DealerDirectoryView: React.FC<DealerDirectoryViewProps> = ({
 
                         {/* Category column — Section 5: Separate from Dealer Type */}
                         <td className="py-3.5 px-3 align-top">
-                          {d.category ? (
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border ${
-                                d.category === 'VIP'
-                                  ? 'bg-[#F2A007]/15 text-[#9A6300] border-[#F2A007]/35'
-                                  : 'bg-[#FFF9EC] text-slate-800 border-slate-200'
-                              }`}
-                            >
-                              {formatCategoryBangla(d.category)}
-                            </span>
-                          ) : (
-                            <span className="text-xs font-bold text-slate-400">—</span>
-                          )}
+                          <div className="space-y-1">
+                            {d.category ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                                  d.category === 'VIP'
+                                    ? 'bg-[#F2A007]/15 text-[#9A6300] border-[#F2A007]/35'
+                                    : 'bg-[#FFF9EC] text-slate-800 border-slate-200'
+                                }`}
+                              >
+                                {formatCategoryBangla(d.category)}
+                              </span>
+                            ) : (
+                              <span className="text-xs font-bold text-slate-400">—</span>
+                            )}
+                            {d.catalogCategory && (() => {
+                              const hasMismatch =
+                                catalogCategories.length > 0 &&
+                                !catalogCategories.some(
+                                  (c) =>
+                                    c.trim().toLowerCase() ===
+                                    d.catalogCategory!.trim().toLowerCase()
+                                );
+                              return (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-semibold border ${
+                                      hasMismatch
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-teal-50 text-[#0F766E] border-teal-200'
+                                    }`}
+                                  >
+                                    {d.catalogCategory}
+                                  </span>
+                                  {hasMismatch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onEditDealer(d)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold hover:bg-amber-200 cursor-pointer"
+                                    >
+                                      ক্যাটাগরি মিল নেই
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
                         </td>
 
                         {/* Dealer Type & Credit Terms column — Section 5: Visually distinct from Category */}
@@ -720,6 +755,26 @@ export const DealerDirectoryView: React.FC<DealerDirectoryViewProps> = ({
                               VIP
                             </span>
                           )}
+                          {d.catalogCategory && (() => {
+                            const hasMismatch =
+                              catalogCategories.length > 0 &&
+                              !catalogCategories.some(
+                                (c) =>
+                                  c.trim().toLowerCase() ===
+                                  d.catalogCategory!.trim().toLowerCase()
+                              );
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                  hasMismatch
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-teal-50 text-[#0F766E] border-teal-200'
+                                }`}
+                              >
+                                {hasMismatch ? `${d.catalogCategory} · মিল নেই` : d.catalogCategory}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <p className="text-xs font-semibold text-slate-600 mt-0.5">
                           {d.name}

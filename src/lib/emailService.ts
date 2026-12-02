@@ -54,7 +54,7 @@ export const DEFAULT_GMAIL_SETTINGS: GmailAlertSettings = {
   footerHotline: '+880 1887-713212',
   footerEmail: 'kenaxbd@gmail.com',
   footerAddress: 'Tangail, Bangladesh',
-  footerTrustText: '✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery',
+  footerTrustText: 'Cash on Delivery • 24-48h Nationwide Delivery',
   logRetentionDays: null,
 };
 
@@ -103,7 +103,7 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<EmailTemplateType, EmailTemplate> =
               <h1 style="margin: 0; color: #ffffff; font-size: 24px; letter-spacing: 1px; font-weight: 800;">
                 KENA<span style="color: #10b981;">X</span> BD
               </h1>
-              <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 12px; letter-spacing: 0.5px;">Smart Shopping • Better Living • 100% Genuine Tech</p>
+              <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 12px; letter-spacing: 0.5px;">Cash on Delivery • 24-48h Nationwide Delivery</p>
             </td>
           </tr>
           <!-- Body -->
@@ -1459,7 +1459,7 @@ export function generateEmailHtml(
                 <tr>
                   <td align="center">
                     <p style="margin: 0; color: #94a3b8; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase;">
-                      Smart Shopping • Better Living • 100% Genuine
+                      Cash on Delivery • 24-48h Nationwide Delivery
                     </p>
                     ${statusBadge ? `
                     <div style="display: inline-block; margin-top: 10px; background-color: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f1f5f9; font-size: 11px; font-weight: 700; padding: 4px 14px; border-radius: 20px; letter-spacing: 0.5px;">
@@ -1680,9 +1680,18 @@ export interface GmailConnectionStatusInfo {
   labelBn: string;
   method: GmailConnectionMethod;
   isAdded: boolean;
+  hasAuthError?: boolean;
   lastSuccessAt?: string;
   lastError?: string;
   lastErrorAt?: string;
+}
+
+export function isSmtpAuthFailureMessage(msg?: string | null): boolean {
+  const clean = String(msg || '').trim();
+  if (!clean) return false;
+  return /invalid login|badcredentials|535|534|eauth|username and password not accepted|authentication failed|application-specific password/i.test(
+    clean
+  );
 }
 
 export function deriveGmailConnectionState(
@@ -1714,8 +1723,19 @@ export function deriveGmailConnectionState(
   const latestErrorLog = sortedLogs.find((l) => l.status === 'Failed' || Boolean(l.error || l.errorMessage));
 
   const lastSuccessAt = latestSuccessLog?.timestamp || latestSuccessLog?.sentDate || s.lastSuccessAt;
-  const lastError = latestErrorLog?.error || latestErrorLog?.errorMessage || s.lastError;
-  const lastErrorAt = latestErrorLog?.timestamp || latestErrorLog?.sentDate || s.lastErrorAt;
+  const lastError =
+    (s.lastErrorAt && (!latestErrorLog || new Date(s.lastErrorAt).getTime() >= new Date(latestErrorLog.timestamp || latestErrorLog.sentDate || 0).getTime())
+      ? s.lastError
+      : latestErrorLog?.error || latestErrorLog?.errorMessage || s.lastError) || undefined;
+  const lastErrorAt =
+    s.lastErrorAt && (!latestErrorLog || new Date(s.lastErrorAt).getTime() >= new Date(latestErrorLog.timestamp || latestErrorLog.sentDate || 0).getTime())
+      ? s.lastErrorAt
+      : latestErrorLog?.timestamp || latestErrorLog?.sentDate || s.lastErrorAt;
+
+  const successMs = lastSuccessAt ? new Date(lastSuccessAt).getTime() : 0;
+  const errorMs = lastErrorAt ? new Date(lastErrorAt).getTime() : lastError ? Date.now() : 0;
+  const errorIsLatest = Boolean(lastError) && (!lastSuccessAt || errorMs >= successMs);
+  const hasAuthError = errorIsLatest && isSmtpAuthFailureMessage(lastError);
 
   // Explicitly disconnected OR completely empty -> সংযুক্ত নয়
   if (s.isConnected === false || (!hasWebhook && !hasSmtpPass && !hasSenderEmail)) {
@@ -1724,6 +1744,7 @@ export function deriveGmailConnectionState(
       labelBn: 'সংযুক্ত নয়',
       method,
       isAdded: false,
+      hasAuthError: false,
       lastSuccessAt,
       lastError,
       lastErrorAt,
@@ -1740,6 +1761,21 @@ export function deriveGmailConnectionState(
       labelBn: 'আংশিক সেটআপ',
       method,
       isAdded: true,
+      hasAuthError,
+      lastSuccessAt,
+      lastError,
+      lastErrorAt,
+    };
+  }
+
+  // Surface latest SMTP credential / auth failure loudly instead of masking as green "সংযুক্ত"
+  if (hasAuthError) {
+    return {
+      status: 'partial',
+      labelBn: 'লগইন ব্যর্থ',
+      method,
+      isAdded: true,
+      hasAuthError: true,
       lastSuccessAt,
       lastError,
       lastErrorAt,
@@ -1753,6 +1789,7 @@ export function deriveGmailConnectionState(
       labelBn: 'যাচাই হয়নি',
       method,
       isAdded: true,
+      hasAuthError: false,
       lastSuccessAt,
       lastError,
       lastErrorAt,
@@ -1764,6 +1801,7 @@ export function deriveGmailConnectionState(
     labelBn: 'সংযুক্ত',
     method,
     isAdded: true,
+    hasAuthError: false,
     lastSuccessAt,
     lastError,
     lastErrorAt,
@@ -1806,15 +1844,23 @@ export function getCorrectedFooterValues(settings?: Partial<GmailAlertSettings> 
     settings.footerHotline.includes('1911-987654');
   const hasLegacyEmail = !settings?.footerEmail || settings.footerEmail === 'support@kenaxbd.com';
   const hasLegacyAddr = !settings?.footerAddress || settings.footerAddress.toLowerCase().includes('dhanmondi');
+  const rawTrust = String(settings?.footerTrustText || '').trim();
+  const hasLegacyGenuine = /100%\s*genuine\s*tech/i.test(rawTrust);
+  const cleanedTrust = hasLegacyGenuine
+    ? rawTrust
+        .replace(/✓?\s*100%\s*genuine\s*tech\s*•?\s*/gi, '')
+        .replace(/✓\s*/g, '')
+        .trim()
+    : rawTrust;
   return {
     footerStoreName: settings?.footerStoreName || 'KenaX BD',
     footerHotline: hasLegacyHotline ? '+880 1887-713212' : settings!.footerHotline!,
     footerEmail: hasLegacyEmail ? 'kenaxbd@gmail.com' : settings!.footerEmail!,
     footerAddress: hasLegacyAddr ? 'Tangail, Bangladesh' : settings!.footerAddress!,
     footerTrustText:
-      settings?.footerTrustText ??
-      DEFAULT_GMAIL_SETTINGS.footerTrustText ??
-      '✓ 100% Genuine Tech • ✓ Cash on Delivery • ✓ 24-48h Nationwide Delivery',
+      cleanedTrust ||
+      DEFAULT_GMAIL_SETTINGS.footerTrustText ||
+      'Cash on Delivery • 24-48h Nationwide Delivery',
   };
 }
 

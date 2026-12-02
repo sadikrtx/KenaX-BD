@@ -118,6 +118,7 @@ import {
 import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
 import { PayVerifyCheckoutModal } from './PayVerifyCheckoutModal';
 import { resolveSurfacePaymentOptions } from '../utils/paymentOptionsMaster';
+import { formatTaka } from '../utils/formatters';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -146,7 +147,7 @@ const DEFAULT_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'bkash',
     name: 'bKash',
-    accountNumber: '01719143897',
+    accountNumber: '01887713212',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions:
@@ -168,12 +169,12 @@ const DEFAULT_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'rocket',
     name: 'Rocket',
-    accountNumber: '01912-345678-9',
+    accountNumber: '',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions:
       'Send Money from your Rocket App or dial *322#. Enter your Rocket account number and Transaction ID (TrxID) below.',
-    isEnabled: true,
+    isEnabled: false,
     assignedTo: 'all',
   },
 ];
@@ -200,7 +201,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   mode = 'modal',
   onBackToShopping,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const isBn = language === 'bn';
   const { payverifyState } = usePayVerifyPublicNumbers();
 
   // Mid-checkout snapshot immutability (Part C.3)
@@ -604,6 +606,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     () => checkoutBlocks.some((b) => b.type === 'checkout_email' && b.enabled !== false),
     [checkoutBlocks]
   );
+  const phoneBlock = useMemo(
+    () => checkoutBlocks.find((b) => b.type === 'checkout_phone'),
+    [checkoutBlocks]
+  );
+  const shouldValidateBdPhone = phoneBlock?.validateBdPhone !== false;
 
   // Delivery method
   const [selectedDeliveryMethod, setSelectedDeliveryMethod] = useState<'inside' | 'sub_dhaka' | 'outside' | 'express'>(() => {
@@ -1118,10 +1125,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       errs.name = t('আপনার পুরো নাম লিখুন', 'Please enter your full name');
     }
 
-    const mobileToValidate = cleanBDPhoneNumber(deliveryMobile || customerMobile);
+    const rawMobileInput = (deliveryMobile || customerMobile || '').trim();
+    const mobileToValidate = shouldValidateBdPhone ? cleanBDPhoneNumber(rawMobileInput) : rawMobileInput;
     if (!mobileToValidate) {
       errs.mobile = t('একটি সঠিক মোবাইল নম্বর দিন', 'Please enter a valid mobile number');
-    } else if (!isValidBDMobileNumber(mobileToValidate)) {
+    } else if (shouldValidateBdPhone && !isValidBDMobileNumber(mobileToValidate)) {
       errs.mobile = t(
         'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩ থেকে ০১৯ দিয়ে শুরু)',
         getBDPhoneValidationError(mobileToValidate) || 'Enter a valid 11-digit mobile number starting with 013 to 019'
@@ -1291,7 +1299,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       const rawPhoneInput = (deliveryMobile || customerMobile || '').trim();
       const cleanedPhoneInput = cleanBDPhoneNumber(rawPhoneInput);
       const invalidPhoneDetected =
-        Boolean(rawPhoneInput) && !isValidBDMobileNumber(cleanedPhoneInput);
+        shouldValidateBdPhone &&
+        Boolean(rawPhoneInput) &&
+        !isValidBDMobileNumber(cleanedPhoneInput);
       const invalidAddressDetected = isGibberishOrTooShortAddress(fullAddress);
       if (invalidPhoneDetected || invalidAddressDetected) {
         recordInvalidCheckoutAttemptOnServer({
@@ -1418,6 +1428,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     try {
       const opEval = await evaluateOrderProtectionOnServer({
         phone: effectivePhoneForProtection,
+        customerName: customerName.trim(),
         fullAddress: fullAddress.trim(),
         isTestOrder: false,
       });
@@ -1967,13 +1978,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           </label>
                           <input
                             type="tel"
-                            inputMode="numeric"
-                            maxLength={11}
+                            inputMode={shouldValidateBdPhone ? 'numeric' : 'tel'}
+                            maxLength={shouldValidateBdPhone ? 11 : 20}
                             value={customerMobile}
                             onChange={(e) => {
-                              const cleaned = cleanBDPhoneNumber(e.target.value);
-                              setCustomerMobile(cleaned);
-                              setDeliveryMobile(cleaned);
+                              const nextVal = shouldValidateBdPhone
+                                ? cleanBDPhoneNumber(e.target.value)
+                                : e.target.value;
+                              setCustomerMobile(nextVal);
+                              setDeliveryMobile(nextVal);
                               if (errors.mobile) {
                                 setErrors((prev) => {
                                   const n = { ...prev };
@@ -2405,7 +2418,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('ঢাকার ভেতরে', 'Inside Dhaka')}</span>
                     <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
-                      {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : `৳${insideZoneConfig.charge}`}
+                      {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : formatTaka(insideZoneConfig.charge, isBn)}
                     </span>
                   </div>
                 </button>
@@ -2423,7 +2436,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('সাব-ঢাকা', 'Sub-Dhaka')}</span>
                       <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
-                        {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : `৳${subDhakaZoneConfig.charge}`}
+                        {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : formatTaka(subDhakaZoneConfig.charge, isBn)}
                       </span>
                     </div>
                   </button>
@@ -2441,7 +2454,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs sm:text-sm font-bold text-[#1B1B1B] truncate">{t('ঢাকার বাইরে', 'Outside Dhaka')}</span>
                     <span className="text-xs sm:text-sm font-bold text-[#0E6B5C] shrink-0">
-                      {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : `৳${outsideZoneConfig.charge}`}
+                      {unifiedDeliveryCalc.isFreeByThreshold ? t('ফ্রি', 'FREE') : formatTaka(outsideZoneConfig.charge, isBn)}
                     </span>
                   </div>
                 </button>
@@ -3172,26 +3185,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="pt-3 border-t border-[#EDE7DD] space-y-2 text-xs">
                   <div className="flex justify-between text-[#5C5A57]">
                     <span>{t('সাবটোটাল', 'Subtotal')}</span>
-                    <span className="font-semibold text-[#1B1B1B]">৳ {subtotal.toLocaleString('en-BD')}</span>
+                    <span className="font-semibold text-[#1B1B1B]">{formatTaka(subtotal, isBn)}</span>
                   </div>
 
                   {discountAmount > 0 && (
                     <div className="flex justify-between text-[#1E7A46] font-semibold">
                       <span>{t('ডিসকাউন্ট', 'Discount')} ({couponCode})</span>
-                      <span>- ৳ {discountAmount.toLocaleString('en-BD')}</span>
+                      <span>- {formatTaka(discountAmount, isBn)}</span>
                     </div>
                   )}
 
                   <div className="flex justify-between text-[#5C5A57]">
                     <span>{t('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
                     <span className="font-semibold text-[#1B1B1B]">
-                      {deliveryCharge === 0 ? t('ফ্রি', 'FREE') : `৳ ${deliveryCharge}`}
+                      {deliveryCharge === 0 ? t('ফ্রি', 'FREE') : formatTaka(deliveryCharge, isBn)}
                     </span>
                   </div>
 
                   <div className="pt-2.5 border-t border-[#EDE7DD] flex justify-between items-baseline text-base font-bold text-[#1B1B1B]">
                     <span>{t('সর্বমোট মূল্য', 'Total Amount')}</span>
-                    <span className="text-[#0E6B5C] text-lg font-bold">৳ {finalTotal.toLocaleString('en-BD')}</span>
+                    <span className="text-[#0E6B5C] text-lg font-bold">{formatTaka(finalTotal, isBn)}</span>
                   </div>
 
                   {/* Dynamic breakdown based on payment method */}
@@ -3199,11 +3212,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <div className="p-2.5 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/40 text-[11px] space-y-1">
                       <div className="flex justify-between text-[#1B1B1B] font-semibold">
                         <span>{t('অগ্রিম (ডেলিভারি চার্জ):', 'Advance (Delivery Charge):')}</span>
-                        <span>৳ {advanceAmountPayable}</span>
+                        <span>{formatTaka(advanceAmountPayable, isBn)}</span>
                       </div>
                       <div className="flex justify-between text-[#5C5A57] font-semibold">
                         <span>{t('ডেলিভারিতে প্রদেয়:', 'Due on Delivery:')}</span>
-                        <span>৳ {dueOnDelivery}</span>
+                        <span>{formatTaka(dueOnDelivery, isBn)}</span>
                       </div>
                     </div>
                   )}
@@ -3211,7 +3224,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   {resolvedPaymentOptionType === 'full' && (
                     <div className="p-2.5 rounded-xl bg-[#ECF5F3] border border-[#0E6B5C]/20 text-[11px] flex justify-between text-[#1E7A46] font-semibold">
                       <span>{t('সম্পূর্ণ অগ্রিম পরিশোধিত:', 'Full Advance Paid:')}</span>
-                      <span>৳ {finalTotal} {t('(বাকি: ৳০)', '(Due: ৳0)')}</span>
+                      <span>{formatTaka(finalTotal, isBn)} {t('(বাকি: ৳০)', '(Due: ৳0)')}</span>
                     </div>
                   )}
                 </div>

@@ -8,7 +8,6 @@ import {
   Package,
   Plug,
   Loader2,
-  X,
 } from 'lucide-react';
 import type { AiBrainConfig } from '../../../types';
 
@@ -18,14 +17,7 @@ interface ChatBotHeaderCardProps {
   liveProductsCount: number;
   testingConnection: boolean;
   onRunConnectionTest: () => Promise<void>;
-  testDataCounts: {
-    conversations: number;
-    orders: number;
-    unanswered: number;
-    memories: number;
-  };
-  purgingTestData: boolean;
-  onPurgeAllTestData: () => Promise<void>;
+  refreshingOverview?: boolean;
   onNavigateToIntegration?: () => void;
 }
 
@@ -49,13 +41,9 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
   liveProductsCount,
   testingConnection,
   onRunConnectionTest,
-  testDataCounts,
-  purgingTestData,
-  onPurgeAllTestData,
+  refreshingOverview = false,
   onNavigateToIntegration,
 }) => {
-  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
-
   // §2 Honest connection state derived strictly from EVIDENCE (configured key + real test pass)
   const hasEvidenceConnected = Boolean(
     activeBrain &&
@@ -64,15 +52,9 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
       activeBrain.lastTestOk === true
   );
   const testFailed = Boolean(activeBrain && activeBrain.lastTestOk === false);
-  const totalTestItems =
-    testDataCounts.conversations +
-    testDataCounts.orders +
-    testDataCounts.unanswered +
-    testDataCounts.memories;
 
   return (
-    <>
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs p-4 sm:p-5">
+    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs p-4 sm:p-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-11 h-11 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
@@ -107,6 +89,13 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
                   <Package className="w-3.5 h-3.5 text-[#0F766E]" />
                   <span>লোডকৃত পণ্য: {liveProductsCount}টি</span>
                 </span>
+
+                {refreshingOverview && (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" />
+                    <span>আপডেট হচ্ছে...</span>
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
@@ -155,76 +144,8 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
                 <span>ইন্টিগ্রেশন</span>
               </button>
             )}
-
-            <button
-              type="button"
-              disabled={totalTestItems === 0 || purgingTestData}
-              onClick={() => setConfirmPurgeOpen(true)}
-              className="h-9 px-3 rounded-lg border border-[#F2A007]/50 bg-[#FFF9EC] hover:bg-amber-100/80 text-amber-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-amber-700" />
-              <span>সব টেস্ট ডেটা মুছুন</span>
-              {totalTestItems > 0 && (
-                <span className="px-1.5 py-0.2 rounded bg-[#F2A007] text-slate-950 text-[10px] font-bold">
-                  {totalTestItems}
-                </span>
-              )}
-            </button>
           </div>
         </div>
       </div>
-
-      {/* Confirmation modal for §1A Purge All Test Data */}
-      {confirmPurgeOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                সব টেস্ট ডেটা মুছবেন?
-              </h3>
-              <button
-                type="button"
-                onClick={() => setConfirmPurgeOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3 text-xs text-slate-700 dark:text-slate-300">
-              <div className="p-3.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/35 space-y-1">
-                <div>• টেস্ট কথোপকথন: <strong>{testDataCounts.conversations}টি</strong></div>
-                <div>• টেস্ট অর্ডার: <strong>{testDataCounts.orders}টি</strong></div>
-                <div>• টেস্ট উত্তর হয়নি: <strong>{testDataCounts.unanswered}টি</strong></div>
-                <div>• টেস্ট কাস্টমার মেমরি: <strong>{testDataCounts.memories}টি</strong></div>
-              </div>
-              <p className="text-slate-600 dark:text-slate-400">
-                লাইভ সাইটের কোনো অর্ডার, কাস্টমার বা হিসাব স্পর্শ করা হবে না।
-              </p>
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmPurgeOpen(false)}
-                  className="h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-                >
-                  বাতিল
-                </button>
-                <button
-                  type="button"
-                  disabled={purgingTestData}
-                  onClick={async () => {
-                    await onPurgeAllTestData();
-                    setConfirmPurgeOpen(false);
-                  }}
-                  className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {purgingTestData && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>হ্যাঁ, {totalTestItems}টি টেস্ট ডেটা মুছুন</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
   );
 };

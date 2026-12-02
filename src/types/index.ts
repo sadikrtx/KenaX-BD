@@ -217,6 +217,7 @@ export interface Product {
   imageAlts?: Record<string, string>;
   seoTitle?: string;
   seoDescription?: string;
+  notifyOnPriceDropOrRestock?: boolean;
   [key: string]: any;
 }
 
@@ -1371,6 +1372,8 @@ export interface PromoBannerItem {
   focalPoint?: { x: number; y: number };
   gradientTheme?: string;
   overlayOpacity?: number; // 0-100%
+  customBgColor?: string;
+  customTextColor?: string;
 
   // Visibility, Schedule & Device Targeting
   enabled?: boolean; // Overall active/deactivate
@@ -1464,6 +1467,7 @@ export interface HomeProductTabSection {
   categoryName?: string;
   tagName?: string;
   productIds?: string[];
+  limit?: number;
   legacyTabKey?: string;
 }
 
@@ -1538,9 +1542,11 @@ export interface WebsiteSettings {
   announcementStartAt?: string;
   announcementEndAt?: string;
   showHeaderTrustStrip?: boolean;
+  headerTrustStripText?: string;
   showHeaderOpenStatusPill?: boolean;
   showTrustBadgesStrip?: boolean;
   productThumbnailPosition?: 'bottom' | 'left';
+  brandColors?: BrandColorSettings;
   freeDeliveryThreshold?: number;
   bkashNumber?: string;
   nagadNumber?: string;
@@ -1648,6 +1654,7 @@ export interface HeroBannerItem {
   panelColor?: string; // Hex color for 'text_beside_image' panel (e.g. '#FAF6F0', '#0E6B5C')
   sampledPanelColor?: string; // Auto-sampled dominant harmony color from image (U6)
   textColorMode?: 'light' | 'dark'; // U1: 'light' (সাদা) or 'dark' (গাঢ়)
+  customTextColor?: string; // Optional custom hex text color override per slide
   buttonStyle?: 'filled' | 'outline' | 'link'; // U2: 'filled' (ভরা), 'outline' (আউটলাইন), 'link' (সাধারণ লিংক)
   durationSeconds?: number; // Per-slide rotation duration in seconds (default 5)
   startDate?: string; // Optional ISO/datetime-local start schedule
@@ -1673,8 +1680,8 @@ export const DEFAULT_HERO_BANNERS: HeroBannerItem[] = [
     bengali: 'দেশজুড়ে দ্রুততম ডেলিভারি ও অরিজিনাল কোয়ালিটি নিশ্চয়তা।',
     buttonText: 'Shop Now',
     theme: 'from-blue-900 via-sky-900 to-slate-950',
-    image: 'https://images.unsplash.com/photo-1550009158-9ebf69173e03?w=1600&auto=format&fit=crop&q=85',
-    mobileImage: 'https://images.unsplash.com/photo-1550009158-9ebf69173e03?w=800&auto=format&fit=crop&q=85',
+    image: '',
+    mobileImage: '',
     mediaType: 'image',
     badges: [
       { id: 'b-1', text: '🔥 Hot Deals', icon: 'flame', color: 'rose' },
@@ -1694,8 +1701,8 @@ export const DEFAULT_HERO_BANNERS: HeroBannerItem[] = [
     bengali: 'ফ্যাশন ও হোম এসেনশিয়ালস দেশজুড়ে দ্রুত ক্যাশ অন ডেলিভারিতে।',
     buttonText: 'Explore Collection',
     theme: 'from-indigo-900 via-slate-900 to-sky-950',
-    image: 'https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1600&auto=format&fit=crop&q=85',
-    mobileImage: 'https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=800&auto=format&fit=crop&q=85',
+    image: '',
+    mobileImage: '',
     mediaType: 'image',
     badges: [
       { id: 'b-3', text: '✨ Fresh Arrivals', icon: 'zap', color: 'amber' },
@@ -1757,6 +1764,7 @@ export interface FlashSaleBannerSettings {
   panelTheme?: 'warm_ivory' | 'deep_teal';
   bgPreset?: 'deep_teal' | 'marigold' | 'warm_ivory' | 'custom';
   customBgColor?: string;
+  customTextColor?: string;
   textColorPreset?: 'white' | 'dark';
   focalPoint?: { x: number; y: number }; // 0-100 percentages
   couponCode?: string;
@@ -1869,6 +1877,14 @@ export interface StorePolicy {
   iconName?: string;
   order: number;
   updatedAt?: string;
+}
+
+export interface BrandColorSettings {
+  primary?: string;
+  accent?: string;
+  headerBg?: string;
+  footerBg?: string;
+  presetId?: string;
 }
 
 export interface SiteSettings {
@@ -2022,6 +2038,7 @@ export interface SiteSettings {
   orderSecuritySettings?: OrderSecuritySettings;
   offerPopup?: OfferPopupSettings;
   categoryDisplayStyle?: CategoryDisplayStyle;
+  hideEmptyCategoriesInStorefront?: boolean;
   [key: string]: any;
 }
 
@@ -2581,6 +2598,7 @@ export interface ActivityLogTombstoneMeta {
   deletedBy: string;
   deletedByEmail?: string;
   deletedAt: string;
+  reason?: string;
 }
 
 export interface ActivityLog {
@@ -3748,6 +3766,7 @@ export interface LandingPageRecord {
   id: string;
   name: string;
   slug: string;
+  previousSlugs?: string[];
   status: LandingPageStatus;
   productSource: 'store' | 'standalone';
   productId?: string;
@@ -3819,6 +3838,7 @@ export type IncompleteOrderProgressStage =
 
 export type IncompleteOrderStatus =
   | 'abandoned'
+  | 'recovered'
   | 'converted_later'
   | 'converted_manual';
 
@@ -3846,6 +3866,7 @@ export interface IncompleteOrderRecord {
   customerIp?: string;
   progressStage: IncompleteOrderProgressStage;
   status: IncompleteOrderStatus;
+  recoveredAt?: string;
   convertedOrderId?: string;
   convertedAt?: string;
   createdAt: string;

@@ -8,7 +8,7 @@ export const DEFAULT_FLASH_SALE_BANNER: FlashSaleBannerSettings = {
   title: 'Curated Fashion & Home Essentials Delivered Nationwide',
   subtitle: 'Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.',
   buttonText: 'Shop Collection',
-  image: 'https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85',
+  image: '',
   enabled: true,
 };
 

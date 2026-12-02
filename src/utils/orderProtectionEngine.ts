@@ -7,7 +7,10 @@ export type OrderProtectionAction =
 export type OrderProtectionStrikeEvent =
   | 'failed_order'
   | 'invalid_attempts'
-  | 'fraud_history';
+  | 'fraud_history'
+  | 'same_ip_velocity'
+  | 'same_phone_velocity'
+  | 'gibberish_pattern';
 
 export interface OrderProtectionRule {
   id: string;
@@ -16,6 +19,7 @@ export interface OrderProtectionRule {
   strikeEvents: OrderProtectionStrikeEvent[];
   strikeThreshold: number;
   windowDays: number;
+  windowHours?: number;
   fraudReturnRateThreshold?: number;
   action: OrderProtectionAction;
   popupTitle: string;
@@ -61,6 +65,7 @@ export interface OrderProtectionDeviceLink {
 
 export interface OrderProtectionState {
   rules: OrderProtectionRule[];
+  starterRulesSeeded?: boolean;
   settings: OrderProtectionSettings;
   overrides: Record<string, OrderProtectionOverride>;
   invalidSignals: OrderProtectionInvalidSignal[];
@@ -137,6 +142,9 @@ export const STRIKE_EVENT_LABELS_BN: Record<OrderProtectionStrikeEvent, string> 
   failed_order: 'ফেক / বাতিল / রিটার্ন হওয়া অর্ডার',
   invalid_attempts: 'ভুল ফোন নম্বর বা অসম্পূর্ণ ঠিকানায় বারবার চেষ্টা',
   fraud_history: 'ফ্রড চেকারে অতিরিক্ত রিটার্ন হিস্টোরি',
+  same_ip_velocity: 'একই IP থেকে নির্দিষ্ট সময়ে একাধিক অর্ডার',
+  same_phone_velocity: 'একই ফোন নম্বর থেকে নির্দিষ্ট সময়ে একাধিক অর্ডার',
+  gibberish_pattern: 'নাম বা ঠিকানায় অসংলগ্ন/গিবরিশ প্যাটার্ন',
 };
 
 export const DEFAULT_ORDER_PROTECTION_TEXTS: Record<
@@ -170,14 +178,67 @@ export const DEFAULT_ORDER_PROTECTION_SETTINGS: OrderProtectionSettings = {
   invalidAttemptWindowMinutes: 60,
 };
 
+export function buildStarterOrderProtectionRules(
+  nowIso = new Date().toISOString()
+): OrderProtectionRule[] {
+  return [
+    {
+      id: 'starter_ip_velocity',
+      name: 'একই IP থেকে ১ ঘণ্টায় ৩+ অর্ডার (ফ্ল্যাগ)',
+      enabled: true,
+      strikeEvents: ['same_ip_velocity'],
+      strikeThreshold: 3,
+      windowDays: 1,
+      windowHours: 1,
+      fraudReturnRateThreshold: 40,
+      action: 'warning_popup',
+      popupTitle: DEFAULT_ORDER_PROTECTION_TEXTS.warning_popup.title,
+      popupMessage: DEFAULT_ORDER_PROTECTION_TEXTS.warning_popup.message,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'starter_phone_velocity',
+      name: 'একই ফোন থেকে ২৪ ঘণ্টায় ৩+ অর্ডার (ফ্ল্যাগ)',
+      enabled: true,
+      strikeEvents: ['same_phone_velocity'],
+      strikeThreshold: 3,
+      windowDays: 1,
+      windowHours: 24,
+      fraudReturnRateThreshold: 40,
+      action: 'warning_popup',
+      popupTitle: DEFAULT_ORDER_PROTECTION_TEXTS.warning_popup.title,
+      popupMessage: DEFAULT_ORDER_PROTECTION_TEXTS.warning_popup.message,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'starter_gibberish_pattern',
+      name: 'নাম বা ঠিকানায় অসংলগ্ন/গিবরিশ প্যাটার্ন (ফ্ল্যাগ)',
+      enabled: true,
+      strikeEvents: ['gibberish_pattern'],
+      strikeThreshold: 1,
+      windowDays: 30,
+      fraudReturnRateThreshold: 40,
+      action: 'warning_popup',
+      popupTitle: DEFAULT_ORDER_PROTECTION_TEXTS.warning_popup.title,
+      popupMessage: DEFAULT_ORDER_PROTECTION_TEXTS.warning_popup.message,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+}
+
 export function createEmptyOrderProtectionState(): OrderProtectionState {
+  const nowIso = new Date().toISOString();
   return {
-    rules: [],
+    rules: buildStarterOrderProtectionRules(nowIso),
+    starterRulesSeeded: true,
     settings: { ...DEFAULT_ORDER_PROTECTION_SETTINGS },
     overrides: {},
     invalidSignals: [],
     deviceLinks: {},
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   };
 }
 
@@ -272,6 +333,20 @@ export function isGibberishOrTooShortAddress(address: unknown): boolean {
     return true;
   }
 
+  return false;
+}
+
+export function isGibberishNameOrAddress(name: unknown, address: unknown): boolean {
+  const cleanAddr = String(address || '').trim();
+  if (cleanAddr && isGibberishOrTooShortAddress(cleanAddr)) return true;
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return false;
+  const compactName = cleanName.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+  if (/^(.)\1{3,}$/u.test(compactName)) return true;
+  if (/^[a-z]{6,}$/i.test(compactName) && !/[aeiouy]/i.test(compactName)) return true;
+  if (new Set(['asdf', 'asdfg', 'qwerty', 'test', 'testing', 'zzzzzz', 'xxxxxx']).has(compactName)) {
+    return true;
+  }
   return false;
 }
 
@@ -586,13 +661,16 @@ interface SinglePhoneEvalResult {
 
 function evaluateSinglePhone(params: {
   phone: string;
+  clientIp?: string;
+  customerName?: string;
+  fullAddress?: string;
   deviceKeys: string[];
   state: OrderProtectionState;
   orders: any[];
   fraudCache?: Record<string, any> | null;
   nowMs: number;
 }): SinglePhoneEvalResult {
-  const { phone, deviceKeys, state, orders, fraudCache, nowMs } = params;
+  const { phone, clientIp, customerName, fullAddress, deviceKeys, state, orders, fraudCache, nowMs } = params;
   const normPhone = normalizeProtectionPhone(phone);
   const override = normPhone ? state.overrides?.[normPhone] : undefined;
 
@@ -710,10 +788,21 @@ function evaluateSinglePhone(params: {
 
   // Evaluate all enabled owner-built rules
   const enabledRules = (state.rules || []).filter((r) => r && r.enabled);
+  const normalizedClientIp = String(clientIp || '').trim().toLowerCase();
+  const recentPhoneIps = new Set(
+    phoneOrders
+      .map((o) => String(o?.customerIp || o?.ip || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (normalizedClientIp) recentPhoneIps.add(normalizedClientIp);
+
   for (const rule of enabledRules) {
-    const ruleWindowDays = Math.max(1, Number(rule.windowDays || expiryDays));
-    const effectiveWindowDays = Math.min(ruleWindowDays, expiryDays);
-    const ruleCutoffMs = Math.max(resetCutoffMs, nowMs - effectiveWindowDays * 24 * 60 * 60 * 1000);
+    const ruleHours =
+      typeof rule.windowHours === 'number' && rule.windowHours > 0
+        ? rule.windowHours
+        : Math.max(1, Number(rule.windowDays || expiryDays)) * 24;
+    const effectiveWindowMs = Math.min(ruleHours * 60 * 60 * 1000, expiryDays * 24 * 60 * 60 * 1000);
+    const ruleCutoffMs = Math.max(resetCutoffMs, nowMs - effectiveWindowMs);
     const events = Array.isArray(rule.strikeEvents) ? rule.strikeEvents : [];
 
     let failedCount = 0;
@@ -737,7 +826,41 @@ function evaluateSinglePhone(params: {
       }
     }
 
-    const totalForRule = failedCount + invalidCount + fraudStrikes;
+    let ipVelocityCount = 0;
+    if (events.includes('same_ip_velocity') && recentPhoneIps.size > 0) {
+      ipVelocityCount = orders.filter((o) => {
+        if (!o || isOrderProtectionTestOrder(o)) return false;
+        const oIp = String(o.customerIp || o.ip || '').trim().toLowerCase();
+        if (!oIp || !recentPhoneIps.has(oIp)) return false;
+        const ts = parseOrderCreatedTimestamp(o) || parseOrderTimestamp(o);
+        return ts > 0 && ts >= ruleCutoffMs;
+      }).length;
+    }
+
+    let phoneVelocityCount = 0;
+    if (events.includes('same_phone_velocity') && normPhone) {
+      phoneVelocityCount = phoneOrders.filter((o) => {
+        const ts = parseOrderCreatedTimestamp(o) || parseOrderTimestamp(o);
+        return ts > 0 && ts >= ruleCutoffMs;
+      }).length;
+    }
+
+    let gibberishStrikes = 0;
+    if (events.includes('gibberish_pattern')) {
+      const incomingMatch =
+        (customerName || fullAddress) && isGibberishNameOrAddress(customerName, fullAddress);
+      const recentOrderMatch = phoneOrders.some((o) => {
+        const ts = parseOrderCreatedTimestamp(o) || parseOrderTimestamp(o) || nowMs;
+        if (ts < ruleCutoffMs) return false;
+        return isGibberishNameOrAddress(o.customerName || o.deliveryName, o.fullAddress);
+      });
+      if (incomingMatch || recentOrderMatch) {
+        gibberishStrikes = 1;
+      }
+    }
+
+    const totalForRule =
+      failedCount + invalidCount + fraudStrikes + ipVelocityCount + phoneVelocityCount + gibberishStrikes;
     const threshold = Math.max(1, Number(rule.strikeThreshold || 1));
 
     if (totalForRule >= threshold) {
@@ -786,6 +909,9 @@ function evaluateSinglePhone(params: {
 
 export function evaluateOrderProtectionForCustomer(params: {
   phone?: string;
+  clientIp?: string;
+  customerName?: string;
+  fullAddress?: string;
   deviceId?: string;
   deviceHash?: string;
   isTestOrder?: boolean;
@@ -823,6 +949,9 @@ export function evaluateOrderProtectionForCustomer(params: {
   // 1. Evaluate primary phone directly
   const primaryEval = evaluateSinglePhone({
     phone: normPhone,
+    clientIp: params.clientIp,
+    customerName: params.customerName,
+    fullAddress: params.fullAddress,
     deviceKeys,
     state: params.state,
     orders: params.orders,

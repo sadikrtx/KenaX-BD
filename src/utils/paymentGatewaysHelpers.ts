@@ -411,3 +411,81 @@ export function computeCollectionsByGateway(
     },
   };
 }
+
+export interface GatewayAdvanceCollectionSummary {
+  ordersCount: number;
+  advanceAmount: number;
+}
+
+/**
+ * Computes advance payments collected per configured payment gateway from non-cancelled/non-test orders.
+ */
+export function computeAdvanceCollectionsByGateway(
+  gateways: PaymentGatewayConfig[],
+  orders: Order[] = []
+): Record<string, GatewayAdvanceCollectionSummary> {
+  const validOrders = (Array.isArray(orders) ? orders : []).filter(
+    (o) => o && !o.isTest && !o.isTestOrder && !isCancelledOrRejectedOrder(o)
+  );
+
+  const out: Record<string, GatewayAdvanceCollectionSummary> = {};
+  for (const gw of gateways) {
+    let ordersCount = 0;
+    let advanceAmount = 0;
+
+    for (const order of validOrders) {
+      const records = Array.isArray(order.paymentRecords) ? order.paymentRecords : [];
+      const matchedRecord = records.some((r) => matchesGatewayMethod(r.method, gw));
+      const matchedPrimary = !isCodOrderRecord(order) && matchesGatewayMethod(order.paymentMethod, gw);
+      if (!matchedPrimary && !matchedRecord) continue;
+
+      let orderAdvance = 0;
+      const explicitAdv = Math.max(0, Number((order as any).advanceAmount || 0));
+      const isAdvanceOption =
+        order.paymentOptionType === 'delivery_only' ||
+        order.paymentOptionType === 'full' ||
+        Boolean(order.advancePaidVerified);
+
+      if (records.length > 0) {
+        const advFromRecords = records.reduce((sum, rec) => {
+          if (!matchesGatewayMethod(rec.method, gw)) return sum;
+          const isAdvRec = (rec as any).type === 'advance' || isAdvanceOption;
+          if (!isAdvRec) return sum;
+          const amt = Math.max(0, Number(rec.amount || 0));
+          return rec.type === 'refund' ? sum - amt : sum + amt;
+        }, 0);
+        if (advFromRecords > 0) {
+          orderAdvance = Math.round(advFromRecords);
+        }
+      }
+
+      if (orderAdvance <= 0 && explicitAdv > 0) {
+        orderAdvance = Math.round(explicitAdv);
+      }
+
+      if (orderAdvance <= 0 && isAdvanceOption) {
+        orderAdvance = getOrderCollectedForGateway(order, gw);
+      }
+
+      if (orderAdvance <= 0 && !isCodOrderRecord(order)) {
+        const paid = Math.max(0, Number(order.paidAmount || 0));
+        const total = Math.max(0, Number(order.totalAmount || 0));
+        if (paid > 0 && (total === 0 || paid <= total)) {
+          orderAdvance = Math.round(paid);
+        }
+      }
+
+      if (orderAdvance > 0) {
+        ordersCount += 1;
+        advanceAmount += orderAdvance;
+      }
+    }
+
+    out[gw.id] = {
+      ordersCount,
+      advanceAmount: Math.max(0, Math.round(advanceAmount)),
+    };
+  }
+
+  return out;
+}

@@ -28,9 +28,12 @@ export interface PromoGridViewProps {
   className?: string;
 }
 
-const BrandedPromoTealPlaceholder: React.FC = () => (
+const BrandedPromoTealPlaceholder: React.FC<{ customBgColor?: string }> = ({
+  customBgColor,
+}) => (
   <div
     data-testid="promo-card-teal-placeholder"
+    style={customBgColor ? { backgroundColor: customBgColor } : undefined}
     className="w-full h-full bg-[#0E6B5C] relative overflow-hidden flex items-center justify-center"
     aria-hidden="true"
   >
@@ -132,6 +135,7 @@ const PromoGridCardTile: React.FC<PromoGridCardTileProps> = ({
 
   const innerContent = (
     <div
+      style={card.customBgColor ? { backgroundColor: card.customBgColor } : undefined}
       className={`relative w-full ${heightClass} overflow-hidden bg-[#0E6B5C] transition-transform duration-300 group-hover:scale-[1.01]`}
     >
       {/* Image or Branded Deep Teal Placeholder */}
@@ -148,7 +152,7 @@ const PromoGridCardTile: React.FC<PromoGridCardTileProps> = ({
             className="w-full h-full object-cover block"
           />
         ) : (
-          <BrandedPromoTealPlaceholder />
+          <BrandedPromoTealPlaceholder customBgColor={card.customBgColor} />
         )}
       </div>
 
@@ -195,7 +199,10 @@ const PromoGridCardTile: React.FC<PromoGridCardTileProps> = ({
             {titleTrim && (
               <h3
                 data-testid="promo-card-title"
-                className={`sf-serif font-bold text-white leading-snug line-clamp-2 ${
+                style={card.customTextColor ? { color: card.customTextColor } : undefined}
+                className={`sf-serif font-bold leading-snug line-clamp-2 ${
+                  card.customTextColor ? '' : 'text-white'
+                } ${
                   isFeaturedSlot && !effectiveMobile
                     ? 'text-2xl lg:text-[28px]'
                     : effectiveMobile
@@ -210,14 +217,26 @@ const PromoGridCardTile: React.FC<PromoGridCardTileProps> = ({
             {lineTrim && (
               <p
                 data-testid="promo-card-line"
-                className="text-xs sm:text-sm text-white/90 leading-snug line-clamp-2"
+                style={
+                  card.customTextColor
+                    ? { color: card.customTextColor, opacity: 0.9 }
+                    : undefined
+                }
+                className={`text-xs sm:text-sm leading-snug line-clamp-2 ${
+                  card.customTextColor ? '' : 'text-white/90'
+                }`}
               >
                 {lineTrim}
               </p>
             )}
 
             {hasDestination && (
-              <div className="pt-1 inline-flex items-center gap-1.5 text-xs font-bold text-[#FFF9EC]">
+              <div
+                style={card.customTextColor ? { color: card.customTextColor } : undefined}
+                className={`pt-1 inline-flex items-center gap-1.5 text-xs font-bold ${
+                  card.customTextColor ? '' : 'text-[#FFF9EC]'
+                }`}
+              >
                 <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
               </div>
             )}

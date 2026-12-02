@@ -121,9 +121,11 @@ export type PageBlockType =
   // Shared reusable content blocks
   | 'hero_slider'
   | 'top_offer_bar'
+  | 'category_showcase'
   | 'product_slider'
   | 'mid_promo_banner'
   | 'promo_grid'
+  | 'why_shop_with_us'
   | 'text_announcement'
   // Product page native blocks
   | 'product_gallery'
@@ -157,6 +159,11 @@ export type PageBlockType =
   | 'checkout_email'
   | 'checkout_delivery_time'
   // Order Success native blocks
+  | 'success_headline'
+  | 'success_rotating_messages'
+  | 'success_order_number'
+  | 'success_payment_summary'
+  | 'success_delivery_eta'
   | 'success_product_info'
   | 'success_customer_info'
   | 'success_whats_next'
@@ -177,6 +184,85 @@ export type PageBlockType =
   | 'footer_info_block'
   // Mobile Nav buttons
   | 'mobile_nav_button';
+
+export type WhyShopIconKey = 'shield' | 'truck' | 'rotate' | 'star' | 'check' | 'sparkles';
+
+export interface WhyShopItem {
+  id: string;
+  icon: WhyShopIconKey;
+  title: string;
+  titleBn?: string;
+  description: string;
+  descriptionBn?: string;
+  image?: string;
+}
+
+export type ContactFormFieldKey = 'name' | 'phone' | 'email' | 'subject' | 'message';
+
+export interface ContactFormFieldConfig {
+  show: boolean;
+  required: boolean;
+}
+
+export type SuccessButtonDestinationType =
+  | 'track'
+  | 'shop'
+  | 'home'
+  | 'account'
+  | 'contact'
+  | 'custom';
+
+export type MobileNavIconKey =
+  | 'auto'
+  | 'home'
+  | 'shop'
+  | 'search'
+  | 'cart'
+  | 'user'
+  | 'grid'
+  | 'truck'
+  | 'phone'
+  | 'heart'
+  | 'tag'
+  | 'sparkles';
+
+export const DEFAULT_WHY_SHOP_ITEMS: WhyShopItem[] = [
+  {
+    id: 'why-quality',
+    icon: 'shield',
+    title: 'Curated Quality',
+    titleBn: 'যাচাইকৃত কোয়ালিটি',
+    description: 'Every single product is personally quality-checked before dispatch.',
+    descriptionBn: 'পাঠানোর আগে প্রতিটি পণ্যের মান ব্যক্তিগতভাবে যাচাই করা হয়।',
+    image: 'https://images.unsplash.com/photo-1616401784845-180882ba9ba8?auto=format&fit=crop&w=900&q=80',
+  },
+  {
+    id: 'why-cod',
+    icon: 'truck',
+    title: 'Cash on Delivery Nationwide',
+    titleBn: 'সারাদেশে ক্যাশ অন ডেলিভারি',
+    description: 'Order with confidence — inspect your package and pay at your doorstep.',
+    descriptionBn: 'নিশ্চিন্তে অর্ডার করুন — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করুন।',
+    image: 'https://images.unsplash.com/photo-1566576912321-d58ddd7a6088?auto=format&fit=crop&w=900&q=80',
+  },
+  {
+    id: 'why-return',
+    icon: 'rotate',
+    title: '7-Day Easy Return',
+    titleBn: '৭ দিনে সহজ রিটার্ন',
+    description: 'No-hassle exchange or refund within 7 days if something isn’t right.',
+    descriptionBn: 'কোনো সমস্যা হলে ৭ দিনের মধ্যে ঝামেলামুক্ত এক্সচেঞ্জ বা রিফান্ড।',
+    image: 'https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=900&q=80',
+  },
+];
+
+export const DEFAULT_CONTACT_FORM_FIELDS: Record<ContactFormFieldKey, ContactFormFieldConfig> = {
+  name: { show: true, required: true },
+  phone: { show: true, required: true },
+  email: { show: true, required: false },
+  subject: { show: true, required: false },
+  message: { show: true, required: true },
+};
 
 export interface StorePageBlock {
   id: string;
@@ -223,6 +309,33 @@ export interface StorePageBlock {
   showSocialIcons?: boolean;
   // Mobile Nav button
   mobileNavAction?: MobileNavActionType;
+  mobileNavIcon?: MobileNavIconKey;
+  // Category showcase (selected/ordered category names; empty = all visible categories)
+  selectedCategoryNames?: string[];
+  // Why Shop With Us items
+  whyShopItems?: WhyShopItem[];
+  // Product page controls (Part F)
+  variantSelectorStyle?: 'button' | 'dropdown';
+  stockDisplayMode?: 'exact' | 'in_stock_only' | 'hide';
+  lowStockThreshold?: number;
+  showLowStockUrgency?: boolean;
+  showDeliveryInfo?: boolean;
+  showShareButtons?: boolean;
+  enableImageZoom?: boolean;
+  // Order Success controls (Part G)
+  primaryButtonDest?: SuccessButtonDestinationType;
+  primaryButtonCustomUrl?: string;
+  secondaryButtonDest?: SuccessButtonDestinationType;
+  secondaryButtonCustomUrl?: string;
+  // Contact form controls (Part H3)
+  contactDestination?: string;
+  contactFields?: Partial<Record<ContactFormFieldKey, ContactFormFieldConfig>>;
+  // Track form help text (Part H4)
+  helpText?: string;
+  // Checkout phone validation toggle (Part H5)
+  validateBdPhone?: boolean;
+  // Footer newsletter incentive line (Part H7)
+  incentiveText?: string;
   // Use store-level legacy data when true (e.g. home native Hero, Mid Promo, Promo Grid, Sliders)
   useStoreNative?: boolean;
 }
@@ -253,6 +366,7 @@ export interface StorePageBuilderState {
   header?: StorePageBlock[];
   footer?: StorePageBlock[];
   mobileNav?: StorePageBlock[];
+  deletedBlockIds?: Partial<Record<Exclude<StoreDesignPageKey, 'productCard'>, string[]>>;
   updatedAt?: string;
 }
 
@@ -317,6 +431,16 @@ export function buildHomeStartingBlocks(
       useStoreNative: true,
     },
     {
+      id: 'home-category-showcase',
+      type: 'category_showcase',
+      nameBn: 'ক্যাটাগরি অনুযায়ী শপ করুন',
+      typeLabelBn: 'ক্যাটাগরি শোকেস',
+      enabled: true,
+      heading: 'ক্যাটাগরি অনুযায়ী শপ করুন',
+      selectedCategoryNames: [],
+      useStoreNative: true,
+    },
+    {
       id: 'home-top-offer-bar',
       type: 'top_offer_bar',
       nameBn: 'টপ অফার বার',
@@ -371,6 +495,16 @@ export function buildHomeStartingBlocks(
       enabled: s.promoGrid?.enabled !== false,
       useStoreNative: true,
     },
+    {
+      id: 'home-why-shop',
+      type: 'why_shop_with_us',
+      nameBn: 'Why Shop at KenaX BD',
+      typeLabelBn: 'ট্রাস্ট সেকশন',
+      enabled: true,
+      heading: 'Why Shop at KenaX BD',
+      whyShopItems: DEFAULT_WHY_SHOP_ITEMS.map((item) => ({ ...item })),
+      useStoreNative: true,
+    },
   ];
   return blocks;
 }
@@ -383,6 +517,7 @@ export function buildProductPageStartingBlocks(): StorePageBlock[] {
       nameBn: 'গ্যালারি',
       typeLabelBn: 'প্রোডাক্ট ব্লক',
       enabled: true,
+      enableImageZoom: true,
       useStoreNative: true,
     },
     {
@@ -391,6 +526,12 @@ export function buildProductPageStartingBlocks(): StorePageBlock[] {
       nameBn: 'প্রোডাক্টের তথ্য',
       typeLabelBn: 'প্রোডাক্ট ব্লক',
       enabled: true,
+      variantSelectorStyle: 'button',
+      stockDisplayMode: 'exact',
+      lowStockThreshold: 5,
+      showLowStockUrgency: true,
+      showDeliveryInfo: true,
+      showShareButtons: true,
       useStoreNative: true,
     },
     {
@@ -567,6 +708,7 @@ export function buildCheckoutStartingBlocks(): StorePageBlock[] {
       typeLabelBn: 'আবশ্যিক ফিল্ড',
       enabled: true,
       mandatory: true,
+      validateBdPhone: true,
     },
     {
       id: 'chk-address',
@@ -639,6 +781,59 @@ export function buildCheckoutStartingBlocks(): StorePageBlock[] {
 export function buildOrderSuccessStartingBlocks(): StorePageBlock[] {
   return [
     {
+      id: 'success-headline',
+      type: 'success_headline',
+      nameBn: 'সাকসেস শিরোনাম',
+      typeLabelBn: 'সাকসেস ব্লক',
+      enabled: true,
+      heading: 'অর্ডার সফল হয়েছে!',
+      body: 'ধন্যবাদ! আপনার অর্ডারটি আমরা পেয়ে গেছি।',
+      useStoreNative: true,
+    },
+    {
+      id: 'success-rotating-messages',
+      type: 'success_rotating_messages',
+      nameBn: 'ঘূর্ণায়মান বার্তা (সাকসেস কার্ড)',
+      typeLabelBn: 'সাকসেস ব্লক',
+      enabled: true,
+      heading: 'ঘূর্ণায়মান বার্তা',
+      steps: [
+        'রিভিউ দিতে ভুলবেন না',
+        'অর্ডার ট্র্যাক করুন যেকোনো সময়',
+        'সাহায্যে কল করুন: 01887-713212',
+        'আবার স্বাগতম KenaX BD-তে',
+      ],
+      useStoreNative: true,
+    },
+    {
+      id: 'success-order-number',
+      type: 'success_order_number',
+      nameBn: 'অর্ডার নম্বর',
+      typeLabelBn: 'সাকসেস ব্লক',
+      enabled: true,
+      heading: 'অর্ডার আইডি',
+      useStoreNative: true,
+    },
+    {
+      id: 'success-payment-summary',
+      type: 'success_payment_summary',
+      nameBn: 'পেমেন্ট সারসংক্ষেপ',
+      typeLabelBn: 'সাকসেস ব্লক',
+      enabled: true,
+      heading: 'পেমেন্ট সারসংক্ষেপ',
+      useStoreNative: true,
+    },
+    {
+      id: 'success-delivery-eta',
+      type: 'success_delivery_eta',
+      nameBn: 'ডেলিভারি সময় (ETA)',
+      typeLabelBn: 'সাকসেস ব্লক',
+      enabled: true,
+      heading: 'সম্ভাব্য ডেলিভারি সময়',
+      body: '',
+      useStoreNative: true,
+    },
+    {
       id: 'success-product-info',
       type: 'success_product_info',
       nameBn: 'প্রোডাক্টের তথ্য',
@@ -677,7 +872,9 @@ export function buildOrderSuccessStartingBlocks(): StorePageBlock[] {
       typeLabelBn: 'বাটন',
       enabled: true,
       buttonLabel: 'অর্ডার ট্র্যাক করুন',
+      primaryButtonDest: 'track',
       secondaryButtonLabel: 'আরও শপিং করুন',
+      secondaryButtonDest: 'shop',
       useStoreNative: true,
     },
   ];
@@ -735,6 +932,7 @@ export function buildHeaderStartingBlocks(
       nameBn: 'ট্রাস্ট স্ট্রিপ',
       typeLabelBn: 'হেডার এলিমেন্ট',
       enabled: trustOn,
+      body: s.headerTrustStripText || '',
       useStoreNative: true,
     },
   ];
@@ -889,7 +1087,7 @@ export function resolvePageBlocks(
   const stored = settings?.storePageBuilder?.[pageKey];
   if (Array.isArray(stored) && stored.length > 0) {
     // Sync top-level mirrored switches on native blocks so external edits stay consistent
-    return stored.map((block) => {
+    const mapped = stored.map((block) => {
       if (pageKey === 'checkout' && block.mandatory) {
         return { ...block, enabled: true, mandatory: true };
       }
@@ -917,6 +1115,75 @@ export function resolvePageBlocks(
       }
       return block;
     });
+    const deletedForPage = new Set<string>(
+      settings?.storePageBuilder?.deletedBlockIds?.[pageKey] || []
+    );
+
+    if (pageKey === 'home') {
+      let nextHome = [...mapped];
+      if (
+        !nextHome.some((b) => b.type === 'category_showcase') &&
+        !deletedForPage.has('home-category-showcase')
+      ) {
+        const defaultCat = buildHomeStartingBlocks(settings).find(
+          (b) => b.id === 'home-category-showcase'
+        );
+        if (defaultCat) {
+          const heroIdx = nextHome.findIndex((b) => b.type === 'hero_slider');
+          if (heroIdx >= 0) {
+            nextHome.splice(heroIdx + 1, 0, defaultCat);
+          } else {
+            nextHome.unshift(defaultCat);
+          }
+        }
+      }
+      if (
+        !nextHome.some((b) => b.type === 'why_shop_with_us') &&
+        !deletedForPage.has('home-why-shop')
+      ) {
+        const defaultWhy = buildHomeStartingBlocks(settings).find(
+          (b) => b.id === 'home-why-shop'
+        );
+        if (defaultWhy) {
+          nextHome.push(defaultWhy);
+        }
+      }
+      return nextHome;
+    }
+
+    // Ensure newly added native Order Success blocks are present for existing stores (unless deleted)
+    if (pageKey === 'orderSuccess') {
+      const defaults = buildOrderSuccessStartingBlocks();
+      const missingPrefix: StorePageBlock[] = [];
+      for (const def of defaults) {
+        if (
+          (def.type === 'success_headline' ||
+            def.type === 'success_rotating_messages' ||
+            def.type === 'success_order_number' ||
+            def.type === 'success_payment_summary' ||
+            def.type === 'success_delivery_eta') &&
+          !mapped.some((b) => b.type === def.type) &&
+          !deletedForPage.has(def.id)
+        ) {
+          missingPrefix.push(def);
+        }
+      }
+      if (missingPrefix.length > 0) {
+        return [...missingPrefix, ...mapped];
+      }
+    }
+
+    if (pageKey === 'header') {
+      return mapped.map((blk) =>
+        blk.type === 'header_trust_strip' &&
+        blk.body === undefined &&
+        typeof settings?.headerTrustStripText === 'string'
+          ? { ...blk, body: settings.headerTrustStripText }
+          : blk
+      );
+    }
+
+    return mapped;
   }
 
   switch (pageKey) {
@@ -961,10 +1228,12 @@ export function getAddableBlockOptions(
     case 'home':
       return [
         { key: 'hero_slider', labelBn: 'হিরো স্লাইডার', type: 'hero_slider' },
+        { key: 'category_showcase', labelBn: 'ক্যাটাগরি অনুযায়ী শপ করুন', type: 'category_showcase' },
         { key: 'top_offer_bar', labelBn: 'টপ অফার বার / অ্যানাউন্সমেন্ট', type: 'top_offer_bar' },
         { key: 'product_slider', labelBn: 'পণ্য স্লাইডার', type: 'product_slider' },
         { key: 'mid_promo_banner', labelBn: 'মিড প্রোমো ব্যানার', type: 'mid_promo_banner' },
         { key: 'promo_grid', labelBn: 'প্রোমো কার্ড (গ্রিড)', type: 'promo_grid' },
+        { key: 'why_shop_with_us', labelBn: 'Why Shop at KenaX BD', type: 'why_shop_with_us' },
         { key: 'text_announcement', labelBn: 'টেক্সট / অ্যানাউন্সমেন্ট ব্লক', type: 'text_announcement' },
       ];
     case 'product':
@@ -1138,6 +1407,31 @@ export function createBlockFromOption(
         ownerAdded: true,
         mobileNavAction: option.mobileNavAction || 'shop',
       };
+    case 'category_showcase':
+      return {
+        id: uid,
+        type: 'category_showcase',
+        nameBn: `ক্যাটাগরি অনুযায়ী শপ করুন${suffix}`,
+        typeLabelBn: 'ক্যাটাগরি শোকেস',
+        enabled: true,
+        ownerAdded: true,
+        heading: 'ক্যাটাগরি অনুযায়ী শপ করুন',
+        selectedCategoryNames: [],
+      };
+    case 'why_shop_with_us':
+      return {
+        id: uid,
+        type: 'why_shop_with_us',
+        nameBn: `Why Shop at KenaX BD${suffix}`,
+        typeLabelBn: 'ট্রাস্ট সেকশন',
+        enabled: true,
+        ownerAdded: true,
+        heading: 'Why Shop at KenaX BD',
+        whyShopItems: DEFAULT_WHY_SHOP_ITEMS.map((item, i) => ({
+          ...item,
+          id: `${uid}-w${i + 1}`,
+        })),
+      };
     default:
       return {
         id: uid,
@@ -1148,6 +1442,62 @@ export function createBlockFromOption(
         ownerAdded: true,
       };
   }
+}
+
+/**
+ * Duplicates a block right beneath the original with an independent ID and cloned payload.
+ */
+export function duplicatePageBlock(
+  blocks: StorePageBlock[],
+  blockId: string,
+  settings?: Partial<SiteSettings> | null
+): { nextBlocks: StorePageBlock[]; duplicatedId: string | null } {
+  const idx = blocks.findIndex((b) => b.id === blockId);
+  if (idx < 0) return { nextBlocks: blocks, duplicatedId: null };
+  const orig = blocks[idx];
+  const uid = `blk-copy-${orig.type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const cloned: StorePageBlock = JSON.parse(JSON.stringify(orig));
+  cloned.id = uid;
+  cloned.nameBn = `${orig.nameBn} (কপি)`;
+  cloned.ownerAdded = true;
+  cloned.mandatory = false;
+
+  // Hydrate standalone payload when duplicating a native homepage block so the copy can be edited independently
+  if (orig.useStoreNative) {
+    cloned.useStoreNative = false;
+    if (orig.type === 'hero_slider' && !cloned.heroSlidesData) {
+      cloned.heroSlidesData = Array.isArray(settings?.heroBanners)
+        ? settings!.heroBanners!.map((slide, sIdx) => ({ ...slide, id: `${uid}-s${sIdx + 1}` }))
+        : [];
+    } else if (orig.type === 'mid_promo_banner' && !cloned.bannerData) {
+      cloned.bannerData = normalizeMidPromoBanner(
+        settings?.flashSaleBanner || DEFAULT_FLASH_SALE_BANNER
+      );
+    } else if (orig.type === 'promo_grid' && !cloned.promoGridData) {
+      cloned.promoGridData = settings?.promoGrid
+        ? JSON.parse(JSON.stringify(settings.promoGrid))
+        : { enabled: true, layout: 'classic_1_2', showOnDesktop: true, showOnMobile: true, banners: [] };
+    } else if (orig.type === 'top_offer_bar' && !cloned.topOfferBarData) {
+      cloned.topOfferBarData = {
+        text: settings?.announcementBarText || '',
+        bgColor: settings?.announcementBarBgColor || '#0F766E',
+        style: settings?.announcementBarStyle || 'normal',
+      };
+    } else if (orig.type === 'product_slider') {
+      const src = cloned.sliderData?.source;
+      if (src === 'tabbed_section1' || src === 'tabbed_section2') {
+        cloned.sliderData = {
+          title: cloned.sliderData?.title || orig.nameBn,
+          source: src === 'tabbed_section2' ? 'best_sell' : 'popular',
+          limit: cloned.sliderData?.limit || 12,
+        };
+      }
+    }
+  }
+
+  const nextBlocks = [...blocks];
+  nextBlocks.splice(idx + 1, 0, cloned);
+  return { nextBlocks, duplicatedId: uid };
 }
 
 /**
@@ -1176,13 +1526,28 @@ export function reorderBlocksList<T>(list: T[], fromIndex: number, toIndex: numb
 export function buildPageBuilderSettingsPatch(
   currentSettings: SiteSettings,
   pageKey: Exclude<StoreDesignPageKey, 'productCard'>,
-  nextBlocks: StorePageBlock[]
+  nextBlocks: StorePageBlock[],
+  newlyDeletedBlockId?: string
 ): Partial<SiteSettings> {
   const currentBuilder: StorePageBuilderState = currentSettings.storePageBuilder || {};
+  const prevDeletedMap = currentBuilder.deletedBlockIds || {};
+  const prevDeletedForPage = Array.isArray(prevDeletedMap[pageKey]) ? prevDeletedMap[pageKey]! : [];
+  const nextDeletedForPage = newlyDeletedBlockId
+    ? Array.from(new Set([...prevDeletedForPage, newlyDeletedBlockId]))
+    : prevDeletedForPage;
+
   const patch: Partial<SiteSettings> = {
     storePageBuilder: {
       ...currentBuilder,
       [pageKey]: nextBlocks,
+      ...(nextDeletedForPage.length > 0
+        ? {
+            deletedBlockIds: {
+              ...prevDeletedMap,
+              [pageKey]: nextDeletedForPage,
+            },
+          }
+        : {}),
       updatedAt: new Date().toISOString(),
     },
   };
@@ -1242,7 +1607,22 @@ export function buildPageBuilderSettingsPatch(
       } else if (blk.type === 'header_trust_strip') {
         patch.showHeaderTrustStrip = blk.enabled;
         patch.showTrustBadgesStrip = blk.enabled;
+        if (typeof blk.body === 'string') {
+          patch.headerTrustStripText = blk.body;
+        }
       }
+    }
+  }
+
+  if (pageKey === 'product') {
+    const infoBlk = nextBlocks.find((b) => b.type === 'product_info');
+    if (
+      infoBlk &&
+      typeof infoBlk.lowStockThreshold === 'number' &&
+      Number.isFinite(infoBlk.lowStockThreshold) &&
+      infoBlk.lowStockThreshold >= 0
+    ) {
+      patch.lowStockThreshold = Math.round(infoBlk.lowStockThreshold);
     }
   }
 

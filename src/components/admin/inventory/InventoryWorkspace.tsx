@@ -25,6 +25,10 @@ import {
 } from 'lucide-react';
 import { Order, Product, StaffUser, StockLog, StockMovementType, Supplier, UserRole } from '../../../types';
 import { useLanguage } from '../../../context/LanguageContext';
+import {
+  MobileActionOverflowMenu,
+  type MobileOverflowActionItem,
+} from '../MobileActionOverflowMenu';
 import { getOptimizedImageUrl, handleImageError } from '../../../utils/imageOptimizer';
 import { fetchStockLogsPage, type PaginatedResult } from '../../../lib/firestorePagination';
 import { adminDataCache } from '../../../lib/adminCache';
@@ -47,6 +51,7 @@ import {
   StockMovementChartCard,
 } from './InventoryCharts';
 import { AdjustStockDrawer, StockAdjustmentPayload } from './AdjustStockDrawer';
+import { resolveOrderByAnyId } from '../../../utils/orderIntegrityAudit';
 import { useHistoryModal } from '../../../utils/navigationHistory';
 
 export interface InventoryWorkspaceProps {
@@ -782,7 +787,8 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Desktop Actions (all visible on md+) */}
+          <div className="hidden md:flex flex-wrap items-center gap-2">
             {activeSubTab === 'skus' && selectedVerifyIds.size > 0 && (
               <button
                 type="button"
@@ -836,6 +842,74 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
               </button>
             )}
           </div>
+
+          {/* Mobile Actions: Primary Button + Single Overflow Menu ("⋯") */}
+          <div className="flex md:hidden items-center gap-2 w-full sm:w-auto justify-end">
+            {activeSubTab === 'skus' && selectedVerifyIds.size > 0 ? (
+              <button
+                type="button"
+                onClick={openBulkVerifyQueue}
+                className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#F2A007] hover:bg-[#D98E04] px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>
+                  {isBn
+                    ? `একাধিক যাচাই (${formatInvNumber(selectedVerifyIds.size, true)})`
+                    : `Bulk Verify (${selectedVerifyIds.size})`}
+                </span>
+              </button>
+            ) : activeSubTab === 'skus' ? (
+              <button
+                type="button"
+                onClick={() => exportInventoryToCsv(filteredRows, isBn)}
+                className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] px-3.5 py-2 text-xs font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="h-4 w-4 shrink-0" />
+                <span>{isBn ? 'CSV রপ্তানি' : 'Export CSV'}</span>
+              </button>
+            ) : null}
+
+            <MobileActionOverflowMenu
+              testId="inventory-mobile-overflow"
+              ariaLabel={isBn ? 'ইনভেন্টরির আরও অ্যাকশন' : 'More inventory actions'}
+              sheetTitle={isBn ? 'ইনভেন্টরি অ্যাকশন' : 'Inventory Actions'}
+              items={([
+                ...(activeSubTab === 'skus' && selectedVerifyIds.size > 0
+                  ? [
+                      {
+                        id: 'export-csv',
+                        label: isBn ? 'CSV রপ্তানি করুন' : 'Export CSV',
+                        icon: <Download className="h-4 w-4 text-[#0F766E]" />,
+                        onClick: () => exportInventoryToCsv(filteredRows, isBn),
+                      },
+                    ]
+                  : []),
+                ...(activeSubTab === 'skus'
+                  ? [
+                      {
+                        id: 'print-inventory',
+                        label: isBn ? 'তালিকা প্রিন্ট করুন' : 'Print List',
+                        icon: <Printer className="h-4 w-4 text-slate-600 dark:text-slate-300" />,
+                        onClick: () => window.print(),
+                      },
+                    ]
+                  : []),
+                ...(activeSubTab === 'history' && logSearchQuery
+                  ? [
+                      {
+                        id: 'clear-history-filter',
+                        label: isBn ? `ফিল্টার সরান (${logSearchQuery})` : `Clear (${logSearchQuery})`,
+                        icon: <RotateCcw className="h-4 w-4 text-[#0F766E]" />,
+                        onClick: () => {
+                          setLogSearchQuery('');
+                          setLogTypeFilter('all');
+                        },
+                      },
+                    ]
+                  : []),
+              ] satisfies MobileOverflowActionItem[])}
+            />
+          </div>
         </div>
 
         {activeSubTab === 'skus' ? (
@@ -887,12 +961,12 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:flex-wrap items-stretch md:items-center gap-2 shrink-0">
                 <select
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
                   aria-label={isBn ? 'ক্যাটাগরি ফিল্টার' : 'Filter by category'}
-                  className="flex-1 sm:flex-none rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="w-full md:w-auto min-w-0 min-h-[40px] md:min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   <option value="all">{isBn ? 'সকল ক্যাটাগরি' : 'All Categories'}</option>
                   {uniqueCategories.map((c) => (
@@ -906,7 +980,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
                   aria-label={isBn ? 'স্টক অবস্থা ফিল্টার' : 'Filter by status'}
-                  className="flex-1 sm:flex-none rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="w-full md:w-auto min-w-0 min-h-[40px] md:min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   <option value="all">{isBn ? 'সকল অবস্থা' : 'All Statuses'}</option>
                   <option value="healthy">
@@ -1141,6 +1215,10 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                                   ? isBn
                                     ? `~${formatInvNumber(row.estimatedDaysOfStock, true)} দিন`
                                     : `~${row.estimatedDaysOfStock}d`
+                                  : row.isUnverified
+                                  ? isBn
+                                    ? 'যাচাই বাকি'
+                                    : 'Unverified'
                                   : '—'}
                               </td>
 
@@ -1333,6 +1411,10 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                               ? isBn
                                 ? `~${formatInvNumber(row.estimatedDaysOfStock, true)} দিন`
                                 : `~${row.estimatedDaysOfStock}d`
+                              : row.isUnverified
+                              ? isBn
+                                ? 'যাচাই বাকি'
+                                : 'Unverified'
                               : '—'}
                           </span>
                           <span className="font-mono tabular-nums">
@@ -1660,16 +1742,35 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                                   {log.reason}
                                 </div>
                                 <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
-                                  {log.orderId && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onNavigateToOrdersWithSearch?.(log.orderId!)}
-                                      className="inline-flex items-center gap-1 font-mono font-bold text-[#0F766E] hover:underline cursor-pointer"
-                                    >
-                                      <span>#{log.orderId}</span>
-                                      <ExternalLink className="h-3 w-3" />
-                                    </button>
-                                  )}
+                                  {log.orderId && (() => {
+                                    const matchedOrder = resolveOrderByAnyId(orders, log.orderId);
+                                    if (matchedOrder) {
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={() => onNavigateToOrdersWithSearch?.(matchedOrder.id)}
+                                          className="inline-flex items-center gap-1 font-mono font-bold text-[#0F766E] hover:underline cursor-pointer"
+                                        >
+                                          <span>#{matchedOrder.id}</span>
+                                          <ExternalLink className="h-3 w-3" />
+                                        </button>
+                                      );
+                                    }
+                                    return (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10.5px] font-bold"
+                                        title={
+                                          isBn
+                                            ? `অর্ডার #${log.orderId} অর্ডার তালিকায় নেই`
+                                            : `Order #${log.orderId} not found in Orders`
+                                        }
+                                      >
+                                        <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
+                                        <span className="font-mono">#{log.orderId}</span>
+                                        <span>{isBn ? 'পাওয়া যাচ্ছে না' : 'Not found'}</span>
+                                      </span>
+                                    );
+                                  })()}
                                   {log.supplierName && (
                                     <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
                                       <Building2 className="h-3 w-3" />
@@ -1738,16 +1839,28 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                             <span>
                               {log.staffName} ({log.staffRole})
                             </span>
-                            {log.orderId && (
-                              <button
-                                type="button"
-                                onClick={() => onNavigateToOrdersWithSearch?.(log.orderId!)}
-                                className="inline-flex items-center gap-1 font-mono font-bold text-[#0F766E] cursor-pointer"
-                              >
-                                #{log.orderId}
-                                <ExternalLink className="h-3 w-3" />
-                              </button>
-                            )}
+                            {log.orderId && (() => {
+                              const matchedOrder = resolveOrderByAnyId(orders, log.orderId);
+                              if (matchedOrder) {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateToOrdersWithSearch?.(matchedOrder.id)}
+                                    className="inline-flex items-center gap-1 font-mono font-bold text-[#0F766E] cursor-pointer"
+                                  >
+                                    #{matchedOrder.id}
+                                    <ExternalLink className="h-3 w-3" />
+                                  </button>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10.5px] font-bold">
+                                  <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
+                                  <span className="font-mono">#{log.orderId}</span>
+                                  <span>{isBn ? 'পাওয়া যাচ্ছে না' : 'Not found'}</span>
+                                </span>
+                              );
+                            })()}
                           </div>
                         </div>
                       );

@@ -14,6 +14,7 @@ import { hasPermission } from './permissions.ts';
 import {
   createAccountingId,
   saveAccountingIncome,
+  syncSingleOrderToAccountingLedger,
   type AccountingActor,
 } from './accountingService.ts';
 import {
@@ -183,12 +184,14 @@ export async function executeSingleCodCollect(params: {
   await updateOrderInDB(order.id, orderPatch);
   onOptimisticOrderUpdate?.(order.id, orderPatch);
 
-  // 4. Write Accounting Income entry dated on the collection date (non-blocking fail-safe log)
+  // 4. Write Accounting Income entry dated on the collection date + settle COD pending offset
+  const accActor = buildAccountingActor(actor);
   try {
-    await saveAccountingIncome(accountingIncome, false, buildAccountingActor(actor));
+    await saveAccountingIncome(accountingIncome, false, accActor);
   } catch (err) {
     console.warn('[COD Collection] Accounting income sync warning:', err);
   }
+  await syncSingleOrderToAccountingLedger({ ...order, ...orderPatch }, accActor);
 
   // 5. Write Activity Audit Log
   await logActivityToDB({
@@ -280,7 +283,8 @@ export async function executeBulkCodCollect(params: {
   const { batchId, grandTotal, collectedAt, items } = serverRes.data;
   const accActor = buildAccountingActor(actor);
 
-  // 3. Commit every order patch + Accounting income entry
+  // 3. Commit every order patch + Accounting income entry + COD pending offset sync
+  const ordersById = new Map(orders.map((o) => [o.id, o]));
   for (const item of items) {
     await updateOrderInDB(item.orderId, item.orderPatch);
     onOptimisticOrderUpdate?.(item.orderId, item.orderPatch);
@@ -288,6 +292,10 @@ export async function executeBulkCodCollect(params: {
       await saveAccountingIncome(item.accountingIncome, false, accActor);
     } catch (err) {
       console.warn(`[COD Bulk ${batchId}] Accounting sync warning for #${item.orderId}:`, err);
+    }
+    const baseOrder = ordersById.get(item.orderId);
+    if (baseOrder) {
+      await syncSingleOrderToAccountingLedger({ ...baseOrder, ...item.orderPatch }, accActor);
     }
   }
 
@@ -385,12 +393,14 @@ export async function executeCodReversal(params: {
   await updateOrderInDB(order.id, orderPatch);
   onOptimisticOrderUpdate?.(order.id, orderPatch);
 
-  // 4. Write negative Accounting adjustment entry for reconciliation
+  // 4. Write negative Accounting adjustment entry + restore COD pending offset
+  const accActor = buildAccountingActor(actor);
   try {
-    await saveAccountingIncome(accountingReversal, false, buildAccountingActor(actor));
+    await saveAccountingIncome(accountingReversal, false, accActor);
   } catch (err) {
     console.warn('[COD Reversal] Accounting reversal sync warning:', err);
   }
+  await syncSingleOrderToAccountingLedger({ ...order, ...orderPatch }, accActor);
 
   // 5. Write Activity Audit Log
   await logActivityToDB({

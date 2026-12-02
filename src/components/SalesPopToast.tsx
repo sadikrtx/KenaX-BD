@@ -57,6 +57,13 @@ export const SalesPopToast: React.FC<SalesPopToastProps> = ({
   const [isHoveredOrTouched, setIsHoveredOrTouched] = useState(false);
   const [imgFailedMap, setImgFailedMap] = useState<Record<string, boolean>>({});
   const [timeTick, setTimeTick] = useState(0);
+  const isPreviewMode = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('previewSalesPop') === '1';
+    } catch {
+      return false;
+    }
+  }, []);
 
   const suppressed = isSalesPopSuppressedOnView({
     currentView,
@@ -100,11 +107,11 @@ export const SalesPopToast: React.FC<SalesPopToastProps> = ({
 
   // Fetch public feed from server (strictly zero-PII masked items + owner settings)
   const loadFeed = useCallback(async () => {
-    const data = await fetchPublicSalesPopFeed();
+    const data = await fetchPublicSalesPopFeed(isPreviewMode);
     if (!data) return;
     setConfig(data.config);
     setRawItems(data.items);
-  }, []);
+  }, [isPreviewMode]);
 
   useEffect(() => {
     loadFeed();
@@ -222,6 +229,14 @@ export const SalesPopToast: React.FC<SalesPopToastProps> = ({
       return;
     }
 
+    if (isPreviewMode) {
+      setIsVisible(true);
+      schedulePhase('visible', Math.max(4, config.displayDurationSeconds) * 1000);
+      return () => {
+        clearActiveTimer();
+      };
+    }
+
     // Check active snooze from sessionStorage
     let snoozeRemainingMs = 0;
     try {
@@ -247,6 +262,7 @@ export const SalesPopToast: React.FC<SalesPopToastProps> = ({
       clearActiveTimer();
     };
   }, [
+    isPreviewMode,
     suppressed,
     config?.enabled,
     config?.initialDelaySeconds,

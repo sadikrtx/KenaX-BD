@@ -1,6 +1,9 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   setLogLevel,
   doc,
   getDoc,
@@ -151,9 +154,26 @@ if (typeof window !== 'undefined') {
   };
 }
 
-// Initialize the configured Cloud Firestore database (`(default)`) with Firebase v11 defaults
-// (`experimentalAutoDetectLongPolling: true` and Fetch streams enabled by default)
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Initialize the configured Cloud Firestore database (`(default)`) with persistent IndexedDB cache
+// so repeat visits and reloads render cached collections in <20ms while syncing live in background.
+export const db = (() => {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      // Fallback if Firestore was already initialized (e.g. HMR or secondary module evaluation)
+    }
+  }
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+})();
 
 // Lightweight 60s TTL tombstone caches to prevent nested `getDocs(deleted*)` scans on every onSnapshot emit
 const TOMBSTONE_CACHE_TTL_MS = 60_000;
@@ -1196,7 +1216,58 @@ export async function resolveProductVideoMedia(mediaUrl: string): Promise<string
   return '';
 }
 
-// Batch resolve all media URLs in a product object
+// Synchronously swap any already-cached media:// URLs so UI can render in 0ms without awaiting Firestore
+export function applySyncCachedProductImages(product: Product): Product {
+  if (!product) return product;
+  let changed = false;
+
+  const images = Array.isArray(product.images)
+    ? product.images.map((img) => {
+        if (typeof img === 'string' && img.startsWith('media://')) {
+          const cached = getSynchronouslyResolvedMedia(img);
+          if (cached) {
+            changed = true;
+            return cached;
+          }
+        }
+        return img;
+      })
+    : product.images;
+
+  const colors = Array.isArray(product.colors)
+    ? product.colors.map((c) => {
+        if (c?.imageUrl && c.imageUrl.startsWith('media://')) {
+          const cached = getSynchronouslyResolvedMedia(c.imageUrl);
+          if (cached) {
+            changed = true;
+            return { ...c, imageUrl: cached };
+          }
+        }
+        return c;
+      })
+    : product.colors;
+
+  return changed ? { ...product, images, colors } : product;
+}
+
+// Fast catalog-list resolver: resolves ONLY the primary thumbnail (images[0]) so grids paint rapidly
+// Full gallery images (images[1..N] & color swatches) resolve on demand when opening ProductPageView / Editor.
+export async function resolveProductPrimaryThumbnail(product: Product): Promise<Product> {
+  if (!product) return product;
+  const syncProduct = applySyncCachedProductImages(product);
+  const firstImg = Array.isArray(syncProduct.images) ? syncProduct.images[0] : undefined;
+  if (typeof firstImg === 'string' && firstImg.startsWith('media://')) {
+    const resolvedFirst = await resolveOriginalImageMedia(firstImg, syncProduct.id);
+    if (resolvedFirst && resolvedFirst !== firstImg) {
+      const nextImages = [...(syncProduct.images || [])];
+      nextImages[0] = resolvedFirst;
+      return { ...syncProduct, images: nextImages };
+    }
+  }
+  return syncProduct;
+}
+
+// Batch resolve all media URLs in a product object (used on Product Page / Landing Page / Product Editor)
 export async function resolveProductOriginalImages(product: Product): Promise<Product> {
   if (!product) return product;
 
@@ -1260,18 +1331,20 @@ export async function fetchServerDeletedIds(): Promise<string[]> {
 
 // Fetch products directly from Cloud Firestore (Single Source of Truth)
 export async function getProductsFromDB(): Promise<Product[]> {
-  const firestoreDeletedIds = await getCachedDeletedProductIds();
-  const deletedSet = new Set<string>(firestoreDeletedIds);
-
   const firestoreItems: Product[] = [];
+  let deletedSet = new Set<string>(deletedProductsCache?.ids || []);
   try {
     const colRef = collection(db, 'products');
-    const snapshot = await getDocs(colRef);
+    const [snapshot, firestoreDeletedIds] = await Promise.all([
+      getDocs(colRef),
+      getCachedDeletedProductIds().catch(() => deletedProductsCache?.ids || []),
+    ]);
+    deletedSet = new Set<string>(firestoreDeletedIds);
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as Product;
       const id = data?.id || docSnap.id;
       if (data && id && !deletedSet.has(id)) {
-        firestoreItems.push({ ...data, id });
+        firestoreItems.push(applySyncCachedProductImages({ ...data, id }));
       }
     });
   } catch (err) {
@@ -1290,11 +1363,10 @@ export async function getProductsFromDB(): Promise<Product[]> {
         )
       );
     }
-    const resolvedSeed = await Promise.all(baseline.map((p) => resolveProductOriginalImages(p)));
-    return resolvedSeed;
+    return baseline.map(applySyncCachedProductImages);
   }
 
-  const resolved = await Promise.all(firestoreItems.map((p) => resolveProductOriginalImages(p)));
+  const resolved = await Promise.all(firestoreItems.map((p) => resolveProductPrimaryThumbnail(p)));
   return resolved.sort(
     (a, b) => new Date(b.createdAt || b.updatedAt || 0).getTime() - new Date(a.createdAt || a.updatedAt || 0).getTime()
   );
@@ -1425,29 +1497,61 @@ export async function deleteProductFromDB(productId: string): Promise<void> {
 }
 
 // Subscribe to real-time products updates directly from Cloud Firestore (Single Source of Truth)
+// SPEED PASS: emits snapshot IMMEDIATELY (<5ms) with cached thumbnails, then resolves tombstones
+// and primary thumbnails (images[0] only) non-blockingly in the background.
 export function subscribeToProducts(onProductsChanged: (products: Product[]) => void): Unsubscribe {
   try {
     const colRef = collection(db, 'products');
+    let snapshotSeq = 0;
     return onSnapshot(
       colRef,
-      async (snapshot) => {
-        const firestoreDeletedIds = await getCachedDeletedProductIds();
-        const deletedSet = new Set<string>(firestoreDeletedIds);
+      (snapshot) => {
+        const seq = ++snapshotSeq;
+        const cachedDeletedSet = new Set<string>(deletedProductsCache?.ids || []);
 
-        const firestoreItems: Product[] = [];
+        const immediateItems: Product[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as Product;
           const id = data?.id || docSnap.id;
-          if (data && id && !deletedSet.has(id)) {
-            firestoreItems.push({ ...data, id });
+          if (data && id && !cachedDeletedSet.has(id)) {
+            immediateItems.push(applySyncCachedProductImages({ ...data, id }));
           }
         });
-
-        const fullyResolved = await Promise.all(firestoreItems.map((p) => resolveProductOriginalImages(p)));
-        fullyResolved.sort(
+        immediateItems.sort(
           (a, b) => new Date(b.createdAt || b.updatedAt || 0).getTime() - new Date(a.createdAt || a.updatedAt || 0).getTime()
         );
-        onProductsChanged(fullyResolved);
+
+        // 1. Immediate non-blocking emit so storefront paints products right away
+        onProductsChanged(immediateItems);
+
+        // 2. Background pass: reconcile deletion tombstones + resolve primary thumbnails (images[0])
+        const hasUnresolvedPrimary = immediateItems.some(
+          (p) => typeof p.images?.[0] === 'string' && p.images[0].startsWith('media://')
+        );
+        const tombstonesStale =
+          !deletedProductsCache || Date.now() - deletedProductsCache.fetchedAt >= TOMBSTONE_CACHE_TTL_MS;
+
+        if (!hasUnresolvedPrimary && !tombstonesStale) return;
+
+        Promise.all([
+          tombstonesStale ? getCachedDeletedProductIds().catch(() => []) : Promise.resolve(deletedProductsCache?.ids || []),
+          hasUnresolvedPrimary
+            ? Promise.all(immediateItems.map((p) => resolveProductPrimaryThumbnail(p)))
+            : Promise.resolve(immediateItems),
+        ])
+          .then(([deletedIds, thumbResolved]) => {
+            if (seq !== snapshotSeq) return;
+            const deletedSet = new Set<string>(deletedIds);
+            const filtered =
+              deletedSet.size > 0 ? thumbResolved.filter((p) => !deletedSet.has(p.id)) : thumbResolved;
+            const changed =
+              filtered.length !== immediateItems.length ||
+              filtered.some((p, i) => p !== immediateItems[i]);
+            if (changed) {
+              onProductsChanged(filtered);
+            }
+          })
+          .catch(() => {});
       },
       (error) => {
         console.error('[KenaX BD] Products real-time listener error:', error);
@@ -2129,17 +2233,33 @@ export async function fetchSingleOrderFromDB(orderIdOrQuery: string): Promise<Or
  * Verified public Track Order lookup via server endpoint (requires BOTH Order ID AND matching phone).
  * Keeps Firestore `orders` collection closed to unauthenticated public reads while allowing guest tracking.
  */
-export async function trackOrderViaServer(orderId: string, phone: string): Promise<Order | null> {
+export async function trackOrderViaServer(
+  orderId: string,
+  phone: string,
+  customerContext?: {
+    accountPhone?: string;
+    customerId?: string;
+    customerEmail?: string;
+  }
+): Promise<Order | null> {
   try {
     const normalizedId = orderId.trim().toUpperCase();
+    const custToken = getCustomerSessionToken();
     const res = await fetch('/api/staff-auth/track-order', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...(custToken ? { Authorization: `Bearer ${custToken}` } : {}),
         ...getEnvApiHeaders(),
       },
-      body: JSON.stringify({ orderId: normalizedId, phone: phone.trim() }),
+      body: JSON.stringify({
+        orderId: normalizedId,
+        phone: phone.trim(),
+        ...(customerContext?.accountPhone ? { accountPhone: customerContext.accountPhone.trim() } : {}),
+        ...(customerContext?.customerId ? { customerId: customerContext.customerId.trim() } : {}),
+        ...(customerContext?.customerEmail ? { customerEmail: customerContext.customerEmail.trim() } : {}),
+      }),
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -4175,7 +4295,7 @@ export async function logActivityToDB(
 
 export function subscribeToActivityLogs(
   onLogsChanged: (logs: ActivityLog[]) => void,
-  maxLimit: number = 1000
+  maxLimit: number = 50
 ): Unsubscribe {
   return subscribeWhenFirebaseAuthenticated(() => {
     try {
@@ -4627,7 +4747,7 @@ export async function getCartActivitiesFromDB(maxLimit: number = 100): Promise<i
 export function subscribeToCartActivities(
   onData: (items: import('../types').CartActivity[]) => void,
   onError?: (err: any) => void,
-  maxLimit: number = 100
+  maxLimit: number = 50
 ): () => void {
   if (isQuotaExceededFlag) return () => {};
   return subscribeWhenFirebaseAuthenticated(() => {

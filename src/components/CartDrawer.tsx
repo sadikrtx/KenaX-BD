@@ -782,7 +782,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-white border border-[#EDE7DD] text-xs">
                     <span className="font-semibold text-[#1E7A46] inline-flex items-center gap-1.5">
                       <Tag className="w-3.5 h-3.5" />
-                      {appliedCoupon} (-৳{discountAmount})
+                      {appliedCoupon} (-৳
+                      {language === 'bn'
+                        ? toBanglaDigits(discountAmount.toLocaleString('en-BD'))
+                        : discountAmount.toLocaleString('en-BD')}
+                      )
                     </span>
                     <button
                       type="button"

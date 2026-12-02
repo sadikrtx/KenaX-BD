@@ -755,6 +755,41 @@ export function saveToCappedRecentChecks(
 /**
  * Looks up customer name and our shop's own order history for a normalized 11-digit BD phone number.
  */
+function isFraudCheckTestOrderRecord(o: any): boolean {
+  if (!o) return false;
+  if (
+    o.isTestOrder === true ||
+    o.isTest === true ||
+    String(o.dataMode || '').toLowerCase() === 'test' ||
+    String(o.environment || '').toLowerCase() === 'test'
+  ) {
+    return true;
+  }
+  const name = String(o.customerName || o.deliveryName || '').trim().toLowerCase();
+  if (/^test(\s|$)/.test(name) || name.includes('test customer') || name.includes('টেস্ট')) {
+    return true;
+  }
+  return false;
+}
+
+export function isTestOrZeroRealDeliveryEntry(
+  evaluation: FraudEvaluationResult,
+  ownShopInfo: {
+    isTestCustomerData?: boolean;
+    totalOwnOrders?: number;
+    realDeliveredOwnOrders?: number;
+  }
+): boolean {
+  if (ownShopInfo.isTestCustomerData) return true;
+  if (evaluation.noConfiguredCouriers) return false;
+  const hasRealCourierDeliveries = evaluation.aggregateDelivered > 0;
+  const hasRealOwnDeliveries = (ownShopInfo.realDeliveredOwnOrders || 0) > 0;
+  if (!hasRealCourierDeliveries && !hasRealOwnDeliveries && (ownShopInfo.totalOwnOrders || 0) > 0) {
+    return true;
+  }
+  return false;
+}
+
 export function lookupOwnShopCustomerAndOrders(
   normalizedPhone: string,
   orders?: Order[],
@@ -763,29 +798,44 @@ export function lookupOwnShopCustomerAndOrders(
   knownCustomerName: string | null;
   totalOwnOrders: number;
   deliveredOwnOrders: number;
+  realDeliveredOwnOrders: number;
   cancelledOrReturnedOwnOrders: number;
   activeOwnOrders: number;
+  isTestCustomerData: boolean;
 } {
   if (!normalizedPhone || normalizedPhone.length < 10) {
     return {
       knownCustomerName: null,
       totalOwnOrders: 0,
       deliveredOwnOrders: 0,
+      realDeliveredOwnOrders: 0,
       cancelledOrReturnedOwnOrders: 0,
       activeOwnOrders: 0,
+      isTestCustomerData: false,
     };
   }
 
   const last10 = normalizedPhone.slice(-10);
   let knownCustomerName: string | null = null;
+  let isTestCustomerFlag = false;
 
   if (Array.isArray(customers)) {
     const matchedCustomer = customers.find((c) => {
       const cDigits = toAsciiDigits(String(c.phone || '')).replace(/[^0-9]/g, '');
       return cDigits.length >= 10 && cDigits.slice(-10) === last10;
     });
-    if (matchedCustomer && matchedCustomer.name?.trim()) {
-      knownCustomerName = matchedCustomer.name.trim();
+    if (matchedCustomer) {
+      if (matchedCustomer.name?.trim()) {
+        knownCustomerName = matchedCustomer.name.trim();
+      }
+      if (
+        (matchedCustomer as any).isTest === true ||
+        (matchedCustomer as any).isTestCustomer === true ||
+        String((matchedCustomer as any).dataMode || '').toLowerCase() === 'test' ||
+        /\btest\b|টেস্ট/i.test(String(matchedCustomer.name || ''))
+      ) {
+        isTestCustomerFlag = true;
+      }
     }
   }
 
@@ -811,12 +861,17 @@ export function lookupOwnShopCustomerAndOrders(
   }
 
   let deliveredOwnOrders = 0;
+  let realDeliveredOwnOrders = 0;
   let cancelledOrReturnedOwnOrders = 0;
+  let testOrdersCount = 0;
 
   for (const ord of matchingOrders) {
+    const isTestOrd = isFraudCheckTestOrderRecord(ord);
+    if (isTestOrd) testOrdersCount += 1;
     const st = String(ord.orderStatus || ord.status || '').toLowerCase();
     if (st === 'delivered' || st === 'completed') {
       deliveredOwnOrders += 1;
+      if (!isTestOrd) realDeliveredOwnOrders += 1;
     } else if (st === 'cancelled' || st === 'returned' || st === 'rejected') {
       cancelledOrReturnedOwnOrders += 1;
     }
@@ -827,13 +882,20 @@ export function lookupOwnShopCustomerAndOrders(
     0,
     totalOwnOrders - deliveredOwnOrders - cancelledOrReturnedOwnOrders
   );
+  const allMatchedOrdersAreTest = totalOwnOrders > 0 && testOrdersCount === totalOwnOrders;
+  const isTestCustomerData =
+    isTestCustomerFlag ||
+    allMatchedOrdersAreTest ||
+    /\btest\b|টেস্ট/i.test(String(knownCustomerName || ''));
 
   return {
     knownCustomerName,
     totalOwnOrders,
     deliveredOwnOrders,
+    realDeliveredOwnOrders,
     cancelledOrReturnedOwnOrders,
     activeOwnOrders,
+    isTestCustomerData,
   };
 }
 
@@ -1000,14 +1062,21 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
         knownCustomerName: null,
         totalOwnOrders: 0,
         deliveredOwnOrders: 0,
+        realDeliveredOwnOrders: 0,
         cancelledOrReturnedOwnOrders: 0,
         activeOwnOrders: 0,
+        isTestCustomerData: false,
       };
     }
     const v = validateAndNormalizeBDPhone(activeReport.phone);
     const norm = v.valid ? v.normalized : activeReport.phone;
     return lookupOwnShopCustomerAndOrders(norm, orders, customers);
   }, [activeReport?.phone, orders, customers]);
+
+  const isTestDataProfile = useMemo(
+    () => (evaluation ? isTestOrZeroRealDeliveryEntry(evaluation, ownShopInfo) : false),
+    [evaluation, ownShopInfo]
+  );
 
   const visibleCourierRows = useMemo(() => {
     if (!evaluation) return [];
@@ -1147,7 +1216,7 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {!evaluation.noConfiguredCouriers && evaluation.bandKey !== 'no_data' && (
+                {!evaluation.noConfiguredCouriers && evaluation.bandKey !== 'no_data' && !isTestDataProfile && (
                   <span
                     className={`text-lg font-extrabold tabular-nums ${style.percentText}`}
                   >
@@ -1155,13 +1224,23 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                   </span>
                 )}
                 <span
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${style.badgeBg}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                    isTestDataProfile
+                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                      : style.badgeBg
+                  }`}
                 >
-                  {style.icon}
+                  {isTestDataProfile ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  ) : (
+                    style.icon
+                  )}
                   <span>
-                    {evaluation.noConfiguredCouriers
-                      ? 'কনফিগার করা নেই'
-                      : evaluation.bandLabel}
+                    {isTestDataProfile
+                      ? 'টেস্ট ডেটা — আসল ডেলিভারি হয়নি'
+                      : evaluation.noConfiguredCouriers
+                        ? 'কনফিগার করা নেই'
+                        : evaluation.bandLabel}
                   </span>
                 </span>
               </div>
@@ -1385,13 +1464,23 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                       {activeReport.phone}
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-bold border ${style.badgeBg}`}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-bold border ${
+                        isTestDataProfile
+                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                          : style.badgeBg
+                      }`}
                     >
-                      {style.icon}
+                      {isTestDataProfile ? (
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      ) : (
+                        style.icon
+                      )}
                       <span>
-                        {evaluation.noConfiguredCouriers
-                          ? 'কনফিগার করা নেই'
-                          : evaluation.bandLabel}
+                        {isTestDataProfile
+                          ? 'টেস্ট ডেটা — আসল ডেলিভারি হয়নি'
+                          : evaluation.noConfiguredCouriers
+                            ? 'কনফিগার করা নেই'
+                            : evaluation.bandLabel}
                       </span>
                     </span>
                   </div>
@@ -2063,6 +2152,8 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
           <div className="divide-y divide-slate-100">
             {recentChecks.slice(0, MAX_RECENT_CHECKS).map((item) => {
               const ev = computeFraudEvaluation(item, threshold, advanceFee, evalOptions);
+              const itemOwnInfo = lookupOwnShopCustomerAndOrders(item.phone, orders, customers);
+              const isItemTestOrZeroReal = isTestOrZeroRealDeliveryEntry(ev, itemOwnInfo);
               const isSelected = activeReport?.phone === item.phone;
               return (
                 <button
@@ -2081,18 +2172,26 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
                       {maskCustomerPhone(item.phone)}
                     </span>
                     <span
-                      className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${getBandChipClasses(
-                        ev.bandKey
-                      )}`}
+                      className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                        isItemTestOrZeroReal
+                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                          : getBandChipClasses(ev.bandKey)
+                      }`}
                     >
-                      {ev.noConfiguredCouriers ? 'কনফিগার করা নেই' : ev.bandLabel}
+                      {isItemTestOrZeroReal
+                        ? 'টেস্ট ডেটা — আসল ডেলিভারি হয়নি'
+                        : ev.noConfiguredCouriers
+                          ? 'কনফিগার করা নেই'
+                          : ev.bandLabel}
                     </span>
                     <span className="text-xs sm:text-sm font-semibold text-slate-700 tabular-nums">
-                      {ev.noConfiguredCouriers
-                        ? 'কনফিগার করা নেই'
-                        : ev.bandKey === 'no_data'
-                          ? 'তথ্য নেই'
-                          : `সাফল্যের হার: ${toBanglaDigits(ev.overallSuccessRate)}%`}
+                      {isItemTestOrZeroReal
+                        ? 'আসল ডেলিভারি ০টি'
+                        : ev.noConfiguredCouriers
+                          ? 'কনফিগার করা নেই'
+                          : ev.bandKey === 'no_data'
+                            ? 'তথ্য নেই'
+                            : `সাফল্যের হার: ${toBanglaDigits(ev.overallSuccessRate)}%`}
                     </span>
                   </div>
 

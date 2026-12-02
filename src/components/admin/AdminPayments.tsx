@@ -54,6 +54,7 @@ import {
   executeCodReversal,
   executeSingleCodCollect,
 } from '../../lib/codCollectionService';
+import { CodPaymentsSkeleton } from '../PageSkeletons';
 
 export interface AdminPaymentsProps {
   orders: Order[];
@@ -77,6 +78,7 @@ export interface AdminPaymentsProps {
   settings?: SiteSettings;
   onSelectTab?: (tab: AdminTab) => void;
   onOpenCourierKhata?: (courierKey?: 'all' | 'steadfast' | 'pathao' | 'redx' | 'carrybee') => void;
+  isLoading?: boolean;
 }
 
 type StatusChipFilter =
@@ -217,6 +219,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
   effectivePermissions,
   onSelectTab,
   onOpenCourierKhata,
+  isLoading = false,
 }) => {
   const todayYmd = useMemo(() => getTodayDhakaKey(), []);
 
@@ -839,6 +842,10 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
     statusFilter !== 'all' ||
     ageingFilter !== 'all' ||
     searchQuery.trim().length > 0;
+
+  if (isLoading && orders.length === 0) {
+    return <CodPaymentsSkeleton />;
+  }
 
   return (
     <div

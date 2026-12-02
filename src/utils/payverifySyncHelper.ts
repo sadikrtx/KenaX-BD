@@ -1,4 +1,8 @@
 import type { PaymentGatewayConfig } from '../types/index.ts';
+import {
+  isPlaceholderPaymentNumber,
+  OFFICIAL_BKASH_NUMBER,
+} from './catalogueSanitizer.ts';
 
 export const PAYVERIFY_METHOD_KEYS = ['bkash', 'nagad', 'rocket', 'upay'] as const;
 export type PayVerifyMethodKey = (typeof PAYVERIFY_METHOD_KEYS)[number];
@@ -112,11 +116,23 @@ export function resolveEffectivePaymentGateways(
   const baseList = Array.isArray(manualGateways) ? manualGateways : [];
 
   if (!payverifyState || !payverifyState.connected) {
-    return baseList.map((g) => ({
-      ...g,
-      payverifySynced: false,
-      payverifyLocked: false,
-    }));
+    return baseList.map((g) => {
+      const idOrName = `${g.id || ''} ${g.name || ''}`.toLowerCase();
+      const digits = String(g.accountNumber || '').replace(/\D/g, '');
+      const cleanNumber =
+        idOrName.includes('bkash') && digits === '01719143897'
+          ? OFFICIAL_BKASH_NUMBER
+          : isPlaceholderPaymentNumber(g.accountNumber)
+          ? ''
+          : g.accountNumber;
+      return {
+        ...g,
+        accountNumber: cleanNumber,
+        isEnabled: cleanNumber ? g.isEnabled !== false : false,
+        payverifySynced: false,
+        payverifyLocked: false,
+      };
+    });
   }
 
   const pvMethods = payverifyState.methods || {};
@@ -195,7 +211,11 @@ export function getCheckoutEligibleGateways(
   effectiveGateways: EffectivePaymentGatewayConfig[]
 ): EffectivePaymentGatewayConfig[] {
   return (Array.isArray(effectiveGateways) ? effectiveGateways : []).filter(
-    (g) => g && g.isEnabled !== false && Boolean(String(g.accountNumber || '').trim())
+    (g) =>
+      g &&
+      g.isEnabled !== false &&
+      Boolean(String(g.accountNumber || '').trim()) &&
+      !isPlaceholderPaymentNumber(g.accountNumber)
   );
 }
 

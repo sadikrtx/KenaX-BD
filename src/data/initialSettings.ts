@@ -46,12 +46,12 @@ export const DEFAULT_PAYMENT_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'rocket',
     name: 'Rocket',
-    accountNumber: '01912-345678-9',
+    accountNumber: '',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions:
       'Send Money from your Rocket App or dial *322#. Enter your Rocket account number and Transaction ID (TrxID) below.',
-    isEnabled: true,
+    isEnabled: false,
     assignedTo: 'all',
   },
 ];
@@ -478,7 +478,7 @@ export const INITIAL_WEBSITE_SETTINGS: WebsiteSettings = {
   bkashType: 'Personal',
   nagadNumber: '01887713212',
   nagadType: 'Merchant',
-  rocketNumber: '01912-345678-9',
+  rocketNumber: '',
   paymentGateways: DEFAULT_PAYMENT_GATEWAYS,
   enableCod: true,
   enableFullPayment: true,

@@ -46,6 +46,7 @@ import {
 } from '../../../utils/accountingMerge.ts';
 import {
   activateAccountingProfitRule,
+  backfillOrdersToAccountingLedger,
   deleteAccountingDistribution,
   deleteAccountingIncome,
   deleteAccountingInvestment,
@@ -263,6 +264,25 @@ export const AccountingWorkspace: React.FC<AccountingWorkspaceProps> = ({
       })
       .catch(() => {});
   }, [access.isSuperAdmin, access.canManageSpends, actor]);
+
+  // One-time idempotent backfill of existing real confirmed/delivered orders into accounting ledger
+  const didBackfillOrdersRef = useRef(false);
+  useEffect(() => {
+    if (didBackfillOrdersRef.current) return;
+    if (loading || orders.length === 0) return;
+    if (!access.isSuperAdmin && !access.canManageIncomes) return;
+    didBackfillOrdersRef.current = true;
+    backfillOrdersToAccountingLedger(orders, incomes, actor)
+      .then((res) => {
+        if (res.syncedOrders > 0) {
+          showToast(
+            'success',
+            `${toBanglaNum(res.syncedOrders)}টি অর্ডার হিসাবখাতায় স্বয়ংক্রিয়ভাবে যুক্ত হয়েছে`
+          );
+        }
+      })
+      .catch(() => {});
+  }, [loading, orders, incomes, access.isSuperAdmin, access.canManageIncomes, actor]);
 
   // Period range
   const range = useMemo(
@@ -681,6 +701,8 @@ export const AccountingWorkspace: React.FC<AccountingWorkspaceProps> = ({
               originalOrderIncomeTotal={deliveredOrderIncome.originalOrderIncomeTotal}
               orderAdjustmentsTotal={deliveredOrderIncome.orderAdjustmentsTotal}
               effectiveOrderIncomeTotal={deliveredOrderIncome.effectiveOrderIncomeTotal}
+              collectedOrderIncomeTotal={deliveredOrderIncome.collectedOrderIncomeTotal}
+              codPendingIncomeTotal={deliveredOrderIncome.codPendingIncomeTotal}
               incomes={incomes}
               range={range}
               staffName={actor.staffName}

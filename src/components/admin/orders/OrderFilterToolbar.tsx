@@ -271,61 +271,111 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
       : null;
 
   return (
-    <div className="px-3 sm:px-5 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-      {/* Strictly Single-Line Filter Strip */}
-      <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar">
-        {/* Search Input */}
-        <div className="relative w-52 xl:w-64 shrink-0">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+    <div
+      data-testid="order-filter-toolbar"
+      className="px-3 sm:px-5 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 space-y-2.5 md:space-y-2"
+    >
+      {/* Row 1: Search Input (Full width on phones; flexible wrapping on desktop) + Sort & Columns */}
+      <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
+        {/* Search Input — own full-width row on mobile */}
+        <div className="relative w-full md:flex-1 md:min-w-[170px] md:max-w-sm min-w-0">
+          <Search className="w-4 h-4 md:w-3.5 md:h-3.5 text-slate-400 absolute left-3 md:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={
               isBn
-                ? 'অর্ডার #, মোবাইল, নাম, পণ্য, ট্র্যাকিং, ঠিকানা, মূল্য...'
-                : 'Search order #, phone, customer, product, tracking, address or amount...'
+                ? 'অর্ডার #, মোবাইল, নাম'
+                : 'Order #, phone, name'
             }
             title={
               isBn
                 ? 'অর্ডার আইডি, মোবাইল, কাস্টমার, পণ্য, ট্র্যাকিং, ঠিকানা বা মূল্য দিয়ে খুঁজুন'
                 : 'Search by Order ID, mobile, customer, product, tracking ID, address or amount'
             }
-            className="w-full h-8 pl-8 pr-6 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[12px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200/70 dark:focus:ring-slate-700 transition-all"
+            className="w-full h-10 md:h-8 pl-9 md:pl-8 pr-8 md:pr-6 rounded-xl md:rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 md:bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:focus:ring-slate-700 transition-all"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              className="absolute right-2.5 md:right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
             </button>
           )}
         </div>
 
-        {/* Date Filter Pill */}
-        <button
-          ref={(el) => {
-            triggerRefs.current['date'] = el;
-          }}
-          type="button"
-          onClick={() => toggleDropdown('date')}
-          aria-expanded={openDropdown === 'date'}
-          className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
-            dateRange !== 'all'
-              ? 'border-[#EA580C]/60 bg-orange-50/70 dark:bg-orange-950/40 text-[#C2410C] dark:text-orange-300 font-semibold'
-              : openDropdown === 'date'
-              ? 'border-slate-400 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white'
-              : 'border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-400'
-          }`}
-        >
-          <Calendar className={`w-3.5 h-3.5 shrink-0 ${dateRange !== 'all' ? 'text-[#EA580C]' : 'text-slate-500'}`} />
-          <span>{dateButtonLabel}</span>
-        </button>
+        {/* Date, Sort & Columns Row (cleanly stacked/wrapped on phone, wrapping on tight desktop) */}
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 md:ml-auto shrink-0">
+          {/* Date Filter Pill */}
+          <button
+            ref={(el) => {
+              triggerRefs.current['date'] = el;
+            }}
+            type="button"
+            onClick={() => toggleDropdown('date')}
+            aria-expanded={openDropdown === 'date'}
+            className={`h-9 md:h-8 px-2.5 rounded-xl md:rounded-lg border text-xs md:text-[11.5px] font-medium whitespace-nowrap flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer shrink-0 ${
+              dateRange !== 'all'
+                ? 'border-[#EA580C]/60 bg-orange-50/70 dark:bg-orange-950/40 text-[#C2410C] dark:text-orange-300 font-semibold'
+                : openDropdown === 'date'
+                ? 'border-slate-400 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white'
+                : 'border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-400'
+            }`}
+          >
+            <Calendar className={`w-3.5 h-3.5 shrink-0 ${dateRange !== 'all' ? 'text-[#EA580C]' : 'text-slate-500'}`} />
+            <span className="truncate">{dateButtonLabel}</span>
+          </button>
 
-        {/* 8 Compact Multi-Select Dashed Filter Pills */}
+          {/* Columns Button */}
+          <button
+            ref={(el) => {
+              triggerRefs.current['columns'] = el;
+            }}
+            type="button"
+            onClick={() => toggleDropdown('columns')}
+            aria-expanded={openDropdown === 'columns'}
+            className={`h-9 md:h-8 px-2.5 rounded-xl md:rounded-lg border text-xs md:text-[11.5px] font-medium flex items-center justify-center sm:justify-start gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap sm:order-last ${
+              openDropdown === 'columns'
+                ? 'border-slate-400 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Columns3 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span>{isBn ? 'কলাম' : 'Columns'}</span>
+          </button>
+
+          {/* Sort Selector */}
+          <div className="relative flex items-center col-span-2 sm:col-span-1 min-w-0">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+            <select
+              value={`${sortBy}:${sortDir}`}
+              onChange={(e) => {
+                const [f, d] = e.target.value.split(':') as [
+                  'createdAt' | 'totalAmount' | 'id',
+                  'asc' | 'desc',
+                ];
+                onSortSelect(f, d);
+              }}
+              aria-label={isBn ? 'অর্ডার সাজান' : 'Sort orders'}
+              className="w-full sm:w-auto h-9 md:h-8 pl-7 pr-2.5 rounded-xl md:rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs md:text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer focus:outline-none focus:border-slate-400"
+            >
+              <option value="createdAt:desc">{isBn ? 'তারিখ (নতুন আগে)' : 'Date: Newest'}</option>
+              <option value="createdAt:asc">{isBn ? 'তারিখ (পুরনো আগে)' : 'Date: Oldest'}</option>
+              <option value="totalAmount:desc">{isBn ? 'মোট মূল্য (বেশি → কম)' : 'Total: High → Low'}</option>
+              <option value="totalAmount:asc">{isBn ? 'মোট মূল্য (কম → বেশি)' : 'Total: Low → High'}</option>
+              <option value="id:desc">{isBn ? 'অর্ডার আইডি (Z → A)' : 'Order ID: Desc'}</option>
+              <option value="id:asc">{isBn ? 'অর্ডার আইডি (A → Z)' : 'Order ID: Asc'}</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: 8 Compact Multi-Select Dashed Filter Pills (clean wrapping, zero horizontal overflow) */}
+      <div className="flex flex-wrap items-center gap-1.5">
         {FILTER_CONFIGS.map((cfg) => {
           const currentVal = filters[cfg.key];
           const selectedValues = currentVal === 'all' ? [] : currentVal.split(',').filter(Boolean);
@@ -341,7 +391,7 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
               type="button"
               onClick={() => toggleDropdown(cfg.key)}
               aria-expanded={isOpen}
-              className={`h-8 px-2 rounded-lg border text-[11.5px] font-medium whitespace-nowrap flex items-center gap-1 transition-all cursor-pointer shrink-0 ${
+              className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-medium whitespace-nowrap flex items-center gap-1 transition-all cursor-pointer shrink-0 ${
                 isActive
                   ? 'border-[#EA580C]/60 bg-orange-50/70 dark:bg-orange-950/40 text-[#C2410C] dark:text-orange-300 font-semibold'
                   : isOpen
@@ -364,55 +414,12 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
           <button
             type="button"
             onClick={onClearAllFilters}
-            className="h-8 px-2 rounded-lg text-[11.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-1 cursor-pointer transition-colors shrink-0 whitespace-nowrap"
+            className="h-8 px-2.5 rounded-lg text-[11.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-1 cursor-pointer transition-colors shrink-0 whitespace-nowrap"
           >
             <X className="w-3.5 h-3.5" />
             <span>Clear ({activeFilterCount})</span>
           </button>
         )}
-
-        {/* Right-aligned Sort Selector & Columns Button */}
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
-          <div className="relative flex items-center">
-            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
-            <select
-              value={`${sortBy}:${sortDir}`}
-              onChange={(e) => {
-                const [f, d] = e.target.value.split(':') as [
-                  'createdAt' | 'totalAmount' | 'id',
-                  'asc' | 'desc',
-                ];
-                onSortSelect(f, d);
-              }}
-              aria-label={isBn ? 'অর্ডার সাজান' : 'Sort orders'}
-              className="h-8 pl-7 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer focus:outline-none focus:border-slate-400"
-            >
-              <option value="createdAt:desc">{isBn ? 'তারিখ (নতুন আগে)' : 'Date: Newest'}</option>
-              <option value="createdAt:asc">{isBn ? 'তারিখ (পুরনো আগে)' : 'Date: Oldest'}</option>
-              <option value="totalAmount:desc">{isBn ? 'মোট মূল্য (বেশি → কম)' : 'Total: High → Low'}</option>
-              <option value="totalAmount:asc">{isBn ? 'মোট মূল্য (কম → বেশি)' : 'Total: Low → High'}</option>
-              <option value="id:desc">{isBn ? 'অর্ডার আইডি (Z → A)' : 'Order ID: Desc'}</option>
-              <option value="id:asc">{isBn ? 'অর্ডার আইডি (A → Z)' : 'Order ID: Asc'}</option>
-            </select>
-          </div>
-
-          <button
-            ref={(el) => {
-              triggerRefs.current['columns'] = el;
-            }}
-            type="button"
-            onClick={() => toggleDropdown('columns')}
-            aria-expanded={openDropdown === 'columns'}
-            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-              openDropdown === 'columns'
-                ? 'border-slate-400 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-            }`}
-          >
-            <Columns3 className="w-3.5 h-3.5 text-slate-500" />
-            <span>Columns</span>
-          </button>
-        </div>
       </div>
 
       {/* Fixed-Position Date Filter Popover */}

@@ -1269,7 +1269,7 @@ export async function sendManualTestEvent(
   eventName: 'PageView' | 'ViewContent' | 'AddToCart' | 'InitiateCheckout' | 'Purchase',
   customPayload: Record<string, any>,
   settings?: SiteSettings | null
-): Promise<{ success: boolean; message: string }> {
+): Promise<{ success: boolean; message: string; statusCode?: number }> {
   const eventId = `test-${eventName.toLowerCase()}-${Date.now()}`;
   const adv = settings?.advertiserSettings;
 
@@ -1296,6 +1296,9 @@ export async function sendManualTestEvent(
 
     const resJson = await parseTrackingJsonSafe(response);
     const isSuccess = Boolean(response.ok && resJson?.success);
+    const fallbackFailure = response.ok
+      ? 'Meta CAPI response returned unsuccessful status'
+      : `HTTP ${response.status}: CAPI endpoint unavailable`;
 
     addEventLog({
       id: `ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -1308,17 +1311,18 @@ export async function sendManualTestEvent(
       eventId,
       capiStatus: isSuccess ? 'sent' : 'failed',
       deduplicated: true,
-      errorMessage: isSuccess ? undefined : resJson?.message || 'CAPI সার্ভার এন্ডপয়েন্ট পাওয়া যায়নি',
+      errorMessage: isSuccess ? undefined : resJson?.message || fallbackFailure,
     });
 
     return {
       success: isSuccess,
-      message: resJson?.message || (isSuccess ? 'Delivered to Meta Graph API' : 'CAPI endpoint unavailable'),
+      statusCode: response.status,
+      message: resJson?.message || (isSuccess ? 'Delivered to Meta Graph API' : fallbackFailure),
     };
   } catch (err: any) {
     return {
       success: false,
-      message: err.message || 'Server request error',
+      message: err?.message || 'Server request error',
     };
   }
 }

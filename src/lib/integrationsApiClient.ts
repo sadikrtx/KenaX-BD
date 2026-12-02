@@ -110,7 +110,12 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
   });
   if (!isJsonApiResponse(res)) {
-    throw new Error(`API endpoint unavailable (HTTP ${res.status})`);
+    if (res.status >= 200 && res.status < 300) {
+      throw new Error(
+        `API রাউটটি এই সার্ভারে JSON পাঠায়নি (${path}) — ব্যাকএন্ড API এন্ডপয়েন্ট কনফিগার বা চালু নেই।`
+      );
+    }
+    throw new Error(`API অনুরোধ ব্যর্থ হয়েছে (HTTP ${res.status})`);
   }
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok && !('tested' in data)) {

@@ -53,6 +53,8 @@ import {
   computeUnifiedReturnAndDamageStats,
   isStockLogExcludedAsTestOrder,
   isTestOrderUnified,
+  resolveEffectiveDamageLogQty,
+  sanitizeReturnReasonText,
   type ProductReturnSummary,
   type ReturnReasonBreakdownRow,
 } from './returnAnalytics.ts';
@@ -328,6 +330,7 @@ export interface ReportAnalyticsDataset {
   hasTestOrdersIncluded: boolean;
   includedTestOrdersCount: number;
   detectedTestOrdersTotal: number;
+  excludedTestOrderIds: string[];
   availableCategories: string[];
   availableCouriers: string[];
 
@@ -759,10 +762,50 @@ function resolveOrderSourceGroup(order: Order): { key: string; labelBn: string }
   return { key: 'storefront', labelBn: 'স্টোরফ্রন্ট (ওয়েবসাইট)' };
 }
 
+const DHAKA_CANONICAL_PATTERNS = new Set([
+  'dhaka',
+  'dhaka city',
+  'dhaka metro',
+  'dhaka metropolitan',
+  'dhaka north',
+  'dhaka south',
+  'inside dhaka',
+  'inside dhaka city',
+  'dhaka inside',
+  'ঢাকা',
+  'ঢাকা সিটি',
+  'ঢাকা মেট্রো',
+  'ঢাকা মহানগর',
+  'ঢাকার ভেতরে',
+  'ঢাকার ভিতরে',
+  'ঢাকার ভেতর',
+  'ঢাকার ভিতর',
+  'ঢাকা শহরের ভেতরে',
+  'ঢাকা শহরের ভিতরে',
+]);
+
+function normalizeAreaToken(raw: string): string {
+  const cleaned = raw.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase();
+  if (DHAKA_CANONICAL_PATTERNS.has(lower)) {
+    return 'ঢাকা';
+  }
+  return cleaned;
+}
+
 function resolveOrderAreaLabel(order: Order): string {
-  const district = String(order.district || '').trim();
-  const division = String(order.division || order.customerDivision || '').trim();
-  const area = String(order.area || '').trim();
+  const rawDistrict = String(order.district || '').trim();
+  const rawDivision = String(order.division || order.customerDivision || '').trim();
+  const rawArea = String(order.area || '').trim();
+
+  const district = normalizeAreaToken(rawDistrict);
+  const division = normalizeAreaToken(rawDivision);
+  const area = normalizeAreaToken(rawArea);
+
+  if (district === 'ঢাকা' || (!district && (division === 'ঢাকা' || area === 'ঢাকা'))) {
+    return 'ঢাকা';
+  }
   if (district && division && district.toLowerCase() !== division.toLowerCase()) {
     return `${district} (${division})`;
   }
@@ -851,12 +894,31 @@ export function buildReportAnalyticsDataset(params: {
   } = params;
 
   const allUniqueOrders = deduplicateOrdersById(orders);
-  const detectedTestOrdersTotal = allUniqueOrders.filter((o) => isTestOrderUnified(o)).length;
+  const allDetectedTestOrders = allUniqueOrders.filter((o) => isTestOrderUnified(o));
+  const detectedTestOrdersTotal = allDetectedTestOrders.length;
 
   // Test-filter base
   const testScopedOrders = filters.excludeTestOrders
     ? allUniqueOrders.filter((o) => !isTestOrderUnified(o))
     : allUniqueOrders;
+
+  // Real excluded test order IDs for the active period (e.g. ["KB-404410"])
+  const excludedTestOrderIds = filters.excludeTestOrders
+    ? Array.from(
+        new Set(
+          allDetectedTestOrders
+            .filter((o) =>
+              isWithinDashboardDateRange(
+                o.createdAt || (o as any).date,
+                filters.dateRange,
+                referenceNow
+              )
+            )
+            .map((o) => String(o.siteOrderNumber || o.id || '').trim())
+            .filter(Boolean)
+        )
+      )
+    : [];
 
   // Available filter options from real products & orders
   const catSet = new Set<string>();
@@ -1598,7 +1660,6 @@ export function buildReportAnalyticsDataset(params: {
 
   const historyByCustKey = new Map<string, { earliestMs: number; count: number }>();
   for (const o of testScopedOrders) {
-    if (isNonRevenueOrder(o)) continue;
     const key = resolveOrderCustKey(o);
     const ms = new Date(o.createdAt || (o as any).date || 0).getTime() || 0;
     const prev = historyByCustKey.get(key) || { earliestMs: ms || Number.MAX_SAFE_INTEGER, count: 0 };
@@ -1621,14 +1682,15 @@ export function buildReportAnalyticsDataset(params: {
   >();
   const areaMap = new Map<string, { ordersCount: number; revenue: number }>();
 
-  for (const o of activeOrders) {
+  for (const o of filteredOrders) {
     const key = resolveOrderCustKey(o);
     const phone = getOrderPrimaryPhone(o) || 'ফোন নেই';
     const acc = phone !== 'ফোন নেই' ? accountByPhone.get(phone) : undefined;
     const displayName =
       String(o.customerName || o.deliveryName || acc?.name || '').trim() || phone;
     const ms = new Date(o.createdAt || (o as any).date || 0).getTime() || 0;
-    const amt = Math.max(0, Number(o.totalAmount ?? (o as any).total ?? 0) || 0);
+    const isRevOrder = !isNonRevenueOrder(o);
+    const amt = isRevOrder ? Math.max(0, Number(o.totalAmount ?? (o as any).total ?? 0) || 0) : 0;
 
     const cur = periodCustMap.get(key) || {
       name: displayName,
@@ -1651,11 +1713,13 @@ export function buildReportAnalyticsDataset(params: {
     }
     periodCustMap.set(key, cur);
 
-    const areaName = resolveOrderAreaLabel(o);
-    const aCur = areaMap.get(areaName) || { ordersCount: 0, revenue: 0 };
-    aCur.ordersCount += 1;
-    aCur.revenue += amt;
-    areaMap.set(areaName, aCur);
+    if (isRevOrder) {
+      const areaName = resolveOrderAreaLabel(o);
+      const aCur = areaMap.get(areaName) || { ordersCount: 0, revenue: 0 };
+      aCur.ordersCount += 1;
+      aCur.revenue += amt;
+      areaMap.set(areaName, aCur);
+    }
   }
 
   let newCustomersCount = 0;
@@ -1784,12 +1848,12 @@ export function buildReportAnalyticsDataset(params: {
     const itemReasons = Array.from(
       new Set(
         (Array.isArray(order.items) ? order.items : [])
-          .map((it) => String(it?.returnReason || '').trim())
-          .filter(Boolean)
+          .map((it) => sanitizeReturnReasonText(it?.returnReason))
+          .filter((v): v is string => Boolean(v))
       )
     );
     if (itemReasons.length > 0) return itemReasons.join(', ');
-    const direct = String(order.returnReason || '').trim();
+    const direct = sanitizeReturnReasonText(order.returnReason);
     if (direct) return direct;
     return UNRECORDED_RETURN_REASON;
   };
@@ -1907,10 +1971,8 @@ export function buildReportAnalyticsDataset(params: {
     if (filters.category !== 'all' && matchedProd && !productMatchesCategoryFilter(matchedProd)) {
       continue;
     }
-    const qty = Math.max(
-      1,
-      Math.abs(Number(log.damagedQty ?? log.quantityChanged) || 0)
-    );
+    const qty = resolveEffectiveDamageLogQty(log);
+    if (qty <= 0) continue;
     const unitCost =
       matchedProd?.costPrice && Number(matchedProd.costPrice) > 0
         ? Number(matchedProd.costPrice)
@@ -1932,7 +1994,10 @@ export function buildReportAnalyticsDataset(params: {
   const totalDamageQty = unifiedReturnStats.totalDamagedUnits;
   const totalDamageValue = damageLogs.reduce((s, d) => s + d.lossValue, 0);
 
-  const returnRatePct = unifiedReturnStats.overallReturnRatePct;
+  const returnRatePct =
+    filteredOrders.length > 0
+      ? Math.round((returnedOrdersRaw.length / filteredOrders.length) * 1000) / 10
+      : 0;
   const cancelledRatePct =
     filteredOrders.length > 0
       ? Math.round((cancelledOrdersRaw.length / filteredOrders.length) * 1000) / 10
@@ -2117,6 +2182,7 @@ export function buildReportAnalyticsDataset(params: {
     hasTestOrdersIncluded,
     includedTestOrdersCount,
     detectedTestOrdersTotal,
+    excludedTestOrderIds,
     availableCategories,
     availableCouriers,
 

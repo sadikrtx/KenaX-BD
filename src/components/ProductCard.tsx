@@ -9,7 +9,8 @@ import {
   handleImageError,
 } from '../utils/imageOptimizer';
 import { resolveOriginalImageMedia, getSynchronouslyResolvedMedia } from '../lib/firebase';
-import { getProductStockStatus } from '../utils/stockUtils';
+import { getProductStockStatus, isPlaceholderStock999 } from '../utils/stockUtils';
+import { isGibberishOrEmptyText } from '../utils/catalogueSanitizer';
 import {
   doesProductHaveVariants,
   resolveProductVariantSchema,
@@ -211,9 +212,11 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
 
     const isPreOrder = Boolean(product.isPreOrder);
     const stockStatus = getProductStockStatus(product);
-    const isOutOfStock = !isPreOrder && stockStatus === 'out_of_stock';
+    const isUnverifiedStock = !isPreOrder && isPlaceholderStock999(product);
+    const isOutOfStock = !isPreOrder && (stockStatus === 'out_of_stock' || isUnverifiedStock);
     const isLowStock =
       !isPreOrder &&
+      !isUnverifiedStock &&
       stockStatus === 'in_stock' &&
       typeof product.stock === 'number' &&
       product.stock > 0 &&
@@ -224,12 +227,18 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
     const isList = viewMode === 'list';
 
     const listShortDescription = useMemo(() => {
-      if (!isList || !product.shortDescription) return '';
+      if (!isList || !product.shortDescription || isGibberishOrEmptyText(product.shortDescription)) {
+        return '';
+      }
       return stripHtmlToPlainText(product.shortDescription);
     }, [isList, product.shortDescription]);
 
     const handleCardCartClick = (e: React.MouseEvent) => {
       e.stopPropagation();
+      if (isUnverifiedStock) {
+        emitStorefrontToast(t('স্টক যাচাই প্রয়োজন', 'Stock verification pending'));
+        return;
+      }
       if (hasVariants) {
         emitStorefrontToast(variantPromptText);
         onQuickView(product);
@@ -240,6 +249,10 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
 
     const handleCardOrderClick = (e: React.MouseEvent) => {
       e.stopPropagation();
+      if (isUnverifiedStock) {
+        emitStorefrontToast(t('স্টক যাচাই প্রয়োজন', 'Stock verification pending'));
+        return;
+      }
       if (hasVariants) {
         emitStorefrontToast(variantPromptText);
         onQuickView(product);

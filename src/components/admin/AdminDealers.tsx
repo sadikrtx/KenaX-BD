@@ -159,6 +159,18 @@ export const AdminDealers: React.FC<AdminDealersProps> = ({
     if (onShowToast) onShowToast(msg, type);
   };
 
+  const catalogCategories = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          (products || [])
+            .map((p) => (p.category || '').trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b)),
+    [products]
+  );
+
   // Handlers for Dealer CRUD
   const handleOpenAddDealer = () => {
     setEditingDealer(null);
@@ -600,6 +612,7 @@ export const AdminDealers: React.FC<AdminDealersProps> = ({
       {activeView === 'directory' && (
         <DealerDirectoryView
           computation={computation}
+          catalogCategories={catalogCategories}
           onSelectDealer={handleSelectDealerProfile}
           onEditDealer={handleOpenEditDealer}
           onQuickPayDealer={handleOpenQuickPay}
@@ -994,6 +1007,7 @@ export const AdminDealers: React.FC<AdminDealersProps> = ({
           onSave={handleSaveDealer}
           dealer={editingDealer}
           existingDealers={dealers}
+          catalogCategories={catalogCategories}
         />
       )}
 

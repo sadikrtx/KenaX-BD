@@ -34,6 +34,7 @@ import {
 import { WhatsAppIcon as SiWhatsapp, FacebookIcon as SiFacebook, MessengerIcon as SiMessenger } from '../../../common/BrandSocialIcons';
 import type { Order, SiteSettings, UserRole } from '../../../../types/index.ts';
 import { isUnifiedTestOrder } from '../../../../utils/salesAnalytics.ts';
+import { detectTestLookingOrderHint } from '../../../../utils/orderIntegrityAudit.ts';
 import type { ReturnStockDisposition } from '../../../../utils/inventoryLifecycle.ts';
 import {
   ALL_CANONICAL_STAGES,
@@ -653,14 +654,25 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                 <span className="truncate max-w-[180px]">{sourceDisplay.label}</span>
               </span>
 
-              {isUnifiedTestOrder(order) && (
+              {isUnifiedTestOrder(order) ? (
                 <span
                   title={isBn ? 'টেস্ট অর্ডার' : 'Test Order'}
                   className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-extrabold"
                 >
                   টেস্ট
                 </span>
-              )}
+              ) : (() => {
+                const testHint = detectTestLookingOrderHint(order);
+                return testHint.flagged ? (
+                  <span
+                    data-testid="admin-order-detail-test-hint-badge"
+                    title={`সম্ভাব্য টেস্ট অর্ডার: ${testHint.reasonsBn.join(' · ')} (স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়নি)`}
+                    className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-dashed border-amber-400 text-[11px] font-bold"
+                  >
+                    টেস্ট?
+                  </span>
+                ) : null;
+              })()}
 
               {Boolean(
                 order.isPreOrder ||

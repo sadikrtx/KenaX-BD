@@ -113,9 +113,11 @@ export function getUnbrandedProducts(products: Product[]): Product[] {
 }
 
 /**
- * Counting rule for brand sales (matching Product Performance delivered + confirmed model):
- * Counts real delivered & confirmed/in-fulfillment orders; excludes pending, follow-up, hold,
- * cancelled, spam, returned, failed delivery, and incomplete orders.
+ * Counting rule for brand sales:
+ * - Delivered sales: strictly orders whose canonical bucket is 'delivered'.
+ * - All-orders sales: all active/non-cancelled orders (pending, follow_up, hold, confirmed,
+ *   processing, ready_to_ship, in_transit, delivered), excluding cancelled, returned,
+ *   failed_delivery, spam, and incomplete orders.
  */
 export function isBrandSalesEligibleOrder(order: Order): boolean {
   if (!order || order.isIncompleteOrder) return false;
@@ -129,9 +131,22 @@ export function isBrandSalesEligibleOrder(order: Order): boolean {
   );
 }
 
+export function isBrandAllOrdersEligibleOrder(order: Order): boolean {
+  if (!order || order.isIncompleteOrder) return false;
+  const bucket = getCanonicalOrderBucket(order);
+  return (
+    bucket !== 'cancelled' &&
+    bucket !== 'returned' &&
+    bucket !== 'failed_delivery' &&
+    bucket !== 'spam'
+  );
+}
+
 export interface BrandCardMetrics {
   productCount: number;
   totalSales: number;
+  deliveredSales: number;
+  allOrdersSales: number;
   eligibleOrderCount: number;
   unitsSold: number;
 }
@@ -153,6 +168,8 @@ export function computeAllBrandCardMetrics(
     result[brand.id] = {
       productCount: 0,
       totalSales: 0,
+      deliveredSales: 0,
+      allOrdersSales: 0,
       eligibleOrderCount: 0,
       unitsSold: 0,
     };
@@ -166,7 +183,8 @@ export function computeAllBrandCardMetrics(
 
   const uniqueOrders = deduplicateOrdersById(orders || []);
   for (const order of uniqueOrders) {
-    if (!isBrandSalesEligibleOrder(order)) continue;
+    if (!isBrandAllOrdersEligibleOrder(order)) continue;
+    const isDelivered = getCanonicalOrderBucket(order) === 'delivered';
     const rawItems =
       Array.isArray(order.items) && order.items.length > 0
         ? order.items
@@ -184,7 +202,11 @@ export function computeAllBrandCardMetrics(
       const uPrice = Number(rawItem.price ?? rawItem.unitPrice ?? matched.price) || 0;
       const lineTotal = Number(rawItem.total) > 0 ? Number(rawItem.total) : uPrice * qty;
 
+      result[brandId].allOrdersSales += lineTotal;
       result[brandId].totalSales += lineTotal;
+      if (isDelivered) {
+        result[brandId].deliveredSales += lineTotal;
+      }
       result[brandId].unitsSold += qty;
       touchedBrandsInOrder.add(brandId);
     }

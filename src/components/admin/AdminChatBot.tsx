@@ -7,7 +7,6 @@ import {
   HelpCircle,
   ShoppingBag,
   Plug,
-  Loader2,
   AlertTriangle,
   CheckCircle2,
 } from 'lucide-react';
@@ -114,6 +113,25 @@ function buildSettingsDraft(siteSettings: SiteSettings): SettingsDraft {
   };
 }
 
+const CHATBOT_OVERVIEW_SNAPSHOT_KEY = 'kenax_chatbot_overview_snapshot_v1';
+
+function readChatBotOverviewSnapshot(): ChatBotOverviewResponse | null {
+  try {
+    const raw = localStorage.getItem(CHATBOT_OVERVIEW_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as ChatBotOverviewResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeChatBotOverviewSnapshot(data: ChatBotOverviewResponse): void {
+  try {
+    localStorage.setItem(CHATBOT_OVERVIEW_SNAPSHOT_KEY, JSON.stringify(data));
+  } catch {}
+}
+
 function defaultDateRange(): { from: string; to: string } {
   const now = new Date();
   const to = now.toISOString().slice(0, 10);
@@ -142,7 +160,19 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   const [dateFrom, setDateFrom] = useState(initialRange.from);
   const [dateTo, setDateTo] = useState(initialRange.to);
 
-  const [overview, setOverview] = useState<ChatBotOverviewResponse | null>(null);
+  const initialOverview = useMemo(
+    () =>
+      readChatBotOverviewSnapshot() ||
+      buildUnifiedBotOverviewFallback({
+        siteSettings,
+        orders,
+        runtimeSnapshot: null,
+        geminiConnectedFromHub: siteSettings.aiBotEnabled !== false,
+      }),
+    []
+  );
+
+  const [overview, setOverview] = useState<ChatBotOverviewResponse | null>(initialOverview);
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [testingConnection, setTestingConnection] = useState(false);
   const [purgingTestData, setPurgingTestData] = useState(false);
@@ -214,9 +244,16 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   }, []);
 
   const loadOverview = useCallback(async () => {
+    setLoadingOverview(true);
     try {
-      const data = await fetchChatBotOverview({ from: dateFrom, to: dateTo });
+      const data = await Promise.race([
+        fetchChatBotOverview({ from: dateFrom, to: dateTo }),
+        new Promise<never>((_resolve, reject) =>
+          window.setTimeout(() => reject(new Error('chatbot_overview_timeout')), 3500)
+        ),
+      ]);
       setOverview(data);
+      writeChatBotOverviewSnapshot(data);
       const chosen =
         data.brains.find((b) => b.id === siteSettings.aiBotActiveBrainId) ||
         data.brains.find((b) => b.isConnected) ||
@@ -231,7 +268,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       }).catch(() => {});
     } catch {
       const [runtimeSnapshot, intSummary] = await Promise.all([
-        loadChatBotRuntimeSnapshot(),
+        loadChatBotRuntimeSnapshot().catch(() => null),
         fetchIntegrationsSummary().catch(() => null),
       ]);
       const geminiItem = intSummary?.integrations?.find((i) => i.id === 'gemini');
@@ -240,14 +277,14 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           !geminiItem.disconnected &&
           (geminiItem.status === 'connected' || geminiItem.secretMeta?.apiKey?.configured)
       );
-      setOverview(
-        buildUnifiedBotOverviewFallback({
-          siteSettings,
-          orders,
-          runtimeSnapshot,
-          geminiConnectedFromHub,
-        })
-      );
+      const fallback = buildUnifiedBotOverviewFallback({
+        siteSettings,
+        orders,
+        runtimeSnapshot,
+        geminiConnectedFromHub,
+      });
+      setOverview(fallback);
+      writeChatBotOverviewSnapshot(fallback);
     } finally {
       setLoadingOverview(false);
     }
@@ -408,24 +445,15 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     }
   };
 
-  // §1A Purge ALL Test Data (conversations, memories, unanswered, AND test orders)
+  // §1A Purge ALL Bot Test Data (conversations, memories, unanswered) — NEVER deletes any store orders
   const handlePurgeAllTestData = async () => {
     setPurgingTestData(true);
     try {
       const serverRes = await purgeAllChatBotTestDataApi();
-      const allOrderIds = Array.from(
-        new Set<string>([
-          ...(serverRes.removedOrderIds || []),
-          ...clientTestOrders.map((o) => o.id),
-        ])
-      );
-      if (allOrderIds.length > 0 && onDeleteTestOrders) {
-        await onDeleteTestOrders(allOrderIds);
-      }
       await loadOverview();
       flashBanner(
         'ok',
-        `সব টেস্ট ডেটা মুছে ফেলা হয়েছে (${serverRes.removedConversations} চ্যাট, ${allOrderIds.length} অর্ডার, ${serverRes.removedMemories} মেমরি)`
+        `চ্যাটবট টেস্ট ডেটা মুছে ফেলা হয়েছে (${serverRes.removedConversations} চ্যাট, ${serverRes.removedMemories} মেমরি, ${serverRes.removedUnanswered} উত্তর হয়নি — কোনো অর্ডার মোছা হয়নি)`
       );
     } catch (err: any) {
       flashBanner('err', err?.message || 'টেস্ট ডেটা মুছতে ব্যর্থ');
@@ -511,9 +539,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         liveProductsCount={liveProductsCount}
         testingConnection={testingConnection}
         onRunConnectionTest={handleRunConnectionTest}
-        testDataCounts={testDataCounts}
-        purgingTestData={purgingTestData}
-        onPurgeAllTestData={handlePurgeAllTestData}
+        refreshingOverview={loadingOverview}
         onNavigateToIntegration={onNavigateToIntegration}
       />
 
@@ -571,15 +597,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         </div>
       </div>
 
-      {/* Main Content */}
-      {loadingOverview ? (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-14 flex items-center justify-center gap-2 text-xs text-slate-500">
-          <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
-          <span>চ্যাট বট তথ্য লোড হচ্ছে...</span>
-        </div>
-      ) : (
-        <>
-          {activeSubTab === 'conversations' && (
+      {/* Main Content — Renders immediately without blocking 10s spinner */}
+      <>
+        {activeSubTab === 'conversations' && (
             <ChatBotConversationsPanel
               brains={brains}
               retention={retention}
@@ -604,6 +624,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               lastSavedAt={siteSettings.aiBotPromptLastSavedAt}
               onSaveAll={handleSaveSettings}
               onNavigateToIntegration={onNavigateToIntegration}
+              testDataCounts={testDataCounts}
+              purgingTestData={purgingTestData}
+              onPurgeAllTestData={handlePurgeAllTestData}
             />
           )}
 
@@ -676,8 +699,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               onPrintInvoice={onPrintInvoice}
             />
           )}
-        </>
-      )}
+      </>
 
       {/* Unsaved Settings Leave Confirmation Modal (§3) */}
       {pendingTabSwitch && (

@@ -25,6 +25,7 @@ import {
   inferHeroSlideType,
   resolveMobileTextPosition,
 } from '../utils/heroAndNavHelpers';
+import { sanitizeHeroBannersWithStoreProducts } from '../utils/catalogueSanitizer';
 
 export interface HeroSlideFrameProps {
   slide: HeroBannerItem;
@@ -303,11 +304,18 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
 
         {headline && (
           <h2
+            style={slide.customTextColor ? { color: slide.customTextColor } : undefined}
             className={`sf-serif font-semibold tracking-tight leading-[1.18] line-clamp-2 break-words ${
               isMobileLayout
                 ? 'text-xl sm:text-2xl mb-1.5'
                 : 'text-2xl sm:text-3xl lg:text-4xl mb-2.5'
-            } ${isLightText ? 'text-white drop-shadow-xs' : 'text-[#1B1B1B]'}`}
+            } ${
+              slide.customTextColor
+                ? ''
+                : isLightText
+                ? 'text-white drop-shadow-xs'
+                : 'text-[#1B1B1B]'
+            }`}
           >
             {headline}
           </h2>
@@ -315,9 +323,20 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
 
         {oneLine && (
           <p
+            style={
+              slide.customTextColor
+                ? { color: slide.customTextColor, opacity: 0.9 }
+                : undefined
+            }
             className={`line-clamp-2 break-words leading-relaxed ${
               isMobileLayout ? 'text-xs sm:text-sm mb-3.5' : 'text-sm sm:text-base mb-5'
-            } ${isLightText ? 'text-white/90' : 'text-[#5C5A57]'}`}
+            } ${
+              slide.customTextColor
+                ? ''
+                : isLightText
+                ? 'text-white/90'
+                : 'text-[#5C5A57]'
+            }`}
           >
             {oneLine}
           </p>
@@ -547,12 +566,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   }, []);
 
   // Addendum S2: Single Source of Truth — render directly from siteSettings.heroBanners (or DEFAULT_HERO_BANNERS if unset)
+  // Guard: never display external electronics/Unsplash stock photos; substitute store's own product photos when missing
   const sourceSlides = useMemo(() => {
-    if (Array.isArray(heroBanners) && heroBanners.length > 0) {
-      return heroBanners;
-    }
-    return DEFAULT_HERO_BANNERS;
-  }, [heroBanners]);
+    const baseSlides =
+      Array.isArray(heroBanners) && heroBanners.length > 0 ? heroBanners : DEFAULT_HERO_BANNERS;
+    return sanitizeHeroBannersWithStoreProducts(baseSlides, products);
+  }, [heroBanners, products]);
 
   // Filter to only active (`চলছে`) slides
   const activeSlides = useMemo(

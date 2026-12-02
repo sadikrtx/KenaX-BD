@@ -18,8 +18,9 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { ActivityLog, ActivityLogEntityType, StaffUser, UserRole } from '../../types';
+import type { ActivityLog, ActivityLogEntityType, Order, StaffUser, UserRole } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
+import { resolveOrderByAnyId } from '../../utils/orderIntegrityAudit';
 import { ActivityLogCharts } from './activity-logs/ActivityLogCharts';
 import { ActivityLogRetentionCard } from './activity-logs/ActivityLogRetentionCard';
 import {
@@ -58,6 +59,7 @@ export interface ActivityLogJumpPayload {
 
 interface AdminActivityLogsProps {
   logs: ActivityLog[];
+  orders?: Order[];
   currentRole: UserRole;
   currentStaff: StaffUser | null;
   cacheScope?: string;
@@ -69,6 +71,7 @@ type DateRangePreset = 'all' | 'today' | '7d' | '30d' | 'custom';
 
 export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
   logs,
+  orders = [],
   currentRole,
   currentStaff,
   onNavigateToEntity,
@@ -462,19 +465,37 @@ export const AdminActivityLogs: React.FC<AdminActivityLogsProps> = ({
             {log.device && <span className="font-sans">{t('ডিভাইস:', 'Device:')} {log.device}</span>}
           </div>
 
-          {jumpTarget && onNavigateToEntity && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleJump(log);
-              }}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold transition-colors cursor-pointer"
-            >
-              <span>{jumpTarget.label}</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </button>
-          )}
+          {jumpTarget && (() => {
+            const isMissingOrder =
+              jumpTarget.entityType === 'order' &&
+              orders.length > 0 &&
+              !resolveOrderByAnyId(orders, jumpTarget.entityId);
+
+            if (isMissingOrder) {
+              return (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="font-mono">#{jumpTarget.entityId}</span>
+                  <span>{t('অর্ডারটি পাওয়া যাচ্ছে না', 'Order not found')}</span>
+                </span>
+              );
+            }
+
+            if (!onNavigateToEntity) return null;
+            return (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleJump(log);
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                <span>{jumpTarget.label}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            );
+          })()}
         </div>
       </div>
     );

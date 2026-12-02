@@ -49,28 +49,44 @@ export function isDeliveredOrderBucket(order: Order | null | undefined): boolean
 }
 
 /**
+ * Sanitizes a stored return reason string.
+ * Rejects empty values and raw numeric/error codes (e.g. "544", "#544", "ERR_544")
+ * that contain no meaningful text, returning null so callers fall back to "কারণ নেই".
+ */
+export function sanitizeReturnReasonText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  // Reject strings with no Bengali or Latin letters (e.g. "544", "#544", "12-34")
+  if (!/[A-Za-z\u0980-\u09FF]/.test(cleaned)) return null;
+  // Reject raw code-like tokens such as "ERR_544", "CODE-544", "STATUS:544"
+  if (/^(?:err|error|code|status|ref|id)[\s:#_-]*\d+$/i.test(cleaned)) return null;
+  return cleaned;
+}
+
+/**
  * Resolves the stored return reason for an order item without ever guessing.
  * Checks item.returnReason first, then order.returnReason.
- * Past returns without an explicit reason strictly resolve to "কারণ নেই".
+ * Past returns without an explicit valid text reason strictly resolve to "কারণ নেই".
  */
 export function resolveItemReturnReason(
   item: Partial<OrderItem> | Record<string, any> | null | undefined,
   order: Partial<Order> | null | undefined
 ): string {
-  const itemReason = typeof item?.returnReason === 'string' ? item.returnReason.trim() : '';
+  const itemReason = sanitizeReturnReasonText(item?.returnReason);
   if (itemReason) return itemReason;
-  const orderReason = typeof order?.returnReason === 'string' ? order.returnReason.trim() : '';
+  const orderReason = sanitizeReturnReasonText(order?.returnReason);
   if (orderReason) return orderReason;
   return UNRECORDED_RETURN_REASON;
 }
 
 /**
  * Maps a resolved return reason into one of the 6 canonical reasons or "কারণ নেই".
- * Never guesses a canonical category when reason is missing/empty;
+ * Never guesses a canonical category when reason is missing/empty/numeric code;
  * non-empty legacy custom text maps cleanly to "অন্যান্য" in the breakdown.
  */
 export function classifyReturnReasonBucket(reason: string | null | undefined): string {
-  const trimmed = String(reason || '').trim();
+  const trimmed = sanitizeReturnReasonText(reason);
   if (!trimmed || trimmed === UNRECORDED_RETURN_REASON) {
     return UNRECORDED_RETURN_REASON;
   }
@@ -120,12 +136,12 @@ export function summarizeReturnReasonsForOrder(
   const reasons = Array.from(
     new Set(
       items
-        .map((it) => String(it.returnReason || '').trim())
-        .filter(Boolean)
+        .map((it) => sanitizeReturnReasonText(it.returnReason))
+        .filter((v): v is string => Boolean(v))
     )
   );
   if (reasons.length > 0) return reasons.join(', ');
-  return String(fallbackReason || '').trim();
+  return sanitizeReturnReasonText(fallbackReason) || '';
 }
 
 export function buildTestOrderIdSet(orders: Order[] = []): Set<string> {
@@ -246,6 +262,45 @@ export interface UnifiedReturnAndDamageDataset {
 }
 
 /**
+ * Resolves the effective damaged unit count for a stock log entry.
+ * 0-change manual damage logs (e.g. 99 -> 99, quantityChanged === 0) are treated
+ * as notes only and return 0 so they never inflate Reports damage totals.
+ * Only explicit return-order-to-damage routing (with orderId + damagedQty > 0)
+ * may count when stock was already deducted upon delivery.
+ */
+export function resolveEffectiveDamageLogQty(log?: StockLog | null): number {
+  if (!log) return 0;
+  const hasExplicitChange =
+    typeof log.quantityChanged === 'number' && Number.isFinite(log.quantityChanged);
+  const hasStockPair =
+    typeof log.previousStock === 'number' &&
+    Number.isFinite(log.previousStock) &&
+    typeof log.newStock === 'number' &&
+    Number.isFinite(log.newStock);
+
+  const actualDelta = hasExplicitChange
+    ? Math.abs(Math.round(log.quantityChanged))
+    : hasStockPair
+    ? Math.abs(Math.round(log.previousStock - log.newStock))
+    : 0;
+
+  if (actualDelta > 0) {
+    return actualDelta;
+  }
+
+  // Zero stock change: only allow if explicitly routed from a Returned order
+  const reasonLower = String(log.reason || '').toLowerCase();
+  const isReturnRoutedDamage =
+    Boolean(log.orderId) &&
+    (reasonLower.includes('রিটার্ন') || reasonLower.includes('return'));
+  if (isReturnRoutedDamage && Number(log.damagedQty) > 0) {
+    return Math.abs(Math.round(Number(log.damagedQty)));
+  }
+
+  return 0;
+}
+
+/**
  * Single shared calculation for per-product returns, return rate (%), damage count,
  * rankings across ALL products, and reason breakdown ("কারণ অনুযায়ী ভাগ").
  */
@@ -312,13 +367,15 @@ export function computeUnifiedReturnAndDamageStats(params: {
     const mType = inferStockLogMovementTypeSimple(log);
     if (mType !== 'damage') continue;
 
+    const qty = resolveEffectiveDamageLogQty(log);
+    if (qty <= 0) continue;
+
     const matchedProd = products.find(
       (p) => p.id === log.productId || (log.sku && p.sku && p.sku === log.sku)
     );
     if (matchedProd && !productFilterFn(matchedProd)) continue;
 
     const targetId = matchedProd?.id || log.productId;
-    const qty = Math.max(1, Math.abs(Number(log.damagedQty ?? log.quantityChanged) || 0));
     if (targetId && byProductId[targetId]) {
       loggedDamageByProduct.set(targetId, (loggedDamageByProduct.get(targetId) || 0) + qty);
       byProductId[targetId].damagedUnits += qty;

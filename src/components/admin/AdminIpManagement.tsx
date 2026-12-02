@@ -589,6 +589,63 @@ export const AdminIpManagement: React.FC<AdminIpManagementProps> = ({
           </div>
         </div>
 
+        {/* Unblocked IP History Explanation (so 0 active / 1 total is immediately explainable) */}
+        {unblockedEntries.length > 0 && (
+          <div
+            data-testid="ip-unblocked-history-card"
+            className={`${cardClass} px-4 py-3 space-y-1.5`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">
+                পূর্বে ব্লক ও পরে আনব্লক করা আইপি ইতিহাস ({toBanglaDigits(unblockedEntries.length)})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setListFilter('unblocked');
+                  setCurrentPage(1);
+                }}
+                className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+              >
+                আনব্লক তালিকা দেখুন
+              </button>
+            </div>
+            <div className="space-y-1">
+              {unblockedEntries.slice(0, 5).map((entry) => {
+                const blockedDate = entry.blockedAt
+                  ? new Date(entry.blockedAt).toLocaleString('bn-BD', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '—';
+                const unblockedDate = entry.unblockedAt
+                  ? new Date(entry.unblockedAt).toLocaleString('bn-BD', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '—';
+                return (
+                  <p key={entry.id} className="text-xs text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="font-mono font-semibold text-slate-800">{entry.ip}</span>
+                    <span>•</span>
+                    <span>ব্লক: {blockedDate}</span>
+                    <span>•</span>
+                    <span>কারণ: {entry.reason || 'উল্লেখ নেই'}</span>
+                    <span>•</span>
+                    <span className="text-emerald-700 font-medium">আনব্লক: {unblockedDate}</span>
+                  </p>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* 2. "আইপি ব্লক করুন" FORM CARD */}
         <section
           data-testid="ip-block-form-card"
@@ -984,6 +1041,12 @@ export const AdminIpManagement: React.FC<AdminIpManagementProps> = ({
                           <td className="py-3.5 px-3 align-middle">
                             <p className="text-sm font-medium text-slate-800 break-words">
                               {entry.reason || '—'}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              ব্লক: {entry.blockedAt ? new Date(entry.blockedAt).toLocaleString('bn-BD', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                              {entry.status === 'unblocked' && entry.unblockedAt
+                                ? ` · আনব্লক: ${new Date(entry.unblockedAt).toLocaleString('bn-BD', { day: '2-digit', month: 'short', year: 'numeric' })}`
+                                : ''}
                             </p>
                             {userDisplay && (
                               <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">

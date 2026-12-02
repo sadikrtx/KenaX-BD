@@ -4,7 +4,9 @@ import {
   doc,
   getDocs,
   onSnapshot,
+  query,
   setDoc,
+  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -25,8 +27,12 @@ import {
   type AccountingPartner,
   type AccountingProfitRule,
   type AccountingSpend,
+  type Order,
 } from '../types/index.ts';
-import { getDefaultBuiltInProfitRules } from '../utils/accountingEngine.ts';
+import {
+  buildOrderLedgerSyncDocs,
+  getDefaultBuiltInProfitRules,
+} from '../utils/accountingEngine.ts';
 import {
   mapLegacyExpenseToAccountingSpend,
   mapLegacyOtherProfitToAccountingIncome,
@@ -762,3 +768,125 @@ export async function migrateLegacyCostsToAccounting(
     return { migratedSpends: 0, migratedIncomes: 0 };
   }
 }
+
+// ============================================================================
+// ORDER -> ACCOUNTING LEDGER AUTO-POSTING & ONE-TIME IDEMPOTENT BACKFILL
+// - Confirming an order posts its total under "COD আদায় বাকি" (or prepaid method).
+// - Collecting COD moves the collected amount into collected cash (zero double-counting).
+// - Returning / Cancelling posts a matching reversal doc so net = ৳0.
+// - Strictly skips test/incomplete orders and never fabricates records.
+// ============================================================================
+
+export async function syncSingleOrderToAccountingLedger(
+  order: Order,
+  actor: AccountingActor
+): Promise<{ writtenCount: number }> {
+  if (!auth?.currentUser || !order?.id) {
+    return { writtenCount: 0 };
+  }
+
+  try {
+    const incomesCol = getEnvCollectionName(ACCOUNTING_COLLECTIONS.incomes);
+    const snap = await getDocs(
+      query(collection(db, incomesCol), where('linkedOrderId', '==', order.id))
+    );
+    const existingForOrder: AccountingIncome[] = snap.docs.map((d) => ({
+      ...(d.data() as AccountingIncome),
+      id: d.id,
+    }));
+
+    const docsToWrite = buildOrderLedgerSyncDocs({
+      order,
+      existingIncomes: existingForOrder,
+      actorName: actor.staffName || 'System',
+      actorEmail: actor.staffEmail,
+    });
+
+    if (docsToWrite.length === 0) {
+      return { writtenCount: 0 };
+    }
+
+    const batch = writeBatch(db);
+    for (const inc of docsToWrite) {
+      const clean = stripUndefined({
+        ...inc,
+        note: inc.note?.trim() ? inc.note.trim().slice(0, 990) : undefined,
+      });
+      batch.set(doc(db, incomesCol, inc.id), clean);
+    }
+    await batch.commit();
+    return { writtenCount: docsToWrite.length };
+  } catch (err) {
+    console.warn(`[Accounting Order Sync Skipped for #${order.id}]:`, err);
+    return { writtenCount: 0 };
+  }
+}
+
+export async function backfillOrdersToAccountingLedger(
+  orders: Order[],
+  existingIncomes: AccountingIncome[],
+  actor: AccountingActor
+): Promise<{ writtenDocs: number; syncedOrders: number }> {
+  if (!auth?.currentUser || !Array.isArray(orders) || orders.length === 0) {
+    return { writtenDocs: 0, syncedOrders: 0 };
+  }
+
+  try {
+    const incomesCol = getEnvCollectionName(ACCOUNTING_COLLECTIONS.incomes);
+    const uniqueOrders = new Map<string, Order>();
+    for (const o of orders) {
+      if (o?.id) uniqueOrders.set(o.id, o);
+    }
+
+    const workingIncomes = [...(existingIncomes || [])];
+    const allDocsToWrite: AccountingIncome[] = [];
+    let syncedOrders = 0;
+
+    for (const order of uniqueOrders.values()) {
+      const generated = buildOrderLedgerSyncDocs({
+        order,
+        existingIncomes: workingIncomes,
+        actorName: actor.staffName || 'System',
+        actorEmail: actor.staffEmail,
+      });
+      if (generated.length > 0) {
+        syncedOrders += 1;
+        for (const docItem of generated) {
+          allDocsToWrite.push(docItem);
+          workingIncomes.push(docItem);
+        }
+      }
+    }
+
+    if (allDocsToWrite.length === 0) {
+      return { writtenDocs: 0, syncedOrders: 0 };
+    }
+
+    // Firestore writeBatch limit is 500 ops; chunk safely at 400
+    for (let i = 0; i < allDocsToWrite.length; i += 400) {
+      const chunk = allDocsToWrite.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const inc of chunk) {
+        const clean = stripUndefined({
+          ...inc,
+          note: inc.note?.trim() ? inc.note.trim().slice(0, 990) : undefined,
+        });
+        batch.set(doc(db, incomesCol, inc.id), clean);
+      }
+      await batch.commit();
+    }
+
+    await recordAccountingActivity(actor, {
+      action: 'add',
+      entityType: 'income',
+      entityId: 'orders_ledger_backfill',
+      summary: `বিদ্যমান ${syncedOrders}টি অর্ডারের (${allDocsToWrite.length}টি এন্ট্রি) হিসাবখাতা ব্যাকফিল সম্পন্ন হয়েছে`,
+    });
+
+    return { writtenDocs: allDocsToWrite.length, syncedOrders };
+  } catch (err) {
+    console.warn('[Accounting Orders Backfill Skipped]:', err);
+    return { writtenDocs: 0, syncedOrders: 0 };
+  }
+}
+

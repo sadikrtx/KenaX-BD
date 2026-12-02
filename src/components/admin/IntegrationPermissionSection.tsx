@@ -298,7 +298,7 @@ export const IntegrationPermissionSection: React.FC<IntegrationPermissionSection
     ? 'নিজস্ব সেকশন'
     : integration?.disconnected
       ? 'সংযোগ বিচ্ছিন্ন'
-      : integration?.status === 'error'
+      : errorMsg || integration?.status === 'error'
         ? 'সমস্যা আছে'
         : integration?.status === 'partial'
           ? 'আংশিক সেটআপ'
@@ -308,7 +308,7 @@ export const IntegrationPermissionSection: React.FC<IntegrationPermissionSection
     ? 'custom'
     : integration?.disconnected
       ? 'disconnected'
-      : integration?.status === 'error'
+      : errorMsg || integration?.status === 'error'
         ? 'error'
         : integration?.status === 'partial'
           ? 'warning'

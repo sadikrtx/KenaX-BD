@@ -23,6 +23,7 @@ import {
   renderTemplateForOrderStrict,
   type ResolvedWhatsAppConnectionState,
 } from '../../../lib/whatsappAutomationHelpers';
+import { normalizeCanonicalStage } from '../../../utils/orderStatusMachine';
 import { getTemplateTitleBn } from './WhatsAppTemplatesPanel';
 
 interface WhatsAppQuickSenderPanelProps {
@@ -42,16 +43,31 @@ export const WhatsAppQuickSenderPanel: React.FC<WhatsAppQuickSenderPanelProps> =
   canEdit,
   onRefresh,
 }) => {
-  const [selectedOrderId, setSelectedOrderId] = useState<string>(() => orders[0]?.id || '');
+  const eligibleOrders = useMemo(
+    () =>
+      (orders || []).filter((o) => {
+        const stage = normalizeCanonicalStage(o.orderStatus);
+        return stage !== 'Returned' && stage !== 'Cancelled';
+      }),
+    [orders]
+  );
+
+  const [selectedOrderId, setSelectedOrderId] = useState<string>(() => eligibleOrders[0]?.id || '');
   const [selectedTemplateId, setSelectedTemplateId] = useState<WhatsAppEventType>('order_placed');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  React.useEffect(() => {
+    if (eligibleOrders.length > 0 && (!selectedOrderId || !eligibleOrders.some((o) => o.id === selectedOrderId))) {
+      setSelectedOrderId(eligibleOrders[0].id);
+    }
+  }, [eligibleOrders, selectedOrderId]);
+
   const selectedOrder = useMemo(() => {
-    if (!orders || orders.length === 0) return null;
-    return orders.find((o) => o.id === selectedOrderId) || orders[0];
-  }, [orders, selectedOrderId]);
+    if (eligibleOrders.length === 0) return null;
+    return eligibleOrders.find((o) => o.id === selectedOrderId) || eligibleOrders[0];
+  }, [eligibleOrders, selectedOrderId]);
 
   const allTemplates = useMemo(() => {
     return (Object.keys(DEFAULT_WHATSAPP_TEMPLATES) as WhatsAppEventType[]).map((k) => ({
@@ -121,10 +137,10 @@ export const WhatsAppQuickSenderPanel: React.FC<WhatsAppQuickSenderPanelProps> =
     }
   };
 
-  if (!orders || orders.length === 0) {
+  if (eligibleOrders.length === 0) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-10 text-center text-xs text-slate-500">
-        এখনো কোনো অর্ডার নেই। অর্ডার এলে এখান থেকে ১ ক্লিকে মেসেজ পাঠানো যাবে।
+        পাঠানোর উপযোগী কোনো সক্রিয় বা সম্পন্ন অর্ডার নেই (রিটার্নড ও বাতিল অর্ডার তালিকা থেকে বাদ রাখা হয়েছে)।
       </div>
     );
   }
@@ -152,7 +168,7 @@ export const WhatsAppQuickSenderPanel: React.FC<WhatsAppQuickSenderPanelProps> =
               }}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-medium text-slate-800 focus:outline-hidden focus:border-[#0F766E]"
             >
-              {orders.map((o) => (
+              {eligibleOrders.map((o) => (
                 <option key={o.id} value={o.id}>
                   #{o.id} — {o.customerName || o.deliveryName || 'নাম নেই'} (৳{o.totalAmount})
                 </option>

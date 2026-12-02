@@ -1447,7 +1447,7 @@ export const AdminMyDashboard: React.FC<AdminMyDashboardProps> = ({
               {isBn ? 'অর্ডার পরিচালনা ও গ্রাহকের ডেলিভারি' : 'Order Handling & Customer Delivery'}
             </h2>
             <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-              · {activeRangeLabel}
+              · {activeRangeLabel} · {isBn ? 'শুধু কনফার্মড অর্ডারে' : 'Confirmed orders only'}
             </span>
           </div>
 

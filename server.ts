@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import zlib from "zlib";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import dotenv from "dotenv";
@@ -355,6 +356,77 @@ async function startServer() {
     })
   );
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
+
+  // Lightweight gzip/brotli compression for static JS/CSS/HTML/SVG & JSON API payloads
+  const compressedAssetCache = new Map<string, { br?: Buffer; gzip?: Buffer; mtimeMs: number }>();
+  app.use((req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const acceptEnc = String(req.headers["accept-encoding"] || "");
+    const useBr = acceptEnc.includes("br");
+    const useGzip = !useBr && acceptEnc.includes("gzip");
+    if (!useBr && !useGzip) return next();
+
+    // Fast pre-cached path for immutable hashed /assets/*.js and *.css files in production
+    if (process.env.NODE_ENV === "production" && req.path.startsWith("/assets/") && /\.(js|css|svg|json)$/.test(req.path)) {
+      const distFile = path.join(process.cwd(), "dist", req.path);
+      if (fs.existsSync(distFile)) {
+        try {
+          const stat = fs.statSync(distFile);
+          let entry = compressedAssetCache.get(distFile);
+          if (!entry || entry.mtimeMs !== stat.mtimeMs) {
+            entry = { mtimeMs: stat.mtimeMs };
+            compressedAssetCache.set(distFile, entry);
+          }
+          let outBuf = useBr ? entry.br : entry.gzip;
+          if (!outBuf) {
+            const raw = fs.readFileSync(distFile);
+            outBuf = useBr
+              ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+              : zlib.gzipSync(raw, { level: 6 });
+            if (useBr) entry.br = outBuf;
+            else entry.gzip = outBuf;
+          }
+          const mime = req.path.endsWith(".js")
+            ? "application/javascript; charset=utf-8"
+            : req.path.endsWith(".css")
+            ? "text/css; charset=utf-8"
+            : req.path.endsWith(".svg")
+            ? "image/svg+xml"
+            : "application/json; charset=utf-8";
+          res.setHeader("Content-Type", mime);
+          res.setHeader("Content-Encoding", useBr ? "br" : "gzip");
+          res.setHeader("Vary", "Accept-Encoding");
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          res.setHeader("Content-Length", String(outBuf.length));
+          if (req.method === "HEAD") return res.status(200).end();
+          return res.status(200).send(outBuf);
+        } catch {}
+      }
+    }
+
+    // Compress JSON/HTML/text API responses > 1KB
+    const origJson = res.json.bind(res);
+    res.json = (body: any) => {
+      if (res.headersSent) return origJson(body);
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (jsonStr && jsonStr.length > 1024) {
+          const buf = Buffer.from(jsonStr, "utf8");
+          const outBuf = useBr
+            ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+            : zlib.gzipSync(buf, { level: 5 });
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Content-Encoding", useBr ? "br" : "gzip");
+          res.setHeader("Vary", "Accept-Encoding");
+          res.setHeader("Content-Length", String(outBuf.length));
+          return res.send(outBuf);
+        }
+      } catch {}
+      return origJson(body);
+    };
+    next();
+  });
+
   app.use(express.static(path.join(process.cwd(), "public")));
 
   // Enable CORS for Netlify, custom domains, and cross-origin client requests
@@ -985,16 +1057,50 @@ async function startServer() {
         return res.status(400).json({ ok: false, error: 'missing_tracking_fields', message: 'Both Order ID and mobile number are required.' });
       }
       const orders = getAllOrdersFromStore(isEnvPreview) || [];
+      const customers = getAllCustomersFromStore(isEnvPreview) || [];
+      const reqAccountPhone = normalizePhoneNumber(String(req.body?.accountPhone || ''));
+      const reqCustomerId = String(req.body?.customerId || '').trim();
+      const reqCustomerEmail = String(req.body?.customerEmail || '').trim().toLowerCase();
       const noPrefix = rawOrderId.replace(/^KB-/, '');
+      const phoneHits = (candidateRaw: any, target: string) => {
+        const p = normalizePhoneNumber(String(candidateRaw || ''));
+        return p.length >= 10 && target.length >= 10 && (p === target || p.endsWith(target.slice(-10)));
+      };
+
       const matched = orders.find((o: any) => {
         const oid = String(o?.id || '').toUpperCase();
         const trk = String(o?.trackingNumber || '').toUpperCase();
         const idHit = oid === rawOrderId || oid === `KB-${rawOrderId}` || oid.replace(/^KB-/, '') === noPrefix || trk === rawOrderId;
         if (!idHit) return false;
-        const phones = [o.customerMobile, o.deliveryMobile, o.customerPhone, o.phone, o.mobile]
-          .map((p: any) => normalizePhoneNumber(String(p || '')))
-          .filter((p: string) => p.length >= 10);
-        return phones.some((p: string) => p === rawPhone || p.endsWith(rawPhone.slice(-10)));
+        const orderPhones = [o.customerMobile, o.deliveryMobile, o.customerPhone, o.phone, o.mobile];
+        if (orderPhones.some((p: any) => phoneHits(p, rawPhone))) return true;
+
+        // Also match via linked customer account's phone (e.g. account phone differs from delivery phone)
+        const linkedCustomer = customers.find((c: any) => {
+          if (!c) return false;
+          const byId = o.customerId && o.customerId !== 'cust-guest' && c.id === o.customerId;
+          const byEmail =
+            o.customerEmail &&
+            c.email &&
+            String(o.customerEmail).trim().toLowerCase() === String(c.email).trim().toLowerCase();
+          const byOrderIds = Array.isArray(c.orderIds) && c.orderIds.includes(o.id);
+          return Boolean(byId || byEmail || byOrderIds);
+        });
+        if (linkedCustomer) {
+          const custPhones = [linkedCustomer.phone, linkedCustomer.mobile, (linkedCustomer as any).mobileNumber];
+          if (custPhones.some((p: any) => phoneHits(p, rawPhone))) return true;
+        }
+
+        // Also match if logged-in customer passed their account phone matching rawPhone AND owns this order
+        if (reqAccountPhone && phoneHits(reqAccountPhone, rawPhone)) {
+          const ownsById = reqCustomerId && o.customerId && o.customerId === reqCustomerId;
+          const ownsByEmail =
+            reqCustomerEmail &&
+            o.customerEmail &&
+            String(o.customerEmail).trim().toLowerCase() === reqCustomerEmail;
+          if (ownsById || ownsByEmail) return true;
+        }
+        return false;
       });
       if (!matched) {
         return res.status(404).json({ ok: false, error: 'order_not_found', message: 'No matching order found.' });
@@ -1016,6 +1122,11 @@ async function startServer() {
           customerName: matched.customerName || 'Customer',
           customerMobile: matched.customerMobile || '',
           deliveryMobile: matched.deliveryMobile || '',
+          shippingAddress: matched.shippingAddress || matched.fullAddress || matched.address || '',
+          fullAddress: matched.fullAddress || matched.shippingAddress || matched.address || '',
+          area: matched.area || '',
+          thana: matched.thana || matched.upazila || '',
+          district: matched.district || '',
           city: matched.city || '',
           division: matched.division || '',
           subtotal: Number(matched.subtotal || 0),
@@ -3363,17 +3474,31 @@ async function startServer() {
       const p11 = phoneVal.normalizedPhone;
 
       const allOrders = getAllOrdersFromStore(isEnvPreview) || [];
+      const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
 
-      // Find exact match where both order ID and mobile number match
+      // Find exact match where order ID matches AND either order phone OR linked account phone matches
       const exactMatch = allOrders.find((ord: any) => {
         const oId = String(ord.id || '').trim().replace('#', '').toLowerCase();
         const m1 = String(ord.customerMobile || ord.mobile || '').replace(/[^0-9]/g, '');
         const m2 = String(ord.deliveryMobile || '').replace(/[^0-9]/g, '');
 
         const isIdMatch = oId === cleanOrderId || oId.includes(cleanOrderId) || cleanOrderId.includes(oId);
-        const isPhoneMatch = p11 ? (m1.includes(p11) || m2.includes(p11)) : false;
+        if (!isIdMatch) return false;
+        if (p11 && (m1.includes(p11) || m2.includes(p11))) return true;
 
-        return isIdMatch && isPhoneMatch;
+        const linkedCust = allCustomers.find((c: any) => {
+          if (!c) return false;
+          return (
+            (ord.customerId && ord.customerId !== 'cust-guest' && c.id === ord.customerId) ||
+            (ord.customerEmail && c.email && String(ord.customerEmail).trim().toLowerCase() === String(c.email).trim().toLowerCase()) ||
+            (Array.isArray(c.orderIds) && c.orderIds.includes(ord.id))
+          );
+        });
+        if (linkedCust && p11) {
+          const cm = String(linkedCust.phone || linkedCust.mobile || '').replace(/[^0-9]/g, '');
+          if (cm.includes(p11)) return true;
+        }
+        return false;
       });
 
       if (exactMatch) {
@@ -6170,6 +6295,7 @@ DELIVERY & PRICING:
           });
 
       await transporter.verify();
+      integrationsStore.recordActivity("gmail", "SMTP সংযোগ সফলভাবে যাচাই হয়েছে");
       return res.json({
         success: true,
         verified: true,
@@ -6178,6 +6304,7 @@ DELIVERY & PRICING:
     } catch (verifyErr: any) {
       const msg = verifyErr?.message || "SMTP যাচাই ব্যর্থ হয়েছে";
       console.warn("[SMTP Verify Failed]:", msg);
+      integrationsStore.recordActivity("gmail", `SMTP যাচাই ব্যর্থ: ${msg}`);
       return res.status(200).json({
         success: false,
         verified: false,
@@ -6289,6 +6416,7 @@ DELIVERY & PRICING:
           });
         } catch (smtpErr: any) {
           console.error(`[SMTP Transmission Failed]:`, smtpErr.message);
+          integrationsStore.recordActivity("gmail", `ইমেইল ব্যর্থ (${to}): ${smtpErr.message}`);
           return res.status(200).json({
             success: false,
             status: "Failed",
@@ -10241,7 +10369,7 @@ DELIVERY & PRICING:
   app.post("/api/order-protection/evaluate", (req, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
-      const { phone, deviceId, isTestOrder } = req.body || {};
+      const { phone, deviceId, customerName, fullAddress, isTestOrder } = req.body || {};
       const connInfo = detectIpConnectionDetails(req);
       const deviceHash = computeServerDeviceHash(connInfo.ip, String(req.headers['user-agent'] || ''));
       const state = readOrderProtectionState(isEnvPreview);
@@ -10253,6 +10381,9 @@ DELIVERY & PRICING:
 
       const evaluation = evaluateOrderProtectionForCustomer({
         phone: String(phone || ''),
+        clientIp: connInfo.ip,
+        customerName: String(customerName || ''),
+        fullAddress: String(fullAddress || ''),
         deviceId: String(deviceId || '').slice(0, 80),
         deviceHash,
         isTestOrder: isTestOrder === true,
@@ -10338,11 +10469,16 @@ DELIVERY & PRICING:
           // Update status/fake/test/fraud fields if Firestore has fresher status
           const prevStatus = String(prev.orderStatus || prev.status || '');
           const incStatus = String(inc.orderStatus || inc.status || '');
+          const needsVelocityFields =
+            (inc.customerIp && !prev.customerIp) ||
+            (inc.customerName && !prev.customerName) ||
+            (inc.fullAddress && !prev.fullAddress);
           if (
             prevStatus !== incStatus ||
             Boolean(prev.isFakeOrder) !== Boolean(inc.isFakeOrder) ||
             Boolean(prev.isTestOrder) !== Boolean(inc.isTestOrder) ||
-            (inc.courierCheckSummary && !prev.courierCheckSummary)
+            (inc.courierCheckSummary && !prev.courierCheckSummary) ||
+            needsVelocityFields
           ) {
             updateOrderInStore(
               id,
@@ -10353,6 +10489,11 @@ DELIVERY & PRICING:
                 isFakeOrder: inc.isFakeOrder,
                 isTestOrder: inc.isTestOrder,
                 courierCheckSummary: inc.courierCheckSummary || prev.courierCheckSummary,
+                customerIp: inc.customerIp || prev.customerIp,
+                ip: inc.ip || prev.ip,
+                customerName: inc.customerName || prev.customerName,
+                deliveryName: inc.deliveryName || prev.deliveryName,
+                fullAddress: inc.fullAddress || prev.fullAddress,
                 deliveredAt: inc.deliveredAt || prev.deliveredAt,
                 cancelReason: inc.cancelReason || prev.cancelReason,
                 returnReason: inc.returnReason || prev.returnReason,
@@ -10550,9 +10691,11 @@ DELIVERY & PRICING:
   app.get("/api/sales-pop/public", (req, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
+      const isPopupPreview = req.query.preview === '1';
       const cfg = readSalesPopConfig(isEnvPreview);
-      const publicConfig = toPublicSalesPopConfig(cfg);
-      if (!cfg.enabled) {
+      const effectiveCfg = isPopupPreview ? { ...cfg, enabled: true, initialDelaySeconds: 0 } : cfg;
+      const publicConfig = toPublicSalesPopConfig(effectiveCfg);
+      if (!effectiveCfg.enabled) {
         return res.json({
           success: true,
           config: publicConfig,
@@ -10561,7 +10704,7 @@ DELIVERY & PRICING:
       }
       const allOrders = getAllOrdersFromStore(isEnvPreview);
       const items = buildPublicSalesPopFeed({
-        config: cfg,
+        config: effectiveCfg,
         orders: allOrders,
         maxItems: 20,
       });

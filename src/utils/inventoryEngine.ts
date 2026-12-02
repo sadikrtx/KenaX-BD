@@ -502,13 +502,6 @@ export function buildInventoryDataset(
       costedSkuCount += 1;
     }
 
-    // Days-of-stock estimate (N8)
-    let estimatedDaysOfStock: number | null = null;
-    if (!unverified && om.deliveredLast30Days > 0) {
-      const dailySpeed = om.deliveredLast30Days / 30;
-      estimatedDaysOfStock = dailySpeed > 0 ? Math.round(available / dailySpeed) : null;
-    }
-
     // Last updated strictly from history log (N12)
     const latestLog = latestLogByProduct.get(product.id);
     const lastUpdatedAt = latestLog?.timestamp || null;
@@ -544,6 +537,27 @@ export function buildInventoryDataset(
       const tsMs = new Date(lastMovementAt).getTime();
       if (Number.isFinite(tsMs)) {
         daysSinceLastMovement = Math.max(0, Math.floor((nowMs - tsMs) / (24 * 60 * 60 * 1000)));
+      }
+    }
+
+    // Days-of-stock estimate (N8) — velocity first, then all-time velocity, then holding/aging fallback
+    let estimatedDaysOfStock: number | null = null;
+    if (!unverified) {
+      if (available <= 0) {
+        estimatedDaysOfStock = 0;
+      } else if (om.deliveredLast30Days > 0) {
+        const dailySpeed = om.deliveredLast30Days / 30;
+        estimatedDaysOfStock = Math.max(1, Math.round(available / dailySpeed));
+      } else if (om.delivered > 0) {
+        const spanDays = Math.max(30, daysSinceLastMovement ?? 90);
+        const allTimeDailySpeed = om.delivered / spanDays;
+        estimatedDaysOfStock = Math.max(1, Math.round(available / Math.max(0.03, allTimeDailySpeed)));
+      } else {
+        // No deliveries yet: conservative holding estimate from aging or baseline 7d/unit (capped at 365d)
+        estimatedDaysOfStock =
+          daysSinceLastMovement !== null && daysSinceLastMovement > 0
+            ? Math.min(365, Math.max(daysSinceLastMovement, Math.min(365, available * 7)))
+            : Math.min(365, Math.max(7, available * 7));
       }
     }
 

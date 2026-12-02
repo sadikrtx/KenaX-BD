@@ -26,6 +26,7 @@ import {
 import { resolveCourierTrackingUrl } from '../utils/courierUtils';
 import { getStoreContactInfo } from '../utils/storefrontHelpers';
 import { formatOrderItemVariantLabel } from '../utils/variantSystem';
+import { formatDeduplicatedAddress } from '../utils/catalogueSanitizer';
 import {
   TRACKING_STEPS_V1,
   resolveOrderTrackingProgress,
@@ -86,19 +87,29 @@ export function isOrderMatchingTrackingPhone(
     if (isSameBDPhone(op, cleanSearchPhone)) return true;
   }
 
-  if (loggedInCustomer && loggedInCustomer.phone) {
-    if (isSameBDPhone(loggedInCustomer.phone, cleanSearchPhone)) {
-      if (
-        (order.customerId && order.customerId === loggedInCustomer.id) ||
-        (order.customerEmail &&
-          loggedInCustomer.email &&
-          order.customerEmail.toLowerCase().trim() === loggedInCustomer.email.toLowerCase().trim()) ||
-        (loggedInCustomer.orderIds &&
-          Array.isArray(loggedInCustomer.orderIds) &&
-          loggedInCustomer.orderIds.includes(order.id))
-      ) {
-        return true;
-      }
+  if (loggedInCustomer) {
+    const loggedInPhones = [
+      loggedInCustomer.phone,
+      (loggedInCustomer as any).mobile,
+      (loggedInCustomer as any).mobileNumber,
+      (loggedInCustomer as any).deliveryMobile,
+    ].filter(Boolean) as string[];
+
+    const searchMatchesAccountPhone = loggedInPhones.some((lp) =>
+      isSameBDPhone(lp, cleanSearchPhone)
+    );
+    const orderBelongsToAccount =
+      (order.customerId && order.customerId !== 'cust-guest' && order.customerId === loggedInCustomer.id) ||
+      (order.customerEmail &&
+        loggedInCustomer.email &&
+        order.customerEmail.toLowerCase().trim() === loggedInCustomer.email.toLowerCase().trim()) ||
+      (loggedInCustomer.orderIds &&
+        Array.isArray(loggedInCustomer.orderIds) &&
+        loggedInCustomer.orderIds.includes(order.id)) ||
+      orderPhones.some((op) => loggedInPhones.some((lp) => isSameBDPhone(op, lp)));
+
+    if (searchMatchesAccountPhone && orderBelongsToAccount) {
+      return true;
     }
   }
 
@@ -286,7 +297,15 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
 
       if (!matchedOrder) {
         try {
-          const verifiedServerOrder = await trackOrderViaServer(cleanQuery, rawPhone);
+          const verifiedServerOrder = await trackOrderViaServer(cleanQuery, rawPhone, {
+            accountPhone:
+              currentCustomer?.phone ||
+              (currentCustomer as any)?.mobile ||
+              (currentCustomer as any)?.mobileNumber ||
+              undefined,
+            customerId: currentCustomer?.id || undefined,
+            customerEmail: currentCustomer?.email || undefined,
+          });
           if (verifiedServerOrder) {
             matchedOrder = verifiedServerOrder;
           } else {
@@ -367,14 +386,12 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
     ? formatRealBanglaDateOnly(searchedOrder.createdAt || searchedOrder.orderDate)
     : '';
   const deliveryAddressText = searchedOrder
-    ? [
-        searchedOrder.shippingAddress,
+    ? formatDeduplicatedAddress([
+        searchedOrder.shippingAddress || searchedOrder.fullAddress,
         searchedOrder.area,
-        searchedOrder.thana,
+        searchedOrder.thana || searchedOrder.upazila,
         searchedOrder.district || searchedOrder.city,
-      ]
-        .filter((part) => typeof part === 'string' && part.trim())
-        .join(', ')
+      ])
     : '';
 
   const getPaymentBadgeLabel = (order: Order) => {
@@ -417,7 +434,7 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
     </div>
   );
 
-  const renderFormBlock = (buttonLabelOverride?: string) => (
+  const renderFormBlock = (buttonLabelOverride?: string, helpTextOverride?: string) => (
     <section className="bg-white rounded-2xl border border-[#EAE0C8] shadow-sm p-4 sm:p-6">
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -501,6 +518,12 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
           )}
         </button>
       </form>
+
+      {helpTextOverride?.trim() && (
+        <p data-testid="track-form-help-text" className="mt-3 text-xs text-slate-600 leading-relaxed">
+          {helpTextOverride.trim()}
+        </p>
+      )}
 
       {/* Last Tracked Order Quick Chip */}
       {lastTracked && (!searchedOrder || searchedOrder.id !== lastTracked.id) && (
@@ -933,7 +956,7 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
             return <React.Fragment key={block.id}>{renderHeadingBlock(block.heading)}</React.Fragment>;
           }
           if (block.type === 'track_form') {
-            return <React.Fragment key={block.id}>{renderFormBlock(block.buttonLabel)}</React.Fragment>;
+            return <React.Fragment key={block.id}>{renderFormBlock(block.buttonLabel, block.helpText)}</React.Fragment>;
           }
           if (block.type === 'track_result') {
             return <React.Fragment key={block.id}>{renderResultBlock()}</React.Fragment>;

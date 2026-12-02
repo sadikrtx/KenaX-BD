@@ -44,6 +44,8 @@ interface AccountingIncomeSectionProps {
   originalOrderIncomeTotal: number;
   orderAdjustmentsTotal: number;
   effectiveOrderIncomeTotal: number;
+  collectedOrderIncomeTotal?: number;
+  codPendingIncomeTotal?: number;
   incomes: AccountingIncome[];
   range: AccountingPeriodRange;
   staffName: string;
@@ -59,6 +61,8 @@ export const AccountingIncomeSection: React.FC<AccountingIncomeSectionProps> = (
   originalOrderIncomeTotal,
   orderAdjustmentsTotal,
   effectiveOrderIncomeTotal,
+  collectedOrderIncomeTotal,
+  codPendingIncomeTotal,
   incomes,
   range,
   staffName,
@@ -69,6 +73,14 @@ export const AccountingIncomeSection: React.FC<AccountingIncomeSectionProps> = (
   onDeleteIncome,
 }) => {
   const originListId = useId();
+  const resolvedCollectedOrderTotal =
+    collectedOrderIncomeTotal !== undefined
+      ? collectedOrderIncomeTotal
+      : orderIncomeRows.reduce((s, r) => s + (Number(r.collectedAmount) || 0), 0);
+  const resolvedCodPendingTotal =
+    codPendingIncomeTotal !== undefined
+      ? codPendingIncomeTotal
+      : orderIncomeRows.reduce((s, r) => s + (Number(r.codPendingAmount) || 0), 0);
 
   const manualPeriodIncomes = useMemo(
     () =>
@@ -330,11 +342,23 @@ export const AccountingIncomeSection: React.FC<AccountingIncomeSectionProps> = (
           </div>
           <div className="rounded-xl bg-[#FFFDF8] border border-slate-200 p-3.5">
             <div className="text-xs font-semibold text-slate-500">
-              অর্ডার থেকে আয় ({toBanglaNum(orderIncomeRows.length)}টি ডেলিভার্ড)
+              অর্ডার থেকে আয় ({toBanglaNum(orderIncomeRows.length)}টি অর্ডার)
             </div>
             <div className="text-lg font-extrabold text-[#0F766E] tabular-nums mt-0.5">
               {formatTakaBn(effectiveOrderIncomeTotal)}
             </div>
+            {(resolvedCollectedOrderTotal > 0 || resolvedCodPendingTotal > 0) && (
+              <div className="text-[11px] font-semibold text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                <span className="text-emerald-700">
+                  আদায়: {formatTakaBn(resolvedCollectedOrderTotal)}
+                </span>
+                {resolvedCodPendingTotal > 0 && (
+                  <span className="text-amber-700">
+                    · COD আদায় বাকি: {formatTakaBn(resolvedCodPendingTotal)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <div className="rounded-xl bg-[#FFFDF8] border border-slate-200 p-3.5">
             <div className="text-xs font-semibold text-slate-500">
@@ -417,7 +441,7 @@ export const AccountingIncomeSection: React.FC<AccountingIncomeSectionProps> = (
 
         {orderIncomeRows.length === 0 ? (
           <div className="py-10 text-center text-xs font-semibold text-slate-400">
-            এই সময়কালে কোনো ডেলিভার্ড অর্ডার নেই
+            এই সময়কালে কোনো কনফার্মড বা ডেলিভার্ড অর্ডার নেই
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -430,12 +454,38 @@ export const AccountingIncomeSection: React.FC<AccountingIncomeSectionProps> = (
                         #{row.orderId}
                       </span>
                       <span className="font-bold text-slate-900 truncate">{row.customerName}</span>
+                      {row.ledgerStatusLabelBn && (
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${
+                            row.ledgerStage === 'cod_pending'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : row.ledgerStage === 'cod_partial'
+                              ? 'bg-sky-50 text-sky-800 border-sky-200'
+                              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          }`}
+                        >
+                          {row.ledgerStatusLabelBn}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
-                      ডেলিভারি: {formatBanglaDate(row.deliveredDate)} · অর্ডার ফাইনাল টোটাল:{' '}
+                      তারিখ: {formatBanglaDate(row.deliveredDate)} · অর্ডার ফাইনাল টোটাল:{' '}
                       <strong className="text-slate-700 tabular-nums">
                         {formatTakaBn(row.originalFinalTotal)}
                       </strong>
+                      {row.ledgerStage === 'cod_partial' && (
+                        <>
+                          {' '}
+                          · আদায়:{' '}
+                          <strong className="text-emerald-700 tabular-nums">
+                            {formatTakaBn(row.collectedAmount)}
+                          </strong>
+                          {' '}· বাকি:{' '}
+                          <strong className="text-amber-700 tabular-nums">
+                            {formatTakaBn(row.codPendingAmount)}
+                          </strong>
+                        </>
+                      )}
                       {row.adjustmentTotal !== 0 && (
                         <>
                           {' '}

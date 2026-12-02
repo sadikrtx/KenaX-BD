@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Wrench,
   CheckCircle2,
@@ -139,6 +139,7 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
   const [showTurnOnConfirm, setShowTurnOnConfirm] = useState<boolean>(false);
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [returnTimeError, setReturnTimeError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -215,6 +216,28 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
 
       // When turning ON: record activatedAt & activatedBy, reset currentSessionVisitCount to 0
       // When turning OFF from ON: carry currentSessionVisitCount over into lastSessionVisitCount
+      const nextRet =
+        overrides?.expectedReturnAt !== undefined
+          ? overrides.expectedReturnAt
+          : expectedReturnAt;
+      const nextEnd =
+        overrides?.scheduleEnd !== undefined
+          ? overrides.scheduleEnd
+          : scheduleEnd;
+
+      if (nextEnabled) {
+        const retValid = Boolean(String(nextRet || '').trim() && !Number.isNaN(Date.parse(String(nextRet))));
+        const endValid = Boolean(String(nextEnd || '').trim() && !Number.isNaN(Date.parse(String(nextEnd))));
+        if (!retValid && !endValid) {
+          setReturnTimeError(
+            'মেইনটেনেন্স চালু করার আগে অবশ্যই ফেরার সময় ("আশা করা যায় ফিরবে" বা সময়সীমা) নির্ধারণ করুন।'
+          );
+          showToast('মেইনটেনেন্স চালু করতে ফেরার সময় নির্ধারণ করুন', 'error');
+          setIsSaving(false);
+          return;
+        }
+      }
+
       const prevCurrentVisits =
         typeof settings.maintenanceMode?.currentSessionVisitCount === 'number'
           ? settings.maintenanceMode.currentSessionVisitCount
@@ -330,11 +353,31 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
     }
   };
 
-  // Switch handler: Turning ON first shows confirmation with thumbnail + AA5 pending order warning
+  const hasValidReturnTime = useCallback(
+    (ret?: string, end?: string) => {
+      const r = String(ret ?? expectedReturnAt ?? '').trim();
+      const s = String(end ?? scheduleEnd ?? '').trim();
+      const rValid = Boolean(r && !Number.isNaN(Date.parse(r)));
+      const sValid = Boolean(s && !Number.isNaN(Date.parse(s)));
+      return rValid || sValid;
+    },
+    [expectedReturnAt, scheduleEnd]
+  );
+
+  // Switch handler: Turning ON requires return time and shows confirmation with thumbnail + AA5 pending order warning
   const handleToggleSwitchClick = () => {
     if (!enabled) {
+      if (!hasValidReturnTime()) {
+        setReturnTimeError(
+          'মেইনটেনেন্স চালু করার আগে অবশ্যই ফেরার সময় ("আশা করা যায় ফিরবে" বা সময়সীমা) নির্ধারণ করুন।'
+        );
+        showToast('মেইনটেনেন্স চালু করতে ফেরার সময় নির্ধারণ করুন', 'error');
+        return;
+      }
+      setReturnTimeError(null);
       setShowTurnOnConfirm(true);
     } else {
+      setReturnTimeError(null);
       persistMaintenancePayload(
         false,
         { scheduleEnd: '' },
@@ -351,6 +394,7 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
     setSelectedDurationChip(key);
     setScheduleEnd(endIso);
     setExpectedReturnAt(endIso);
+    setReturnTimeError(null);
   };
 
   // AA3. Ready Sentences handler
@@ -743,21 +787,32 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
                 />
               </div>
 
-              {/* Optional "আশা করা যায় ফিরবে" date-time */}
+              {/* Required when turning ON: "আশা করা যায় ফিরবে" date-time */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    আশা করা যায় ফিরবে
+                    আশা করা যায় ফিরবে <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="datetime-local"
                     data-testid="maintenance-expected-return-input"
                     value={isoToDatetimeLocalValue(expectedReturnAt)}
-                    onChange={(e) =>
-                      setExpectedReturnAt(datetimeLocalToIso(e.target.value))
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#0F766E]"
+                    onChange={(e) => {
+                      setExpectedReturnAt(datetimeLocalToIso(e.target.value));
+                      setReturnTimeError(null);
+                    }}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#0F766E] ${
+                      returnTimeError ? 'border-rose-400 ring-2 ring-rose-100' : 'border-slate-200'
+                    }`}
                   />
+                  {returnTimeError && (
+                    <p
+                      data-testid="maintenance-return-time-error"
+                      className="mt-1.5 text-xs font-bold text-rose-700"
+                    >
+                      {returnTimeError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
@@ -862,6 +917,7 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
                       onChange={(e) => {
                         const iso = datetimeLocalToIso(e.target.value);
                         setScheduleEnd(iso);
+                        if (iso) setReturnTimeError(null);
                         if (iso && !expectedReturnAt) {
                           setExpectedReturnAt(iso);
                         }
@@ -1035,8 +1091,15 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
               <button
                 type="button"
                 data-testid="maintenance-confirm-turn-on-btn"
-                disabled={isSaving}
+                disabled={isSaving || !hasValidReturnTime()}
                 onClick={async () => {
+                  if (!hasValidReturnTime()) {
+                    setShowTurnOnConfirm(false);
+                    setReturnTimeError(
+                      'মেইনটেনেন্স চালু করার আগে অবশ্যই ফেরার সময় ("আশা করা যায় ফিরবে" বা সময়সীমা) নির্ধারণ করুন।'
+                    );
+                    return;
+                  }
                   setShowTurnOnConfirm(false);
                   await persistMaintenancePayload(
                     true,
@@ -1044,7 +1107,7 @@ export const AdminMaintenanceSettings: React.FC<AdminMaintenanceSettingsProps> =
                     'অ্যাডমিন নিশ্চিতকরণের মাধ্যমে চালু করা হয়েছে'
                   );
                 }}
-                className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-xs sm:text-sm font-extrabold cursor-pointer shadow-xs"
+                className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold cursor-pointer shadow-xs"
               >
                 হ্যাঁ, মেইনটেনেন্স চালু করুন
               </button>

@@ -1,6 +1,8 @@
 import { ActivityLog, Order, StaffUser, UserRole } from '../../../types';
 import {
   ALL_PERMISSIONS,
+  computeCanonicalStaffPermissionSummary,
+  getAllActivePermissions,
   getEffectiveRolePermissions,
   getLiveRoleById,
 } from '../../../lib/permissions';
@@ -329,49 +331,37 @@ export function getDuplicateEmailGroups(staffList: StaffUser[]): Map<string, Sta
 }
 
 export interface StaffPermissionSummary {
+  roleGrantedCount: number;
+  extraOverrideCount: number;
   grantedCount: number;
   totalCount: number;
   isFullAccess: boolean;
   effectiveKeys: string[];
+  extraOverrideKeys: string[];
 }
 
-const VALID_PERMISSION_SET = new Set(ALL_PERMISSIONS.map((p) => p.id));
-
 /**
- * True permission count (Fix 3):
- * Full-access roles (`super_admin` or `permissions.includes('*')`) equal `ALL_PERMISSIONS.length`
- * with `isFullAccess: true`. Other roles report their real unique valid permission count.
+ * True permission count — Single Source of Truth with Roles & Permissions page.
+ * Reads strictly from the live role definition (`getEffectiveRolePermissions` + `getAllActivePermissions`)
+ * and surfaces any explicit per-staff override array separately (`extraOverrideCount`) so the same
+ * staff member never shows a stale/conflicting count across Staff vs Roles.
  */
 export function getStaffPermissionSummary(staff: StaffUser): StaffPermissionSummary {
-  const totalCount = ALL_PERMISSIONS.length;
-  const perms = Array.isArray(staff.permissions) ? staff.permissions : [];
-  if (staff.role === 'super_admin' || perms.includes('*')) {
-    return {
-      grantedCount: totalCount,
-      totalCount,
-      isFullAccess: true,
-      effectiveKeys: ALL_PERMISSIONS.map((p) => p.id),
-    };
-  }
-  const effectiveSource =
-    perms.length > 0 ? perms : getEffectiveRolePermissions(staff.role);
-  if (effectiveSource.includes('*')) {
-    return {
-      grantedCount: totalCount,
-      totalCount,
-      isFullAccess: true,
-      effectiveKeys: ALL_PERMISSIONS.map((p) => p.id),
-    };
-  }
-  const uniqueValid: string[] = Array.from(
-    new Set<string>(effectiveSource.filter((k): k is string => typeof k === 'string' && VALID_PERMISSION_SET.has(k)))
-  );
-  return {
-    grantedCount: uniqueValid.length,
-    totalCount,
-    isFullAccess: uniqueValid.length >= totalCount,
-    effectiveKeys: uniqueValid,
+  const anyStaff = staff as StaffUser & {
+    permissionOverrides?: string[];
+    extraPermissions?: string[];
   };
+  const explicitOverrides = Array.isArray(anyStaff.permissionOverrides)
+    ? anyStaff.permissionOverrides
+    : Array.isArray(anyStaff.extraPermissions)
+      ? anyStaff.extraPermissions
+      : null;
+
+  return computeCanonicalStaffPermissionSummary(
+    staff.role,
+    explicitOverrides,
+    getAllActivePermissions()
+  );
 }
 
 export const MODULE_LABEL_BN: Record<string, string> = {
@@ -407,12 +397,13 @@ export interface RoleCapabilityPreview {
  */
 export function getRoleCapabilityPreview(role: UserRole | string): RoleCapabilityPreview {
   const roleKey = normalizeRoleKey(role);
-  const totalCount = ALL_PERMISSIONS.length;
+  const activePerms = getAllActivePermissions();
+  const totalCount = activePerms.length;
   const defaults = getEffectiveRolePermissions(roleKey);
   const isFullAccess = roleKey === 'super_admin' || defaults.includes('*');
 
   if (isFullAccess) {
-    const allModules = Array.from(new Set(ALL_PERMISSIONS.map((p) => p.module)));
+    const allModules = Array.from(new Set(activePerms.map((p) => p.module)));
     return {
       role: roleKey,
       grantedCount: totalCount,
@@ -423,9 +414,10 @@ export function getRoleCapabilityPreview(role: UserRole | string): RoleCapabilit
     };
   }
 
-  const permSet = new Set(defaults.filter((k) => VALID_PERMISSION_SET.has(k)));
+  const validPermissionSet = new Set(activePerms.map((p) => p.id));
+  const permSet = new Set(defaults.filter((k) => validPermissionSet.has(k)));
   const moduleCounts = new Map<string, number>();
-  for (const p of ALL_PERMISSIONS) {
+  for (const p of activePerms) {
     if (permSet.has(p.id)) {
       moduleCounts.set(p.module, (moduleCounts.get(p.module) || 0) + 1);
     }

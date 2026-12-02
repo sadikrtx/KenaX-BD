@@ -17,7 +17,7 @@
   "bkashType": "Personal",
   "nagadNumber": "01887713212",
   "nagadType": "Merchant",
-  "rocketNumber": "01912-345678-9",
+  "rocketNumber": "",
   "enableCod": true,
   "enableFullPayment": true,
   "enableDeliveryOnlyPayment": true,
@@ -44,9 +44,9 @@
       "instructions": "Make Payment or Send Money from your Nagad App or dial *167#. Enter your mobile number and Transaction ID (TrxID) below."
     },
     {
-      "isEnabled": true,
+      "isEnabled": false,
       "assignedTo": "all",
-      "accountNumber": "01912-345678-9",
+      "accountNumber": "",
       "instructions": "Send Money from your Rocket App or dial *322#. Enter your Rocket account number and Transaction ID (TrxID) below.",
       "id": "rocket",
       "txType": "Send Money",
@@ -415,7 +415,7 @@
   },
   "announcementBarText": "",
   "flashSaleBanner": {
-    "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
+    "image": "",
     "discount": "SPECIAL DEALS",
     "enabled": true,
     "title": "Curated Fashion & Home Essentials Delivered Nationwide",
@@ -669,13 +669,13 @@
           "text": "Trending"
         }
       ],
-      "image": "https://images.unsplash.com/photo-1550009158-9ebf69173e03?w=1600&auto=format&fit=crop&q=85",
+      "image": "",
       "buttonText": "Shop Now",
       "bengali": "দেশজুড়ে দ্রুততম ডেলিভারি ও অরিজিনাল কোয়ালিটি নিশ্চয়তা।",
       "description": "Your Need, Our Promise. Genuine Products Delivered Nationwide.",
       "badge": "Welcome to KenaX BD",
       "buttonLink": "",
-      "mobileImage": "https://images.unsplash.com/photo-1550009158-9ebf69173e03?w=800&auto=format&fit=crop&q=85",
+      "mobileImage": "",
       "subtitle": "Better Living",
       "mediaType": "image",
       "theme": "from-blue-900 via-sky-900 to-slate-950",
@@ -700,7 +700,7 @@
       "badge": "Curated Collection",
       "bengali": "ফ্যাশন ও হোম এসেনশিয়ালস দেশজুড়ে দ্রুত ক্যাশ অন ডেলিভারিতে।",
       "description": "Handpicked apparel and home essentials delivered nationwide with Cash on Delivery.",
-      "mobileImage": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=800&auto=format&fit=crop&q=85",
+      "mobileImage": "",
       "theme": "from-indigo-900 via-slate-900 to-sky-950",
       "badges": [
         {
@@ -736,7 +736,7 @@
       ],
       "buttonText": "Explore Collection",
       "subtitle": "Quality Essentials",
-      "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1600&auto=format&fit=crop&q=85"
+      "image": ""
     }
   ],
   "deliveryZones": [

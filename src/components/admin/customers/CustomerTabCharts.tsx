@@ -137,6 +137,10 @@ export const CustomerTabCharts: React.FC<CustomerTabChartsProps> = ({
     totalOrderCustomers > 0
       ? Math.round((repeatBuyerCount / totalOrderCustomers) * 100)
       : 0;
+  const singlePct =
+    totalOrderCustomers > 0
+      ? Math.max(0, 100 - repeatPct)
+      : 0;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -457,18 +461,18 @@ export const CustomerTabCharts: React.FC<CustomerTabChartsProps> = ({
 
         {/* Repeat Buyer Compact Display */}
         <div className="rounded-xl bg-[#FFF9EC] border border-[#EAE0C8] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+          <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 tabular-nums">
             <Repeat className="w-3.5 h-3.5 text-[#0F766E]" />
             <span>
               {isBn
-                ? `একাধিক অর্ডার করেছেন ${formatCustNum(repeatBuyerCount, true)} জন`
-                : `Repeat: ${repeatBuyerCount}`}
+                ? `একাধিক অর্ডার করেছেন ${formatCustNum(repeatBuyerCount, true)} জন (${formatCustNum(repeatPct, true)}%)`
+                : `Repeat: ${repeatBuyerCount} (${repeatPct}%)`}
             </span>
           </span>
           <span className="text-slate-600 font-medium tabular-nums">
             {isBn
-              ? `একবার অর্ডার করেছেন ${formatCustNum(singleOrderBuyerCount, true)} জন (${formatCustNum(repeatPct, true)}%)`
-              : `Single: ${singleOrderBuyerCount} (${repeatPct}%)`}
+              ? `একবার অর্ডার করেছেন ${formatCustNum(singleOrderBuyerCount, true)} জন (${formatCustNum(singlePct, true)}%)`
+              : `Single: ${singleOrderBuyerCount} (${singlePct}%)`}
           </span>
         </div>
       </div>

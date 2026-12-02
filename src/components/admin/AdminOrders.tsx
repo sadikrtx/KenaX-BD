@@ -20,9 +20,13 @@ import {
   Package,
   RefreshCw,
   CheckCheck,
+  Star,
+  Copy,
+  MessageSquare,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { hasPermission } from '../../lib/permissions';
+import { MobileActionOverflowMenu } from './MobileActionOverflowMenu';
 import type {
   Order,
   OrderStatus,
@@ -34,7 +38,11 @@ import type {
   CourierFraudReport,
   ActivityLog,
   BlockedIpEntry,
+  StockLog,
+  IncompleteOrderRecord,
+  CartActivity,
 } from '../../types/index.ts';
+import { buildOrderIdGapReport } from '../../utils/orderIntegrityAudit';
 import { getOptimizedImageUrl, handleImageError } from '../../utils/imageOptimizer';
 import {
   checkCourierFraud,
@@ -48,6 +56,7 @@ import {
   saveStaffOrdersTableLayoutToDB,
 } from '../../lib/firebase';
 import { dispatchFakeOrderAlerts } from '../../lib/fakeOrderAlertService';
+import { generateWhatsAppDirectLink } from '../../lib/whatsappService';
 import { useOrderSeenState } from '../../lib/orderSeenService';
 import { toBanglaDigits } from '../../utils/orderStatusMachine';
 import { buildPhoneCustomerId, normalizePhoneKey } from '../../utils/customerPhoneIdentity';
@@ -177,6 +186,10 @@ interface AdminOrdersProps {
   onOpenProductPerformance?: (productId: string) => void;
   onOpenCustomerPerformance?: (customerKey: string) => void;
   activityLogs?: ActivityLog[];
+  stockLogs?: StockLog[];
+  incompleteOrders?: IncompleteOrderRecord[];
+  cartActivities?: CartActivity[];
+  onCancelCreatePrefill?: () => void;
   onRecordAudit?: (
     action: string,
     module: string,
@@ -196,6 +209,7 @@ interface AdminOrdersProps {
   initialOpenCreateModal?: boolean;
   onClearInitialOpenCreateModal?: () => void;
   cacheScope?: string;
+  isLoading?: boolean;
 }
 
 const COLUMNS_LAYOUT_STORAGE_PREFIX = 'kenax_admin_order_columns_v4';
@@ -356,12 +370,30 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   onNavigateToIntegration,
   onOpenProductPerformance,
   onOpenCustomerPerformance,
+  activityLogs = [],
+  stockLogs = [],
+  incompleteOrders = [],
+  cartActivities = [],
+  onCancelCreatePrefill,
   initialTabOverride = null,
   onClearInitialTabOverride,
   initialOpenCreateModal = false,
   onClearInitialOpenCreateModal,
   cacheScope,
+  isLoading = false,
 }) => {
+  const [isGapReportOpen, setIsGapReportOpen] = useState(false);
+  const gapReport = useMemo(
+    () =>
+      buildOrderIdGapReport({
+        orders,
+        stockLogs,
+        incompleteOrders,
+        cartActivities,
+        activityLogs,
+      }),
+    [orders, stockLogs, incompleteOrders, cartActivities, activityLogs]
+  );
   const effectiveCacheScope =
     cacheScope || adminDataCache.makeScope(currentStaff?.id || currentStaff?.email || 'staff', currentRole);
   const { language } = useLanguage();
@@ -1782,6 +1814,29 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     setCompleteNotes(order.deliveryInstructions || order.adminNotes || '');
   };
 
+  // Review Request Modal State (Delivered/Completed orders)
+  const [reviewRequestOrder, setReviewRequestOrder] = useState<Order | null>(null);
+  const [reviewRequestMessage, setReviewRequestMessage] = useState('');
+  const [copiedReviewMsg, setCopiedReviewMsg] = useState(false);
+
+  const handleOpenReviewRequest = (order: Order) => {
+    const custName = order.deliveryName || order.customerName || 'সম্মানিত গ্রাহক';
+    const firstItemName = order.items?.[0]?.name || 'আপনার অর্ডারকৃত পণ্যটি';
+    const storeName = settings?.brandName || 'KenaX BD';
+    const defaultMsg = `আসসালামু আলাইকুম ${custName}, ${storeName} থেকে অর্ডার (${order.id}) করা "${firstItemName}" নিশ্চয়ই হাতে পেয়েছেন। পণ্যটি কেমন লেগেছে তা আমাদের ওয়েবসাইটে ছোট একটি রিভিউ দিয়ে জানালে খুব উপকৃত হব! ধন্যবাদ।`;
+    setReviewRequestMessage(defaultMsg);
+    setCopiedReviewMsg(false);
+    setReviewRequestOrder(order);
+  };
+
+  const handleCopyReviewMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(reviewRequestMessage);
+      setCopiedReviewMsg(true);
+      setTimeout(() => setCopiedReviewMsg(false), 2000);
+    } catch {}
+  };
+
   const handleSaveQuickComplete = (targetStatus: 'Pending' | 'Confirmed' = 'Confirmed') => {
     if (!quickCompleteOrder) return;
     const finalName = completeName.trim() || 'Customer';
@@ -2233,6 +2288,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   useHistoryModal(Boolean(ipBlockModalTarget), () => setIpBlockModalTarget(null), 'orders-ip-block-modal');
   useHistoryModal(Boolean(confirmDialog), () => setConfirmDialog(null), 'orders-confirm-dialog');
   useHistoryModal(batchPrintOrders.length > 0, () => setBatchPrintOrders([]), 'orders-batch-invoice-modal');
+  useHistoryModal(isGapReportOpen, () => setIsGapReportOpen(false), 'orders-id-gap-report-modal');
 
   return (
     <div className="space-y-3.5">
@@ -2306,6 +2362,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 setDrawerOrder(null);
                 setIsWorkspaceCreateOpen(false);
                 setCreatePrefillOrder(null);
+                onCancelCreatePrefill?.();
                 setWorkspaceMode('view');
                 const listUrl = buildAdminUrlWithDestination(window.location.href, {
                   tab: targetOrdersTab,
@@ -2350,9 +2407,12 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       ) : (
         <>
           {/* Clean Page Top Header Bar outside the table card */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+          <div
+            data-testid="orders-page-header"
+            className="flex flex-wrap items-center justify-between gap-2 px-0.5"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1 md:flex-initial">
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight truncate">
                 {isConfirmedOrdersSection
                   ? isBn
                     ? 'কনফার্মড অর্ডার'
@@ -2364,7 +2424,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
 
               {/* Unseen / New Orders Summary Chip */}
               <span
-                className={`h-7 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 ${
+                className={`h-7 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 ${
                   unseenOrdersCount > 0
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
                     : 'bg-slate-50 border-slate-200 text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'
@@ -2377,7 +2437,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 </span>
               </span>
 
-              {/* Mark All Read button */}
+              {/* Desktop-only Mark All Read button (Mobile houses this inside "⋯" overflow menu) */}
               <button
                 type="button"
                 disabled={unseenOrdersCount === 0}
@@ -2387,61 +2447,85 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                     isBn ? 'সব অর্ডার দেখা হয়েছে হিসেবে চিহ্নিত করা হয়েছে।' : 'All orders marked as read.'
                   );
                 }}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer transition-colors"
+                className="hidden md:inline-flex h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed items-center gap-1 cursor-pointer transition-colors"
               >
                 <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
                 <span>{isBn ? 'সব দেখা হয়েছে' : 'Mark all read'}</span>
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Live Last-Updated Timestamp + Refresh Button */}
-              <div className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
-                <span className="tabular-nums whitespace-nowrap">
-                  {isBn
-                    ? `শেষ আপডেট ${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })}`
-                    : `Updated ${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })}`}
-                </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Desktop Secondary Controls (hidden on mobile; available inside "⋯" menu) */}
+              <div className="hidden md:flex items-center gap-2">
+                {/* Live Last-Updated Timestamp + Refresh Button */}
+                <div className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                  <span className="tabular-nums whitespace-nowrap">
+                    {isBn
+                      ? `শেষ আপডেট ${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })}`
+                      : `Updated ${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleManualRefresh}
+                    title={isBn ? 'তালিকা রিফ্রেশ করুন' : 'Refresh orders list'}
+                    aria-label={isBn ? 'রিফ্রেশ' : 'Refresh orders'}
+                    className="p-0.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingOrders ? 'animate-spin text-[#EA580C]' : ''}`} />
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={handleManualRefresh}
-                  title={isBn ? 'তালিকা রিফ্রেশ করুন' : 'Refresh orders list'}
-                  aria-label={isBn ? 'রিফ্রেশ' : 'Refresh orders'}
-                  className="p-0.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  onClick={() => setIsGapReportOpen(true)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  title={
+                    isBn
+                      ? 'হারানো বা রেফারেন্স-ওনলি অর্ডার আইডি দেখুন (শুধু পড়ার জন্য)'
+                      : 'View missing Order IDs and references (read-only)'
+                  }
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingOrders ? 'animate-spin text-[#EA580C]' : ''}`} />
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>{isBn ? 'আইডি গ্যাপ রিপোর্ট' : 'ID Gap Report'}</span>
+                  {gapReport.missingCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 text-[10px] font-bold tabular-nums">
+                      {isBn ? toBanglaDigits(gapReport.missingCount) : gapReport.missingCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTestOrdersOnly((prev) => !prev);
+                    setCurrentPage(1);
+                  }}
+                  className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    showTestOrdersOnly
+                      ? 'bg-[#F2A007] border-[#D98B00] text-slate-950 shadow-xs'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span>টেস্ট</span>
+                  {testOrdersCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                        showTestOrdersOnly
+                          ? 'bg-slate-950/15 text-slate-950'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                      }`}
+                    >
+                      {testOrdersCount}
+                    </span>
+                  )}
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowTestOrdersOnly((prev) => !prev);
-                  setCurrentPage(1);
-                }}
-                className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  showTestOrdersOnly
-                    ? 'bg-[#F2A007] border-[#D98B00] text-slate-950 shadow-xs'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                }`}
-              >
-                <span>টেস্ট</span>
-                {testOrdersCount > 0 && (
-                  <span
-                    className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                      showTestOrdersOnly
-                        ? 'bg-slate-950/15 text-slate-950'
-                        : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
-                    }`}
-                  >
-                    {testOrdersCount}
-                  </span>
-                )}
-              </button>
-
+              {/* Primary Page Action (visible on both phone and desktop) */}
               {canCreateOrder && (
                 <button
                   type="button"
+                  data-testid="orders-primary-create-btn"
                   onClick={() => {
                     const nextUrl = buildAdminUrlWithDestination(window.location.href, {
                       tab: targetOrdersTab,
@@ -2459,12 +2543,67 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                     setWorkspaceMode('create');
                     setIsWorkspaceCreateOpen(true);
                   }}
-                  className="h-8 px-3.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                  className="h-10 md:h-8 px-3.5 rounded-xl md:rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
                   <span>{isBn ? 'অর্ডার তৈরি' : 'Create Order'}</span>
                 </button>
               )}
+
+              {/* Mobile Overflow Menu ("⋯") for secondary top-bar actions */}
+              <MobileActionOverflowMenu
+                testId="orders-mobile-overflow"
+                ariaLabel={isBn ? 'অর্ডার পৃষ্ঠার আরও অ্যাকশন' : 'More order actions'}
+                sheetTitle={isBn ? 'অর্ডার অ্যাকশন' : 'Order Actions'}
+                items={[
+                  {
+                    id: 'mark-all-read',
+                    label: isBn ? 'সব দেখা হয়েছে হিসেবে চিহ্নিত করুন' : 'Mark all as read',
+                    icon: <CheckCheck className="w-4 h-4 text-emerald-600" />,
+                    disabled: unseenOrdersCount === 0,
+                    badge: unseenOrdersCount > 0 ? (isBn ? toBanglaDigits(unseenOrdersCount) : unseenOrdersCount) : undefined,
+                    onClick: () => {
+                      markAllSeen(baseScopedOrders);
+                      showSaveNotification(
+                        isBn ? 'সব অর্ডার দেখা হয়েছে হিসেবে চিহ্নিত করা হয়েছে।' : 'All orders marked as read.'
+                      );
+                    },
+                  },
+                  {
+                    id: 'refresh-orders',
+                    label: isBn
+                      ? `তালিকা রিফ্রেশ করুন (${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })})`
+                      : `Refresh list (${lastUpdatedAt.toLocaleTimeString('en-GB', { hour12: false })})`,
+                    icon: <RefreshCw className={`w-4 h-4 text-slate-600 dark:text-slate-300 ${isRefreshingOrders ? 'animate-spin' : ''}`} />,
+                    onClick: handleManualRefresh,
+                  },
+                  {
+                    id: 'order-id-gap-report',
+                    label: isBn ? 'অর্ডার আইডি গ্যাপ রিপোর্ট' : 'Order ID Gap Report',
+                    icon: <AlertCircle className="w-4 h-4 text-amber-600" />,
+                    badge:
+                      gapReport.missingCount > 0
+                        ? isBn
+                          ? toBanglaDigits(gapReport.missingCount)
+                          : gapReport.missingCount
+                        : undefined,
+                    tone: 'amber',
+                    onClick: () => setIsGapReportOpen(true),
+                  },
+                  {
+                    id: 'toggle-test-orders',
+                    label: isBn ? 'শুধু টেস্ট অর্ডার দেখুন' : 'Show Test Orders Only',
+                    icon: <AlertCircle className="w-4 h-4 text-amber-600" />,
+                    active: showTestOrdersOnly,
+                    badge: testOrdersCount > 0 ? (isBn ? toBanglaDigits(testOrdersCount) : testOrdersCount) : undefined,
+                    tone: 'amber',
+                    onClick: () => {
+                      setShowTestOrdersOnly((prev) => !prev);
+                      setCurrentPage(1);
+                    },
+                  },
+                ]}
+              />
             </div>
           </div>
 
@@ -2540,6 +2679,60 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             </div>
           </CollapsibleAnalyticsPanel>
 
+          {/* Quick Confirm from Pending card on Confirmed Orders page */}
+          {isConfirmedOrdersSection && (() => {
+            const pendingToConfirm = scopedOrders
+              .filter((o) => getOrderTabBucket(o) === 'pending')
+              .slice(0, 8);
+            return (
+              <div
+                data-testid="confirmed-orders-quick-confirm"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    {isBn ? 'পেন্ডিং থেকে কনফার্ম করুন' : 'Confirm from Pending'}
+                  </h2>
+                  <span className="px-2.5 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+                    {isBn ? `${toBanglaDigits(pendingToConfirm.length)}টি পেন্ডিং` : `${pendingToConfirm.length} pending`}
+                  </span>
+                </div>
+                {pendingToConfirm.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-1">
+                    {isBn ? 'অপেক্ষমাণ কোনো অর্ডার নেই' : 'No pending orders waiting to confirm'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {pendingToConfirm.map((order) => (
+                      <div
+                        key={order.id}
+                        className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            #{order.siteOrderNumber || order.id} · {order.customerName || order.deliveryName || 'গ্রাহক'}
+                          </p>
+                          <p className="text-[11px] text-slate-500 font-mono truncate">
+                            {order.customerMobile || order.deliveryMobile || '—'} · ৳{Number(order.totalAmount || 0).toLocaleString()}
+                          </p>
+                        </div>
+                        {canChangeStatus && (
+                          <button
+                            type="button"
+                            onClick={() => handleChangeStatus(order, 'Confirmed')}
+                            className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {isBn ? 'কনফার্ম করুন' : 'Confirm'}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Main Clean White Card Container matching Reference Screenshot */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
             {/* 1. Top Horizontal Scrollable Status Bar (13 Operational Statuses + Live Counts) */}
@@ -2593,8 +2786,29 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
               onBulkMarkSpam={handleBulkMarkSpam}
             />
 
-        {/* 4. Data Table or Clean Empty State */}
-        {paginatedOrders.length === 0 ? (
+        {/* 4. Data Table, Loading Skeleton, or Clean Empty State */}
+        {isLoading && orders.length === 0 ? (
+          <div className="p-4 sm:p-5 space-y-3 animate-pulse" data-testid="admin-orders-loading-skeleton">
+            {Array.from({ length: 7 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="flex items-center justify-between gap-4 py-3 border-b border-slate-100 dark:border-slate-800 last:border-b-0"
+              >
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="h-4 w-4 rounded bg-slate-200 dark:bg-slate-800 shrink-0" />
+                  <div className="h-10 w-10 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0" />
+                  <div className="space-y-1.5 flex-1 min-w-0">
+                    <div className="h-3.5 w-36 bg-slate-200 dark:bg-slate-800 rounded" />
+                    <div className="h-3 w-24 bg-slate-100 dark:bg-slate-800/70 rounded" />
+                  </div>
+                </div>
+                <div className="hidden sm:block h-4 w-28 bg-slate-100 dark:bg-slate-800/70 rounded" />
+                <div className="h-6 w-20 bg-slate-200 dark:bg-slate-800 rounded-full" />
+                <div className="h-4 w-16 bg-slate-200 dark:bg-slate-800 rounded" />
+              </div>
+            ))}
+          </div>
+        ) : paginatedOrders.length === 0 ? (
           <div className="py-14 px-6 text-center space-y-3">
             <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
               <Package className="w-5 h-5" />
@@ -2677,6 +2891,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             onPrintInvoice={onPrintInvoice}
             onUnfakeOrder={handleUnfakeOrder}
             onQuickCompleteOrder={handleOpenQuickComplete}
+            onRequestReview={handleOpenReviewRequest}
           />
         )}
 
@@ -3653,6 +3868,216 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 <ShieldX className="w-3.5 h-3.5" />
                 <span>Confirm Block IP</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Read-only Order ID Gap Report Modal */}
+      {isGapReportOpen && (
+        <div
+          className="fixed inset-0 z-[150] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setIsGapReportOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>{isBn ? 'অর্ডার আইডি গ্যাপ রিপোর্ট' : 'Order ID Gap Report'}</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {isBn
+                    ? 'শুধু পড়ার জন্য — কোনো অর্ডার তৈরি বা মুছা হয় না। অনুপস্থিত অর্ডার আইডি ও সেগুলোর রেফারেন্স দেখানো হচ্ছে।'
+                    : 'Read-only audit — no orders are invented or deleted. Lists missing Order IDs and where they are referenced.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsGapReportOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+              {/* Summary Strip */}
+              <div className="grid grid-cols-3 gap-2.5 text-center">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-2.5">
+                  <div className="text-[10.5px] font-semibold text-slate-500">
+                    {isBn ? 'আইডি রেঞ্জ' : 'ID Range'}
+                  </div>
+                  <div className="text-xs font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
+                    {gapReport.minOrderId && gapReport.maxOrderId
+                      ? `${gapReport.minOrderId} – ${gapReport.maxOrderId}`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-2.5">
+                  <div className="text-[10.5px] font-semibold text-slate-500">
+                    {isBn ? 'অনুপস্থিত আইডি' : 'Missing IDs'}
+                  </div>
+                  <div className="text-sm font-black text-amber-700 dark:text-amber-300 mt-0.5 tabular-nums">
+                    {isBn ? toBanglaDigits(gapReport.missingCount) : gapReport.missingCount}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-2.5">
+                  <div className="text-[10.5px] font-semibold text-slate-500">
+                    {isBn ? 'অন্যত্র রেফারেন্সড' : 'Referenced Elsewhere'}
+                  </div>
+                  <div className="text-sm font-black text-rose-700 dark:text-rose-300 mt-0.5 tabular-nums">
+                    {isBn
+                      ? toBanglaDigits(gapReport.missingWithReferencesCount)
+                      : gapReport.missingWithReferencesCount}
+                  </div>
+                </div>
+              </div>
+
+              {gapReport.missingEntries.length === 0 &&
+              gapReport.otherMissingReferencedIds.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-center text-xs font-bold text-emerald-800">
+                  {isBn
+                    ? 'কোনো অর্ডার আইডি গ্যাপ বা অনুপস্থিত রেফারেন্স পাওয়া যায়নি।'
+                    : 'No missing Order ID gaps or broken references found.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  {[...gapReport.missingEntries, ...gapReport.otherMissingReferencedIds].map(
+                    (entry) => (
+                      <div
+                        key={entry.orderId}
+                        className="p-3 sm:p-3.5 bg-white dark:bg-slate-900 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-extrabold text-slate-900 dark:text-white">
+                            {entry.orderId}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${
+                              entry.hasReferences
+                                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                : 'bg-slate-100 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {isBn ? entry.summaryBn : entry.summaryEn}
+                          </span>
+                        </div>
+                        {entry.references.length > 0 && (
+                          <ul className="space-y-1 pl-3 border-l-2 border-amber-200 text-[11px] text-slate-600 dark:text-slate-300">
+                            {entry.references.slice(0, 5).map((ref, idx) => (
+                              <li key={`${entry.orderId}-ref-${idx}`}>
+                                {isBn ? ref.detailBn : ref.detailEn}
+                              </li>
+                            ))}
+                            {entry.references.length > 5 && (
+                              <li className="text-slate-400">
+                                {isBn
+                                  ? `আরও ${toBanglaDigits(entry.references.length - 5)}টি রেফারেন্স`
+                                  : `+${entry.references.length - 5} more references`}
+                              </li>
+                            )}
+                          </ul>
+                        )}
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setIsGapReportOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                {isBn ? 'বন্ধ করুন' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Review Request Modal (for Delivered orders) */}
+      {reviewRequestOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onClick={() => setReviewRequestOrder(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center">
+                  <Star className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    গ্রাহকের কাছে রিভিউ চান
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {reviewRequestOrder.deliveryName || reviewRequestOrder.customerName} · {reviewRequestOrder.id}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewRequestOrder(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                aria-label="বন্ধ করুন"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  মেসেজ
+                </label>
+                <textarea
+                  rows={4}
+                  value={reviewRequestMessage}
+                  onChange={(e) => setReviewRequestMessage(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:border-[#0F766E] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCopyReviewMessage}
+                  className="h-9 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedReviewMsg ? 'কপি হয়েছে ✓' : 'মেসেজ কপি করুন'}</span>
+                </button>
+
+                {reviewRequestOrder.deliveryMobile || reviewRequestOrder.customerMobile || reviewRequestOrder.phone ? (
+                  <a
+                    href={generateWhatsAppDirectLink(
+                      reviewRequestOrder.deliveryMobile ||
+                        reviewRequestOrder.customerMobile ||
+                        reviewRequestOrder.phone ||
+                        '',
+                      reviewRequestMessage
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>WhatsApp-এ পাঠান</span>
+                  </a>
+                ) : null}
+              </div>
             </div>
           </div>
         </div>

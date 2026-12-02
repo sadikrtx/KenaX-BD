@@ -6,6 +6,7 @@ import type {
 } from '../../../types';
 import {
   deduplicateOrdersById,
+  getCanonicalOrderBucket,
   isUnifiedTestOrder,
   UNIFIED_TEST_DUMMY_PHONES,
   UNIFIED_TEST_ORDER_PATTERN,
@@ -286,14 +287,13 @@ export function computeUnlinkedOrdersCount(
 // Customer Record Metric Accessors & Improvements
 // ---------------------------------------------------------------------------
 export function isOrderCountedInCustomerTotals(order: Order): boolean {
-  const s = String(order.orderStatus || (order as any).status || '').toLowerCase();
+  if (!order || order.isIncompleteOrder) return false;
+  const bucket = getCanonicalOrderBucket(order);
   return !(
-    s.includes('cancel') ||
-    s.includes('return') ||
-    s.includes('lost') ||
-    s.includes('damage') ||
-    s.includes('fail') ||
-    s.includes('spam')
+    bucket === 'cancelled' ||
+    bucket === 'returned' ||
+    bucket === 'failed_delivery' ||
+    bucket === 'spam'
   );
 }
 
@@ -307,7 +307,11 @@ export function getIdentityOrdersCount(idn: ResolvedCustomerIdentity): number {
 }
 
 export function getIdentityExcludedOrdersCount(idn: ResolvedCustomerIdentity): number {
-  return idn.orders.filter((o) => !isOrderCountedInCustomerTotals(o)).length;
+  return idn.orders.filter((o) => {
+    if (!o || o.isIncompleteOrder) return false;
+    const bucket = getCanonicalOrderBucket(o);
+    return bucket === 'cancelled' || bucket === 'returned' || bucket === 'failed_delivery';
+  }).length;
 }
 
 export function getIdentityNetSpend(idn: ResolvedCustomerIdentity): number {

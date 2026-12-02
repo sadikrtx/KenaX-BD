@@ -504,20 +504,64 @@ export function extractMigratedCourierCredentialsSummary(settings?: SiteSettings
 /**
  * Canonical Sub-Dhaka / Adjacent Areas keywords (D4 Area -> Zone mapping)
  */
+export const SUB_DHAKA_AREA_SYNONYMS: Record<string, string[]> = {
+  'সাভার': ['savar', 'সাভার'],
+  'কেরানীগঞ্জ': ['keraniganj', 'কেরানীগঞ্জ'],
+  'আশুলিয়া': ['ashulia', 'আশুলিয়া', 'আশুলিয়া'],
+  'ধামরাই': ['dhamrai', 'ধামরাই'],
+  'দোহার': ['dohar', 'দোহার'],
+  'নবাবগঞ্জ': ['nawabganj', 'নবাবগঞ্জ'],
+  'গাজীপুর': ['gazipur', 'গাজীপুর'],
+  'টঙ্গী': ['tongi', 'টঙ্গী'],
+  'নারায়ণগঞ্জ': ['narayanganj', 'নারায়ণগঞ্জ', 'নারায়ণগঞ্জ'],
+  'সিদ্ধিরগঞ্জ': ['siddhirganj', 'সিদ্ধিরগঞ্জ'],
+  'ফতুল্লা': ['fatullah', 'ফতুল্লা'],
+  'রূপগঞ্জ': ['rupganj', 'রূপগঞ্জ'],
+  'সোনারগাঁও': ['sonargaon', 'সোনারগাঁও'],
+};
+
+const ENGLISH_TO_BANGLA_SUB_DHAKA: Record<string, string> = Object.entries(
+  SUB_DHAKA_AREA_SYNONYMS
+).reduce<Record<string, string>>((acc, [bn, variants]) => {
+  for (const v of variants) {
+    acc[v.toLowerCase()] = bn;
+  }
+  return acc;
+}, {});
+
+export function deduplicateSubDhakaAreas(rawAreas?: string[] | null): string[] {
+  const input =
+    Array.isArray(rawAreas) && rawAreas.length > 0 ? rawAreas : DEFAULT_SUB_DHAKA_AREAS;
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of input) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    const canonical = ENGLISH_TO_BANGLA_SUB_DHAKA[trimmed.toLowerCase()] || trimmed;
+    const key = canonical.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(canonical);
+  }
+  return result;
+}
+
+export function expandSubDhakaAreaKeywords(rawAreas?: string[] | null): string[] {
+  const deduped = deduplicateSubDhakaAreas(rawAreas);
+  const expanded = new Set<string>();
+  for (const area of deduped) {
+    expanded.add(area.toLowerCase());
+    const synonyms = SUB_DHAKA_AREA_SYNONYMS[area];
+    if (Array.isArray(synonyms)) {
+      for (const s of synonyms) {
+        expanded.add(s.toLowerCase());
+      }
+    }
+  }
+  return Array.from(expanded);
+}
+
 export const DEFAULT_SUB_DHAKA_AREAS: string[] = [
-  'Savar',
-  'Keraniganj',
-  'Ashulia',
-  'Dhamrai',
-  'Dohar',
-  'Nawabganj',
-  'Gazipur',
-  'Tongi',
-  'Narayanganj',
-  'Siddhirganj',
-  'Fatullah',
-  'Rupganj',
-  'Sonargaon',
   'সাভার',
   'কেরানীগঞ্জ',
   'আশুলিয়া',
@@ -527,6 +571,10 @@ export const DEFAULT_SUB_DHAKA_AREAS: string[] = [
   'গাজীপুর',
   'টঙ্গী',
   'নারায়ণগঞ্জ',
+  'সিদ্ধিরগঞ্জ',
+  'ফতুল্লা',
+  'রূপগঞ্জ',
+  'সোনারগাঁও',
 ];
 
 export const DEFAULT_INSIDE_DHAKA_AREAS: string[] = [
@@ -768,9 +816,10 @@ export function resolveAreaToDeliveryZone(
     }
   }
 
-  // 2. Check District / Upazila / Area / Address for Sub-Dhaka keywords
-  const customSubDhaka: string[] =
-    (settings as any)?.courierCredentials?.subDhakaAreas || DEFAULT_SUB_DHAKA_AREAS;
+  // 2. Check District / Upazila / Area / Address for Sub-Dhaka keywords (bilingual-safe)
+  const customSubDhaka = expandSubDhakaAreaKeywords(
+    (settings as any)?.courierCredentials?.subDhakaAreas
+  );
   const combinedLocation = [
     params.district,
     params.upazila,

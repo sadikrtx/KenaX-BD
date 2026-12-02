@@ -36,6 +36,7 @@ import {
   saveSettingsToDB,
 } from '../../lib/firebase';
 import { isProductPublished } from '../../utils/storefrontHelpers';
+import { BrandColorInput } from './BrandColorInput';
 import {
   PROMO_GRID_LAYOUT_OPTIONS,
   buildButtonLinkFromDestination,
@@ -1311,6 +1312,24 @@ export const AdminPromoGridManager: React.FC<AdminPromoGridManagerProps> = ({
                       )}
                     </div>
                   )}
+                </div>
+
+                {/* Card Background & Text Colors */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+                  <BrandColorInput
+                    label="কার্ডের ব্যাকগ্রাউন্ড রং"
+                    value={selectedCard.customBgColor || ''}
+                    defaultValue="#0E6B5C"
+                    onChange={(hex) => updateCardAt(selectedIndex, { customBgColor: hex })}
+                    testId="promo-card-custom-bg-color"
+                  />
+                  <BrandColorInput
+                    label="লেখার রং"
+                    value={selectedCard.customTextColor || ''}
+                    defaultValue="#FFFFFF"
+                    onChange={(hex) => updateCardAt(selectedIndex, { customTextColor: hex })}
+                    testId="promo-card-custom-text-color"
+                  />
                 </div>
               </div>
             </div>

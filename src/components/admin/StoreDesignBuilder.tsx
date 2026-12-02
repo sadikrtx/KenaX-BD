@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Eye,
   EyeOff,
   GripVertical,
@@ -10,8 +11,10 @@ import {
   LayoutGrid,
   Lock,
   Megaphone,
+  Palette,
   PanelBottom,
   Plus,
+  ShieldCheck,
   ShoppingBag,
   Sliders,
   Sparkles,
@@ -20,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  BrandColorSettings,
   CategoryItem,
   HeroBannerItem,
   NavItem,
@@ -31,6 +35,7 @@ import {
   buildPageBuilderSettingsPatch,
   buildProductCardSettingsPatch,
   createBlockFromOption,
+  duplicatePageBlock,
   getAddableBlockOptions,
   reorderBlocksList,
   resolvePageBlocks,
@@ -41,6 +46,12 @@ import {
   type StoreDesignPageKey,
   type StorePageBlock,
 } from '../../utils/storePageBuilder';
+import {
+  BRAND_COLOR_PRESETS,
+  DEFAULT_BRAND_COLORS,
+  resolveBrandColors,
+} from '../../utils/brandColorEngine';
+import { BrandColorInput } from './BrandColorInput';
 import { StoreDesignBlockEditor } from './StoreDesignBlockEditors';
 
 export interface StoreDesignBuilderProps {
@@ -72,6 +83,10 @@ function getOptionIcon(opt: AddableBlockOption) {
       return Type;
     case 'footer_info_block':
       return Type;
+    case 'category_showcase':
+      return LayoutGrid;
+    case 'why_shop_with_us':
+      return ShieldCheck;
     case 'mobile_nav_button':
       return PanelBottom;
     default:
@@ -117,16 +132,21 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
 }) => {
   const [activePage, setActivePage] = useState<StoreDesignPageKey>(initialPage);
   const [expandedBlockId, setExpandedBlockId] = useState<string | null>(null);
+  const [pendingDeleteBlockId, setPendingDeleteBlockId] = useState<string | null>(null);
+  const [brandColorsOpen, setBrandColorsOpen] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{
     type: 'saved' | 'error';
     text: string;
   } | null>(null);
 
+  const resolvedColors = useMemo(() => resolveBrandColors(settings), [settings]);
+
   // Sync if parent explicitly switches initialPage (e.g. nav_items -> header)
   useEffect(() => {
     setActivePage(initialPage);
     setExpandedBlockId(null);
+    setPendingDeleteBlockId(null);
   }, [initialPage]);
 
   // Drag & Drop state (HTML5 + Pointer/Touch)
@@ -170,12 +190,27 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
   const persistBlocks = async (
     pageKey: Exclude<StoreDesignPageKey, 'productCard'>,
     nextBlocks: StorePageBlock[],
-    extraPatch?: Partial<SiteSettings>
+    extraPatch?: Partial<SiteSettings>,
+    newlyDeletedBlockId?: string
   ) => {
     try {
-      const builderPatch = buildPageBuilderSettingsPatch(settings, pageKey, nextBlocks);
+      const builderPatch = buildPageBuilderSettingsPatch(
+        settings,
+        pageKey,
+        nextBlocks,
+        newlyDeletedBlockId
+      );
       await onSavePatch({ ...builderPatch, ...(extraPatch || {}) });
       flashNotice('saved', 'সংরক্ষিত ✓');
+    } catch {
+      flashNotice('error', 'সংরক্ষণ করা যায়নি');
+    }
+  };
+
+  const handleSaveBrandColors = async (nextColors: BrandColorSettings) => {
+    try {
+      await onSavePatch({ brandColors: nextColors });
+      flashNotice('saved', 'রং সংরক্ষিত ✓');
     } catch {
       flashNotice('error', 'সংরক্ষণ করা যায়নি');
     }
@@ -194,10 +229,31 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
   const handleDeleteBlock = async (blockId: string) => {
     if (activePage === 'productCard') return;
     const target = activeBlocks.find((b) => b.id === blockId);
-    if (!target || !target.ownerAdded || target.mandatory) return;
+    if (!target || target.mandatory) return;
+    const canDelete = activePage === 'home' || Boolean(target.ownerAdded);
+    if (!canDelete) return;
     const next = activeBlocks.filter((b) => b.id !== blockId);
     if (expandedBlockId === blockId) setExpandedBlockId(null);
-    await persistBlocks(activePage, next);
+    setPendingDeleteBlockId(null);
+    await persistBlocks(activePage, next, undefined, blockId);
+  };
+
+  const handleDuplicateBlock = async (blockId: string) => {
+    if (activePage === 'productCard') return;
+    const { nextBlocks, duplicatedId } = duplicatePageBlock(activeBlocks, blockId, settings);
+    if (!duplicatedId) return;
+    setPendingDeleteBlockId(null);
+    setExpandedBlockId(duplicatedId);
+    await persistBlocks(activePage, nextBlocks);
+  };
+
+  const handleJumpToBlock = (
+    targetPage: StoreDesignPageKey,
+    targetBlockId: string
+  ) => {
+    setActivePage(targetPage);
+    setExpandedBlockId(targetBlockId);
+    setPendingDeleteBlockId(null);
   };
 
   const handleAddBlock = async (opt: AddableBlockOption) => {
@@ -293,10 +349,173 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
   return (
     <div
       data-testid="store-design-builder"
-      className="rounded-2xl bg-[#FFF9EC] border border-[#E7E0CF] p-3 sm:p-4"
+      className="rounded-2xl bg-[#FFF9EC] border border-[#E7E0CF] p-3 sm:p-4 space-y-3"
     >
+      {/* Brand Colors Control Group (Part E) */}
+      <div
+        data-testid="brand-colors-card"
+        className="bg-white border border-[#E7E0CF] rounded-[12px] overflow-hidden"
+      >
+        <button
+          type="button"
+          data-testid="brand-colors-toggle"
+          onClick={() => setBrandColorsOpen((prev) => !prev)}
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-[#FFF9EC]/60 transition-colors"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Palette className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span className="text-[13px] font-bold text-slate-900">ব্র্যান্ড রং</span>
+            <div className="flex items-center gap-1 ml-1">
+              {[
+                resolvedColors.primary,
+                resolvedColors.accent,
+                resolvedColors.headerBg,
+                resolvedColors.footerBg,
+              ].map((hex, i) => (
+                <span
+                  key={i}
+                  className="w-4 h-4 rounded-full border border-slate-300 shrink-0"
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+          </div>
+          {brandColorsOpen ? (
+            <ChevronUp className="w-4 h-4 text-[#0F766E] shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+          )}
+        </button>
+
+        {brandColorsOpen && (
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[#E7E0CF] space-y-3">
+            {/* Quick Presets */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {BRAND_COLOR_PRESETS.map((preset) => {
+                const isActive =
+                  resolvedColors.primary === preset.primary &&
+                  resolvedColors.accent === preset.accent &&
+                  resolvedColors.headerBg === preset.headerBg &&
+                  resolvedColors.footerBg === preset.footerBg;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`brand-color-preset-${preset.id}`}
+                    onClick={() =>
+                      handleSaveBrandColors({
+                        primary: preset.primary,
+                        accent: preset.accent,
+                        headerBg: preset.headerBg,
+                        footerBg: preset.footerBg,
+                        presetId: preset.id,
+                      })
+                    }
+                    className={`h-8 px-2.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isActive
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : 'bg-white text-slate-700 border-[#E7E0CF] hover:border-[#0F766E]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-black/15"
+                      style={{ backgroundColor: preset.primary }}
+                    />
+                    <span
+                      className="w-3 h-3 rounded-full border border-black/15"
+                      style={{ backgroundColor: preset.accent }}
+                    />
+                    <span>{preset.labelBn}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 4 Colour Inputs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <BrandColorInput
+                label="প্রাইমারি রং (বাটন/লিংক)"
+                value={settings.brandColors?.primary}
+                defaultValue={DEFAULT_BRAND_COLORS.primary}
+                testId="brand-color-primary"
+                onChange={(hex) =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    primary: hex,
+                    presetId: 'custom',
+                  })
+                }
+                onReset={() =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    primary: DEFAULT_BRAND_COLORS.primary,
+                  })
+                }
+              />
+              <BrandColorInput
+                label="অ্যাকসেন্ট রং"
+                value={settings.brandColors?.accent}
+                defaultValue={DEFAULT_BRAND_COLORS.accent}
+                testId="brand-color-accent"
+                onChange={(hex) =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    accent: hex,
+                    presetId: 'custom',
+                  })
+                }
+                onReset={() =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    accent: DEFAULT_BRAND_COLORS.accent,
+                  })
+                }
+              />
+              <BrandColorInput
+                label="হেডার ব্যাকগ্রাউন্ড"
+                value={settings.brandColors?.headerBg}
+                defaultValue={DEFAULT_BRAND_COLORS.headerBg}
+                testId="brand-color-header-bg"
+                onChange={(hex) =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    headerBg: hex,
+                    presetId: 'custom',
+                  })
+                }
+                onReset={() =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    headerBg: DEFAULT_BRAND_COLORS.headerBg,
+                  })
+                }
+              />
+              <BrandColorInput
+                label="ফুটার ব্যাকগ্রাউন্ড"
+                value={settings.brandColors?.footerBg}
+                defaultValue={DEFAULT_BRAND_COLORS.footerBg}
+                testId="brand-color-footer-bg"
+                onChange={(hex) =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    footerBg: hex,
+                    presetId: 'custom',
+                  })
+                }
+                onReset={() =>
+                  handleSaveBrandColors({
+                    ...(settings.brandColors || {}),
+                    footerBg: DEFAULT_BRAND_COLORS.footerBg,
+                  })
+                }
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Mobile: Horizontal Scrollable Page Chips (Exact 11 Names) */}
-      <div className="lg:hidden mb-3">
+      <div className="lg:hidden">
         <div
           role="tablist"
           aria-label="পেজ তালিকা"
@@ -614,17 +833,57 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                         </button>
                       )}
 
-                      {/* Delete button ONLY on owner-added blocks */}
-                      {block.ownerAdded && !block.mandatory && (
-                        <button
-                          type="button"
-                          data-testid={`block-delete-${block.id}`}
-                          onClick={() => handleDeleteBlock(block.id)}
-                          aria-label="মুছুন"
-                          className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-red-200 bg-white text-red-600 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                      {/* Duplicate + Confirm-Guarded Delete (Every Homepage block + owner-added blocks) */}
+                      {(activePage === 'home' || block.ownerAdded) && !block.mandatory && (
+                        <>
+                          {activePage === 'home' && (
+                            <button
+                              type="button"
+                              data-testid={`block-duplicate-${block.id}`}
+                              onClick={() => handleDuplicateBlock(block.id)}
+                              title="ডুপ্লিকেট করুন"
+                              aria-label="ডুপ্লিকেট করুন"
+                              className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E7E0CF] bg-white text-slate-600 hover:border-[#0F766E] hover:text-[#0F766E] transition-colors cursor-pointer shrink-0"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </button>
+                          )}
+
+                          {pendingDeleteBlockId === block.id ? (
+                            <div
+                              data-testid={`block-delete-confirm-${block.id}`}
+                              className="flex items-center gap-1 shrink-0"
+                            >
+                              <button
+                                type="button"
+                                data-testid={`block-delete-yes-${block.id}`}
+                                onClick={() => handleDeleteBlock(block.id)}
+                                className="h-9 px-2.5 rounded-[10px] bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                              >
+                                মুছুন
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`block-delete-no-${block.id}`}
+                                onClick={() => setPendingDeleteBlockId(null)}
+                                className="h-9 px-2 rounded-[10px] border border-[#E7E0CF] bg-white text-slate-600 text-xs font-bold cursor-pointer"
+                              >
+                                বাতিল
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid={`block-delete-${block.id}`}
+                              onClick={() => setPendingDeleteBlockId(block.id)}
+                              title="মুছুন"
+                              aria-label="মুছুন"
+                              className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-red-200 bg-white text-red-600 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
 
@@ -641,6 +900,7 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                           onSavePatch={onSavePatch}
                           onSaveHeroBanners={onSaveHeroBanners}
                           onSaveNavItems={onSaveNavItems}
+                          onJumpToBlock={handleJumpToBlock}
                         />
                       </div>
                     )}

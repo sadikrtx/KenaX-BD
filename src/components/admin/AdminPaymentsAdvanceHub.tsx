@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   BadgePercent,
   CheckCircle2,
@@ -16,9 +16,14 @@ import type {
 } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { formatTakaBn } from '../../utils/formatters';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
+import { CodPaymentsSkeleton } from '../PageSkeletons';
 import { AdminPayments } from './AdminPayments';
-import { AdminDeliveryAdvance } from './AdminDeliveryAdvance';
 import type { AdminTab } from './AdminSidebar';
+
+const AdminDeliveryAdvance = lazyWithRetry(() =>
+  import('./AdminDeliveryAdvance').then((m) => ({ default: m.AdminDeliveryAdvance }))
+);
 import {
   computeCombinedPaymentsAdvanceSummary,
   isPaymentsAdvanceSubTabAllowed,
@@ -62,6 +67,7 @@ export interface AdminPaymentsAdvanceHubProps {
   ) => void;
   targetSubTab?: PaymentsAdvanceSubTab | null;
   onSubTabChange?: (subTab: PaymentsAdvanceSubTab) => void;
+  ordersLoading?: boolean;
 }
 
 function formatTaka(amount: number, isBn: boolean): string {
@@ -87,9 +93,11 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
   onRecordAuditLog,
   targetSubTab,
   onSubTabChange,
+  ordersLoading = false,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
+  const showOrdersSkeleton = ordersLoading && orders.length === 0;
 
   const perms = useMemo(
     () =>
@@ -242,7 +250,11 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
                 </span>
               </div>
               <span className="text-sm font-black text-[#0F766E] dark:text-teal-300 tabular-nums shrink-0">
-                {formatTaka(summary.advanceVerifiedTotal, isBn)}
+                {showOrdersSkeleton ? (
+                  <span className="inline-block h-4 w-16 rounded bg-teal-200/70 dark:bg-teal-800/60 animate-pulse align-middle" />
+                ) : (
+                  formatTaka(summary.advanceVerifiedTotal, isBn)
+                )}
               </span>
             </div>
 
@@ -258,7 +270,11 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
                 </span>
               </div>
               <span className="text-sm font-black text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
-                {formatTaka(summary.advancePendingTotal, isBn)}
+                {showOrdersSkeleton ? (
+                  <span className="inline-block h-4 w-16 rounded bg-amber-200/70 dark:bg-amber-800/60 animate-pulse align-middle" />
+                ) : (
+                  formatTaka(summary.advancePendingTotal, isBn)
+                )}
               </span>
             </div>
 
@@ -274,7 +290,11 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
                 </span>
               </div>
               <span className="text-sm font-black text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0">
-                {formatTaka(summary.advanceAdjustedTotal, isBn)}
+                {showOrdersSkeleton ? (
+                  <span className="inline-block h-4 w-16 rounded bg-emerald-200/70 dark:bg-emerald-800/60 animate-pulse align-middle" />
+                ) : (
+                  formatTaka(summary.advanceAdjustedTotal, isBn)
+                )}
               </span>
             </div>
           </div>
@@ -295,7 +315,11 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
                 </span>
               </div>
               <span className="text-sm font-black text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0">
-                {formatTaka(summary.collectedTotal, isBn)}
+                {showOrdersSkeleton ? (
+                  <span className="inline-block h-4 w-16 rounded bg-emerald-200/70 dark:bg-emerald-800/60 animate-pulse align-middle" />
+                ) : (
+                  formatTaka(summary.collectedTotal, isBn)
+                )}
               </span>
             </div>
 
@@ -311,7 +335,11 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
                 </span>
               </div>
               <span className="text-sm font-black text-[#0F766E] dark:text-teal-300 tabular-nums shrink-0">
-                {formatTaka(summary.advanceVerifiedTotal, isBn)}
+                {showOrdersSkeleton ? (
+                  <span className="inline-block h-4 w-16 rounded bg-teal-200/70 dark:bg-teal-800/60 animate-pulse align-middle" />
+                ) : (
+                  formatTaka(summary.advanceVerifiedTotal, isBn)
+                )}
               </span>
             </div>
 
@@ -327,7 +355,11 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
                 </span>
               </div>
               <span className="text-sm font-black text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
-                {formatTaka(summary.pendingTotal, isBn)}
+                {showOrdersSkeleton ? (
+                  <span className="inline-block h-4 w-16 rounded bg-amber-200/70 dark:bg-amber-800/60 animate-pulse align-middle" />
+                ) : (
+                  formatTaka(summary.pendingTotal, isBn)
+                )}
               </span>
             </div>
           </div>
@@ -349,25 +381,29 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
           settings={settings}
           onSelectTab={onSelectTab}
           onOpenCourierKhata={onOpenCourierKhata}
+          isLoading={showOrdersSkeleton}
         />
       )}
 
       {/* Sub-Tab 2: অগ্রিম পেমেন্ট */}
       {activeSubTab === 'advance' && perms.canViewAdvancePayments && (
-        <AdminDeliveryAdvance
-          orders={orders}
-          onVerifyPayment={onVerifyPayment}
-          onUpdateOrderStatus={onUpdateOrderStatus}
-          onUpdateOrder={onUpdateOrder}
-          onOpenOrderDetails={onOpenOrderDetails}
-          onOpenInvoice={onOpenInvoice}
-          onRecordAuditLog={onRecordAuditLog}
-          currentRole={currentRole}
-          currentStaff={currentStaff}
-          effectivePermissions={effectivePermissions ?? currentStaff?.permissions}
-          settings={settings}
-          onUpdateSettings={onUpdateSettings}
-        />
+        <Suspense fallback={<CodPaymentsSkeleton />}>
+          <AdminDeliveryAdvance
+            orders={orders}
+            onVerifyPayment={onVerifyPayment}
+            onUpdateOrderStatus={onUpdateOrderStatus}
+            onUpdateOrder={onUpdateOrder}
+            onOpenOrderDetails={onOpenOrderDetails}
+            onOpenInvoice={onOpenInvoice}
+            onRecordAuditLog={onRecordAuditLog}
+            currentRole={currentRole}
+            currentStaff={currentStaff}
+            effectivePermissions={effectivePermissions ?? currentStaff?.permissions}
+            settings={settings}
+            onUpdateSettings={onUpdateSettings}
+            isLoading={showOrdersSkeleton}
+          />
+        </Suspense>
       )}
     </div>
   );

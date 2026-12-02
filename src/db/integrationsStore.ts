@@ -28,6 +28,7 @@ export interface StoredIntegrationRecord {
   lastTestedAt: string | null;
   lastTestOk: boolean | null;
   lastTestMessageBn: string | null;
+  lastSuccessAt?: string | null;
   lastActivityAt: string | null;
   lastActivitySummary: string | null;
   callCount?: number;
@@ -616,6 +617,7 @@ export class IntegrationsStore {
     if (custom) {
       custom.callCount = (custom.callCount || 0) + 1;
       custom.lastActivityAt = now;
+      custom.lastSuccessAt = now;
       custom.lastActivitySummary = summaryBn;
       this.writeRegistry(reg);
       return custom.callCount;
@@ -624,6 +626,7 @@ export class IntegrationsStore {
     if (rec) {
       rec.callCount = (rec.callCount || 0) + 1;
       rec.lastActivityAt = now;
+      rec.lastSuccessAt = now;
       rec.lastActivitySummary = summaryBn;
       rec.updatedAt = now;
       this.writeRegistry(reg);
@@ -997,6 +1000,10 @@ export class IntegrationsStore {
         lastTestedAt: rec?.lastTestedAt || null,
         lastTestOk: rec?.lastTestOk ?? null,
         lastTestMessageBn: rec?.lastTestMessageBn || null,
+        lastSuccessAt:
+          rec?.lastSuccessAt ||
+          rec?.lastActivityAt ||
+          (rec?.lastTestOk === true ? rec?.lastTestedAt || null : null),
         lastActivityAt: rec?.lastActivityAt || null,
         lastActivitySummary: rec?.lastActivitySummary || null,
         callCount: typeof rec?.callCount === 'number' ? rec.callCount : undefined,
@@ -1021,6 +1028,10 @@ export class IntegrationsStore {
       lastTestedAt: c.lastTestedAt || null,
       lastTestOk: c.lastTestOk ?? null,
       lastTestMessageBn: c.lastTestMessageBn || null,
+      lastSuccessAt:
+        c.lastSuccessAt ||
+        c.lastActivityAt ||
+        (c.lastTestOk === true ? c.lastTestedAt || null : null),
       lastActivityAt: c.lastActivityAt || null,
       lastActivitySummary: c.lastActivitySummary || null,
       connectedAt: c.createdAt || null,
@@ -1054,6 +1065,10 @@ export class IntegrationsStore {
       lastTestedAt: c.lastTestedAt || null,
       lastTestOk: c.lastTestOk ?? null,
       lastTestMessageBn: c.lastTestMessageBn || null,
+      lastSuccessAt:
+        c.lastSuccessAt ||
+        c.lastActivityAt ||
+        (c.lastTestOk === true ? c.lastTestedAt || null : null),
       lastActivityAt: c.lastActivityAt || null,
       lastActivitySummary: c.lastActivitySummary || null,
       callCount: typeof c.callCount === 'number' ? c.callCount : undefined,

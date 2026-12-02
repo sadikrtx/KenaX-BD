@@ -19,6 +19,9 @@ interface CategoryNavProps {
   onSelectCategory: (categoryName: string) => void;
   onNavigate: (view: string) => void;
   displayStyle?: CategoryDisplayStyle;
+  hideEmptyCategories?: boolean;
+  titleOverride?: string;
+  selectedCategoryNames?: string[];
 }
 
 const FALLBACK_TILE_PHOTOS = [heroEditorialImg, emptyFlatlayImg, deliveryParcelImg, showroomImg];
@@ -177,6 +180,9 @@ export const CategoryNav: React.FC<CategoryNavProps> = React.memo(({
   onSelectCategory,
   onNavigate,
   displayStyle = 'box',
+  hideEmptyCategories = false,
+  titleOverride,
+  selectedCategoryNames,
 }) => {
   const { t } = useLanguage();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -199,9 +205,10 @@ export const CategoryNav: React.FC<CategoryNavProps> = React.memo(({
   };
 
   const sortedCategories = useMemo(() => {
-    const visibleBase = getVisibleStorefrontCategories(categories);
-    if (!products || products.length === 0) return visibleBase;
-    return visibleBase
+    const hideEmpty = Boolean(hideEmptyCategories);
+    if (hideEmpty && (!products || products.length === 0)) return [];
+    const visibleBase = getVisibleStorefrontCategories(categories, products, hideEmpty);
+    const enriched = visibleBase
       .map((cat) => {
         const lower = cat.name.trim().toLowerCase();
         const matchingProduct = products.find(
@@ -223,8 +230,24 @@ export const CategoryNav: React.FC<CategoryNavProps> = React.memo(({
             matchingProduct?.images?.[0],
         };
       })
-      .filter((cat) => cat.liveCount > 0);
-  }, [categories, products]);
+      .filter((cat) => (!hideEmpty ? true : cat.liveCount > 0));
+
+    if (Array.isArray(selectedCategoryNames) && selectedCategoryNames.length > 0) {
+      const orderMap = new Map<string, number>();
+      selectedCategoryNames.forEach((name, idx) => {
+        orderMap.set(name.trim().toLowerCase(), idx);
+      });
+      return enriched
+        .filter((cat) => orderMap.has(cat.name.trim().toLowerCase()))
+        .sort(
+          (a, b) =>
+            (orderMap.get(a.name.trim().toLowerCase()) ?? 999) -
+            (orderMap.get(b.name.trim().toLowerCase()) ?? 999)
+        );
+    }
+
+    return enriched;
+  }, [categories, products, selectedCategoryNames, hideEmptyCategories]);
 
   const handleManualScroll = (direction: 'left' | 'right') => {
     const container = scrollContainerRef.current;
@@ -240,7 +263,9 @@ export const CategoryNav: React.FC<CategoryNavProps> = React.memo(({
     <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
       <div className="flex items-center justify-between mb-4 sm:mb-6">
         <h2 className="sf-serif text-xl sm:text-2xl lg:text-3xl font-bold text-[#1B1B1B]">
-          {t('ক্যাটাগরি অনুযায়ী শপ করুন', 'Shop by Category')}
+          {titleOverride && titleOverride.trim()
+            ? titleOverride.trim()
+            : t('ক্যাটাগরি অনুযায়ী শপ করুন', 'Shop by Category')}
         </h2>
 
         <div className="flex items-center gap-2">

@@ -808,12 +808,18 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   const actorLabel =
     firebaseUser?.email || currentStaff?.email || currentStaff?.name || 'Super Admin';
 
-  // Load Channels + System Warnings from Single Canonical Source
+  // Load Channels + System Warnings from Single Canonical Source (with 6s timeout failsafe)
   const loadChannelsAndWarnings = useCallback(async () => {
+    const withTimeout = <T,>(promise: Promise<T>, ms = 6000): Promise<T | null> =>
+      Promise.race([
+        promise.catch(() => null),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), ms)),
+      ]);
+
     try {
       const [chRes, warnRes] = await Promise.all([
-        resolveCanonicalAlertChannels().catch(() => null),
-        fetchAlertWarnings().catch(() => null),
+        withTimeout(resolveCanonicalAlertChannels()),
+        withTimeout(fetchAlertWarnings()),
       ]);
       if (chRes?.ok && Array.isArray(chRes.channels)) {
         setChannels(chRes.channels);
@@ -830,10 +836,14 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   useEffect(() => {
     if (!isStrictSuperAdmin) return;
     loadChannelsAndWarnings();
+    const failsafeTimer = window.setTimeout(() => {
+      setChannelsLoading(false);
+    }, 6500);
     const onSync = () => loadChannelsAndWarnings();
     window.addEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
     window.addEventListener(GMAIL_CONNECTION_UPDATED_EVENT, onSync);
     return () => {
+      window.clearTimeout(failsafeTimer);
       window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
       window.removeEventListener(GMAIL_CONNECTION_UPDATED_EVENT, onSync);
     };
@@ -857,6 +867,12 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
     setSettingsLoading(true);
     setRulesLoading(true);
     setFirestoreError(null);
+
+    const firestoreTimeout = window.setTimeout(() => {
+      setAlertSettings((prev) => prev ?? DEFAULT_ALERT_SETTINGS);
+      setSettingsLoading(false);
+      setRulesLoading(false);
+    }, 6500);
 
     const settingsRef = doc(db, 'settings', 'alertSettings');
     const unsubSettings = onSnapshot(
@@ -985,6 +1001,7 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
     );
 
     return () => {
+      window.clearTimeout(firestoreTimeout);
       unsubSettings();
       unsubRules();
       unsubWarnings();
@@ -1561,6 +1578,8 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   const activeConfigChannelState = configModalChannel
     ? channels.find((c) => c.channel === configModalChannel) || null
     : null;
+  const activeChannelCount = channels.filter((c) => c.connected && c.enabled).length;
+  const hasZeroActiveChannels = !channelsLoading && activeChannelCount === 0;
   const unresolvedWarningsCount = mergedWarnings.filter((w) => !w.resolved).length;
   const totalAttentionCount = unresolvedWarningsCount + healthIssues.length;
 
@@ -1786,7 +1805,7 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
         {/* ================================================================= */}
         {/* 2. MASTER TOGGLE & CHECK SCHEDULE (Preserves settings/alertSettings) */}
         {/* ================================================================= */}
-        <section className="rounded-2xl bg-white border border-[#EAE0C8] p-4 sm:p-5">
+        <section className="rounded-2xl bg-white border border-[#EAE0C8] p-4 sm:p-5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <button
@@ -1808,7 +1827,13 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
               </button>
               <div>
                 <div className="text-sm font-extrabold text-slate-900">
-                  মাস্টার অ্যালার্ট সুইচ ({alertSettings?.sendEmailAlerts ? 'চালু আছে' : 'বন্ধ আছে'})
+                  মাস্টার অ্যালার্ট সুইচ (
+                  {hasZeroActiveChannels
+                    ? 'কোনো চ্যানেল সক্রিয় নয়'
+                    : alertSettings?.sendEmailAlerts
+                    ? 'চালু আছে'
+                    : 'বন্ধ আছে'}
+                  )
                 </div>
               </div>
             </div>
@@ -1836,6 +1861,20 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
               </select>
             </div>
           </div>
+
+          {hasZeroActiveChannels && (
+            <div
+              data-testid="alert-no-active-channel-warning"
+              className="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-amber-950"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  সতর্কতা: কোনো চ্যানেল সক্রিয় নয় — উপরে কমপক্ষে একটি চ্যানেল সংযুক্ত ও চালু না করা পর্যন্ত অ্যালার্ট পাঠানো হবে না।
+                </span>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* ================================================================= */}

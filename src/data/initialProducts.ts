@@ -65,7 +65,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     "reviewsCount": 1,
     "supplierName": "Shopbase Reseller",
     "brand": "KenaX Verified",
-    "subSubcategory": "Readymate Theere pices",
+    "subSubcategory": "Readymade Three Piece",
     "rating": 4.9,
     "supplierUrl": "https://shopbasebd.com/store/products/details/32515",
     "sizes": [
@@ -108,7 +108,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     "originalPrice": 1500,
     "stockStatus": "in_stock",
     "isTrending": false,
-    "childSubcategory": "Readymate Theere pices",
+    "childSubcategory": "Readymade Three Piece",
     "productType": "dropshipping",
     "id": "prod-1789618031192",
     "category": "Fashion & Clothing",
@@ -396,7 +396,7 @@ export const INITIAL_PRODUCTS: Product[] = [
       },
       {
         "hexCode": "#1b5cb1",
-        "name": "Lite perple",
+        "name": "Light Purple",
         "imageUrl": "https://drive.google.com/thumbnail?id=15vA8f7I9LyLEgWuPW5msk2s6-BBNpuV8&sz=w800"
       },
       {
@@ -441,7 +441,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     "subSubcategory": "Bedsheets & Pillow Covers",
     "reviewsCount": 1,
     "brand": "KenaX Verified",
-    "description": "**Official genuinWater Proof Bedsheet Set**\n\nওয়াটার প্রুফ থ্রিডি কুচি ডিজাইনের বিছানার কাভার সেট।\n✅ সাইজ : ৭/৮ ফিট ,চাদরের ৩ সাইডে কুচি থাকবে।\n✅খাট এর সাইজ ৬/৭ ফিট হলে কুচি গুলো সুন্দরভাবে দেখা যাবে।\n✅ বড় খাটের জন্য প্রযোজ্য।\n✅ সাথে ২ টি মাথার বালিশের কভার থাকবে।\n✅ ১ কোল বালিশের কভার থাকবে।\n✅ফেব্রিকস : চিলিকট\n\n🔕বিছানার চাদর ওয়াটার প্রুফ, কিন্তু বালিশের কাভার ও কোলবালিশ এর কাভার ওয়াটার প্রুফ না।\n🔕এগুলো তে জোড়া আছে।\n🔕এগুলো সুতি কাপড় না।e product with warranty and fast delivery across Bangladesh.",
+    "description": "**Official Genuine Water Proof Bedsheet Set**\n\nওয়াটার প্রুফ থ্রিডি কুচি ডিজাইনের বিছানার কাভার সেট।\n✅ সাইজ : ৭/৮ ফিট ,চাদরের ৩ সাইডে কুচি থাকবে।\n✅খাট এর সাইজ ৬/৭ ফিট হলে কুচি গুলো সুন্দরভাবে দেখা যাবে।\n✅ বড় খাটের জন্য প্রযোজ্য।\n✅ সাথে ২ টি মাথার বালিশের কভার থাকবে।\n✅ ১ কোল বালিশের কভার থাকবে।\n✅ফেব্রিকস : চিলিকট\n\n🔕বিছানার চাদর ওয়াটার প্রুফ, কিন্তু বালিশের কাভার ও কোলবালিশ এর কাভার ওয়াটার প্রুফ না।\n🔕এগুলো তে জোড়া আছে।\n🔕এগুলো সুতি কাপড় না।",
     "rating": 4.9,
     "supplierName": "Shopbase Reseller",
     "isBestSeller": false,

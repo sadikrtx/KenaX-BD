@@ -1,0 +1,737 @@
+import type {
+  HeroBannerItem,
+  LandingPageRecord,
+  PaymentGatewayConfig,
+  Product,
+  SiteSettings,
+} from '../types/index.ts';
+
+// ============================================================================
+// SINGLE SOURCE OF TRUTH: CATALOGUE, COPY, STOCK, PAYMENT & HERO SANITIZATION
+// ============================================================================
+
+const KNOWN_GIBBERISH_TOKENS = new Set([
+  'rrtrt',
+  'ddf',
+  'ewew',
+  'eewa',
+  'wwefd',
+  'dsaew',
+  'wdsa',
+  'dsa',
+  'asd',
+  'asdf',
+  'asdfg',
+  'qwerty',
+  'qwert',
+  'zxcv',
+  'zxcvb',
+  'dfgh',
+  'fghj',
+  'ghjk',
+  'hjkl',
+  'dfgghfgghhgjhj',
+  'fgghhjkkjlkug',
+  'test',
+  'testing',
+  'lorem',
+  'ipsum',
+]);
+
+const KEYBOARD_SMASH_FRAGMENTS = [
+  'dfg',
+  'fgh',
+  'ghj',
+  'hjk',
+  'jkl',
+  'asd',
+  'sdf',
+  'qwe',
+  'wer',
+  'ert',
+  'rty',
+  'zxc',
+  'xcv',
+  'cvb',
+  'vbn',
+  'dsa',
+  'fds',
+  'gfd',
+  'hgf',
+  'jhg',
+  'kjh',
+  'lkj',
+];
+
+function stripHtmlTags(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isSingleWordGibberish(word: string): boolean {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!clean) return false;
+  if (KNOWN_GIBBERISH_TOKENS.has(clean)) return true;
+
+  // Real short English acronyms/sizes/units (S, M, L, XL, XXL, BDT, COD, etc.)
+  if (clean.length <= 2) return false;
+  if (/^(xxl|xxxl|pcs|bdt|cod|sku|usd|ram|rom|rgb|led|usb|pro|max|new|hot|set|top|red|day|box|bag|cap|hat|zip|cut|fit|dry|old|buy|now|off|yes|our|you|all|any|for|and|the|with|from|made|size|free|soft|pure|good|best|high|long|full|half|wash|dark|blue|pink|gold|gray|grey|teal|wine|mint|navy|silk|lawn|item|care|home|kids|boys|girl|mens|baby|gown|pant|coat|belt|shoe|ring|case|wall|bed|mat)$/i.test(clean)) {
+    return false;
+  }
+
+  // 4+ consecutive consonants (except common clusters like "ghts", "str", "tch", "ngth")
+  const hasExtremeConsonantRun = /[bcdfghjklmnpqrstvwxz]{5,}/i.test(clean);
+  if (hasExtremeConsonantRun) return true;
+
+  // No vowels at all in a 3+ char Latin token (e.g. "rrtrt", "ddf", "wdsa", "wwefd")
+  const vowelCount = (clean.match(/[aeiouy]/g) || []).length;
+  if (clean.length >= 3 && vowelCount === 0) return true;
+
+  // Very low vowel ratio in long token (e.g. "dfgghfgghhgjhj")
+  if (clean.length >= 7 && vowelCount / clean.length < 0.16) return true;
+
+  // Repeated character pairs / keyboard-row smash
+  let smashHits = 0;
+  for (const frag of KEYBOARD_SMASH_FRAGMENTS) {
+    if (clean.includes(frag)) smashHits += 1;
+  }
+  if (smashHits >= 2 && clean.length >= 5) return true;
+  if (smashHits >= 1 && clean.length <= 5 && vowelCount <= 1) return true;
+
+  // Repeating 2-letter pattern like "ewew", "rtrt", "adad"
+  if (/^([a-z]{2})\1+$/i.test(clean) && !/^(mama|papa|baba|kaka|dada|toto|coco|boho)$/i.test(clean)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns true if the given string is empty or consists of keyboard-smash / placeholder gibberish
+ * (e.g. "dfgghfgghhgjhj\nfgghhjkkjlkug", "rrtrt", "ddf", "ewew", "wdsa", "dsaew").
+ * Never flags valid Bangla copy or normal English product text.
+ */
+export function isGibberishOrEmptyText(raw?: string | null): boolean {
+  const plain = stripHtmlTags(String(raw || ''));
+  if (!plain) return true;
+
+  // If text contains meaningful Bangla characters, check if it's real Bangla text
+  const banglaChars = (plain.match(/[\u0980-\u09FF]/g) || []).length;
+  if (banglaChars >= 3) return false;
+
+  const words = plain
+    .split(/[\s,.;:!?/\\|()[\]{}"'`~@#$%^&*+=<>_-]+/)
+    .map((w) => w.trim())
+    .filter((w) => /[a-zA-Z]/.test(w));
+
+  if (words.length === 0) {
+    // Only punctuation or symbols
+    return !/[\u0980-\u09FF0-9]/.test(plain);
+  }
+
+  const gibberishCount = words.filter((w) => isSingleWordGibberish(w)).length;
+  if (words.length === 1) return gibberishCount === 1;
+  return gibberishCount / words.length >= 0.6;
+}
+
+/**
+ * Checks specifically whether a non-empty string looks like gibberish (not merely empty).
+ */
+export function isGibberishText(raw?: string | null): boolean {
+  const plain = stripHtmlTags(String(raw || ''));
+  if (!plain) return false;
+  return isGibberishOrEmptyText(plain);
+}
+
+// ============================================================================
+// TYPO CLEANUP & COLOR NORMALIZATION
+// ============================================================================
+
+const TEXT_TYPO_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/Readymate\s+Theere\s+pices/gi, 'Readymade Three Piece'],
+  [/Readymate\s+Three\s+pices/gi, 'Readymade Three Piece'],
+  [/Readymate/gi, 'Readymade'],
+  [/Theere\s+pices/gi, 'Three Piece'],
+  [/Official\s+genuinWater\s+Proof\s+Bedsheet\s+Set/gi, 'Official Genuine Water Proof Bedsheet Set'],
+  [/genuinWater/gi, 'Genuine Water'],
+  [/\bLite\s+perple\b/gi, 'Light Purple'],
+  [/\bLite\s+purple\b/gi, 'Light Purple'],
+  [/\blite\s+wash\b/gi, 'Light Wash'],
+  [/\bLite\s+wash\b/g, 'Light Wash'],
+];
+
+export function sanitizeProductTextTypos(raw?: string | null): string {
+  let out = String(raw ?? '');
+  if (!out) return out;
+  for (const [pattern, replacement] of TEXT_TYPO_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+export function isInvalidNumericColorName(name?: string | null): boolean {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return true;
+  return /^[0-9০-৯]+$/.test(trimmed);
+}
+
+const COLOR_CANONICAL_MAP: Record<string, string> = {
+  কালো: 'black',
+  black: 'black',
+  সাদা: 'white',
+  white: 'white',
+  লাল: 'red',
+  red: 'red',
+  নীল: 'blue',
+  blue: 'blue',
+  সবুজ: 'green',
+  green: 'green',
+  হলুদ: 'yellow',
+  yellow: 'yellow',
+  কমলা: 'orange',
+  orange: 'orange',
+  গোলাপি: 'pink',
+  গোলাপী: 'pink',
+  pink: 'pink',
+  বেগুনি: 'purple',
+  বেগুনী: 'purple',
+  purple: 'purple',
+  ধূসর: 'grey',
+  grey: 'grey',
+  gray: 'grey',
+  বাদামী: 'brown',
+  বাদামি: 'brown',
+  brown: 'brown',
+  মেরুন: 'maroon',
+  maroon: 'maroon',
+  'নেভি ব্লু': 'navy blue',
+  navy: 'navy blue',
+  'navy blue': 'navy blue',
+  টিল: 'teal',
+  teal: 'teal',
+  সোনালি: 'gold',
+  সোনালী: 'gold',
+  gold: 'gold',
+  golden: 'gold',
+  ওয়াইন: 'wine',
+  ওয়াইন: 'wine',
+  wine: 'wine',
+  'lite perple': 'light purple',
+  'light purple': 'light purple',
+  'lite purple': 'light purple',
+  'lite wash': 'light wash',
+  'light wash': 'light wash',
+};
+
+export function canonicalizeColorKey(name?: string | null): string {
+  const cleaned = sanitizeProductTextTypos(String(name || '')).trim().toLowerCase().replace(/\s+/g, ' ');
+  return COLOR_CANONICAL_MAP[cleaned] || cleaned;
+}
+
+// ============================================================================
+// PLACEHOLDER STOCK 999 DETECTION & SINGLE SOURCE OF TRUTH RESOLUTION
+// ============================================================================
+
+/**
+ * Returns true if a product's stock is an unverified placeholder value (`999`)
+ * with no verified non-999 per-variant stock counts.
+ */
+export function isPlaceholderStock999(product?: Partial<Product> | null): boolean {
+  if (!product) return false;
+  if (product.isPreOrder) return false;
+  if (product.stockStatus === 'out_of_stock' || product.stockStatus === 'upcoming') return false;
+
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  const hasRealVariantStocks =
+    variants.length > 0 &&
+    variants.some((v) => typeof v?.stock === 'number' && v.stock >= 0 && v.stock !== 999);
+
+  if (hasRealVariantStocks) {
+    return false;
+  }
+
+  const rawStock = Number(product.stock ?? 0);
+  if (rawStock === 999) return true;
+
+  if (
+    variants.length > 0 &&
+    variants.every((v) => Number(v?.stock) === 999)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Resolves the authoritative total stock for a product:
+ * - If explicit `variants` rows carry real (non-999) stock counts, sums those variant stocks
+ *   (e.g. Boys Denim Baggy Joggers: 9 + 49 + 41 = 99 instead of stale top-level 999).
+ * - Otherwise returns `Math.max(0, Number(product.stock) || 0)`.
+ */
+export function getAuthoritativeProductStock(product?: Partial<Product> | null): number {
+  if (!product) return 0;
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  const hasRealVariantStocks =
+    variants.length > 0 &&
+    variants.some((v) => typeof v?.stock === 'number' && v.stock >= 0 && v.stock !== 999);
+
+  if (hasRealVariantStocks) {
+    return variants.reduce((sum, v) => {
+      const s = Number(v?.stock ?? 0);
+      return sum + (Number.isFinite(s) && s > 0 && s !== 999 ? s : 0);
+    }, 0);
+  }
+
+  const raw = Number(product.stock ?? 0);
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+}
+
+/**
+ * Non-destructive catalog normalizer applied to loaded products (runtime & admin cleanup):
+ * - Fixes known typos (`Readymate Theere pices`, `Lite perple`, `lite wash`, `Official genuinWater Proof...`)
+ * - Strips gibberish `shortDescription` (e.g. `dfgghfgghhgjhj`) without inventing copy
+ * - Strips numeric-only color values (`1`, `2`, `3`, `4`) and deduplicates Bangla/English color equivalents
+ * - Reconciles stale top-level `stock: 999` when variants have real verified stock counts
+ */
+export function normalizeCatalogProduct(product: Product): Product {
+  if (!product) return product;
+
+  let changed = false;
+  const next: Product = { ...product };
+
+  const cleanSub = product.subcategory ? sanitizeProductTextTypos(product.subcategory) : product.subcategory;
+  if (cleanSub !== product.subcategory) {
+    next.subcategory = cleanSub;
+    changed = true;
+  }
+
+  const cleanSubSub = product.subSubcategory ? sanitizeProductTextTypos(product.subSubcategory) : product.subSubcategory;
+  if (cleanSubSub !== product.subSubcategory) {
+    next.subSubcategory = cleanSubSub;
+    changed = true;
+  }
+
+  const cleanChildSub = product.childSubcategory ? sanitizeProductTextTypos(product.childSubcategory) : product.childSubcategory;
+  if (cleanChildSub !== product.childSubcategory) {
+    next.childSubcategory = cleanChildSub;
+    changed = true;
+  }
+
+  if (product.description) {
+    const cleanDesc = sanitizeProductTextTypos(product.description);
+    if (cleanDesc !== product.description) {
+      next.description = cleanDesc;
+      changed = true;
+    }
+  }
+
+  if (product.shortDescription) {
+    if (isGibberishText(product.shortDescription)) {
+      next.shortDescription = '';
+      changed = true;
+    } else {
+      const cleanShort = sanitizeProductTextTypos(product.shortDescription);
+      if (cleanShort !== product.shortDescription) {
+        next.shortDescription = cleanShort;
+        changed = true;
+      }
+    }
+  }
+
+  // Clean legacy `colors` array (strip numeric-only "1","2","3","4", fix typos, deduplicate canonical colors)
+  if (Array.isArray(product.colors) && product.colors.length > 0) {
+    const seen = new Set<string>();
+    const cleanedColors = product.colors
+      .map((c) => {
+        const rawName = String(c?.name || c?.colorName || '').trim();
+        const fixedName = sanitizeProductTextTypos(rawName);
+        if (isInvalidNumericColorName(fixedName)) return null;
+        const canon = canonicalizeColorKey(fixedName);
+        if (seen.has(canon)) return null;
+        seen.add(canon);
+        if (fixedName !== rawName) {
+          return {
+            ...c,
+            name: fixedName,
+            ...(c.colorName ? { colorName: fixedName } : {}),
+          };
+        }
+        return c;
+      })
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+    if (
+      cleanedColors.length !== product.colors.length ||
+      cleanedColors.some((c, i) => c !== product.colors![i])
+    ) {
+      next.colors = cleanedColors;
+      changed = true;
+    }
+  }
+
+  // Clean `variationAxes` color values
+  if (Array.isArray(product.variationAxes) && product.variationAxes.length > 0) {
+    let axesChanged = false;
+    const cleanedAxes = product.variationAxes
+      .map((ax) => {
+        const isColor = ax.kind === 'color' || /color|colour|রং|রঙ|কালার/i.test(ax.typeName || '');
+        if (!isColor || !Array.isArray(ax.values)) return ax;
+        const seen = new Set<string>();
+        const vals = ax.values
+          .map((v) => {
+            const fixed = sanitizeProductTextTypos(v.label || '').trim();
+            if (isInvalidNumericColorName(fixed)) {
+              axesChanged = true;
+              return null;
+            }
+            const canon = canonicalizeColorKey(fixed);
+            if (seen.has(canon)) {
+              axesChanged = true;
+              return null;
+            }
+            seen.add(canon);
+            if (fixed !== v.label) {
+              axesChanged = true;
+              return { ...v, label: fixed };
+            }
+            return v;
+          })
+          .filter((v): v is NonNullable<typeof v> => Boolean(v));
+        return { ...ax, values: vals };
+      })
+      .filter((ax) => Array.isArray(ax.values) && ax.values.length > 0);
+
+    if (axesChanged || cleanedAxes.length !== product.variationAxes.length) {
+      next.variationAxes = cleanedAxes;
+      changed = true;
+    }
+  }
+
+  // Clean `variants` rows (fix typos in color/name/attributes, strip numeric-only color rows)
+  if (Array.isArray(product.variants) && product.variants.length > 0) {
+    let variantsChanged = false;
+    const cleanedVariants = product.variants
+      .map((v) => {
+        const fixedColor = v.color ? sanitizeProductTextTypos(v.color).trim() : v.color;
+        if (fixedColor && isInvalidNumericColorName(fixedColor)) {
+          variantsChanged = true;
+          return null;
+        }
+        const fixedName = v.name ? sanitizeProductTextTypos(v.name) : v.name;
+        let nextAttrs = v.attributes;
+        if (v.attributes) {
+          const updatedAttrs: Record<string, string> = {};
+          let attrsModified = false;
+          for (const [k, val] of Object.entries(v.attributes)) {
+            const fixedVal = sanitizeProductTextTypos(val).trim();
+            if (/color|colour|রং|রঙ|কালার/i.test(k) && isInvalidNumericColorName(fixedVal)) {
+              variantsChanged = true;
+              return null;
+            }
+            if (fixedVal !== val) attrsModified = true;
+            updatedAttrs[k] = fixedVal;
+          }
+          if (attrsModified) {
+            nextAttrs = updatedAttrs;
+            variantsChanged = true;
+          }
+        }
+        if (fixedColor !== v.color || fixedName !== v.name || nextAttrs !== v.attributes) {
+          variantsChanged = true;
+          return {
+            ...v,
+            ...(fixedColor !== undefined ? { color: fixedColor } : {}),
+            ...(fixedName !== undefined ? { name: fixedName } : {}),
+            ...(nextAttrs !== undefined ? { attributes: nextAttrs } : {}),
+          };
+        }
+        return v;
+      })
+      .filter((v): v is NonNullable<typeof v> => Boolean(v));
+
+    if (variantsChanged || cleanedVariants.length !== product.variants.length) {
+      next.variants = cleanedVariants;
+      changed = true;
+    }
+  }
+
+  // Reconcile stale top-level stock: 999 when variants have verified real stock counts
+  if (Number(next.stock) === 999 && Array.isArray(next.variants) && next.variants.length > 0) {
+    const hasRealVariantStocks = next.variants.some(
+      (v) => typeof v?.stock === 'number' && v.stock >= 0 && v.stock !== 999
+    );
+    if (hasRealVariantStocks) {
+      const realTotal = getAuthoritativeProductStock(next);
+      if (realTotal !== next.stock) {
+        next.stock = realTotal;
+        changed = true;
+      }
+    }
+  }
+
+  return changed ? next : product;
+}
+
+// ============================================================================
+// LANDING PAGE CONTENT COMPLETENESS CHECK (Item 2)
+// ============================================================================
+
+export function isLandingPageContentIncomplete(
+  page?: LandingPageRecord | null
+): { incomplete: boolean; reasonsBn: string[] } {
+  if (!page) return { incomplete: true, reasonsBn: ['পেজ পাওয়া যায়নি'] };
+
+  const reasons: string[] = [];
+
+  if (isGibberishOrEmptyText(page.name)) {
+    reasons.push('পেজের নাম অসম্পূর্ণ বা এলোমেলো');
+  }
+
+  if (isGibberishText(page.slug)) {
+    reasons.push('লিংক (slug) অর্থবহ নয়');
+  }
+
+  if (page.hero?.headline && isGibberishText(page.hero.headline)) {
+    reasons.push('হিরো শিরোনাম এলোমেলো');
+  }
+
+  if (page.hero?.supportLine && isGibberishText(page.hero.supportLine)) {
+    reasons.push('হিরো সাব-লাইন এলোমেলো');
+  }
+
+  const features = Array.isArray(page.features) ? page.features : [];
+  if (
+    features.length > 0 &&
+    features.every(
+      (f) => isGibberishOrEmptyText(f?.title) && isGibberishOrEmptyText(f?.detail)
+    )
+  ) {
+    reasons.push('ফিচার কনটেন্ট বাকি');
+  }
+
+  const whyList = Array.isArray(page.whyChooseUs) ? page.whyChooseUs : [];
+  if (whyList.length > 0 && whyList.every((w) => isGibberishOrEmptyText(w))) {
+    reasons.push('কেন কিনবেন অংশের কনটেন্ট বাকি');
+  }
+
+  const reviews = Array.isArray(page.reviews) ? page.reviews : [];
+  if (
+    reviews.length > 0 &&
+    reviews.every(
+      (r) => isGibberishOrEmptyText(r?.name) || isGibberishOrEmptyText(r?.comment)
+    )
+  ) {
+    reasons.push('রিভিউ অংশে এলোমেলো লেখা');
+  }
+
+  const qaItems = Array.isArray(page.qaItems) ? page.qaItems : [];
+  if (
+    qaItems.length > 0 &&
+    qaItems.every(
+      (q) => isGibberishOrEmptyText(q?.question) || isGibberishOrEmptyText(q?.answer)
+    )
+  ) {
+    reasons.push('প্রশ্ন-উত্তর অংশের কনটেন্ট বাকি');
+  }
+
+  return {
+    incomplete: reasons.length > 0,
+    reasonsBn: reasons,
+  };
+}
+
+// ============================================================================
+// PAYMENT GATEWAY PLACEHOLDER GUARD & SINGLE SOURCE OF TRUTH (Item 3)
+// ============================================================================
+
+export const OFFICIAL_BKASH_NUMBER = '01887713212';
+export const OFFICIAL_NAGAD_NUMBER = '01887713212';
+const LEGACY_WRONG_BKASH_NUMBER = '01719143897';
+
+const KNOWN_PLACEHOLDER_NUMBERS = new Set([
+  '019123456789',
+  '01912345678',
+  '01512345678',
+  '01712345678',
+  '01812345678',
+  '01612345678',
+  '01700000000',
+  '01800000000',
+  '01900000000',
+  '01000000000',
+  '12345678901',
+]);
+
+/**
+ * Returns true if a receiving payment number is empty, masked/placeholder (`01912-345678-9`,
+ * `01XXXXXXXXX`, `4111-XXXX`, `2050XXXX`, etc.), and MUST NEVER be displayed to customers.
+ */
+export function isPlaceholderPaymentNumber(raw?: string | null): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return true;
+  if (/x{3,}/i.test(trimmed)) return true;
+  if (/placeholder|sample|dummy|example|01912-345678/i.test(trimmed)) return true;
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return true;
+  if (KNOWN_PLACEHOLDER_NUMBERS.has(digits)) return true;
+  if (/^(\d)\1{7,}$/.test(digits)) return true;
+  return false;
+}
+
+/**
+ * Sanitizes stored SiteSettings payment gateways so:
+ * - Legacy wrong bKash `01719143897` (WhatsApp number) is corrected to `01887713212`.
+ * - Placeholder Rocket `01912-345678-9` is cleared & disabled so customers never see placeholder numbers.
+ * - Existing valid live numbers are strictly preserved.
+ */
+export function normalizeStorePaymentSettings<T extends Partial<SiteSettings>>(settings: T): T {
+  if (!settings) return settings;
+  let changed = false;
+  const next: Record<string, any> = { ...settings };
+
+  if (String(next.bkashNumber || '').replace(/\D/g, '') === LEGACY_WRONG_BKASH_NUMBER) {
+    next.bkashNumber = OFFICIAL_BKASH_NUMBER;
+    changed = true;
+  }
+
+  if (next.rocketNumber && isPlaceholderPaymentNumber(next.rocketNumber)) {
+    next.rocketNumber = '';
+    changed = true;
+  }
+
+  if (Array.isArray(next.paymentGateways)) {
+    let gwChanged = false;
+    const cleanedGateways: PaymentGatewayConfig[] = next.paymentGateways.map((gw: PaymentGatewayConfig) => {
+      if (!gw) return gw;
+      const idOrName = `${gw.id || ''} ${gw.name || ''}`.toLowerCase();
+      const digits = String(gw.accountNumber || '').replace(/\D/g, '');
+
+      if (idOrName.includes('bkash') && digits === LEGACY_WRONG_BKASH_NUMBER) {
+        gwChanged = true;
+        return { ...gw, accountNumber: OFFICIAL_BKASH_NUMBER };
+      }
+
+      if (gw.accountNumber && isPlaceholderPaymentNumber(gw.accountNumber)) {
+        gwChanged = true;
+        return { ...gw, accountNumber: '', isEnabled: false };
+      }
+
+      return gw;
+    });
+
+    if (gwChanged) {
+      next.paymentGateways = cleanedGateways;
+      changed = true;
+    }
+  }
+
+  return changed ? (next as T) : settings;
+}
+
+// ============================================================================
+// ADDRESS DEDUPLICATION (Item 4)
+// ============================================================================
+
+/**
+ * Joins address fragments cleanly and deduplicates repeated segments
+ * (e.g. ["Dhanmondi, Dhaka", "Dhanmondi", "Dhaka"] -> "Dhanmondi, Dhaka").
+ */
+export function formatDeduplicatedAddress(
+  parts: Array<string | undefined | null>
+): string {
+  const tokens: string[] = [];
+  const seenNormalized = new Set<string>();
+
+  for (const part of parts) {
+    if (!part) continue;
+    const subParts = String(part)
+      .split(/[,،]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const seg of subParts) {
+      const norm = seg.toLowerCase().replace(/\s+/g, ' ');
+      if (!norm || seenNormalized.has(norm)) continue;
+      seenNormalized.add(norm);
+      tokens.push(seg);
+    }
+  }
+
+  return tokens.join(', ');
+}
+
+// ============================================================================
+// HERO BANNER ELECTRONICS / EXTERNAL STOCK IMAGE GUARD (Item 6)
+// ============================================================================
+
+const DISALLOWED_HERO_IMAGE_PATTERNS = [
+  /photo-1550009158-9ebf69173e03/i, // Sony headphone / Logitech keyboard electronics Unsplash photo
+  /images\.unsplash\.com/i, // External Unsplash stock photos
+];
+
+export function isDisallowedExternalHeroImage(url?: string | null): boolean {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return false;
+  return DISALLOWED_HERO_IMAGE_PATTERNS.some((rx) => rx.test(trimmed));
+}
+
+export function pickStoreProductHeroImages(products: Product[] = []): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+
+  for (const prod of products) {
+    if (!prod || (prod as any).isDeleted) continue;
+    if (prod.status && prod.status !== 'published') continue;
+    const imgs = Array.isArray(prod.images) ? prod.images : [];
+    for (const rawImg of imgs) {
+      const url = String(rawImg || '').trim();
+      if (!url) continue;
+      // Skip unresolved media:// refs and external stock images
+      if (url.startsWith('media://')) continue;
+      if (isDisallowedExternalHeroImage(url)) continue;
+      if (!/^https?:\/\/|^data:image\/|^\//i.test(url)) continue;
+      if (!seen.has(url)) {
+        seen.add(url);
+        candidates.push(url);
+        break; // Prefer distinct products across slides
+      }
+    }
+  }
+
+  return candidates;
+}
+
+/**
+ * Replaces any disallowed external electronics/Unsplash image on hero banners with the
+ * store's own verified product images (never external images). Leaves image empty if no
+ * real store product image exists so Admin displays "hero ছবি বাকি".
+ */
+export function sanitizeHeroBannersWithStoreProducts(
+  banners: HeroBannerItem[] | undefined,
+  products: Product[] = []
+): HeroBannerItem[] {
+  if (!Array.isArray(banners) || banners.length === 0) return [];
+  const ownProductImages = pickStoreProductHeroImages(products);
+  let fallbackIdx = 0;
+
+  return banners.map((slide) => {
+    const deskNeedsReplace = !String(slide.image || '').trim() || isDisallowedExternalHeroImage(slide.image);
+    const mobDisallowed = isDisallowedExternalHeroImage(slide.mobileImage);
+    if (!deskNeedsReplace && !mobDisallowed) return slide;
+
+    const replacement =
+      ownProductImages.length > 0
+        ? ownProductImages[fallbackIdx++ % ownProductImages.length]
+        : '';
+
+    return {
+      ...slide,
+      image: deskNeedsReplace ? replacement : slide.image,
+      mobileImage: mobDisallowed ? replacement : slide.mobileImage,
+    };
+  });
+}
