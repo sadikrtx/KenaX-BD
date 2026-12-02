@@ -29,9 +29,11 @@ import {
   Plus,
   Phone,
 } from 'lucide-react';
-import { Product, UserRole, Order, CustomerRecord, ProductHistoryEntry, SiteSettings, VariantLibraryType } from '../types';
+import { Product, UserRole, Order, CustomerRecord, ProductHistoryEntry, SiteSettings, VariantLibraryType, CategoryItem, Coupon } from '../types';
 import { FormattedText } from './FormattedText';
 import { ProductCard } from './ProductCard';
+import { resolvePageBlocks, type StorePageBlock } from '../utils/storePageBuilder';
+import { StorefrontContentBlock } from './StorefrontContentBlock';
 import { applyProductOpenGraphMeta, restoreStoreOpenGraphMeta } from '../utils/seo';
 import { getOptimizedImageUrl, NEUTRAL_PRODUCT_PLACEHOLDER, markImageLoaded, getVideoThumbnail } from '../utils/imageOptimizer';
 import {
@@ -130,6 +132,9 @@ interface ProductPageViewProps {
   helplinePhone?: string;
   whatsappNumber?: string;
   variantTypes?: VariantLibraryType[];
+  categories?: CategoryItem[];
+  coupons?: Coupon[];
+  onCopyCoupon?: (code: string) => void;
 }
 
 export const ProductPageView: React.FC<ProductPageViewProps> = ({
@@ -156,6 +161,9 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   helplinePhone,
   whatsappNumber,
   variantTypes = DEFAULT_VARIANT_TYPES,
+  categories = [],
+  coupons = [],
+  onCopyCoupon,
 }) => {
   const { t, language } = useLanguage();
   const storeContact = useMemo(() => getStoreContactInfo(siteSettings), [siteSettings]);
@@ -861,29 +869,31 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
       }
     }
 
-    if (
-      normalizedVariants.length > 0 &&
-      allRequiredAxesSelected &&
-      (!matchedVariant || activeStock <= 0)
-    ) {
-      setVariationError(t('এই ভ্যারিয়েন্টটি স্টকে নেই।', 'This variant is out of stock.'));
-      return false;
-    }
+    if (!product.isPreOrder) {
+      if (
+        normalizedVariants.length > 0 &&
+        allRequiredAxesSelected &&
+        (!matchedVariant || activeStock <= 0)
+      ) {
+        setVariationError(t('এই ভ্যারিয়েন্টটি স্টকে নেই।', 'This variant is out of stock.'));
+        return false;
+      }
 
-    if (effectiveMaxStock <= 0) {
-      setVariationError(t('এই পণ্যটি বর্তমানে স্টকে নেই।', 'This item is currently out of stock.'));
-      return false;
-    }
+      if (effectiveMaxStock <= 0) {
+        setVariationError(t('এই পণ্যটি বর্তমানে স্টকে নেই।', 'This item is currently out of stock.'));
+        return false;
+      }
 
-    if (quantity > effectiveMaxStock) {
-      setQuantity(effectiveMaxStock);
-      setVariationError(
-        t(
-          `স্টকে মাত্র ${effectiveMaxStock}টি আছে। পরিমাণ সমন্বয় করা হয়েছে।`,
-          `Only ${effectiveMaxStock} available in stock. Quantity adjusted.`
-        )
-      );
-      return false;
+      if (quantity > effectiveMaxStock) {
+        setQuantity(effectiveMaxStock);
+        setVariationError(
+          t(
+            `স্টকে মাত্র ${effectiveMaxStock}টি আছে। পরিমাণ সমন্বয় করা হয়েছে।`,
+            `Only ${effectiveMaxStock} available in stock. Quantity adjusted.`
+          )
+        );
+        return false;
+      }
     }
 
     setVariationError(null);
@@ -1066,7 +1076,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   };
 
   // Calculate dynamically ranked Similar Products (published only, matching subcategory, category, brand, and relevance)
-  const similarProducts = useMemo(() => {
+  const autoSimilarProducts = useMemo(() => {
     return allProducts
       .filter((p) => p.id !== product.id && isProductPublished(p))
       .map((p) => {
@@ -1096,7 +1106,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
         return { product: p, score };
       })
       .sort((a, b) => b.score - a.score)
-      .slice(0, 6)
+      .slice(0, 12)
       .map((item) => item.product);
   }, [allProducts, product?.id, product?.category, product?.subcategory, product?.brand, product?.price]);
 
@@ -1119,6 +1129,38 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     return ordered;
   }, [recentProductIds, allProducts, product?.id]);
 
+  // Store Design Product Page blocks (visibility, ordering, Similar auto/hand-picked, owner-added content blocks)
+  const productBlocks = useMemo(
+    () => resolvePageBlocks('product', siteSettings).filter((b) => b.enabled !== false),
+    [siteSettings]
+  );
+
+  const resolveSimilarItemsForBlock = useCallback(
+    (block: StorePageBlock): Product[] => {
+      const cfg = block.similarData;
+      const maxCount = Math.max(1, Math.min(12, Number(cfg?.limit) || 8));
+      if (cfg?.mode === 'hand_picked') {
+        const pickedIds = Array.isArray(cfg.pickedProductIds) ? cfg.pickedProductIds : [];
+        if (pickedIds.length === 0) return [];
+        const byId = new Map<string, Product>();
+        for (const p of allProducts) {
+          if (p?.id && p.id !== product.id && isProductPublished(p)) {
+            byId.set(p.id, p);
+          }
+        }
+        const picked: Product[] = [];
+        for (const pid of pickedIds) {
+          const found = byId.get(pid);
+          if (found) picked.push(found);
+          if (picked.length >= maxCount) break;
+        }
+        return picked;
+      }
+      return autoSimilarProducts.slice(0, maxCount);
+    },
+    [allProducts, autoSimilarProducts, product?.id]
+  );
+
   if (!product) {
     return (
       <div className="min-h-[50vh] flex flex-col items-center justify-center p-8 text-center bg-[#FAF6F0]">
@@ -1128,16 +1170,19 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     );
   }
 
+  const isPreOrder = Boolean(product.isPreOrder);
   const productStockStatus = getProductStockStatus(product);
   const stockStatusInfo = getStockStatusInfo(productStockStatus);
   const isVariantUnavailable =
+    !isPreOrder &&
     normalizedVariants.length > 0 &&
     allRequiredAxesSelected &&
     (!matchedVariant || activeStock <= 0);
   const isOrderUnavailable =
-    productStockStatus === 'out_of_stock' ||
-    productStockStatus === 'upcoming' ||
-    isVariantUnavailable;
+    !isPreOrder &&
+    (productStockStatus === 'out_of_stock' ||
+      productStockStatus === 'upcoming' ||
+      isVariantUnavailable);
   const effectiveZoomScale = Math.max(isZooming ? 2.2 : 1, touchZoomScale);
 
   const openReviewsSection = () => {
@@ -1809,11 +1854,12 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
       </div>
 
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 md:pt-5">
-        {/* 2. Main Product Showcase (Frameless directly on page canvas) */}
-        <div data-testid="product-top-showcase">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:gap-10">
-            {/* Left Column: Media Gallery + Dedicated Product Video Box (6 cols) */}
-            <div className="lg:col-span-6 flex flex-col min-w-0">
+        {(() => {
+          const productInfoBlock = productBlocks.find((b) => b.type === 'product_info');
+          const orderButtonCustomLabel = productInfoBlock?.buttonLabel?.trim();
+
+          const renderGalleryColumn = (colSpanClass: string) => (
+            <div key="product-gallery-col" className={`${colSpanClass} flex flex-col min-w-0`}>
               {/* PART A: Thumbnail Position ('left' vertical strip on desktop >= md, 'bottom' horizontal row default; mobile always full-width main image + horizontal row under it) */}
               <div
                 className={
@@ -2142,9 +2188,10 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 </div>
               )}
             </div>
+          );
 
-            {/* Right Column: Pricing, Variants & Purchase Controls (6 cols) — compact single-column flow on mobile, unchanged on desktop */}
-            <div className="lg:col-span-6 flex flex-col lg:justify-between min-w-0">
+          const renderInfoColumn = (colSpanClass: string) => (
+            <div key="product-info-col" className={`${colSpanClass} flex flex-col lg:justify-between min-w-0`}>
               <div className="space-y-3 sm:space-y-5">
                 {/* Category & SKU meta */}
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
@@ -2239,6 +2286,14 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         -{computedDiscountPct}% {t('ছাড়', 'OFF')}
                       </span>
                     )}
+                    {isPreOrder && (
+                      <span
+                        data-testid="storefront-page-preorder-badge"
+                        className="px-2.5 py-0.5 rounded-lg bg-[#F2A007] text-[#1B1B1B] text-xs font-bold"
+                      >
+                        প্রি অর্ডার চলছে
+                      </span>
+                    )}
                     {quantity > 1 && (
                       <span className="text-xs text-[#5C5A57] font-medium">
                         (৳{activeUnitPrice.toLocaleString('en-BD')} × {quantity})
@@ -2251,7 +2306,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                       <span className="font-semibold text-[#1B1B1B]">{matchedVariant.name}</span>
                     </p>
                   )}
-                  {(product.freeDelivery || product.isPreOrder) && (
+                  {(product.freeDelivery || (isPreOrder && product.preOrderDate)) && (
                     <div className="flex flex-wrap items-center gap-2 mt-2.5">
                       {product.freeDelivery && (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/20 text-xs font-semibold">
@@ -2259,13 +2314,10 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                           <span>{t('ফ্রি ডেলিভারি', 'Free Delivery')}</span>
                         </span>
                       )}
-                      {product.isPreOrder && (
+                      {isPreOrder && product.preOrderDate && (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#92400E] border border-[#F2A007]/40 text-xs font-semibold">
                           <Clock className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            {t('প্রি-অর্ডার', 'Pre-Order')}
-                            {product.preOrderDate ? ` • ${product.preOrderDate}` : ''}
-                          </span>
+                          <span>{product.preOrderDate}</span>
                         </span>
                       )}
                     </div>
@@ -2442,10 +2494,14 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                           type="button"
                           onClick={() =>
                             setQuantity((prev) =>
-                              effectiveMaxStock > 0 ? Math.min(effectiveMaxStock, prev + 1) : prev
+                              isPreOrder
+                                ? prev + 1
+                                : effectiveMaxStock > 0
+                                ? Math.min(effectiveMaxStock, prev + 1)
+                                : prev
                             )
                           }
-                          disabled={effectiveMaxStock <= 0 || quantity >= effectiveMaxStock}
+                          disabled={!isPreOrder && (effectiveMaxStock <= 0 || quantity >= effectiveMaxStock)}
                           className="w-8 h-8 flex items-center justify-center text-[#1B1B1B] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed rounded-lg font-bold text-sm transition-colors cursor-pointer"
                           aria-label="Increase quantity"
                         >
@@ -2455,12 +2511,16 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                       {(axes.length === 0 || (allRequiredAxesSelected && matchedVariant)) && (
                         <span
                           className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
-                            effectiveMaxStock > 0
+                            isPreOrder
+                              ? 'bg-[#F2A007] text-[#1B1B1B]'
+                              : effectiveMaxStock > 0
                               ? 'bg-[#ECF5F3] text-[#0E6B5C]'
                               : 'bg-rose-50 text-[#B91C1C]'
                           }`}
                         >
-                          {effectiveMaxStock > 0
+                          {isPreOrder
+                            ? 'প্রি অর্ডার চলছে'
+                            : effectiveMaxStock > 0
                             ? t(`স্টকে আছে: ${effectiveMaxStock}টি`, `In Stock: ${effectiveMaxStock}`)
                             : t('স্টক নেই', 'Out of stock')}
                         </span>
@@ -2529,11 +2589,15 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                       <div className="flex items-center gap-2.5">
                         <button
                           type="button"
+                          data-testid="product-page-buy-now-btn"
                           onClick={handleBuyNowClick}
                           className="w-full sm:flex-1 py-3.5 px-5 sm:px-6 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
                         >
                           <span>
-                            {t('অর্ডার করুন', 'Order Now')} — ৳{(activeUnitPrice * quantity).toLocaleString('en-BD')}
+                            {isPreOrder
+                              ? 'প্রি অর্ডার করুন'
+                              : orderButtonCustomLabel || t('অর্ডার করুন', 'Order Now')}{' '}
+                            — ৳{(activeUnitPrice * quantity).toLocaleString('en-BD')}
                           </span>
                         </button>
 
@@ -2628,219 +2692,328 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 </div>
               </div>
             </div>
-          </div>
-        </div>
+          );
 
-        {/* 3. In-Depth Section: Mobile Full-Width Accordions (< md) + Unchanged Desktop Tabs (md+) */}
-        <div
-          ref={detailsSectionRef}
-          className="mt-5 sm:mt-8 md:mt-12 bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden"
-        >
-          {/* PART C — Mobile Accordion Pattern (fits 360px cleanly with zero squeezing or overflow) */}
-          <div data-testid="product-mobile-accordions" className="md:hidden divide-y divide-[#EDE7DD]">
-            {(
-              [
-                {
-                  id: 'details' as const,
-                  label: t('বিবরণ', 'Description'),
-                  icon: Package,
-                },
-                {
-                  id: 'specs' as const,
-                  label: t('স্পেসিফিকেশন', 'Specifications'),
-                  icon: Award,
-                },
-                {
-                  id: 'reviews' as const,
-                  label: `${t('রিভিউ', 'Reviews')} (${reviews.length})`,
-                  icon: MessageSquare,
-                },
-                {
-                  id: 'shipping' as const,
-                  label: t('ডেলিভারি ও রিটার্ন', 'Delivery & Return'),
-                  icon: Truck,
-                },
-              ]
-            ).map((sec) => {
-              const IconComp = sec.icon;
-              const isOpen = mobileOpenSection === sec.id;
-              return (
-                <div key={sec.id}>
+          const renderDetailsSection = () => (
+            <div
+              key="product-details-tabs"
+              ref={detailsSectionRef}
+              className="mt-5 sm:mt-8 md:mt-12 bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden"
+            >
+              {/* PART C — Mobile Accordion Pattern (fits 360px cleanly with zero squeezing or overflow) */}
+              <div data-testid="product-mobile-accordions" className="md:hidden divide-y divide-[#EDE7DD]">
+                {(
+                  [
+                    {
+                      id: 'details' as const,
+                      label: t('বিবরণ', 'Description'),
+                      icon: Package,
+                    },
+                    {
+                      id: 'specs' as const,
+                      label: t('স্পেসিফিকেশন', 'Specifications'),
+                      icon: Award,
+                    },
+                    {
+                      id: 'reviews' as const,
+                      label: `${t('রিভিউ', 'Reviews')} (${reviews.length})`,
+                      icon: MessageSquare,
+                    },
+                    {
+                      id: 'shipping' as const,
+                      label: t('ডেলিভারি ও রিটার্ন', 'Delivery & Return'),
+                      icon: Truck,
+                    },
+                  ]
+                ).map((sec) => {
+                  const IconComp = sec.icon;
+                  const isOpen = mobileOpenSection === sec.id;
+                  return (
+                    <div key={sec.id}>
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() => setMobileOpenSection((prev) => (prev === sec.id ? null : sec.id))}
+                        className={`w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                          isOpen ? 'bg-[#FAF6F0]/80 text-[#0E6B5C]' : 'bg-white text-[#1B1B1B]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 text-sm font-bold min-w-0">
+                          <IconComp className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                          <span className="truncate">{sec.label}</span>
+                        </span>
+                        <ChevronDown
+                          className={`w-4 h-4 text-[#5C5A57] shrink-0 transition-transform duration-200 ${
+                            isOpen ? 'rotate-180 text-[#0E6B5C]' : ''
+                          }`}
+                        />
+                      </button>
+                      {isOpen && (
+                        <div className="px-4 py-4 bg-white border-t border-[#EDE7DD]/70 overflow-hidden">
+                          {sec.id === 'details' && renderDescriptionContent()}
+                          {sec.id === 'specs' && renderSpecsContent(true)}
+                          {sec.id === 'reviews' && renderReviewsContent()}
+                          {sec.id === 'shipping' && renderShippingContent()}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Tabs Navigation & Panes (md+ — unchanged) */}
+              <div className="hidden md:block">
+                <div className="flex items-center border-b border-[#EDE7DD] overflow-x-auto bg-[#FAF6F0]">
                   <button
                     type="button"
-                    aria-expanded={isOpen}
-                    onClick={() => setMobileOpenSection((prev) => (prev === sec.id ? null : sec.id))}
-                    className={`w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                      isOpen ? 'bg-[#FAF6F0]/80 text-[#0E6B5C]' : 'bg-white text-[#1B1B1B]'
+                    onClick={() => setActiveTab('details')}
+                    className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                      activeTab === 'details'
+                        ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
+                        : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 text-sm font-bold min-w-0">
-                      <IconComp className="w-4 h-4 text-[#0E6B5C] shrink-0" />
-                      <span className="truncate">{sec.label}</span>
-                    </span>
-                    <ChevronDown
-                      className={`w-4 h-4 text-[#5C5A57] shrink-0 transition-transform duration-200 ${
-                        isOpen ? 'rotate-180 text-[#0E6B5C]' : ''
-                      }`}
-                    />
+                    <Package className="w-4 h-4 text-[#0E6B5C]" />
+                    <span>{t('বিবরণ', 'Description')}</span>
                   </button>
-                  {isOpen && (
-                    <div className="px-4 py-4 bg-white border-t border-[#EDE7DD]/70 overflow-hidden">
-                      {sec.id === 'details' && renderDescriptionContent()}
-                      {sec.id === 'specs' && renderSpecsContent(true)}
-                      {sec.id === 'reviews' && renderReviewsContent()}
-                      {sec.id === 'shipping' && renderShippingContent()}
-                    </div>
+
+                  {hasSpecifications && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('specs')}
+                      className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                        activeTab === 'specs'
+                          ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
+                          : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
+                      }`}
+                    >
+                      <Award className="w-4 h-4 text-[#0E6B5C]" />
+                      <span>{t('স্পেসিফিকেশন', 'Specifications')}</span>
+                    </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('reviews')}
+                    className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                      activeTab === 'reviews'
+                        ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
+                        : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
+                    }`}
+                  >
+                    <MessageSquare className="w-4 h-4 text-[#0E6B5C]" />
+                    <span>
+                      {t('রিভিউ', 'Reviews')} ({reviews.length})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('shipping')}
+                    className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                      activeTab === 'shipping'
+                        ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
+                        : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
+                    }`}
+                  >
+                    <Truck className="w-4 h-4 text-[#0E6B5C]" />
+                    <span>{t('ডেলিভারি ও রিটার্ন', 'Delivery & Return')}</span>
+                  </button>
+                </div>
+
+                <div className="p-5 sm:p-8">
+                  {activeTab === 'details' && renderDescriptionContent()}
+                  {activeTab === 'specs' && renderSpecsContent(false)}
+                  {activeTab === 'reviews' && renderReviewsContent()}
+                  {activeTab === 'shipping' && renderShippingContent()}
+                </div>
+              </div>
+            </div>
+          );
+
+          const renderSimilarBlock = (blk: StorePageBlock) => {
+            const items = resolveSimilarItemsForBlock(blk);
+            if (items.length === 0) return null;
+            const titleText = blk.similarData?.title?.trim() || t('সম্পর্কিত পণ্যসমূহ', 'Similar Products');
+            return (
+              <section key={blk.id} data-testid="product-similar-section" className="mt-8 sm:mt-10 md:mt-14">
+                <div className="flex items-center justify-between gap-3 mb-4 sm:mb-6">
+                  <h2 className="sf-serif text-xl sm:text-3xl font-bold text-[#1B1B1B]">
+                    {titleText}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSelectCategory) onSelectCategory(product.category);
+                      onNavigate('shop');
+                    }}
+                    className="text-xs sm:text-sm font-semibold text-[#0E6B5C] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <span>{t('সব দেখুন', 'View All')}</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-6">
+                  {items.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      onAddToCart={(prod) => onAddToCart(prod, 1)}
+                      onBuyNow={(prod) => onBuyNow(prod, 1)}
+                      onQuickView={(prod) => {
+                        onSelectProduct(prod);
+                        window.scrollTo({ top: 0, behavior: 'instant' });
+                      }}
+                      onToggleWishlist={onToggleWishlist}
+                      isWishlisted={wishlist.some((w) => w.id === p.id)}
+                      currentRole={currentRole}
+                      isLoggedIn={isLoggedIn}
+                      onOpenCustomerAuth={onOpenCustomerAuth}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          };
+
+          const renderRecentlyViewedBlock = (blk: StorePageBlock) => {
+            const maxItems = Math.max(1, Math.min(10, Number(blk.maxItems) || 10));
+            const items = recentlyViewedProducts.slice(0, maxItems);
+            if (items.length === 0) return null;
+            const headingText = blk.heading?.trim() || t('সম্প্রতি দেখা', 'Recently Viewed');
+            return (
+              <section
+                key={blk.id}
+                data-testid="product-recently-viewed-section"
+                className="mt-8 sm:mt-10 md:mt-14"
+              >
+                <div className="flex items-center justify-between gap-3 mb-4 sm:mb-6">
+                  <h2 className="sf-serif text-xl sm:text-3xl font-bold text-[#1B1B1B]">
+                    {headingText}
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-6">
+                  {items.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      onAddToCart={(prod) => onAddToCart(prod, 1)}
+                      onBuyNow={(prod) => onBuyNow(prod, 1)}
+                      onQuickView={(prod) => {
+                        onSelectProduct(prod);
+                        window.scrollTo({ top: 0, behavior: 'instant' });
+                      }}
+                      onToggleWishlist={onToggleWishlist}
+                      isWishlisted={wishlist.some((w) => w.id === p.id)}
+                      currentRole={currentRole}
+                      isLoggedIn={isLoggedIn}
+                      onOpenCustomerAuth={onOpenCustomerAuth}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          };
+
+          const renderedNodes: React.ReactNode[] = [];
+          let detailsRendered = false;
+          const hasProductInfo = productBlocks.some((b) => b.type === 'product_info');
+
+          for (let i = 0; i < productBlocks.length; i++) {
+            const blk = productBlocks[i];
+
+            if (blk.type === 'product_gallery' || blk.type === 'product_info') {
+              const nextBlk = productBlocks[i + 1];
+              const isPaired =
+                nextBlk &&
+                ((blk.type === 'product_gallery' && nextBlk.type === 'product_info') ||
+                  (blk.type === 'product_info' && nextBlk.type === 'product_gallery'));
+
+              if (isPaired) {
+                renderedNodes.push(
+                  <div key={`${blk.id}-${nextBlk.id}`} data-testid="product-top-showcase">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:gap-10">
+                      {blk.type === 'product_gallery'
+                        ? renderGalleryColumn('lg:col-span-6')
+                        : renderInfoColumn('lg:col-span-6')}
+                      {nextBlk.type === 'product_gallery'
+                        ? renderGalleryColumn('lg:col-span-6')
+                        : renderInfoColumn('lg:col-span-6')}
+                    </div>
+                  </div>
+                );
+                if (!detailsRendered) {
+                  renderedNodes.push(renderDetailsSection());
+                  detailsRendered = true;
+                }
+                i++;
+                continue;
+              }
+
+              renderedNodes.push(
+                <div key={blk.id} data-testid="product-top-showcase" className={i > 0 ? 'mt-8' : ''}>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:gap-10">
+                    {blk.type === 'product_gallery'
+                      ? renderGalleryColumn('lg:col-span-12')
+                      : renderInfoColumn('lg:col-span-12')}
+                  </div>
                 </div>
               );
-            })}
-          </div>
+              if (!detailsRendered && (blk.type === 'product_info' || !hasProductInfo)) {
+                renderedNodes.push(renderDetailsSection());
+                detailsRendered = true;
+              }
+              continue;
+            }
 
-          {/* Desktop Tabs Navigation & Panes (md+ — unchanged) */}
-          <div className="hidden md:block">
-            <div className="flex items-center border-b border-[#EDE7DD] overflow-x-auto bg-[#FAF6F0]">
-              <button
-                type="button"
-                onClick={() => setActiveTab('details')}
-                className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
-                  activeTab === 'details'
-                    ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
-                    : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
-                }`}
-              >
-                <Package className="w-4 h-4 text-[#0E6B5C]" />
-                <span>{t('বিবরণ', 'Description')}</span>
-              </button>
+            if (blk.type === 'product_recently_viewed') {
+              renderedNodes.push(renderRecentlyViewedBlock(blk));
+              continue;
+            }
 
-              {hasSpecifications && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('specs')}
-                  className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
-                    activeTab === 'specs'
-                      ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
-                      : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
-                  }`}
-                >
-                  <Award className="w-4 h-4 text-[#0E6B5C]" />
-                  <span>{t('স্পেসিফিকেশন', 'Specifications')}</span>
-                </button>
-              )}
+            if (blk.type === 'product_similar') {
+              renderedNodes.push(renderSimilarBlock(blk));
+              continue;
+            }
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('reviews')}
-                className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
-                  activeTab === 'reviews'
-                    ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
-                    : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
-                }`}
-              >
-                <MessageSquare className="w-4 h-4 text-[#0E6B5C]" />
-                <span>
-                  {t('রিভিউ', 'Reviews')} ({reviews.length})
-                </span>
-              </button>
+            // Owner-added content blocks (Promo Banner, Promo Grid, Product Slider, Text Announcement, etc.)
+            if (siteSettings) {
+              renderedNodes.push(
+                <div key={blk.id} className="mt-8 sm:mt-10">
+                  <StorefrontContentBlock
+                    block={blk}
+                    siteSettings={siteSettings}
+                    products={allProducts}
+                    categories={categories}
+                    orders={orders}
+                    coupons={coupons}
+                    wishlist={wishlist}
+                    currentRole={currentRole}
+                    isLoggedIn={isLoggedIn}
+                    onSelectCategory={(cat) => {
+                      if (onSelectCategory) onSelectCategory(cat);
+                      onNavigate('shop');
+                    }}
+                    onNavigate={(view) => onNavigate(view)}
+                    onOpenProductDetail={(prod) => {
+                      onSelectProduct(prod);
+                      window.scrollTo({ top: 0, behavior: 'instant' });
+                    }}
+                    onAddToCart={(prod, qty) => onAddToCart(prod, qty || 1)}
+                    onBuyNow={(prod, qty) => onBuyNow(prod, qty || 1)}
+                    onToggleWishlist={onToggleWishlist}
+                    onOpenCustomerAuth={onOpenCustomerAuth}
+                    onCopyCoupon={onCopyCoupon}
+                  />
+                </div>
+              );
+            }
+          }
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('shipping')}
-                className={`px-6 py-4 text-xs sm:text-sm font-bold transition-colors border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 ${
-                  activeTab === 'shipping'
-                    ? 'border-[#0E6B5C] text-[#0E6B5C] bg-white'
-                    : 'border-transparent text-[#5C5A57] hover:text-[#1B1B1B]'
-                }`}
-              >
-                <Truck className="w-4 h-4 text-[#0E6B5C]" />
-                <span>{t('ডেলিভারি ও রিটার্ন', 'Delivery & Return')}</span>
-              </button>
-            </div>
-
-            <div className="p-5 sm:p-8">
-              {activeTab === 'details' && renderDescriptionContent()}
-              {activeTab === 'specs' && renderSpecsContent(false)}
-              {activeTab === 'reviews' && renderReviewsContent()}
-              {activeTab === 'shipping' && renderShippingContent()}
-            </div>
-          </div>
-        </div>
-
-        {/* 4. Similar Products Section */}
-        {similarProducts.length > 0 && (
-          <section className="mt-8 sm:mt-10 md:mt-14">
-            <div className="flex items-center justify-between gap-3 mb-4 sm:mb-6">
-              <h2 className="sf-serif text-xl sm:text-3xl font-bold text-[#1B1B1B]">
-                {t('সম্পর্কিত পণ্যসমূহ', 'Similar Products')}
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  if (onSelectCategory) onSelectCategory(product.category);
-                  onNavigate('shop');
-                }}
-                className="text-xs sm:text-sm font-semibold text-[#0E6B5C] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <span>{t('সব দেখুন', 'View All')}</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-6">
-              {similarProducts.slice(0, 8).map((p) => (
-                <ProductCard
-                  key={p.id}
-                  product={p}
-                  onAddToCart={(prod) => onAddToCart(prod, 1)}
-                  onBuyNow={(prod) => onBuyNow(prod, 1)}
-                  onQuickView={(prod) => {
-                    onSelectProduct(prod);
-                    window.scrollTo({ top: 0, behavior: 'instant' });
-                  }}
-                  onToggleWishlist={onToggleWishlist}
-                  isWishlisted={wishlist.some((w) => w.id === p.id)}
-                  currentRole={currentRole}
-                  isLoggedIn={isLoggedIn}
-                  onOpenCustomerAuth={onOpenCustomerAuth}
-                />
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* 5. PART D — Recently Viewed Section (per-visitor browser-only, max 10, hidden completely when empty) */}
-        {recentlyViewedProducts.length > 0 && (
-          <section
-            data-testid="product-recently-viewed-section"
-            className="mt-8 sm:mt-10 md:mt-14"
-          >
-            <div className="flex items-center justify-between gap-3 mb-4 sm:mb-6">
-              <h2 className="sf-serif text-xl sm:text-3xl font-bold text-[#1B1B1B]">
-                {t('সম্প্রতি দেখা', 'Recently Viewed')}
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-6">
-              {recentlyViewedProducts.map((p) => (
-                <ProductCard
-                  key={p.id}
-                  product={p}
-                  onAddToCart={(prod) => onAddToCart(prod, 1)}
-                  onBuyNow={(prod) => onBuyNow(prod, 1)}
-                  onQuickView={(prod) => {
-                    onSelectProduct(prod);
-                    window.scrollTo({ top: 0, behavior: 'instant' });
-                  }}
-                  onToggleWishlist={onToggleWishlist}
-                  isWishlisted={wishlist.some((w) => w.id === p.id)}
-                  currentRole={currentRole}
-                  isLoggedIn={isLoggedIn}
-                  onOpenCustomerAuth={onOpenCustomerAuth}
-                />
-              ))}
-            </div>
-          </section>
-        )}
+          return renderedNodes;
+        })()}
       </div>
 
       {/* PART E — Scroll-Triggered Sticky Order Bar (Mobile bottom above bottom nav + Desktop bottom bar; never overlaps chat or footer) */}
@@ -2899,7 +3072,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 onClick={handleBuyNowClick}
                 className="flex-1 sm:flex-initial sm:min-w-[220px] py-2.5 sm:py-3 px-5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-bold text-sm text-center cursor-pointer transition-colors shadow-xs active:scale-[0.99]"
               >
-                {t('অর্ডার করুন', 'Order Now')}
+                {isPreOrder ? 'প্রি অর্ডার করুন' : t('অর্ডার করুন', 'Order Now')}
               </button>
             )}
           </div>

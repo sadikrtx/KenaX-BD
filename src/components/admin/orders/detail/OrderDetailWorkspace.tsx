@@ -65,6 +65,10 @@ import {
   type PresenceActor,
 } from '../../../../lib/orderPresenceService.ts';
 import { normalizeBDPhoneNumber } from '../../../../utils/phoneUtils.ts';
+import {
+  applyReturnReasonsToOrderItems,
+  summarizeReturnReasonsForOrder,
+} from '../../../../utils/returnAnalytics.ts';
 import { OrderDetailHeader, type StatusTransitionRequest } from './OrderDetailHeader.tsx';
 import {
   OrderCustomerCard,
@@ -576,8 +580,22 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
         extraUpdates.holdPreviousStatus = undefined;
       }
 
-      if (req.targetStage === 'Returned' && req.note) {
-        extraUpdates.returnReason = req.note.trim();
+      if (req.targetStage === 'Returned') {
+        const updatedItems = applyReturnReasonsToOrderItems(
+          order,
+          req.itemReturnReasons || {},
+          req.returnReason || req.note
+        );
+        const resolvedSummary = summarizeReturnReasonsForOrder(
+          updatedItems,
+          req.returnReason || req.note
+        );
+        if (updatedItems.length > 0) {
+          extraUpdates.items = updatedItems;
+        }
+        if (resolvedSummary) {
+          extraUpdates.returnReason = resolvedSummary;
+        }
       }
 
       // A10: Handle 3 COD collection outcomes cleanly on Delivered

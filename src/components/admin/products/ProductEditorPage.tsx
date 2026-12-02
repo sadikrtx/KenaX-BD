@@ -3524,20 +3524,30 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                 />
               </label>
 
-              {/* Pre-order toggle */}
-              <label className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FAF8F2] border border-slate-200 cursor-pointer select-none">
+              {/* Pre-order switch */}
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FAF8F2] border border-slate-200 select-none">
                 <span className="text-xs font-bold text-slate-800">
-                  {isBn ? 'প্রি-অর্ডার' : 'Pre-order'}
+                  {isBn ? 'প্রি অর্ডার' : 'Pre-order'}
                 </span>
-                <input
-                  type="checkbox"
-                  checked={form.isPreOrder}
-                  onChange={(e) =>
-                    updateForm((prev) => ({ ...prev, isPreOrder: e.target.checked }))
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={form.isPreOrder}
+                  data-testid="product-preorder-switch"
+                  onClick={() =>
+                    updateForm((prev) => ({ ...prev, isPreOrder: !prev.isPreOrder }))
                   }
-                  className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
-                />
-              </label>
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    form.isPreOrder ? 'bg-[#0F766E]' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                      form.isPreOrder ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
 
             {form.isPreOrder && (

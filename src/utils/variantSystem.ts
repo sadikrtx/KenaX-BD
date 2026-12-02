@@ -1276,6 +1276,7 @@ export function isVariantChoiceOutOfStock(
   libraryTypes?: VariantLibraryType[]
 ): boolean {
   if (!product) return false;
+  if (product.isPreOrder) return false;
   const { axes, variants } = resolveProductVariantSchema(product, libraryTypes);
   if (variants.length === 0) {
     return (Number(product.stock) || 0) <= 0;

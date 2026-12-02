@@ -17,6 +17,8 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  ArrowUp,
+  ArrowDown,
   ArrowUpDown,
   Building2,
   Eye,
@@ -60,6 +62,7 @@ import {
 } from '../../utils/imageOptimizer';
 import { getProductStockStatus } from '../../utils/stockUtils';
 import { computeProductOrderAndCartCounters } from '../../utils/inventoryEngine';
+import { computeUnifiedReturnAndDamageStats } from '../../utils/returnAnalytics';
 import { searchProductsInFirestore } from '../../lib/firestorePagination';
 import { adminDataCache } from '../../lib/adminCache';
 import { useLanguage } from '../../context/LanguageContext';
@@ -445,6 +448,17 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
   const [baseTagFilter, setBaseTagFilter] = useState<string>(initialProductsSnap?.baseTagFilter || 'all');
   const [discountBandFilter, setDiscountBandFilter] = useState<string>(initialProductsSnap?.discountBandFilter || 'all');
   const [sortByPopularity, setSortByPopularity] = useState<boolean>(Boolean(initialProductsSnap?.sortByPopularity));
+  const [productSort, setProductSort] = useState<{
+    key: 'default' | 'popularity' | 'returns' | 'returnRate';
+    dir: 'asc' | 'desc';
+  }>(() => {
+    const saved = initialProductsSnap?.productSort;
+    if (saved && saved.key) return saved;
+    return {
+      key: initialProductsSnap?.sortByPopularity ? 'popularity' : 'default',
+      dir: 'desc',
+    };
+  });
 
   const [variantTypeFilter, setVariantTypeFilter] = useState<{
     typeId: string;
@@ -529,6 +543,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
       baseTagFilter,
       discountBandFilter,
       sortByPopularity,
+      productSort,
       showStaffCostColumn,
       showPriorityManager,
       currentPage,
@@ -547,6 +562,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     baseTagFilter,
     discountBandFilter,
     sortByPopularity,
+    productSort,
     showStaffCostColumn,
     showPriorityManager,
     currentPage,
@@ -582,6 +598,11 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
   const productActivityCounters = useMemo(
     () => computeProductOrderAndCartCounters(products, orders, cartActivities),
     [products, orders, cartActivities]
+  );
+
+  const productReturnSummaries = useMemo(
+    () => computeUnifiedReturnAndDamageStats({ products, orders, excludeTestOrders: true }),
+    [products, orders]
   );
 
   // Track products whose thumbnails resolved to missing/broken images so rows display an explicit inline warning badge.
@@ -782,7 +803,27 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
       );
     });
 
-    if (sortByPopularity) {
+    if (productSort.key === 'returns') {
+      list = [...list].sort((a, b) => {
+        const retA = productReturnSummaries.byProductId[a.id]?.returnedUnits || 0;
+        const retB = productReturnSummaries.byProductId[b.id]?.returnedUnits || 0;
+        if (retA !== retB) return productSort.dir === 'asc' ? retA - retB : retB - retA;
+        const rateA = productReturnSummaries.byProductId[a.id]?.returnRatePct || 0;
+        const rateB = productReturnSummaries.byProductId[b.id]?.returnRatePct || 0;
+        if (rateA !== rateB) return productSort.dir === 'asc' ? rateA - rateB : rateB - rateA;
+        return a.name.localeCompare(b.name);
+      });
+    } else if (productSort.key === 'returnRate') {
+      list = [...list].sort((a, b) => {
+        const rateA = productReturnSummaries.byProductId[a.id]?.returnRatePct || 0;
+        const rateB = productReturnSummaries.byProductId[b.id]?.returnRatePct || 0;
+        if (rateA !== rateB) return productSort.dir === 'asc' ? rateA - rateB : rateB - rateA;
+        const retA = productReturnSummaries.byProductId[a.id]?.returnedUnits || 0;
+        const retB = productReturnSummaries.byProductId[b.id]?.returnedUnits || 0;
+        if (retA !== retB) return productSort.dir === 'asc' ? retA - retB : retB - retA;
+        return a.name.localeCompare(b.name);
+      });
+    } else if (sortByPopularity || productSort.key === 'popularity') {
       list = [...list].sort((a, b) => {
         const statA = productActivityCounters[a.id];
         const statB = productActivityCounters[b.id];
@@ -815,7 +856,9 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     discountBandFilter,
     discountBands,
     sortByPopularity,
+    productSort,
     productActivityCounters,
+    productReturnSummaries,
   ]);
 
   const supplierFilterOptions = useMemo(() => {
@@ -845,7 +888,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
       return;
     }
     setCurrentPage(1);
-  }, [searchQuery, categoryFilter, brandFilter, supplierFilter, stockFilter, baseTagFilter, discountBandFilter, sortByPopularity, pageSize]);
+  }, [searchQuery, categoryFilter, brandFilter, supplierFilter, stockFilter, baseTagFilter, discountBandFilter, sortByPopularity, productSort, pageSize]);
 
   const totalFilteredCount = filteredProducts.length;
   const totalPages = Math.max(1, Math.ceil(totalFilteredCount / pageSize));
@@ -884,6 +927,15 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     }
   };
 
+  const toggleReturnColumnSort = (key: 'returns' | 'returnRate') => {
+    setSortByPopularity(false);
+    setProductSort((prev) => {
+      if (prev.key !== key) return { key, dir: 'desc' };
+      if (prev.dir === 'desc') return { key, dir: 'asc' };
+      return { key: 'default', dir: 'desc' };
+    });
+  };
+
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     categoryFilter !== 'all' ||
@@ -892,7 +944,8 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     stockFilter !== 'all' ||
     baseTagFilter !== 'all' ||
     discountBandFilter !== 'all' ||
-    sortByPopularity;
+    sortByPopularity ||
+    productSort.key !== 'default';
 
   const resetAllFilters = () => {
     setSearchQuery('');
@@ -903,13 +956,14 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     setBaseTagFilter('all');
     setDiscountBandFilter('all');
     setSortByPopularity(false);
+    setProductSort({ key: 'default', dir: 'desc' });
   };
 
   const priorityTooltip = isBn
     ? 'হোম, শপ, ক্যাটাগরি এবং ট্যাগ পেজে কোন পণ্য কত নম্বরে (১, ২, ৩...) দেখাবে তা নির্ধারণ করে'
     : 'Sets manual product display order (1, 2, 3...) separately for Home, Shop, Category, and Tag pages';
 
-  const visibleColCount = 8 + (staffCostVisible ? 1 : 0) + (canViewSupplier ? 1 : 0);
+  const visibleColCount = 10 + (staffCostVisible ? 1 : 0) + (canViewSupplier ? 1 : 0);
 
   const renderBadgePill = (product: Product) => {
     if (product.saleBadge === 'Trending' || product.isTrending) {
@@ -1306,7 +1360,13 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
             {/* Sort by Popularity Switch */}
             <button
               type="button"
-              onClick={() => setSortByPopularity((prev) => !prev)}
+              onClick={() => {
+                setSortByPopularity((prev) => {
+                  const next = !prev;
+                  setProductSort(next ? { key: 'popularity', dir: 'desc' } : { key: 'default', dir: 'desc' });
+                  return next;
+                });
+              }}
               className={`px-3 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer border ${
                 sortByPopularity
                   ? 'bg-[#0F766E] text-white border-[#0F766E]'
@@ -1445,6 +1505,42 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                   </th>
                 )}
                 <th className="py-3 px-2.5 min-w-[125px]">{isBn ? 'স্টক' : 'Stock'}</th>
+                <th className="py-3 px-2.5 min-w-[80px] text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleReturnColumnSort('returns')}
+                    className="inline-flex items-center justify-end gap-1 hover:text-[#0F766E] cursor-pointer font-bold"
+                  >
+                    <span>{isBn ? 'রিটার্ন' : 'Returns'}</span>
+                    {productSort.key === 'returns' ? (
+                      productSort.dir === 'asc' ? (
+                        <ArrowUp className="w-3 h-3 text-[#0F766E]" />
+                      ) : (
+                        <ArrowDown className="w-3 h-3 text-[#0F766E]" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-50" />
+                    )}
+                  </button>
+                </th>
+                <th className="py-3 px-2.5 min-w-[100px] text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleReturnColumnSort('returnRate')}
+                    className="inline-flex items-center justify-end gap-1 hover:text-[#0F766E] cursor-pointer font-bold"
+                  >
+                    <span>{isBn ? 'রিটার্ন রেট (%)' : 'Return Rate (%)'}</span>
+                    {productSort.key === 'returnRate' ? (
+                      productSort.dir === 'asc' ? (
+                        <ArrowUp className="w-3 h-3 text-[#0F766E]" />
+                      ) : (
+                        <ArrowDown className="w-3 h-3 text-[#0F766E]" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-50" />
+                    )}
+                  </button>
+                </th>
                 {canViewSupplier && (
                   <th className="py-3 px-3 min-w-[145px]">{isBn ? 'সোর্স' : 'Source'}</th>
                 )}
@@ -1514,6 +1610,14 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                                 <span className="font-mono text-[10px] font-bold text-slate-700 dark:text-slate-300 bg-[#FFF9EC] dark:bg-slate-800 px-1.5 py-0.5 rounded border border-[#EAE0C8] dark:border-slate-700">
                                   #{product.sku}
                                 </span>
+                                {product.isPreOrder && (
+                                  <span
+                                    data-testid="admin-product-preorder-label"
+                                    className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#F2A007] text-[#1B1B1B]"
+                                  >
+                                    প্রি অর্ডার
+                                  </span>
+                                )}
                                 {(product.publishStatus === 'draft' || product.status === 'draft') && (
                                   <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                                     {isBn ? 'খসড়া' : 'Draft'}
@@ -1650,6 +1754,45 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
 
                         {/* 7. Stock — Fix 2 numeric quantity + status badge + muted-amber low-stock state */}
                         <td className="py-3 px-2.5 align-top">{renderStockCell(product)}</td>
+
+                        {/* 7b. Returns & Return Rate (%) */}
+                        {(() => {
+                          const retStat = productReturnSummaries.byProductId[product.id];
+                          const retCount = retStat?.returnedUnits || 0;
+                          const retRate = retStat?.returnRatePct || 0;
+                          const rateLabel =
+                            retRate === 0
+                              ? isBn
+                                ? '০%'
+                                : '0%'
+                              : `${isBn ? toBnDigits(retRate.toFixed(1)) : retRate.toFixed(1)}%`;
+                          return (
+                            <>
+                              <td className="py-3 px-2.5 align-top text-right whitespace-nowrap tabular-nums">
+                                <span
+                                  className={`font-bold ${
+                                    retCount > 0
+                                      ? 'text-orange-700 dark:text-orange-300'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {formatNum(retCount, isBn)}
+                                </span>
+                              </td>
+                              <td className="py-3 px-2.5 align-top text-right whitespace-nowrap tabular-nums">
+                                <span
+                                  className={`font-bold ${
+                                    retRate > 0
+                                      ? 'text-rose-700 dark:text-rose-300'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {rateLabel}
+                                </span>
+                              </td>
+                            </>
+                          );
+                        })()}
 
                         {/* 8. Source — Strictly RBAC-gated clickable supplier + খুলুন button */}
                         {canViewSupplier && (() => {
@@ -1811,6 +1954,49 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
 
         {/* Mobile View: Stacked 360px-safe Cards (zero horizontal overflow) */}
         <div className="md:hidden divide-y divide-[#EAE0C8] dark:divide-slate-800">
+          {paginatedProducts.length > 0 && (
+            <div className="px-3.5 py-2.5 bg-[#FFF9EC]/60 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-slate-600 dark:text-slate-300">
+                {isBn ? 'রিটার্ন অনুযায়ী সাজান:' : 'Sort returns:'}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => toggleReturnColumnSort('returns')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+                    productSort.key === 'returns'
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-[#EAE0C8] dark:border-slate-700'
+                  }`}
+                >
+                  <span>{isBn ? 'রিটার্ন' : 'Returns'}</span>
+                  {productSort.key === 'returns' &&
+                    (productSort.dir === 'asc' ? (
+                      <ArrowUp className="w-3 h-3" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3" />
+                    ))}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleReturnColumnSort('returnRate')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+                    productSort.key === 'returnRate'
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-[#EAE0C8] dark:border-slate-700'
+                  }`}
+                >
+                  <span>{isBn ? 'রিটার্ন রেট (%)' : 'Return Rate (%)'}</span>
+                  {productSort.key === 'returnRate' &&
+                    (productSort.dir === 'asc' ? (
+                      <ArrowUp className="w-3 h-3" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3" />
+                    ))}
+                </button>
+              </div>
+            </div>
+          )}
           {paginatedProducts.length === 0 ? (
             <div className="py-12 px-4 text-center text-slate-500 dark:text-slate-400 text-xs">
               <Package className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
@@ -1836,6 +2022,15 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
               const cartQty = stat?.cartCount || 0;
               const orderUnits = stat?.orderUnits || 0;
               const orderCount = stat?.orderCount || 0;
+              const retStat = productReturnSummaries.byProductId[product.id];
+              const retCount = retStat?.returnedUnits || 0;
+              const retRate = retStat?.returnRatePct || 0;
+              const retRateLabel =
+                retRate === 0
+                  ? isBn
+                    ? '০%'
+                    : '0%'
+                  : `${isBn ? toBnDigits(retRate.toFixed(1)) : retRate.toFixed(1)}%`;
               const missingImg = isProductMissingImage(product);
               const secondLevel = (product.subcategory || '').trim();
               const thirdLevel = (product.subSubcategory || product.childSubcategory || '').trim();
@@ -1865,6 +2060,14 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                         <span className="font-mono font-bold text-slate-700 dark:text-slate-300 bg-[#FFF9EC] dark:bg-slate-800 px-1.5 py-0.5 rounded border border-[#EAE0C8] dark:border-slate-700">
                           #{product.sku}
                         </span>
+                        {product.isPreOrder && (
+                          <span
+                            data-testid="admin-product-preorder-label-mobile"
+                            className="px-1.5 py-0.5 rounded font-bold bg-[#F2A007] text-[#1B1B1B]"
+                          >
+                            প্রি অর্ডার
+                          </span>
+                        )}
                         {(product.publishStatus === 'draft' || product.status === 'draft') && (
                           <span className="px-1.5 py-0.5 rounded font-bold bg-amber-100 text-amber-900 border border-amber-300">
                             {isBn ? 'খসড়া' : 'Draft'}
@@ -1914,6 +2117,11 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                         {isBn
                           ? `কার্ট: ${formatNum(cartQty, true)} · অর্ডার: ${formatNum(orderUnits, true)}`
                           : `Cart: ${cartQty} · Ord: ${orderUnits}`}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50/70 dark:bg-orange-950/30 text-orange-800 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800 text-[10px] font-semibold tabular-nums">
+                        {isBn
+                          ? `রিটার্ন: ${formatNum(retCount, true)} · রিটার্ন রেট: ${retRateLabel}`
+                          : `Returns: ${retCount} · Rate: ${retRateLabel}`}
                       </span>
                     </div>
                     {renderStockCell(product)}

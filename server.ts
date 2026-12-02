@@ -10,6 +10,7 @@ import { searchCatalogHierarchicalMatrix } from "./src/lib/chatBotRuleMatcher.ts
 import { mountChatBotAndAiBrainRoutes } from "./src/server/chatBotRoutes.ts";
 import { chatBotStore } from "./src/db/chatBotStore.ts";
 import { mountIntegrationRoutes } from "./src/server/integrationRoutes.ts";
+import { mountCodCollectionRoutes } from "./src/server/codCollectionRoutes.ts";
 import { registerTelegramAutomationRoutes } from "./src/server/telegramRoutes.ts";
 import { registerSmsAutomationRoutes } from "./src/server/smsRoutes.ts";
 import { integrationsStore, sanitizeSiteSettingsPayload } from "./src/db/integrationsStore.ts";
@@ -120,7 +121,22 @@ import {
   markOrderSeenInStore,
   markAllOrdersSeenInStore,
 } from "./src/db/orders.ts";
-import { getAllCustomersFromStore, saveCustomerToStore, findCustomerInStore, deleteCustomerFromStore } from "./src/db/customers.ts";
+import {
+  getAllCustomersFromStore,
+  saveCustomerToStore,
+  findCustomerInStore,
+  deleteCustomerFromStore,
+  replaceAllCustomersInStore,
+} from "./src/db/customers.ts";
+import {
+  attachGuestOnRegistration,
+  buildCustomerDeduplicationMigrationPlan,
+  buildPhoneCustomerId,
+  isPseudoStaffCustomerId,
+  isRegisteredCustomerAccount,
+  normalizePhoneKey,
+  upsertCustomerForOrder,
+} from "./src/utils/customerPhoneIdentity.ts";
 import { getAllStaffFromStore, saveStaffToStore, deleteStaffFromStore, removeStaffByIdOnly } from "./src/db/staff.ts";
 import {
   ALLOWED_STAFF_ROLES,
@@ -291,10 +307,44 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
-  // Initialize and synchronize server store with Firestore in the background
-  syncFirestoreWithServerStore().catch((err) => {
-    console.warn("[Server Startup] Firestore sync notice:", err.message);
-  });
+  const runServerCustomerPhoneMigration = (isEnvPreview: boolean) => {
+    try {
+      const rawCustomers = getAllCustomersFromStore(isEnvPreview) || [];
+      const rawOrders = getAllOrdersFromStore(isEnvPreview) || [];
+      const plan = buildCustomerDeduplicationMigrationPlan(rawCustomers as any, rawOrders as any);
+      if (!plan.needsMigration) {
+        return plan.summary;
+      }
+      replaceAllCustomersInStore(plan.survivingCustomers, isEnvPreview);
+      for (const cust of plan.customersToUpsert) {
+        writeCustomerToFirestore(cust, isEnvPreview).catch(() => {});
+      }
+      for (const dupId of [...plan.duplicateIdsToDelete, ...plan.staffPseudoIdsToDelete]) {
+        deleteCustomerFromStore(dupId, isEnvPreview);
+        deleteCustomerFromFirestore(dupId, isEnvPreview).catch(() => {});
+      }
+      for (const repair of plan.orderRepairs) {
+        const updatedOrder = updateOrderInStore(repair.orderId, { customerId: repair.nextCustomerId }, isEnvPreview);
+        if (updatedOrder) {
+          writeOrderToFirestore(updatedOrder, isEnvPreview).catch(() => {});
+        }
+      }
+      return plan.summary;
+    } catch (migErr: any) {
+      console.warn("[Customer Phone Migration] Server migration notice:", migErr?.message || migErr);
+      return null;
+    }
+  };
+
+  // Initialize and synchronize server store with Firestore in the background, then run idempotent phone-identity dedupe
+  syncFirestoreWithServerStore()
+    .catch((err) => {
+      console.warn("[Server Startup] Firestore sync notice:", err.message);
+    })
+    .finally(() => {
+      runServerCustomerPhoneMigration(false);
+      runServerCustomerPhoneMigration(true);
+    });
 
   app.use(
     express.json({
@@ -975,6 +1025,10 @@ async function startServer() {
           totalAmount: Number(matched.totalAmount || 0),
           paidAmount: Number(matched.paidAmount || 0),
           dueAmount: Number(matched.dueAmount || 0),
+          isPreOrder: Boolean(
+            matched.isPreOrder ||
+              (Array.isArray(matched.items) && matched.items.some((i: any) => i?.isPreOrder))
+          ),
           items: Array.isArray(matched.items) ? matched.items : [],
           statusHistory: Array.isArray(matched.statusHistory) ? matched.statusHistory : [],
         },
@@ -1022,11 +1076,7 @@ async function startServer() {
   };
 
   const isRegisteredCustomer = (c: any): boolean => {
-    if (!c) return false;
-    return Boolean(
-      (typeof c.passwordHash === 'string' && c.passwordHash.trim().length > 0) ||
-      (typeof c.password === 'string' && c.password.trim().length > 0 && c.password !== '1234' && !c.isGuestAccount)
-    );
+    return isRegisteredCustomerAccount(c);
   };
 
   const signCustomerTokenServer = (customer: any): string => {
@@ -1069,7 +1119,7 @@ async function startServer() {
       const name = String(req.body?.name || '').trim();
       const email = String(req.body?.email || '').trim().toLowerCase();
       const rawMobile = String(req.body?.mobile || '').trim();
-      const mobileDigits = normalizePhoneNumber(rawMobile);
+      const normalizedPhone = normalizePhoneKey(rawMobile);
       const password = String(req.body?.password || '');
 
       if (!name || name.length < 2) {
@@ -1078,21 +1128,26 @@ async function startServer() {
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return res.status(400).json({ ok: false, error: 'invalid_email', message: 'সঠিক ইমেইল অ্যাড্রেস লিখুন।' });
       }
-      if (mobileDigits.length < 10) {
+      if (!normalizedPhone || normalizedPhone.length < 10) {
         return res.status(400).json({ ok: false, error: 'invalid_mobile', message: 'সঠিক ১১ সংখ্যার মোবাইল নম্বর লিখুন।' });
       }
       if (password.length < 6) {
         return res.status(400).json({ ok: false, error: 'weak_password', message: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
       }
 
+      const nowIso = new Date().toISOString();
       const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
-      const duplicate = allCustomers.find((c: any) => {
-        const emailHit = c.email && String(c.email).trim().toLowerCase() === email;
-        const phoneHit = c.mobile && customerPhonesMatch(c.mobile, mobileDigits);
-        return (emailHit || phoneHit) && isRegisteredCustomer(c);
+      const allOrders = getAllOrdersFromStore(isEnvPreview) || [];
+
+      const attachResult = attachGuestOnRegistration(allCustomers as any, allOrders as any, {
+        mobile: normalizedPhone,
+        name,
+        email,
+        passwordHash: hashPasswordScrypt(password),
+        nowIso,
       });
 
-      if (duplicate) {
+      if (attachResult.conflict || !attachResult.customer) {
         return res.status(409).json({
           ok: false,
           error: 'duplicate_account',
@@ -1100,37 +1155,31 @@ async function startServer() {
         });
       }
 
-      const existingGuest = allCustomers.find(
-        (c: any) => c.mobile && customerPhonesMatch(c.mobile, mobileDigits) && !isRegisteredCustomer(c)
-      );
+      const savedCustomer = saveCustomerToStore(attachResult.customer, isEnvPreview);
+      writeCustomerToFirestore(savedCustomer, isEnvPreview).catch(() => {});
 
-      const nowIso = new Date().toISOString();
-      const customerId = existingGuest?.id || `cust-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
-      const newCustomer: any = {
-        ...(existingGuest || {}),
-        id: customerId,
-        name,
-        email,
-        mobile: local11,
-        passwordHash: hashPasswordScrypt(password),
-        isGuestAccount: false,
-        addresses: Array.isArray(existingGuest?.addresses) ? existingGuest.addresses : [],
-        wishlist: Array.isArray(existingGuest?.wishlist) ? existingGuest.wishlist : [],
-        cart: Array.isArray(existingGuest?.cart) ? existingGuest.cart : [],
-        orderIds: Array.isArray(existingGuest?.orderIds) ? existingGuest.orderIds : [],
-        createdAt: existingGuest?.createdAt || nowIso,
-        updatedAt: nowIso,
-        isV2Account: true,
-      };
-      delete newCustomer.password;
+      for (const dupId of attachResult.mergedDuplicateIds) {
+        deleteCustomerFromStore(dupId, isEnvPreview);
+        deleteCustomerFromFirestore(dupId, isEnvPreview).catch(() => {});
+      }
 
-      saveCustomerToStore(newCustomer, isEnvPreview);
-      writeCustomerToFirestore(newCustomer, isEnvPreview).catch(() => {});
+      for (const oid of attachResult.orderIdsToRelink) {
+        const updatedOrder = updateOrderInStore(oid, { customerId: savedCustomer.id }, isEnvPreview);
+        if (updatedOrder) {
+          writeOrderToFirestore(updatedOrder, isEnvPreview).catch(() => {});
+        }
+      }
 
-      const sanitized = sanitizeCustomerResp(newCustomer);
+      const sanitized = sanitizeCustomerResp(savedCustomer);
       const token = signCustomerTokenServer(sanitized);
-      return res.status(201).json({ ok: true, customer: sanitized, token, now: nowIso });
+      return res.status(201).json({
+        ok: true,
+        customer: sanitized,
+        token,
+        attachedFromGuest: attachResult.attachedFromGuest,
+        mergedDuplicateIds: attachResult.mergedDuplicateIds,
+        now: nowIso,
+      });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: 'customer_register_failed', message: err?.message || 'অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে।' });
     }
@@ -1213,13 +1262,13 @@ async function startServer() {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const rawMobile = String(req.body?.mobile || '').trim();
-      const mobileDigits = normalizePhoneNumber(rawMobile);
+      const normalizedPhone = normalizePhoneKey(rawMobile);
       const newPassword = String(req.body?.newPassword || req.body?.password || '');
       const optionalName = String(req.body?.name || '').trim();
       const optionalEmail = String(req.body?.email || '').trim().toLowerCase();
       const optionalOrderId = String(req.body?.orderId || '').trim().toUpperCase();
 
-      if (mobileDigits.length < 10) {
+      if (!normalizedPhone || normalizedPhone.length < 10) {
         return res.status(400).json({ ok: false, error: 'invalid_mobile', message: 'সঠিক মোবাইল নম্বর লিখুন।' });
       }
       if (newPassword.length < 6) {
@@ -1227,25 +1276,11 @@ async function startServer() {
       }
 
       const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
-      const registeredConflict = allCustomers.find((c: any) => {
-        const phoneHit = c.mobile && customerPhonesMatch(c.mobile, mobileDigits);
-        const emailHit = optionalEmail && c.email && String(c.email).trim().toLowerCase() === optionalEmail;
-        return (phoneHit || emailHit) && isRegisteredCustomer(c);
-      });
-      if (registeredConflict) {
-        return res.status(409).json({
-          ok: false,
-          error: 'duplicate_account',
-          message: 'এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে',
-        });
-      }
-
-      const guestRecord = allCustomers.find(
-        (c: any) => c.mobile && customerPhonesMatch(c.mobile, mobileDigits) && !isRegisteredCustomer(c)
-      );
       const allOrders = getAllOrdersFromStore(isEnvPreview) || [];
       const matchingOrders = allOrders.filter(
-        (o: any) => customerPhonesMatch(o.customerMobile, mobileDigits) || customerPhonesMatch(o.deliveryMobile, mobileDigits)
+        (o: any) =>
+          normalizePhoneKey(o.customerMobile) === normalizedPhone ||
+          normalizePhoneKey(o.deliveryMobile) === normalizedPhone
       );
 
       if (optionalOrderId) {
@@ -1258,44 +1293,57 @@ async function startServer() {
         }
       }
 
-      if (!guestRecord && matchingOrders.length === 0) {
+      const hasGuestRecord = allCustomers.some(
+        (c: any) =>
+          normalizePhoneKey(c.mobile || c.phone || c.normalizedPhone) === normalizedPhone &&
+          !isRegisteredCustomer(c)
+      );
+      if (!hasGuestRecord && matchingOrders.length === 0) {
         return res.status(404).json({ ok: false, error: 'no_guest_order_found', message: 'এই মোবাইল নম্বরে কোনো অতিথি অর্ডার পাওয়া যায়নি।' });
       }
 
-      const latestOrder = matchingOrders[0];
       const nowIso = new Date().toISOString();
-      const customerId = guestRecord?.id || `cust-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
-      const mergedOrderIds = Array.from(
-        new Set([
-          ...(Array.isArray(guestRecord?.orderIds) ? guestRecord.orderIds : []),
-          ...matchingOrders.map((o: any) => o.id).filter(Boolean),
-        ])
-      );
-      const claimed: any = {
-        ...(guestRecord || {}),
-        id: customerId,
-        name: optionalName || guestRecord?.name || latestOrder?.customerName || 'Customer',
-        email: optionalEmail || guestRecord?.email || latestOrder?.customerEmail || '',
-        mobile: local11,
+      const attachResult = attachGuestOnRegistration(allCustomers as any, allOrders as any, {
+        mobile: normalizedPhone,
+        name: optionalName || undefined,
+        email: optionalEmail || undefined,
         passwordHash: hashPasswordScrypt(newPassword),
-        isGuestAccount: false,
-        addresses: Array.isArray(guestRecord?.addresses) ? guestRecord.addresses : [],
-        wishlist: Array.isArray(guestRecord?.wishlist) ? guestRecord.wishlist : [],
-        cart: Array.isArray(guestRecord?.cart) ? guestRecord.cart : [],
-        orderIds: mergedOrderIds,
-        createdAt: guestRecord?.createdAt || nowIso,
-        updatedAt: nowIso,
-        isV2Account: true,
-      };
-      delete claimed.password;
+        nowIso,
+      });
 
-      saveCustomerToStore(claimed, isEnvPreview);
-      writeCustomerToFirestore(claimed, isEnvPreview).catch(() => {});
+      if (attachResult.conflict || !attachResult.customer) {
+        return res.status(409).json({
+          ok: false,
+          error: 'duplicate_account',
+          message: 'এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে',
+        });
+      }
 
-      const sanitized = sanitizeCustomerResp(claimed);
+      const savedCustomer = saveCustomerToStore(attachResult.customer, isEnvPreview);
+      writeCustomerToFirestore(savedCustomer, isEnvPreview).catch(() => {});
+
+      for (const dupId of attachResult.mergedDuplicateIds) {
+        deleteCustomerFromStore(dupId, isEnvPreview);
+        deleteCustomerFromFirestore(dupId, isEnvPreview).catch(() => {});
+      }
+
+      for (const oid of attachResult.orderIdsToRelink) {
+        const updatedOrder = updateOrderInStore(oid, { customerId: savedCustomer.id }, isEnvPreview);
+        if (updatedOrder) {
+          writeOrderToFirestore(updatedOrder, isEnvPreview).catch(() => {});
+        }
+      }
+
+      const sanitized = sanitizeCustomerResp(savedCustomer);
       const token = signCustomerTokenServer(sanitized);
-      return res.json({ ok: true, customer: sanitized, token, now: nowIso });
+      return res.json({
+        ok: true,
+        customer: sanitized,
+        token,
+        attachedFromGuest: attachResult.attachedFromGuest,
+        mergedDuplicateIds: attachResult.mergedDuplicateIds,
+        now: nowIso,
+      });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: 'customer_claim_failed', message: err?.message || 'অ্যাকাউন্ট চালু করতে সমস্যা হয়েছে।' });
     }
@@ -1351,57 +1399,71 @@ async function startServer() {
     }
   });
 
-  app.post("/api/staff-auth/customer/guest-order-link", async (req, res) => {
+  const handleUpsertCustomerFromOrderRequest = async (req: any, res: any) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
-      const rawMobile = String(req.body?.mobile || '').trim();
-      const mobileDigits = normalizePhoneNumber(rawMobile);
-      const orderId = String(req.body?.orderId || '').trim();
-      const name = String(req.body?.name || 'Guest Customer').trim();
-      const email = String(req.body?.email || '').trim().toLowerCase();
-      const address = req.body?.address || null;
-      if (mobileDigits.length < 10) {
+      const rawMobile = String(req.body?.mobile || req.body?.customerMobile || req.body?.deliveryMobile || '').trim();
+      const normalizedPhone = normalizePhoneKey(rawMobile);
+      if (!normalizedPhone || normalizedPhone.length < 10) {
         return res.status(400).json({ ok: false, error: 'invalid_mobile' });
       }
+
+      const orderId = String(req.body?.orderId || '').trim();
+      const name = String(req.body?.name || req.body?.customerName || 'Guest Customer').trim();
+      const email = String(req.body?.email || req.body?.customerEmail || '').trim().toLowerCase();
+      const address = req.body?.address || null;
+      const isRegisteredCheckout = Boolean(req.body?.isRegisteredCheckout);
+      const isTest = Boolean(req.body?.isTest);
+
       const allCustomers = getAllCustomersFromStore(isEnvPreview) || [];
-      const existing: any = allCustomers.find(
-        (c: any) => (c.mobile && customerPhonesMatch(c.mobile, mobileDigits)) || (email && c.email && String(c.email).trim().toLowerCase() === email)
-      );
-      const nowIso = new Date().toISOString();
-      if (existing) {
-        const orderIds = Array.from(new Set([...(Array.isArray(existing.orderIds) ? existing.orderIds : []), ...(orderId ? [orderId] : [])]));
-        const addresses = Array.isArray(existing.addresses) ? [...existing.addresses] : [];
-        if (address && address.fullAddress && !addresses.some((a: any) => a.fullAddress === address.fullAddress)) {
-          addresses.push({ ...address, id: address.id || `addr-${Date.now()}` });
-        }
-        const updated = { ...existing, orderIds, addresses, updatedAt: nowIso };
-        saveCustomerToStore(updated, isEnvPreview);
-        writeCustomerToFirestore(updated, isEnvPreview).catch(() => {});
-        return res.json({ ok: true, customerId: existing.id, alreadyRegistered: isRegisteredCustomer(existing) });
-      }
-      const local11 = mobileDigits.length === 10 ? `0${mobileDigits}` : mobileDigits;
-      const guestId = `cust-guest-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-      const guestDoc: any = {
-        id: guestId,
-        name,
-        email,
-        mobile: local11,
-        isGuestAccount: true,
-        addresses: address && address.fullAddress ? [{ ...address, id: address.id || `addr-${Date.now()}`, isDefault: true }] : [],
-        wishlist: [],
-        cart: [],
-        orderIds: orderId ? [orderId] : [],
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        isV2Account: true,
+      const allOrders = getAllOrdersFromStore(isEnvPreview) || [];
+      const syntheticOrder: any = {
+        id: orderId || undefined,
+        customerMobile: normalizedPhone,
+        deliveryMobile: normalizedPhone,
+        customerName: name,
+        deliveryName: name,
+        customerEmail: email,
+        fullAddress: address?.fullAddress || req.body?.fullAddress || '',
+        division: address?.division || req.body?.division || '',
+        district: address?.district || req.body?.district || '',
+        upazila: address?.upazila || req.body?.upazila || '',
+        area: address?.area || req.body?.area || '',
+        isTest,
+        createdAt: new Date().toISOString(),
       };
-      saveCustomerToStore(guestDoc, isEnvPreview);
-      writeCustomerToFirestore(guestDoc, isEnvPreview).catch(() => {});
-      return res.status(201).json({ ok: true, customerId: guestId, alreadyRegistered: false });
+
+      const upserted = upsertCustomerForOrder(allCustomers as any, syntheticOrder, {
+        isRegisteredCheckout,
+        existingRealOrders: allOrders as any,
+      });
+
+      if (!upserted) {
+        return res.status(400).json({ ok: false, error: 'invalid_mobile' });
+      }
+
+      const saved = saveCustomerToStore(upserted.customer, isEnvPreview);
+      writeCustomerToFirestore(saved, isEnvPreview).catch(() => {});
+
+      for (const dupId of upserted.mergedDuplicateIds) {
+        deleteCustomerFromStore(dupId, isEnvPreview);
+        deleteCustomerFromFirestore(dupId, isEnvPreview).catch(() => {});
+      }
+
+      // Zero PII returned to unauthenticated callers — only canonical customerId & type
+      return res.status(upserted.isNew ? 201 : 200).json({
+        ok: true,
+        customerId: saved.id,
+        customerType: saved.customerType || (isRegisteredCustomer(saved) ? 'registered' : 'guest'),
+        alreadyRegistered: isRegisteredCustomer(saved),
+      });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: 'guest_link_failed', message: err?.message });
     }
-  });
+  };
+
+  app.post("/api/staff-auth/customer/guest-order-link", handleUpsertCustomerFromOrderRequest);
+  app.post("/api/customers/upsert-from-order", handleUpsertCustomerFromOrderRequest);
 
   app.get("/api/staff-auth/customer/me", (req, res) => {
     try {
@@ -3725,6 +3787,29 @@ async function sendOrderWhatsAppNotification(order: any) {
       order.status = order.orderStatus;
       order.isV2Order = true;
 
+      // ONE WRITE PATH: Upsert customer record by normalized phone FIRST, then link order.customerId to it
+      try {
+        const allServerCustomers = getAllCustomersFromStore(isEnvPreview) || [];
+        const allServerOrders = getAllOrdersFromStore(isEnvPreview) || [];
+        const upsertedCustomerRes = upsertCustomerForOrder(allServerCustomers as any, order, {
+          existingRealOrders: allServerOrders as any,
+          nowIso: order.createdAt || new Date().toISOString(),
+        });
+        if (upsertedCustomerRes?.customer) {
+          const savedCust = saveCustomerToStore(upsertedCustomerRes.customer, isEnvPreview);
+          order.customerId = savedCust.id;
+          writeCustomerToFirestore(savedCust, isEnvPreview).catch(() => {});
+          for (const dupId of upsertedCustomerRes.mergedDuplicateIds) {
+            deleteCustomerFromStore(dupId, isEnvPreview);
+            deleteCustomerFromFirestore(dupId, isEnvPreview).catch(() => {});
+          }
+        } else if (!order.customerId || isPseudoStaffCustomerId(order.customerId) || order.customerId === 'cust-guest') {
+          order.customerId = buildPhoneCustomerId(order.customerMobile) || `cust-phone-${order.customerMobile}`;
+        }
+      } catch (custSyncErr: any) {
+        console.warn(`[Order ${order.id} Customer Upsert Notice]:`, custSyncErr?.message || custSyncErr);
+      }
+
       const saved = saveOrderToStore(order, isEnvPreview);
       
       // Record IP Activity in real-time IP Tracker database
@@ -4127,8 +4212,8 @@ async function sendOrderWhatsAppNotification(order: any) {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const customer = req.body;
-      if (!customer || !customer.id) {
-        return res.status(400).json({ error: "Invalid customer object, missing id" });
+      if (!customer || !customer.id || isPseudoStaffCustomerId(customer.id)) {
+        return res.status(400).json({ error: "Invalid customer object" });
       }
 
       if (customer.mobile || customer.phone) {
@@ -4140,6 +4225,7 @@ async function sendOrderWhatsAppNotification(order: any) {
           });
         }
         customer.mobile = phoneVal.normalizedPhone;
+        customer.normalizedPhone = phoneVal.normalizedPhone;
       }
 
       const saved = saveCustomerToStore(customer, isEnvPreview);
@@ -4148,6 +4234,16 @@ async function sendOrderWhatsAppNotification(order: any) {
       res.json({ success: true, customer: saved });
     } catch (err: any) {
       res.status(500).json({ error: "Failed to save customer on server", details: err.message });
+    }
+  });
+
+  app.post("/api/customers/migrate-phone-identity", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const summary = runServerCustomerPhoneMigration(isEnvPreview);
+      return res.json({ ok: true, summary, now: new Date().toISOString() });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Migration failed" });
     }
   });
 
@@ -10597,6 +10693,38 @@ DELIVERY & PRICING:
     } catch (err: any) {
       res.status(500).json({ error: "Failed to record activity log", details: err.message });
     }
+  });
+
+  // =========================================================================
+  // COD COLLECTION SERVER-VERIFIED ROUTES (Delivered-Only, RBAC, Reversal)
+  // =========================================================================
+  mountCodCollectionRoutes(app, {
+    requireAuthenticatedStaff,
+    resolveStaffPermissions: (verifiedStaff: any) => {
+      const roleId = String(verifiedStaff?.role || 'moderator').toLowerCase();
+      if (roleId === 'super_admin') return ['*'];
+      // Explicit per-staff permissions if attached
+      if (Array.isArray(verifiedStaff?.permissions) && verifiedStaff.permissions.length > 0) {
+        return verifiedStaff.permissions;
+      }
+      // Look up live persisted role permissions file first
+      try {
+        if (fs.existsSync(ROLE_PERMISSIONS_FILE)) {
+          const parsed = JSON.parse(fs.readFileSync(ROLE_PERMISSIONS_FILE, 'utf-8'));
+          const roles = Array.isArray(parsed?.roles) ? parsed.roles : [];
+          const found = roles.find((r: any) => String(r?.id || '').toLowerCase() === roleId);
+          if (found && Array.isArray(found.permissions)) {
+            return found.permissions;
+          }
+        }
+      } catch {}
+      // Fall back to default built-in role permissions
+      const defaults = buildDefaultRoleDefinitions();
+      const defRole = defaults.find((r) => r.id === roleId);
+      return defRole ? defRole.permissions : [];
+    },
+    appendActivityLog: appendActivityLogToStore,
+    checkIsEnvPreview,
   });
 
   // Super Admin ONLY: Retention cleanup / manual delete (tombstones are NEVER deleted)

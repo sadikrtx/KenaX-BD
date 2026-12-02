@@ -63,7 +63,7 @@ const FALLBACK_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'bkash',
     name: 'bKash',
-    accountNumber: '01700000000',
+    accountNumber: '01887713212',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions: '',
@@ -73,7 +73,7 @@ const FALLBACK_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'nagad',
     name: 'Nagad',
-    accountNumber: '01700000000',
+    accountNumber: '01887713212',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions: '',
@@ -106,6 +106,7 @@ export const OrderProtectionModal: React.FC<OrderProtectionModalProps> = ({
 
   const lockedNumbersRef = useRef<Record<string, string>>({});
   const lockedSyncedAtRef = useRef<string | undefined>(undefined);
+  const lockedSettingsUpdatedAtRef = useRef<string | undefined>(undefined);
   const prevOpenRef = useRef(false);
 
   if (isOpen && !prevOpenRef.current) {
@@ -114,6 +115,12 @@ export const OrderProtectionModal: React.FC<OrderProtectionModalProps> = ({
   }
 
   const gateways = useMemo<EffectivePaymentGatewayConfig[]>(() => {
+    const currentSettingsUpdatedAt = siteSettings?.paymentGatewaysUpdatedAt;
+    if (lockedSettingsUpdatedAtRef.current !== currentSettingsUpdatedAt) {
+      lockedNumbersRef.current = {};
+      lockedSettingsUpdatedAtRef.current = currentSettingsUpdatedAt;
+    }
+
     const raw =
       siteSettings?.paymentGateways && siteSettings.paymentGateways.length > 0
         ? siteSettings.paymentGateways

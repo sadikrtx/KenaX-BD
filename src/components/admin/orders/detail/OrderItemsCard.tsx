@@ -165,6 +165,16 @@ export const OrderItemsCard: React.FC<OrderItemsCardProps> = ({
                                 {item.productName}
                               </p>
                             )}
+                            {Boolean(item.isPreOrder) && (
+                              <div className="mt-1">
+                                <span
+                                  data-testid="admin-order-item-preorder-badge"
+                                  className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#0F766E] text-[#0F766E] bg-white text-[10px] font-bold"
+                                >
+                                  প্রি অর্ডার
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -239,6 +249,16 @@ export const OrderItemsCard: React.FC<OrderItemsCardProps> = ({
                         <p className="text-[13px] font-bold text-slate-900 break-words">
                           {item.productName}
                         </p>
+                      )}
+                      {Boolean(item.isPreOrder) && (
+                        <div className="mt-1">
+                          <span
+                            data-testid="admin-order-item-preorder-badge"
+                            className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#0F766E] text-[#0F766E] bg-white text-[10px] font-bold"
+                          >
+                            প্রি অর্ডার
+                          </span>
+                        </div>
                       )}
 
                       {(variantText || skuText) && (

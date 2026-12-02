@@ -13,7 +13,7 @@
   "deliveryInsideDhaka": 60,
   "deliveryOutsideDhaka": 120,
   "freeDeliveryThreshold": 5000,
-  "bkashNumber": "01719143897",
+  "bkashNumber": "01887713212",
   "bkashType": "Personal",
   "nagadNumber": "01887713212",
   "nagadType": "Merchant",
@@ -21,6 +21,7 @@
   "enableCod": true,
   "enableFullPayment": true,
   "enableDeliveryOnlyPayment": true,
+  "paymentGatewaysUpdatedAt": "2026-11-30T15:00:00.000Z",
   "paymentGateways": [
     {
       "txType": "Send Money",
@@ -29,7 +30,7 @@
       "isEnabled": true,
       "instructions": "Send Money from your bKash App or dial *247#. Enter your bKash mobile number and Transaction ID (TrxID) below.",
       "assignedTo": "all",
-      "accountNumber": "01719143897",
+      "accountNumber": "01887713212",
       "accountType": "Personal"
     },
     {
@@ -647,7 +648,6 @@
   },
   "emailNotificationsEnabled": true,
   "pathaoStoreId": "",
-  "sheetsSyncEnabled": false,
   "aiBotEnabled": true,
   "termsOfService": "## 1. Agreement to Terms\nBy browsing, accessing, or placing an order on KenaX BD (kenaxbd.com), you agree to be bound by these Terms of Service. If you do not agree with any part of these terms, please do not use our website.\n\n## 2. Product Authenticity & Pricing\n- All products listed on KenaX BD are 100% genuine, authentic, and sourced directly from verified manufacturers and authorized regional distributors.\n- All prices are listed in Bangladeshi Taka (৳ BDT) and include applicable taxes unless specifically stated otherwise.\n- We strive for accuracy in product descriptions, images, and prices. In the rare event of a pricing or typographical error, KenaX BD reserves the right to cancel or adjust the order after contacting the customer.\n\n## 3. Ordering & Verification\n- When you place an order, you will receive an automated order confirmation via SMS and email.\n- For high-value orders or first-time Cash on Delivery deliveries, our customer verification team may place a short confirmation phone call before dispatch.\n- Providing false contact details, unreachable phone numbers, or repeated refused deliveries without valid cause may lead to account suspension.\n\n## 4. Shipping & Delivery\n- **Inside Dhaka City**: Standard delivery within 24 to 48 hours (Delivery Fee: ৳60).\n- **Outside Dhaka / All 64 Districts**: Standard delivery within 3 to 5 business days (Delivery Fee: ৳120).\n- Orders exceeding our promotional threshold qualify for Free Shipping.\n- Delivery timelines may be slightly extended during national holidays, adverse weather conditions, or political strikes.\n\n## 5. Cash on Delivery (COD) Policy\n- We offer Cash on Delivery across all 64 districts in Bangladesh.\n- Customers have the right to inspect the external packaging and product condition in front of the courier delivery rider before completing payment.\n- If a parcel appears opened, broken, or tampered with prior to delivery, customers are encouraged to reject the parcel immediately and notify KenaX BD support.\n\n## 6. Intellectual Property\nAll logos, trademarks, website design, product photography, icons, and software code on KenaX BD are the proprietary property of KenaX BD and protected under applicable copyright and intellectual property laws.",
   "officialWhatsAppAgentNumber": "01719143897",

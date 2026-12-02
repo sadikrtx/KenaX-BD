@@ -53,6 +53,11 @@ import { useOrderSeenState } from '../lib/orderSeenService';
 import { buildSyncedAdminNotifications } from '../utils/dashboardOverviewHelpers';
 import { formatOrderUpdateSummary } from '../utils/activityLogFormatter';
 import { sanitizeCustomerEmailForStorage } from '../utils/customerEmailPlaceholder';
+import { normalizeCanonicalStage } from '../utils/orderStatusMachine';
+import {
+  extractOrderAdvanceEntries,
+  verifyAdvanceEntry,
+} from '../utils/advancePaymentEngine';
 
 const AdminLandingPages = lazyWithRetry(() => import('./admin/AdminLandingPages').then(m => ({ default: m.AdminLandingPages })));
 const AdminIncompleteOrders = lazyWithRetry(() => import('./admin/AdminIncompleteOrders').then(m => ({ default: m.AdminIncompleteOrders })));
@@ -232,6 +237,7 @@ import {
   updateCustomerInDB,
   deleteCustomerFromDB,
   subscribeToCustomers,
+  runCustomerPhoneIdentityMigrationInDB,
   getActivityLogsFromDB,
   fetchServerActivityLogs,
   getClientDeviceSummary,
@@ -447,6 +453,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [pendingOrdersTabOverride, setPendingOrdersTabOverride] = useState<OrderTabId | null>(null);
   const [pendingOpenCreateOrder, setPendingOpenCreateOrder] = useState<boolean>(false);
   const [pendingInventoryFilter, setPendingInventoryFilter] = useState<string | null>(null);
+  const [courierKhataInitialFilter, setCourierKhataInitialFilter] = useState<
+    'all' | 'steadfast' | 'pathao' | 'redx' | 'carrybee'
+  >(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const c = String(params.get('courier') || '').trim().toLowerCase();
+      if (c === 'steadfast' || c === 'pathao' || c === 'redx' || c === 'carrybee') {
+        return c;
+      }
+    } catch {}
+    return 'all';
+  });
   const [localReadNotifIds, setLocalReadNotifIds] = useState<Set<string>>(() => new Set());
   const [settingsSubTabOverride, setSettingsSubTabOverride] = useState<SettingsSubTab | 'footer' | undefined>(() => {
     try {
@@ -1003,7 +1021,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     const newOrder: Order = {
       id: newOrderId,
-      customerId: cart.userId || `cust-${Date.now()}`,
+      customerId:
+        cart.userId && !String(cart.userId).startsWith('staff-cust-')
+          ? cart.userId
+          : `cust-phone-${String(cart.customerPhone || '01700000000').replace(/\D/g, '')}`,
       customerName: cart.customerName || 'Customer',
       customerEmail: sanitizeCustomerEmailForStorage(cart.customerEmail),
       customerMobile: cart.customerPhone || '01700000000',
@@ -1049,9 +1070,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     };
 
     if (onAddOrder) {
-      onAddOrder(newOrder);
+      await onAddOrder(newOrder);
+    } else {
+      await saveOrderToDB(newOrder);
     }
-    await saveOrderToDB(newOrder);
     handleUpdateCartStatus(cart.id, 'converted', {
       notes: `Converted to Order #${newOrderId} by ${currentStaff?.name || 'Admin'}`,
       lastFollowUpBy: currentStaff?.name || 'Admin',
@@ -1811,6 +1833,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }, [cacheScope, needsOverviewSummaryCache]);
 
   // 4. Tab-Demand Live Customers Listener (customers, wishlist-activities, gmail-alerts)
+  const phoneIdentityMigrationRanRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!needsLiveCustomers) return;
     let isMounted = true;
@@ -1823,7 +1847,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     const unsubscribe = subscribeToCustomers((freshCusts) => {
       snapshotReceived = true;
-      if (isMounted && freshCusts && freshCusts.length > 0) {
+      if (isMounted && Array.isArray(freshCusts)) {
         setCustomers(freshCusts);
         adminDataCache.set(cacheScope, 'customers', freshCusts, 120_000);
       }
@@ -1834,7 +1858,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         adminDataCache
           .getOrFetch(cacheScope, 'customers', () => getCustomersFromDB(), 120_000)
           .then((dbCust) => {
-            if (isMounted && dbCust && dbCust.length > 0) setCustomers(dbCust);
+            if (isMounted && Array.isArray(dbCust)) setCustomers(dbCust);
           })
           .catch(() => {});
       }
@@ -1846,6 +1870,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       unsubscribe();
     };
   }, [cacheScope, needsLiveCustomers]);
+
+  // 4a. Idempotent one-time customer phone-identity deduplication & order-link repair migration
+  // Runs once per admin session for manager/admin/super_admin (no-op if data is already clean)
+  useEffect(() => {
+    const canRepair =
+      activeRole === 'super_admin' || activeRole === 'admin' || activeRole === 'manager';
+    if (!canRepair) return;
+    const migrationSessionKey = `${cacheScope}:${activeRole}`;
+    if (phoneIdentityMigrationRanRef.current === migrationSessionKey) return;
+    phoneIdentityMigrationRanRef.current = migrationSessionKey;
+
+    let cancelled = false;
+    const canDelete = activeRole === 'super_admin' || activeRole === 'admin';
+    runCustomerPhoneIdentityMigrationInDB({ canDelete })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.migrated && Array.isArray(res.survivingCustomers)) {
+          setCustomers(res.survivingCustomers);
+          adminDataCache.invalidateCollection(cacheScope, 'customers');
+          adminDataCache.set(cacheScope, 'customers', res.survivingCustomers, 120_000);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRole, cacheScope]);
 
   // 4b. Tab-Demand Live Customer Staff Notes Listener (customer-performance)
   useEffect(() => {
@@ -2450,18 +2502,86 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const isDeliveryOnly = targetOrder.paymentOptionType === 'delivery_only' || targetOrder.paymentMethod === 'Delivery Charge Only';
     const isCOD = targetOrder.paymentOptionType === 'cod' || targetOrder.paymentMethod === 'Cash on Delivery';
 
-    const verifiedAdvanceAmount = isDeliveryOnly
-      ? (targetOrder.paidAmount !== undefined && targetOrder.paidAmount > 0 ? targetOrder.paidAmount : targetOrder.deliveryCharge)
-      : targetOrder.totalAmount;
-    const remainingDue = isDeliveryOnly
-      ? (targetOrder.dueAmount !== undefined ? targetOrder.dueAmount : Math.max(0, targetOrder.totalAmount - verifiedAdvanceAmount))
-      : 0;
+    // Strict Delivered-only rule for pure COD collection (never bypass via handleVerifyPayment)
+    if (isCOD && !isDeliveryOnly && normalizeCanonicalStage(targetOrder.orderStatus) !== 'Delivered') {
+      console.warn(
+        `[COD Rule] Refused handleVerifyPayment on non-delivered COD order #${orderId} (${targetOrder.orderStatus}).`
+      );
+      return;
+    }
 
     const activeStaff = currentStaff || {
       name: 'Admin Staff',
       role: activeRole,
       id: 'staff-admin',
     };
+    const canVerifyPay = hasPermission(
+      activeRole,
+      getEffectiveRolePermissions(activeRole),
+      'payments.verify'
+    );
+
+    // If non-COD advance order has a pending entry in advancePaymentEngine, enforce all advance rules
+    if (!isCOD) {
+      const { entries } = extractOrderAdvanceEntries(targetOrder);
+      const pendingEntry = entries.find((e) => e.status === 'pending_verification');
+      if (pendingEntry) {
+        const res = verifyAdvanceEntry({
+          order: targetOrder,
+          entryId: pendingEntry.id,
+          allOrders: orders,
+          staff: activeStaff,
+          canVerify: canVerifyPay,
+        });
+        if (res.ok === false) {
+          console.warn(`[Advance Verify Blocked] #${orderId}: ${res.errorEn}`);
+          return;
+        }
+        const mergedOrder: Order = { ...targetOrder, ...res.orderUpdates };
+        updateOrderInDB(orderId, res.orderUpdates);
+        if (mergedOrder.orderStatus !== targetOrder.orderStatus) {
+          onUpdateOrderStatus(orderId, mergedOrder.orderStatus);
+        }
+        recordAuditLog(res.auditAction, 'payments', orderId, res.auditDetails, {
+          orderId,
+          entityType: 'money',
+          entityId: res.entry.id,
+        });
+        const paymentLabel =
+          pendingEntry.advanceType === 'delivery_only'
+            ? 'ডেলিভারি চার্জ অগ্রিম'
+            : 'সম্পূর্ণ অগ্রিম';
+        triggerSuperAdminAuditAlert(
+          currentStaff,
+          `Payment Verified by Staff: ${activeStaff.name}`,
+          'Payment',
+          res.auditDetails
+        ).catch((err) => console.error('[Payment Super Admin Audit Alert Error]:', err));
+        triggerWhatsAppEvent({
+          event: 'payment_received' as any,
+          order: mergedOrder,
+          staff: activeStaff,
+          customerPhone: targetOrder.customerMobile || targetOrder.deliveryMobile,
+          customVariables: {
+            '{{staffName}}': activeStaff.name,
+            '{{staffRole}}': activeStaff.role,
+            '{{paymentMethod}}': pendingEntry.gateway || targetOrder.paymentMethod || 'bKash / Nagad',
+            '{{trxId}}': pendingEntry.transactionId || targetOrder.transactionId || 'Cash',
+            '{{paidAmount}}': String(res.orderUpdates.paidAmount ?? pendingEntry.amount),
+            '{{dueAmount}}': String(res.orderUpdates.dueAmount ?? 0),
+          },
+        }).catch((waErr) => console.error('[WhatsApp Payment Verified Alert Error]:', waErr));
+        void paymentLabel;
+        return;
+      }
+    }
+
+    const verifiedAdvanceAmount = isDeliveryOnly
+      ? (targetOrder.paidAmount !== undefined && targetOrder.paidAmount > 0 ? targetOrder.paidAmount : targetOrder.deliveryCharge)
+      : targetOrder.totalAmount;
+    const remainingDue = isDeliveryOnly
+      ? (targetOrder.dueAmount !== undefined ? targetOrder.dueAmount : Math.max(0, targetOrder.totalAmount - verifiedAdvanceAmount))
+      : 0;
 
     const updatedOrder: Order = {
       ...targetOrder,
@@ -4487,6 +4607,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   recordAuditLog(action, 'Courier Khata', orderId || 'courier-khata', details);
                 }}
                 onDirtyStateChange={setIsCourierSettingsDirty}
+                initialCourierFilter={courierKhataInitialFilter}
               />
             ) : (
               <div
@@ -4531,6 +4652,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               products={products}
               onVerifyPayment={handleVerifyPayment}
               onUpdateOrderStatus={handleUpdateOrderStatus}
+              onUpdateOrder={onUpdateOrder}
               onOpenOrderDetails={(order) => {
                 setPendingOpenOrderId(order.id);
                 navigateAdminTab('orders', { extraParams: { orderId: order.id, orderMode: 'view' } });
@@ -4541,7 +4663,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               effectivePermissions={getEffectiveRolePermissions(activeRole)}
               settings={settings}
               onUpdateSettings={onUpdateSettings}
+              onRecordAuditLog={recordAuditLog}
               onSelectTab={navigateAdminTab}
+              onOpenCourierKhata={(courierKey) => {
+                const targetCourier =
+                  courierKey === 'steadfast' ||
+                  courierKey === 'pathao' ||
+                  courierKey === 'redx' ||
+                  courierKey === 'carrybee'
+                    ? courierKey
+                    : 'all';
+                setCourierKhataInitialFilter(targetCourier);
+                navigateAdminTab('courier-khata', {
+                  extraParams: targetCourier !== 'all' ? { courier: targetCourier } : undefined,
+                });
+              }}
               targetSubTab={paymentsAdvanceSubTabOverride}
               onSubTabChange={(subTab) => {
                 setPaymentsAdvanceSubTabOverride(subTab);
@@ -4806,6 +4942,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               settings={settings}
               currentRole={activeRole}
               onSelectTab={navigateAdminTab}
+              onOpenProductPerformance={openProductPerformancePage}
             />
           )}
 

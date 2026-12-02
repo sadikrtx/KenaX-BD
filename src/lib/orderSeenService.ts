@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { Order, StaffUser, UserRole } from '../types/index.ts';
 import {
   auth,
@@ -82,11 +82,13 @@ function writeLocalSeenState(staffKey: string, state: StaffOrderSeenState): void
 
 function emitSeenStateUpdated(staffKey: string, state: StaffOrderSeenState): void {
   if (typeof window === 'undefined') return;
-  try {
-    window.dispatchEvent(
-      new CustomEvent(ORDER_SEEN_UPDATED_EVENT, { detail: { staffKey, state } })
-    );
-  } catch {}
+  queueMicrotask(() => {
+    try {
+      window.dispatchEvent(
+        new CustomEvent(ORDER_SEEN_UPDATED_EVENT, { detail: { staffKey, state } })
+      );
+    } catch {}
+  });
 }
 
 /**
@@ -176,54 +178,48 @@ export function useOrderSeenState(
   const [seenState, setSeenState] = useState<StaffOrderSeenState>(() =>
     readLocalSeenState(staffKey)
   );
+  const seenStateRef = useRef<StaffOrderSeenState>(seenState);
+  seenStateRef.current = seenState;
 
   // Sync across staff switch, Firestore, Express server, and intra-tab events
   useEffect(() => {
     let active = true;
     const initialLocal = readLocalSeenState(staffKey);
+    seenStateRef.current = initialLocal;
     setSeenState(initialLocal);
+
+    const applyRemoteMerge = (incoming: Partial<StaffOrderSeenState>) => {
+      const merged = mergeOrderSeenStates(seenStateRef.current, incoming);
+      seenStateRef.current = merged;
+      writeLocalSeenState(staffKey, merged);
+      setSeenState((prev) => mergeOrderSeenStates(prev, incoming));
+    };
 
     // 1. Hydrate from Firestore staffPreferences/{staffKey}.ordersSeenState
     getStaffOrderSeenStateFromDB(staffKey)
       .then((remote) => {
         if (!active || !remote) return;
-        setSeenState((prev) => {
-          const merged = mergeOrderSeenStates(prev, remote);
-          writeLocalSeenState(staffKey, merged);
-          return merged;
-        });
+        applyRemoteMerge(remote);
       })
       .catch(() => {});
 
     // 2. Hydrate from Express backend (for local dev / non-Firebase session)
     fetchServerSeenState().then((serverState) => {
       if (!active || !serverState) return;
-      setSeenState((prev) => {
-        const merged = mergeOrderSeenStates(prev, serverState);
-        writeLocalSeenState(staffKey, merged);
-        return merged;
-      });
+      applyRemoteMerge(serverState);
     });
 
     // 3. Live Firestore subscription
     const unsub = subscribeToStaffOrderSeenState(staffKey, (remote) => {
       if (!active) return;
-      setSeenState((prev) => {
-        const merged = mergeOrderSeenStates(prev, remote);
-        writeLocalSeenState(staffKey, merged);
-        return merged;
-      });
+      applyRemoteMerge(remote);
     });
 
     // 4. Same-tab instant sync between AdminOrders and AdminPortal sidebar
     const onSeenUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
       if (!detail || detail.staffKey !== staffKey || !detail.state) return;
-      setSeenState((prev) => {
-        const merged = mergeOrderSeenStates(prev, detail.state);
-        writeLocalSeenState(staffKey, merged);
-        return merged;
-      });
+      applyRemoteMerge(detail.state);
     };
     window.addEventListener(ORDER_SEEN_UPDATED_EVENT, onSeenUpdated);
 
@@ -239,15 +235,19 @@ export function useOrderSeenState(
       const cleanId = String(orderId || '').trim();
       if (!cleanId) return;
 
-      setSeenState((prev) => {
-        if (prev.seenOrderIds.includes(cleanId)) return prev;
-        const next = mergeOrderSeenStates(prev, { seenOrderIds: [cleanId] });
-        writeLocalSeenState(staffKey, next);
-        emitSeenStateUpdated(staffKey, next);
-        saveStaffOrderSeenStateToDB(staffKey, next).catch(() => {});
-        return next;
-      });
+      const current = seenStateRef.current;
+      if (current.seenOrderIds.includes(cleanId)) return;
 
+      const next = mergeOrderSeenStates(current, { seenOrderIds: [cleanId] });
+      seenStateRef.current = next;
+      setSeenState((prev) =>
+        prev.seenOrderIds.includes(cleanId)
+          ? prev
+          : mergeOrderSeenStates(prev, { seenOrderIds: [cleanId] })
+      );
+      writeLocalSeenState(staffKey, next);
+      emitSeenStateUpdated(staffKey, next);
+      saveStaffOrderSeenStateToDB(staffKey, next).catch(() => {});
       postServerMarkOrderSeen(cleanId).catch(() => {});
     },
     [staffKey]
@@ -265,14 +265,12 @@ export function useOrderSeenState(
       }
       const upToIso = new Date(maxMs).toISOString();
 
-      setSeenState((prev) => {
-        const next = mergeOrderSeenStates(prev, { markAllBefore: upToIso });
-        writeLocalSeenState(staffKey, next);
-        emitSeenStateUpdated(staffKey, next);
-        saveStaffOrderSeenStateToDB(staffKey, next).catch(() => {});
-        return next;
-      });
-
+      const next = mergeOrderSeenStates(seenStateRef.current, { markAllBefore: upToIso });
+      seenStateRef.current = next;
+      setSeenState((prev) => mergeOrderSeenStates(prev, { markAllBefore: upToIso }));
+      writeLocalSeenState(staffKey, next);
+      emitSeenStateUpdated(staffKey, next);
+      saveStaffOrderSeenStateToDB(staffKey, next).catch(() => {});
       postServerMarkAllSeen(upToIso).catch(() => {});
     },
     [staffKey]

@@ -26,6 +26,15 @@ import {
   formatVariantValueDisplay,
   resolveProductVariantSchema,
 } from '../../../utils/variantSystem';
+import {
+  UNRECORDED_RETURN_REASON,
+  buildTestOrderIdSet,
+  computeReturnRatePercent,
+  isDamageReturnReason,
+  isStockLogExcludedAsTestOrder,
+  isTestOrderUnified,
+  resolveItemReturnReason,
+} from '../../../utils/returnAnalytics';
 
 export type PerformanceDateRange = '7d' | '30d' | '90d' | 'all';
 
@@ -55,6 +64,8 @@ export interface ProductOrderLine {
   statusGroup: 'delivered' | 'in_progress' | 'cancelled' | 'returned';
   variantLabels: string[];
   note: string;
+  returnReason: string;
+  isDamagedReturn: boolean;
   isLostOrder: boolean;
   isLandingPageOrder: boolean;
   channel: string;
@@ -88,6 +99,9 @@ export interface ProductVariantRow {
   sku: string;
   stock: number | null;
   unitsSold: number;
+  deliveredUnits: number;
+  returnedUnits: number;
+  returnRatePct: number;
   revenue: number;
 }
 
@@ -178,6 +192,7 @@ export interface ProductPerformanceData {
   // Returns (separate tab, all-time)
   returnedOrders: ProductOrderLine[];
   returnedUnitsTotal: number;
+  returnRatePct: number;
   cancelledOrders: ProductOrderLine[];
   cancelledUnitsTotal: number;
 
@@ -456,6 +471,7 @@ export function computeProductPerformance(params: {
   } = params;
 
   const uniqueOrders = deduplicateOrdersById(orders || []);
+  const testOrderIds = buildTestOrderIdSet(uniqueOrders);
   const cutoffMs = getDateCutoffMs(dateRange, nowMs);
   const thirtyDaysAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
 
@@ -467,6 +483,8 @@ export function computeProductPerformance(params: {
   const allOrderLines: ProductOrderLine[] = [];
 
   for (const order of uniqueOrders) {
+    if (!order || isTestOrderUnified(order)) continue;
+
     const rawItems = Array.isArray(order.items) && order.items.length > 0
       ? order.items
       : getNormalizedOrderItems(order);
@@ -476,6 +494,8 @@ export function computeProductPerformance(params: {
     let firstUnitPrice = Number(product.price) || 0;
     let resolvedCost: number | null = realProductCost;
     const variantLabels: string[] = [];
+    const matchedReasons: string[] = [];
+    let hasDamagedReasonItem = false;
 
     for (const rawItem of rawItems as any[]) {
       const matched = matchProductForOrderItem([product], rawItem);
@@ -488,6 +508,14 @@ export function computeProductPerformance(params: {
       firstUnitPrice = uPrice;
       if (typeof rawItem.costPrice === 'number' && rawItem.costPrice > 0) {
         resolvedCost = rawItem.costPrice;
+      }
+
+      const itemReason = resolveItemReturnReason(rawItem, order);
+      if (itemReason && itemReason !== UNRECORDED_RETURN_REASON && !matchedReasons.includes(itemReason)) {
+        matchedReasons.push(itemReason);
+      }
+      if (isDamageReturnReason(itemReason)) {
+        hasDamagedReasonItem = true;
       }
 
       const vParts = [
@@ -514,6 +542,17 @@ export function computeProductPerformance(params: {
 
     const createdAt = order.createdAt || order.updatedAt || '';
     const tsMs = createdAt ? new Date(createdAt).getTime() : 0;
+    const resolvedReturnReason =
+      matchedReasons.length > 0
+        ? matchedReasons.join(', ')
+        : typeof order.returnReason === 'string' && order.returnReason.trim()
+        ? order.returnReason.trim()
+        : UNRECORDED_RETURN_REASON;
+    const isDamagedReturn =
+      statusGroup === 'returned' &&
+      (hasDamagedReasonItem ||
+        isDamageReturnReason(resolvedReturnReason) ||
+        (order.returnStockDisposition === 'damaged' && matchedReasons.length === 0));
 
     allOrderLines.push({
       order,
@@ -532,6 +571,8 @@ export function computeProductPerformance(params: {
       statusGroup,
       variantLabels,
       note: extractOrderNote(order),
+      returnReason: resolvedReturnReason,
+      isDamagedReturn,
       isLostOrder: isOrderMarkedLost(order),
       isLandingPageOrder: isOrderFromProductLandingPage(order, product),
       channel: resolveOrderSalesChannel(order),
@@ -751,10 +792,16 @@ export function computeProductPerformance(params: {
           }));
         })();
 
-  const salesByVariantId = new Map<string, { units: number; revenue: number }>();
+  const salesByVariantId = new Map<
+    string,
+    { units: number; delivered: number; returned: number; revenue: number }
+  >();
 
   for (const line of allOrderLines) {
-    if (line.statusGroup === 'cancelled' || line.statusGroup === 'returned') continue;
+    if (line.statusGroup === 'cancelled') continue;
+    const isRet = line.statusGroup === 'returned';
+    const isDel = line.statusGroup === 'delivered';
+
     for (const rawItem of (Array.isArray(line.order.items) ? line.order.items : []) as any[]) {
       if (!matchProductForOrderItem([product], rawItem)) continue;
       const qty = Math.max(1, Number(rawItem.quantity) || 1);
@@ -775,18 +822,27 @@ export function computeProductPerformance(params: {
 
       if (idx !== -1) {
         const key = effectiveList[idx].id;
-        const prev = salesByVariantId.get(key) || { units: 0, revenue: 0 };
-        prev.units += qty;
-        prev.revenue += rev;
+        const prev = salesByVariantId.get(key) || { units: 0, delivered: 0, returned: 0, revenue: 0 };
+        if (isRet) {
+          prev.returned += qty;
+        } else {
+          prev.units += qty;
+          prev.revenue += rev;
+          if (isDel) prev.delivered += qty;
+        }
         salesByVariantId.set(key, prev);
       } else {
         const orphanLabel = formatOrderItemVariantLabel(rawItem);
         if (orphanLabel && effectiveList.length > 0) {
-          // Keep tracked sales even if product variant was deleted later
           const orphanKey = `deleted:${orphanLabel.toLowerCase()}`;
-          const prev = salesByVariantId.get(orphanKey) || { units: 0, revenue: 0 };
-          prev.units += qty;
-          prev.revenue += rev;
+          const prev = salesByVariantId.get(orphanKey) || { units: 0, delivered: 0, returned: 0, revenue: 0 };
+          if (isRet) {
+            prev.returned += qty;
+          } else {
+            prev.units += qty;
+            prev.revenue += rev;
+            if (isDel) prev.delivered += qty;
+          }
           salesByVariantId.set(orphanKey, prev);
         }
       }
@@ -794,7 +850,7 @@ export function computeProductPerformance(params: {
   }
 
   effectiveList.forEach((v) => {
-    const sold = salesByVariantId.get(v.id) || { units: 0, revenue: 0 };
+    const sold = salesByVariantId.get(v.id) || { units: 0, delivered: 0, returned: 0, revenue: 0 };
     variantRows.push({
       id: v.id,
       name: v.name,
@@ -804,6 +860,9 @@ export function computeProductPerformance(params: {
       sku: v.sku,
       stock: v.stock,
       unitsSold: sold.units,
+      deliveredUnits: sold.delivered,
+      returnedUnits: sold.returned,
+      returnRatePct: computeReturnRatePercent(sold.returned, sold.delivered),
       revenue: sold.revenue,
     });
   });
@@ -909,11 +968,12 @@ export function computeProductPerformance(params: {
     trafficSources,
   };
 
-  // Stock Log (all-time for this product, newest first)
+  // Stock Log (all-time for this product, newest first; excluding test orders)
   const productStockLogs = (stockLogs || [])
     .filter(
       (l) =>
         l &&
+        !isStockLogExcludedAsTestOrder(l, testOrderIds) &&
         (l.productId === product.id ||
           (l.sku && product.sku && l.sku.toLowerCase() === product.sku.toLowerCase()))
     )
@@ -922,17 +982,22 @@ export function computeProductPerformance(params: {
   // Returns vs Cancelled (strictly separated)
   const returnedOrders = allOrderLines.filter((l) => l.statusGroup === 'returned');
   const returnedUnitsTotal = returnedOrders.reduce((s, l) => s + l.quantity, 0);
+  const returnRatePct = computeReturnRatePercent(returnedUnitsTotal, totalSoldUnitsAllTime);
   const cancelledOrders = allOrderLines.filter((l) => l.statusGroup === 'cancelled');
   const cancelledUnitsTotal = cancelledOrders.reduce((s, l) => s + l.quantity, 0);
 
-  // Damage & Lost (all-time)
+  // Damage & Lost (all-time, deduped against stock logs for damaged returns)
   const damageLogs = productStockLogs.filter((l) => l.movementType === 'damage');
+  const loggedDamagedOrderIds = new Set(damageLogs.map((l) => l.orderId).filter(Boolean));
   const loggedDamagedUnits = damageLogs.reduce(
     (s, l) => s + (typeof l.damagedQty === 'number' && l.damagedQty > 0 ? l.damagedQty : Math.abs(l.quantityChanged || 0)),
     0
   );
+  const unloggedReturnedDamagedUnits = returnedOrders
+    .filter((o) => o.isDamagedReturn && !loggedDamagedOrderIds.has(o.orderId))
+    .reduce((s, o) => s + o.quantity, 0);
   const storedDamagedStock = Math.max(0, Number(product.damagedStock) || 0);
-  const totalDamagedUnits = Math.max(loggedDamagedUnits, storedDamagedStock);
+  const totalDamagedUnits = Math.max(loggedDamagedUnits + unloggedReturnedDamagedUnits, storedDamagedStock);
   const damagedValue = realProductCost !== null ? totalDamagedUnits * realProductCost : null;
 
   const lostLogs = productStockLogs.filter((l) => l.movementType === 'lost');
@@ -1005,6 +1070,7 @@ export function computeProductPerformance(params: {
     stockLogs: productStockLogs,
     returnedOrders,
     returnedUnitsTotal,
+    returnRatePct,
     cancelledOrders,
     cancelledUnitsTotal,
     damageLogs,

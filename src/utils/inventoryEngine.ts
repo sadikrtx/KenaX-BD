@@ -1,12 +1,12 @@
-import { CartActivity, Order, Product, ProductVariant, StockLog, StockMovementType, Supplier } from '../types';
+import type { CartActivity, Order, Product, ProductVariant, StockLog, StockMovementType, Supplier } from '../types/index.ts';
 import {
   deduplicateOrdersById,
   getCanonicalOrderBucket,
   isNonRevenueOrder,
   isUnifiedTestOrder,
-} from './salesAnalytics';
-import type { Dealer } from '../types/dealer';
-import { formatVariantValueDisplay, resolveProductVariantSchema } from './variantSystem';
+} from './salesAnalytics.ts';
+import type { Dealer } from '../types/dealer.ts';
+import { formatVariantValueDisplay, resolveProductVariantSchema } from './variantSystem.ts';
 
 // ============================================================================
 // Unified Inventory Threshold & Status Engine (Fix 3)

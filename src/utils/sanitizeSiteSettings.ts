@@ -1,6 +1,7 @@
 import type { SiteSettings, HeroBannerItem, HeroFeatureTag, HeroSideBannerSettings, FlashSaleBannerSettings, PromoGridSettings, StorePolicy } from '../types/index.ts';
-import { INITIAL_WEBSITE_SETTINGS, DEFAULT_HERO_FEATURES } from '../data/initialSettings.ts';
+import { INITIAL_WEBSITE_SETTINGS, DEFAULT_HERO_FEATURES, DEFAULT_PAYMENT_GATEWAYS } from '../data/initialSettings.ts';
 import { DEFAULT_HERO_BANNERS, DEFAULT_HERO_SIDE_BANNER } from '../types/index.ts';
+import { syncGatewayArrayAndTopLevelNumbers } from './paymentGatewaysHelpers.ts';
 import {
   DEFAULT_FLASH_SALE_BANNER,
   DEFAULT_PRIVACY_POLICY,
@@ -17,7 +18,7 @@ import {
   applyAuthorisedPolicyContactFix,
   normalizeStorePolicyRecord,
 } from './policyRichTextEngine.ts';
-import { normalizeHeaderStyle } from './heroAndNavHelpers.ts';
+import { normalizeHeaderStyle, enforceSingleHotNavItems } from './heroAndNavHelpers.ts';
 import { migrateMaintenanceSettings } from './maintenanceEngine.ts';
 import {
   sanitizeAuthorizedStoreIdentity,
@@ -101,13 +102,11 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
       ? normalizeMidPromoBanner(raw.flashSaleBanner)
       : normalizeMidPromoBanner(DEFAULT_FLASH_SALE_BANNER);
 
-  // 5. Promo Grid
-  const cleanPromoGrid: PromoGridSettings = getCleanPromoGridSettings(raw.promoGrid || raw.promoBanners);
-
-  // 6. Navigation Items
-  const cleanNavigationItems = (Array.isArray(raw.navigationItems) && raw.navigationItems.length > 0)
+  // 5. Navigation Items (normalized to Bangla for untouched default English labels like Deals -> হট ডিল)
+  const rawNavigationItems = (Array.isArray(raw.navigationItems) && raw.navigationItems.length > 0)
     ? raw.navigationItems.filter((n: any) => n && typeof n === 'object')
     : (INITIAL_WEBSITE_SETTINGS.navigationItems || DEFAULT_NAV_ITEMS);
+  const cleanNavigationItems = enforceSingleHotNavItems(rawNavigationItems);
 
   // 7. Authoritative Delivery & Couriers tab zones (Inside ৳60 / Sub-Dhaka ৳100 / Outside ৳120)
   const rawZones = Array.isArray(raw.deliveryZones) ? raw.deliveryZones : [];
@@ -172,18 +171,38 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
       : DEFAULT_EXCHANGE_POLICY
   ).text;
 
-  // §3, §6, §8: Honest independent header bar switches + unified trust strip + permanent opening time removal
+  // §3, §6, §8 & Carry-Every-Value: Preserve owner's existing header bar switches without ever resetting them
   const unifiedTrustStrip = resolveUnifiedTrustStripEnabled(raw);
+  const effectiveAnnouncementBarEnabled =
+    typeof raw.announcementBarEnabled === 'boolean' ? raw.announcementBarEnabled : true;
+
+  // Recover Promo Grid from raw.promoGrid, raw.promoGrid.cards, or raw.promoBanners
+  const rawPromoInput =
+    raw.promoGrid && typeof raw.promoGrid === 'object'
+      ? {
+          ...raw.promoGrid,
+          banners:
+            Array.isArray(raw.promoGrid.banners) && raw.promoGrid.banners.length > 0
+              ? raw.promoGrid.banners
+              : Array.isArray(raw.promoGrid.cards) && raw.promoGrid.cards.length > 0
+              ? raw.promoGrid.cards
+              : Array.isArray(raw.promoBanners) && raw.promoBanners.length > 0
+              ? raw.promoBanners
+              : undefined,
+        }
+      : raw.promoBanners;
+  const restoredPromoGrid: PromoGridSettings = getCleanPromoGridSettings(rawPromoInput);
 
   const sanitized: SiteSettings = {
     ...INITIAL_WEBSITE_SETTINGS,
     ...raw,
+    storeDesignV2Migrated: true,
     insideDhakaDeliveryFee: authoritativeInsideFee,
     outsideDhakaDeliveryFee: authoritativeOutsideFee,
     deliveryInsideDhaka: authoritativeInsideFee,
     deliveryOutsideDhaka: authoritativeOutsideFee,
     announcementBarText: typeof raw.announcementBarText === 'string' ? raw.announcementBarText : (INITIAL_WEBSITE_SETTINGS.announcementBarText ?? ''),
-    announcementBarEnabled: raw.announcementBarEnabled !== false,
+    announcementBarEnabled: effectiveAnnouncementBarEnabled,
     showHeaderTrustStrip: unifiedTrustStrip,
     showTrustBadgesStrip: unifiedTrustStrip,
     showHeaderOpenStatusPill: false,
@@ -194,7 +213,7 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     heroFeatures: cleanHeroFeatures,
     heroSideBanner: cleanHeroSideBanner,
     flashSaleBanner: cleanFlashSaleBanner,
-    promoGrid: cleanPromoGrid,
+    promoGrid: restoredPromoGrid,
     navigationItems: cleanNavigationItems,
     headerStyle: normalizeHeaderStyle(raw.headerStyle),
     storePolicies: cleanStorePolicies,
@@ -234,6 +253,23 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
   sanitized.enableDeliveryOnlyPayment = masterPayment.enableDeliveryOnlyPayment;
   sanitized.enableFullPayment = masterPayment.enableFullPayment;
 
+  const hasExplicitGatewaysArray =
+    Array.isArray(raw?.paymentGateways) && raw.paymentGateways.length > 0;
+  const preferTopLevel =
+    !hasExplicitGatewaysArray &&
+    Boolean(raw?.bkashNumber || raw?.nagadNumber || raw?.rocketNumber);
+  const syncedPayment = syncGatewayArrayAndTopLevelNumbers(
+    sanitized,
+    DEFAULT_PAYMENT_GATEWAYS,
+    preferTopLevel
+  );
+  sanitized.paymentGateways = syncedPayment.paymentGateways;
+  sanitized.bkashNumber = syncedPayment.bkashNumber;
+  sanitized.bkashType = syncedPayment.bkashType;
+  sanitized.nagadNumber = syncedPayment.nagadNumber;
+  sanitized.nagadType = syncedPayment.nagadType;
+  sanitized.rocketNumber = syncedPayment.rocketNumber;
+
   const retiredKeys = [
     'tagCollectionBanners',
     'weeklyHours',
@@ -259,8 +295,18 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
       typeof sanitized.footerShowBkash === 'boolean' ? sanitized.footerShowBkash : true,
     footerShowNagad:
       typeof sanitized.footerShowNagad === 'boolean' ? sanitized.footerShowNagad : true,
+    footerShowRocket:
+      typeof sanitized.footerShowRocket === 'boolean' ? sanitized.footerShowRocket : false,
+    footerShowUpay:
+      typeof sanitized.footerShowUpay === 'boolean' ? sanitized.footerShowUpay : false,
     footerShowCod:
       typeof sanitized.footerShowCod === 'boolean' ? sanitized.footerShowCod : true,
+    footerShowPayVerify:
+      typeof sanitized.footerShowPayVerify === 'boolean' ? sanitized.footerShowPayVerify : false,
+    footerPaymentLogos:
+      sanitized.footerPaymentLogos && typeof sanitized.footerPaymentLogos === 'object'
+        ? sanitized.footerPaymentLogos
+        : {},
   });
 
   // §7 & §8: ONE share/OG image for the whole store (synced between seoSettings.ogImage and shareImageUrl)
@@ -287,4 +333,52 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
   withAuthorizedIdentity.midPromoBanners = resolveMidPromoBannersList(withAuthorizedIdentity);
 
   return withAuthorizedIdentity as SiteSettings;
+}
+
+/**
+ * Standing safeguard (§5): carries every setting value across any Store Design rebuild or migration,
+ * ensuring a partial patch never wipes `promoGrid.banners`, `heroBanners`, `navigationItems`,
+ * `announcementBarEnabled`, `showHeaderTrustStrip`, `footerPaymentLogos`, or `homeSliderSections`.
+ */
+export function carryAcrossStoreDesignMigration(
+  previousSettings: Partial<SiteSettings> | null | undefined,
+  nextSettings: Partial<SiteSettings> | null | undefined
+): SiteSettings {
+  const prev = previousSettings && typeof previousSettings === 'object' ? previousSettings : {};
+  const next = nextSettings && typeof nextSettings === 'object' ? nextSettings : {};
+
+  const mergedPromoGrid = next.promoGrid
+    ? {
+        ...(prev.promoGrid || {}),
+        ...next.promoGrid,
+        banners:
+          Array.isArray(next.promoGrid.banners) && next.promoGrid.banners.length > 0
+            ? next.promoGrid.banners
+            : Array.isArray((next.promoGrid as any).cards) && (next.promoGrid as any).cards.length > 0
+            ? (next.promoGrid as any).cards
+            : Array.isArray(prev.promoGrid?.banners) && prev.promoGrid!.banners.length > 0
+            ? prev.promoGrid!.banners
+            : undefined,
+      }
+    : prev.promoGrid;
+
+  const mergedPageBuilder =
+    prev.storePageBuilder || next.storePageBuilder
+      ? {
+          ...(prev.storePageBuilder || {}),
+          ...(next.storePageBuilder || {}),
+        }
+      : undefined;
+
+  return sanitizeSiteSettings({
+    ...prev,
+    ...next,
+    storeDesignV2Migrated: true,
+    promoGrid: mergedPromoGrid,
+    ...(mergedPageBuilder ? { storePageBuilder: mergedPageBuilder } : {}),
+    footerPaymentLogos: {
+      ...(prev.footerPaymentLogos || {}),
+      ...(next.footerPaymentLogos || {}),
+    },
+  });
 }

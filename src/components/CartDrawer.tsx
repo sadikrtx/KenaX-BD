@@ -329,6 +329,17 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           </button>
                         </div>
 
+                        {(matchedProduct ? matchedProduct.isPreOrder : item.isPreOrder) && (
+                          <div className="pt-0.5">
+                            <span
+                              data-testid="cart-item-preorder-badge"
+                              className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F2A007] text-[#1B1B1B] text-[10px] font-bold leading-none"
+                            >
+                              প্রি অর্ডার
+                            </span>
+                          </div>
+                        )}
+
                         {variantDisplayLabel && (
                           <p className="text-[11px] font-medium text-[#5C5A57] truncate">
                             {variantDisplayLabel}
@@ -651,6 +662,17 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
+
+                          {(matchedProduct ? matchedProduct.isPreOrder : item.isPreOrder) && (
+                            <div className="pt-0.5">
+                              <span
+                                data-testid="cart-item-preorder-badge"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F2A007] text-[#1B1B1B] text-[10px] font-bold leading-none"
+                              >
+                                প্রি অর্ডার
+                              </span>
+                            </div>
+                          )}
 
                           {variantDisplayLabel && (
                             <p className="text-[11px] font-medium text-[#5C5A57] truncate">

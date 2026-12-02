@@ -46,8 +46,8 @@ export interface OrderStatusTabConfig {
 }
 
 export const ORDER_STATUS_TABS: OrderStatusTabConfig[] = [
-  { id: 'all', label: 'All', labelBn: 'সকল' },
-  { id: 'pending', label: 'Pending', labelBn: 'পেন্ডিং', defaultStatus: 'Pending' },
+  { id: 'all', label: 'All', labelBn: 'All' },
+  { id: 'pending', label: 'Pending', labelBn: 'Pending', defaultStatus: 'Pending' },
   { id: 'follow_up', label: 'Follow Up', labelBn: 'ফলো আপ', defaultStatus: 'Follow Up' },
   { id: 'confirmed', label: 'Confirmed', labelBn: 'কনফার্মড', defaultStatus: 'Confirmed' },
   { id: 'processing', label: 'Processing', labelBn: 'প্রসেসিং', defaultStatus: 'Processing' },
@@ -153,7 +153,7 @@ export function getOrderTabBucket(order: Order | any): OrderTabId {
   if (!order) return 'pending';
   const raw = (order.orderStatus || order.status || 'Pending').toString().trim().toLowerCase();
   if (order.isFakeOrder || raw === 'spam' || raw === 'fake order' || raw === 'fake') return 'spam';
-  if (raw === 'pending' || raw === 'payment verification' || raw === 'unconfirmed' || raw === 'incomplete') return 'pending';
+  if (raw === 'pending' || raw === 'new' || raw === 'placed' || raw === 'payment verification' || raw === 'unconfirmed' || raw === 'incomplete') return 'pending';
   if (raw === 'follow up' || raw === 'followup' || raw === 'follow_up') return 'follow_up';
   if (raw === 'confirmed') return 'confirmed';
   if (raw === 'processing') return 'processing';
@@ -743,7 +743,7 @@ export const ORDER_COLUMNS: OrderColumnDef[] = [
   { id: 'delivery_address', label: 'Delivery Address' },
   { id: 'courier_check', label: 'Courier Check' },
   { id: 'courier', label: 'Courier' },
-  { id: 'tracking_number', label: 'Tracking ID' },
+  { id: 'tracking_number', label: 'Courier Tracking ID' },
   { id: 'products', label: 'Product', essential: true },
   { id: 'payment_method', label: 'Payment Method' },
   { id: 'total_amount', label: 'Total Amount' },
@@ -804,6 +804,8 @@ const LEGACY_COLUMN_ALIAS_MAP: Record<string, OrderColumnId> = {
   tracking_number: 'tracking_number',
   tracking_id: 'tracking_number',
   'tracking id': 'tracking_number',
+  'courier tracking id': 'tracking_number',
+  courier_tracking_id: 'tracking_number',
   product: 'products',
   products: 'products',
   payment_method: 'payment_method',
@@ -887,22 +889,17 @@ export function sanitizeOrderColumnLayout(raw: unknown): OrderColumnLayout {
     }
   }
 
-  const isCurrentVersion =
-    typeof obj.layoutVersion === 'number' && obj.layoutVersion >= ORDER_COLUMN_LAYOUT_VERSION;
-
   const hiddenSet = new Set<OrderColumnId>();
-  if (!isCurrentVersion) {
-    // Migrate pre-v2 saved preferences to the slimmer default hidden columns
-    for (const defHidden of DEFAULT_HIDDEN_ORDER_COLUMNS) {
-      if (!essentialSet.has(defHidden)) hiddenSet.add(defHidden);
-    }
-  } else {
-    const rawHidden = Array.isArray(obj.hidden) ? obj.hidden : [];
-    for (const item of rawHidden) {
+  if (Array.isArray(obj.hidden)) {
+    for (const item of obj.hidden) {
       const normalized = normalizeOrderColumnId(item, validIds);
       if (normalized && !essentialSet.has(normalized)) {
         hiddenSet.add(normalized);
       }
+    }
+  } else {
+    for (const defHidden of DEFAULT_HIDDEN_ORDER_COLUMNS) {
+      if (!essentialSet.has(defHidden)) hiddenSet.add(defHidden);
     }
   }
 

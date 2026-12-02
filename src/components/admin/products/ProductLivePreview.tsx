@@ -236,8 +236,8 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
                 </span>
               )}
               {form.isPreOrder && (
-                <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">
-                  {isBn ? 'প্রি-অর্ডার' : 'Pre-order'}
+                <span className="px-2 py-0.5 rounded-md bg-[#F2A007] text-[#1B1B1B] text-[10px] font-bold">
+                  প্রি অর্ডার চলছে
                 </span>
               )}
             </div>
@@ -287,9 +287,7 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
               <div className="w-full py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold text-center inline-flex items-center justify-center gap-1.5">
                 <ShoppingBag className="w-3.5 h-3.5" />
                 {form.isPreOrder
-                  ? isBn
-                    ? 'প্রি-অর্ডার করুন'
-                    : 'Pre-order Now'
+                  ? 'প্রি অর্ডার করুন'
                   : isBn
                   ? 'অর্ডার করুন'
                   : 'Order Now'}
@@ -393,16 +391,14 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
               <span
                 className={`px-2 py-0.5 rounded-md font-bold ${
                   form.isPreOrder
-                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                    ? 'bg-[#F2A007] text-[#1B1B1B]'
                     : stockNum > 0
                     ? 'bg-emerald-50 text-[#0F766E] border border-emerald-200'
                     : 'bg-red-50 text-red-700 border border-red-200'
                 }`}
               >
                 {form.isPreOrder
-                  ? isBn
-                    ? 'প্রি-অর্ডার'
-                    : 'Pre-order'
+                  ? 'প্রি অর্ডার চলছে'
                   : stockNum > 0
                   ? isBn
                     ? `স্টকে আছে (${toBn(stockNum)} ${form.unit})`

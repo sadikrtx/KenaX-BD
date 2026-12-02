@@ -12,6 +12,10 @@ import {
   computeOrderFinancials,
   normalizeCanonicalStage,
 } from './orderStatusMachine.ts';
+import {
+  computeOrderCodLedger,
+  isCodOrderForCollection,
+} from './codCollectionEngine.ts';
 
 // ============================================================================
 // SUPER-ADMIN ACCOUNTING ENGINE (100% Pure Domain Logic)
@@ -392,6 +396,9 @@ export function computeDeliveredOrderIncomes(
   originalOrderIncomeTotal: number;
   orderAdjustmentsTotal: number;
   effectiveOrderIncomeTotal: number;
+  /** Delivered COD amount still held by courier (কুরিয়ার পাওনা — NOT cash income yet) */
+  courierReceivableTotal: number;
+  courierReceivableCount: number;
 } {
   // Deduplicate orders by ID (keep latest entry if duplicated) — strictly exclude stamped TEST orders
   const uniqueOrders = new Map<string, Order>();
@@ -416,12 +423,155 @@ export function computeDeliveredOrderIncomes(
   const rows: AutomaticOrderIncomeRow[] = [];
   let originalOrderIncomeTotal = 0;
   let orderAdjustmentsTotal = 0;
+  let courierReceivableTotal = 0;
+  let courierReceivableCount = 0;
 
   for (const order of uniqueOrders.values()) {
-    // Only Delivered (or legacy Completed) orders count as income
+    // Only Delivered (or legacy Completed) orders are eligible
     if (normalizeCanonicalStage(order.orderStatus) !== 'Delivered') continue;
 
     const deliveredDate = resolveOrderDeliveredYmd(order);
+    const isCod = isCodOrderForCollection(order);
+
+    if (isCod) {
+      const ledger = computeOrderCodLedger(order);
+
+      // Track uncollected Delivered COD strictly as কুরিয়ার পাওনা (NOT cash income)
+      if (ledger.remainingAmount > 0) {
+        courierReceivableTotal += ledger.remainingAmount;
+        courierReceivableCount += 1;
+      }
+
+      const allOrderAdj = (adjByOrder.get(order.id) || []).sort((a, b) =>
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+      );
+
+      // Case 1: Order uses the immutable COD collection/reversal ledger
+      if (ledger.entries.length > 0) {
+        // Non-COD manual order adjustments (kept as adjustments)
+        const codRefIds = new Set(ledger.entries.map((e) => e.id));
+        const nonCodAdjustments = allOrderAdj.filter(
+          (a) =>
+            !a.reference ||
+            (!codRefIds.has(a.reference) &&
+              a.sourceName !== 'COD আদায়' &&
+              a.sourceName !== 'COD আদায় বাতিল')
+        );
+        const codAccountingEntries = allOrderAdj.filter(
+          (a) =>
+            (a.reference && codRefIds.has(a.reference)) ||
+            a.sourceName === 'COD আদায়' ||
+            a.sourceName === 'COD আদায় বাতিল'
+        );
+
+        // Compute net COD cash collected within the active accounting period (by collection/reversal date!)
+        // Deduplicates between AccountingIncome docs and order.codCollections by reference === entry.id
+        const accountedRefs = new Set<string>();
+        let periodCodCashTotal = 0;
+        let latestCodDateInRange = '';
+
+        for (const inc of codAccountingEntries) {
+          const ymd = toDhakaYmd(inc.date);
+          if (inc.reference) accountedRefs.add(inc.reference);
+          if (range && !isDateInPeriod(ymd, range)) continue;
+          periodCodCashTotal += Number(inc.amount) || 0;
+          if (!latestCodDateInRange || ymd > latestCodDateInRange) {
+            latestCodDateInRange = ymd;
+          }
+        }
+
+        // Fallback for any codCollections entry whose AccountingIncome doc has not synced yet
+        for (const e of ledger.entries) {
+          if (accountedRefs.has(e.id)) continue;
+          const ymd = e.collectedDateYmd || toDhakaYmd(e.collectedAt);
+          if (range && !isDateInPeriod(ymd, range)) continue;
+          const signed =
+            e.type === 'collect'
+              ? Math.max(0, Math.round(Number(e.amount) || 0))
+              : -Math.max(0, Math.round(Number(e.amount) || 0));
+          periodCodCashTotal += signed;
+          if (!latestCodDateInRange || ymd > latestCodDateInRange) {
+            latestCodDateInRange = ymd;
+          }
+        }
+
+        // Also include verified delivery advance on delivery-only COD orders if delivered in range
+        const periodAdvancePortion =
+          ledger.advancePaid > 0 && (!range || isDateInPeriod(deliveredDate, range))
+            ? ledger.advancePaid
+            : 0;
+
+        const periodNonCodAdj = nonCodAdjustments.filter(
+          (a) => !range || isDateInPeriod(toDhakaYmd(a.date), range)
+        );
+        const nonCodAdjTotal = periodNonCodAdj.reduce(
+          (sum, a) => sum + (Number(a.amount) || 0),
+          0
+        );
+
+        const baseIncome = periodCodCashTotal + periodAdvancePortion;
+        const effectiveTotal = baseIncome + nonCodAdjTotal;
+
+        if (baseIncome !== 0 || nonCodAdjTotal !== 0) {
+          originalOrderIncomeTotal += baseIncome;
+          orderAdjustmentsTotal += nonCodAdjTotal;
+          rows.push({
+            orderId: order.id,
+            customerName: order.deliveryName || order.customerName || '—',
+            deliveredDate: latestCodDateInRange || deliveredDate,
+            originalFinalTotal: baseIncome,
+            adjustments: periodNonCodAdj,
+            adjustmentTotal: nonCodAdjTotal,
+            effectiveTotal,
+          });
+        }
+        continue;
+      }
+
+      // Case 2: Legacy COD order already Paid before codCollections existed (preserve historical accounting 100%)
+      if (ledger.isLegacyCollected) {
+        const effectiveDate = ledger.lastCollectedDateYmd || deliveredDate;
+        if (range && !isDateInPeriod(effectiveDate, range)) continue;
+
+        const originalFinalTotal = resolveOrderCurrentFinalTotal(order);
+        const adjustmentTotal = allOrderAdj.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
+        const effectiveTotal = originalFinalTotal + adjustmentTotal;
+
+        originalOrderIncomeTotal += originalFinalTotal;
+        orderAdjustmentsTotal += adjustmentTotal;
+        rows.push({
+          orderId: order.id,
+          customerName: order.deliveryName || order.customerName || '—',
+          deliveredDate: effectiveDate,
+          originalFinalTotal,
+          adjustments: allOrderAdj,
+          adjustmentTotal,
+          effectiveTotal,
+        });
+        continue;
+      }
+
+      // Case 3: Delivered COD order NOT YET COLLECTED -> stays in কুরিয়ার পাওনা, NOT cash income!
+      // If it had a verified delivery advance, only the collected advance counts as income.
+      if (ledger.advancePaid > 0 && (!range || isDateInPeriod(deliveredDate, range))) {
+        const adjustmentTotal = allOrderAdj.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
+        const effectiveTotal = ledger.advancePaid + adjustmentTotal;
+        originalOrderIncomeTotal += ledger.advancePaid;
+        orderAdjustmentsTotal += adjustmentTotal;
+        rows.push({
+          orderId: order.id,
+          customerName: order.deliveryName || order.customerName || '—',
+          deliveredDate,
+          originalFinalTotal: ledger.advancePaid,
+          adjustments: allOrderAdj,
+          adjustmentTotal,
+          effectiveTotal,
+        });
+      }
+      continue;
+    }
+
+    // Non-COD (Full Prepaid) Delivered order: unchanged
     if (range && !isDateInPeriod(deliveredDate, range)) continue;
 
     const originalFinalTotal = resolveOrderCurrentFinalTotal(order);
@@ -452,6 +602,8 @@ export function computeDeliveredOrderIncomes(
     originalOrderIncomeTotal,
     orderAdjustmentsTotal,
     effectiveOrderIncomeTotal: originalOrderIncomeTotal + orderAdjustmentsTotal,
+    courierReceivableTotal,
+    courierReceivableCount,
   };
 }
 

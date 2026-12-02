@@ -603,7 +603,10 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
             </div>
           </div>
 
-          <div className="overflow-y-auto flex-1 py-0.5">
+          <div
+            style={{ maxHeight: Math.max(180, popoverCoords.maxHeight - 48) }}
+            className="min-h-0 overflow-y-scroll visible-y-scrollbar overscroll-contain flex-1 py-0.5 pr-1"
+          >
             {columnOrder.map((colId, index) => {
               const col = ORDER_COLUMNS_MAP[colId];
               if (!col) return null;
@@ -656,8 +659,15 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
                   }`}
                 >
                   {/* Drag Handle + Label */}
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1 cursor-grab active:cursor-grabbing">
-                    <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <div
+                    onClick={() => {
+                      if (!isEssential) onToggleColumn(col.id);
+                    }}
+                    className={`flex items-center gap-1.5 min-w-0 flex-1 ${
+                      isEssential ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                    }`}
+                  >
+                    <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab active:cursor-grabbing" />
                     <span
                       className={`truncate font-medium ${
                         isVisible

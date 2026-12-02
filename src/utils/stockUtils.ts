@@ -4,15 +4,14 @@ export type StockStatus = 'in_stock' | 'out_of_stock' | 'upcoming';
 
 export function getProductStockStatus(product?: Partial<Product> | null): StockStatus {
   if (!product) return 'in_stock';
+  if (product.isPreOrder) return 'in_stock';
   
   if (product.stockStatus === 'out_of_stock') return 'out_of_stock';
   if (product.stockStatus === 'upcoming') return 'upcoming';
-  if (product.stockStatus === 'in_stock') return 'in_stock';
-  
-  // Fallback for legacy numeric stock values if stockStatus property is absent
   if (typeof product.stock === 'number' && product.stock <= 0) {
     return 'out_of_stock';
   }
+  if (product.stockStatus === 'in_stock') return 'in_stock';
   
   return 'in_stock';
 }

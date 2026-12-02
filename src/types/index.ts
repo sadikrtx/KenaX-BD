@@ -506,6 +506,8 @@ export interface OrderItem {
   supplierName?: string;
   supplierUrl?: string;
   supplierId?: string;
+  returnReason?: string;
+  isPreOrder?: boolean;
 }
 
 export type ManualOrderSourceChannel =
@@ -516,6 +518,65 @@ export type ManualOrderSourceChannel =
   | 'website'
   | 'walk_in'
   | 'other';
+
+export type AdvanceGateway = 'bKash' | 'Nagad' | 'Rocket' | 'Bank Transfer' | 'Cash';
+export type AdvanceSource = 'checkout' | 'landing_page' | 'manual';
+export type AdvanceEntryStatus =
+  | 'pending_verification'
+  | 'verified'
+  | 'cancelled'
+  | 'refunded';
+
+export interface AdvancePaymentEntry {
+  id: string;
+  orderId: string;
+  advanceType: 'delivery_only' | 'full';
+  amount: number;
+  gateway: AdvanceGateway | string;
+  senderNumber?: string;
+  transactionId?: string;
+  source: AdvanceSource;
+  note?: string;
+  status: AdvanceEntryStatus;
+  recordedById?: string;
+  recordedByName: string;
+  recordedByRole?: string;
+  recordedAt: string;
+  verifiedById?: string;
+  verifiedByName?: string;
+  verifiedByRole?: string;
+  verifiedAt?: string;
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelledByRole?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
+  refundGateway?: AdvanceGateway | string;
+  refundNumber?: string;
+  refundTrxId?: string;
+  refundNote?: string;
+  refundedById?: string;
+  refundedByName?: string;
+  refundedByRole?: string;
+  refundedAt?: string;
+}
+
+export interface AdvanceHistoryEvent {
+  id: string;
+  entryId: string;
+  action: 'recorded' | 'verified' | 'cancelled' | 'refunded';
+  amount: number;
+  gateway: string;
+  senderNumber?: string;
+  transactionId?: string;
+  source: AdvanceSource;
+  reason?: string;
+  note?: string;
+  actorId?: string;
+  actorName: string;
+  actorRole?: string;
+  timestamp: string;
+}
 
 export interface OrderPaymentRecord {
   id: string;
@@ -577,6 +638,7 @@ export interface OrderPresenceRecord {
 
 export interface Order {
   id: string;
+  isPreOrder?: boolean;
   customerId: string;
   customerName: string;
   customerEmail: string;
@@ -625,6 +687,9 @@ export interface Order {
   dueAmount?: number;
   refundedAmount?: number;
   paymentRecords?: OrderPaymentRecord[];
+  advanceSource?: AdvanceSource;
+  advanceEntries?: AdvancePaymentEntry[];
+  advanceHistory?: AdvanceHistoryEvent[];
   paymentVerifiedAt?: string;
   advancePaidVerified?: boolean;
   createdAtServer?: any;
@@ -827,7 +892,32 @@ export interface Order {
   codCollectionState?: 'paid' | 'courier_held' | 'customer_due';
   /** Amount held by courier awaiting settlement in Courier Khata */
   courierHeldAmount?: number;
+  /** Append-only immutable COD collection and reversal history entries */
+  codCollections?: CodCollectionEntry[];
+  /** Net COD collected amount (derived from codCollections ledger) */
+  codCollectedAmount?: number;
+  /** Remaining COD collectable amount (derived from codCollections ledger) */
+  codRemainingAmount?: number;
+  /** ISO timestamp of the latest COD collection/reversal action */
+  codLastCollectedAt?: string;
+  /** Display name of staff who recorded the latest COD collection/reversal */
+  codLastCollectedBy?: string;
   [key: string]: any;
+}
+
+export interface CodCollectionEntry {
+  id: string;
+  type: 'collect' | 'reverse';
+  amount: number;
+  collectedAt: string;
+  collectedDateYmd: string;
+  staffId?: string;
+  staffName: string;
+  staffRole: string;
+  reason?: string;
+  batchId?: string;
+  reversedEntryId?: string;
+  accountingIncomeId?: string;
 }
 
 export interface IpGeoLocation {
@@ -1355,6 +1445,38 @@ export interface HomeTabCustomLabels {
   hiddenTabs?: string[];
 }
 
+export type ProductSectionSourceType =
+  | 'auto_popular'
+  | 'auto_trending'
+  | 'auto_best_sales'
+  | 'auto_hot_deals'
+  | 'category'
+  | 'tag'
+  | 'manual';
+
+export interface HomeProductTabSection {
+  id: string;
+  sliderGroup: 'section1' | 'section2';
+  nameBn: string;
+  enabled: boolean;
+  sourceType: ProductSectionSourceType;
+  sourceValue?: string;
+  categoryName?: string;
+  tagName?: string;
+  productIds?: string[];
+  legacyTabKey?: string;
+}
+
+export type FooterPaymentMethodId =
+  | 'bkash'
+  | 'nagad'
+  | 'rocket'
+  | 'upay'
+  | 'cod'
+  | 'payverify';
+
+export type FooterPaymentLogosMap = Partial<Record<FooterPaymentMethodId, string>>;
+
 export interface HomeSliderSectionConfig {
   enabled?: boolean;
   title?: string;
@@ -1362,6 +1484,7 @@ export interface HomeSliderSectionConfig {
   titleEn?: string;
   tabLabels?: Record<string, string>;
   hiddenTabs?: string[];
+  tabSections?: HomeProductTabSection[];
 }
 
 export interface HomeSliderSectionsSettings {
@@ -1442,7 +1565,12 @@ export interface WebsiteSettings {
   footerAboutLine?: string;
   footerShowBkash?: boolean;
   footerShowNagad?: boolean;
+  footerShowRocket?: boolean;
+  footerShowUpay?: boolean;
   footerShowCod?: boolean;
+  footerShowPayVerify?: boolean;
+  footerPaymentLogos?: FooterPaymentLogosMap;
+  storeDesignV2Migrated?: boolean;
   tradeLicenceNumber?: string;
   showQrContactCard?: boolean;
   storeProfileUpdatedAt?: string;
@@ -1796,7 +1924,12 @@ export interface SiteSettings {
   footerAboutLine?: string;
   footerShowBkash?: boolean;
   footerShowNagad?: boolean;
+  footerShowRocket?: boolean;
+  footerShowUpay?: boolean;
   footerShowCod?: boolean;
+  footerShowPayVerify?: boolean;
+  footerPaymentLogos?: FooterPaymentLogosMap;
+  storeDesignV2Migrated?: boolean;
   tradeLicenceNumber?: string;
   showQrContactCard?: boolean;
   storeProfileUpdatedAt?: string;
@@ -1869,6 +2002,7 @@ export interface SiteSettings {
   homepageSections?: any[];
   midPromoBanners?: any[];
   heroSectionEnabled?: boolean;
+  storePageBuilder?: any;
   printTemplate?: InvoicePrintTemplate;
   advertiserSettings?: AdvertiserSettings;
   // Courier Fraud & Integration Settings
@@ -2569,18 +2703,28 @@ export interface CustomerRecord {
   name: string;
   email: string;
   password?: string;
+  passwordHash?: string;
+  uid?: string;
   mobile: string;
   phone?: string;
+  normalizedPhone?: string;
+  customerType?: 'guest' | 'registered';
+  isGuest?: boolean;
+  isGuestAccount?: boolean;
+  aliases?: string[];
+  previousNames?: string[];
   totalOrders: number;
   ordersCount?: number;
   totalSpent: number;
   lastOrderDate?: string;
   isBlocked: boolean;
+  isTest?: boolean;
   status?: string;
   blockReason?: string;
   manualTag?: CustomerManualTag | '';
   registeredAt: string;
   createdAt?: string;
+  updatedAt?: string;
   savedAddresses?: any[];
   addresses?: DeliveryAddress[];
   wishlist?: Product[];

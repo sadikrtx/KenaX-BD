@@ -50,11 +50,17 @@ import {
 import { dispatchFakeOrderAlerts } from '../../lib/fakeOrderAlertService';
 import { useOrderSeenState } from '../../lib/orderSeenService';
 import { toBanglaDigits } from '../../utils/orderStatusMachine';
+import { buildPhoneCustomerId, normalizePhoneKey } from '../../utils/customerPhoneIdentity';
 import {
   resolveAreaToDeliveryZone,
   computeCourierKhataSummary,
 } from '../../utils/deliveryZoneHelper';
 import { isUnifiedTestOrder } from '../../utils/salesAnalytics';
+import {
+  RETURN_REASON_OPTIONS,
+  applyReturnReasonsToOrderItems,
+  summarizeReturnReasonsForOrder,
+} from '../../utils/returnAnalytics';
 import { useCourierIntegrationStatus } from '../../hooks/useCourierIntegrationStatus';
 import {
   loadCappedRecentChecks,
@@ -531,7 +537,11 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         const nextHidden = isHidden
           ? prev.hidden.filter((id) => id !== colId)
           : [...prev.hidden, colId];
-        const next = sanitizeOrderColumnLayout({ order: prev.order, hidden: nextHidden });
+        const next = sanitizeOrderColumnLayout({
+          order: prev.order,
+          hidden: nextHidden,
+          layoutVersion: prev.layoutVersion,
+        });
         persistColumnLayout(next);
         return next;
       });
@@ -544,7 +554,11 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       setColumnLayout((prev) => {
         const nextOrder = reorderColumnList(prev.order, fromIndex, toIndex);
         if (nextOrder === prev.order) return prev;
-        const next = sanitizeOrderColumnLayout({ order: nextOrder, hidden: prev.hidden });
+        const next = sanitizeOrderColumnLayout({
+          order: nextOrder,
+          hidden: prev.hidden,
+          layoutVersion: prev.layoutVersion,
+        });
         persistColumnLayout(next);
         return next;
       });
@@ -684,6 +698,16 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     confirmLabel: string;
     tone: 'danger' | 'primary';
     onConfirm: () => Promise<void> | void;
+  } | null>(null);
+
+  // Return Reason Picker Modal when marking Returned from table / bulk bar
+  const [returnReasonDialog, setReturnReasonDialog] = useState<{
+    mode: 'single' | 'bulk';
+    order?: Order;
+    nextStatus: OrderStatus;
+    sharedReason: string;
+    perItemReasons: Record<number, string>;
+    error: string | null;
   } | null>(null);
 
   // Server query sync state for paginated endpoint verification
@@ -1293,7 +1317,12 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     );
   };
 
-  const executeStatusChange = (order: Order, nextStatus: OrderStatus) => {
+  const executeStatusChange = (
+    order: Order,
+    nextStatus: OrderStatus,
+    extraOptions?: OrderStatusUpdateOptions,
+    adminNotesOverride?: string
+  ) => {
     const activeStaff = currentStaff
       ? { id: currentStaff.id, name: currentStaff.name, role: currentStaff.role }
       : undefined;
@@ -1303,7 +1332,10 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       nextStatus,
       order.courierName,
       order.trackingNumber,
-      activeStaff
+      activeStaff,
+      adminNotesOverride,
+      order.trackingUrl,
+      extraOptions
     );
 
     if (nextStatus === 'Spam' || nextStatus === 'Fake Order') {
@@ -1331,6 +1363,18 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     const validation = validateStatusTransition(order, nextStatus, isSuperAdmin, currentRole, isBn);
     if (!validation.allowed) {
       showSaveNotification(validation.reason || 'Status transition not allowed.', 'error');
+      return;
+    }
+
+    if (String(nextStatus || '').trim().toLowerCase() === 'returned') {
+      setReturnReasonDialog({
+        mode: 'single',
+        order,
+        nextStatus,
+        sharedReason: '',
+        perItemReasons: {},
+        error: null,
+      });
       return;
     }
 
@@ -1387,6 +1431,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       staffId?: string;
       staffName?: string;
       staffRole?: string;
+      returnReason?: string;
     }
   ) => {
     if (selectedOrderIds.length === 0) return;
@@ -1419,12 +1464,29 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           });
         } else if (payload.action === 'change_status' || payload.action === 'mark_spam') {
           const target = payload.action === 'mark_spam' ? 'Spam' : (payload.status || 'Confirmed');
+          const bulkReason = payload.returnReason?.trim();
+          const isReturnTarget = String(target).toLowerCase() === 'returned' && Boolean(bulkReason);
+          const updatedItems = isReturnTarget
+            ? applyReturnReasonsToOrderItems(ord, {}, bulkReason)
+            : undefined;
           onUpdateOrderStatus(
             id,
             target,
             ord.courierName,
             ord.trackingNumber,
-            currentStaff ? { id: currentStaff.id, name: currentStaff.name, role: currentStaff.role } : undefined
+            currentStaff ? { id: currentStaff.id, name: currentStaff.name, role: currentStaff.role } : undefined,
+            isReturnTarget ? bulkReason : undefined,
+            ord.trackingUrl,
+            isReturnTarget
+              ? {
+                  returnDisposition: bulkReason === 'ড্যামেজ' ? 'damaged' : 'restock',
+                  preservePayment: true,
+                  extraUpdates: {
+                    ...(updatedItems && updatedItems.length > 0 ? { items: updatedItems } : {}),
+                    returnReason: bulkReason,
+                  },
+                }
+              : undefined
           );
         }
       });
@@ -1457,6 +1519,16 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   };
 
   const handleBulkChangeStatus = (nextStatus: OrderStatus) => {
+    if (String(nextStatus || '').trim().toLowerCase() === 'returned') {
+      setReturnReasonDialog({
+        mode: 'bulk',
+        nextStatus,
+        sharedReason: '',
+        perItemReasons: {},
+        error: null,
+      });
+      return;
+    }
     const isCritical = isCriticalStatus(nextStatus);
     setConfirmDialog({
       title: isBn
@@ -1648,10 +1720,20 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     const cleanPhone = normalizePhoneForCourier(phone);
     const intlPhone = cleanPhone.startsWith('0') ? `88${cleanPhone}` : `880${cleanPhone}`;
     const amount = settings?.advanceDeliveryFeeAmount || 120;
+    const bkashNumberForMsg =
+      settings?.paymentGateways?.find((g) => g.id === 'bkash' || g.name.toLowerCase().includes('bkash'))?.accountNumber ||
+      settings?.bkashNumber ||
+      settings?.whatsappNumber ||
+      '01887713212';
+    const nagadNumberForMsg =
+      settings?.paymentGateways?.find((g) => g.id === 'nagad' || g.name.toLowerCase().includes('nagad'))?.accountNumber ||
+      settings?.nagadNumber ||
+      settings?.whatsappNumber ||
+      '01887713212';
     const msg = formatAdvanceDeliveryMessage(order.customerName, amount, order.id, {
       siteName: settings?.siteName || 'KenaX BD',
-      bkash: settings?.whatsappNumber || '01719143897',
-      nagad: settings?.whatsappNumber || '01719143897',
+      bkash: bkashNumberForMsg,
+      nagad: nagadNumberForMsg,
     });
     window.open(`https://wa.me/${intlPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
   };
@@ -1872,21 +1954,21 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   > = {
     bKash: {
       name: bkashGw?.name || 'bKash',
-      number: bkashGw?.accountNumber || settings?.bkashNumber || '01712-345678',
+      number: bkashGw?.accountNumber || settings?.bkashNumber || '01887713212',
       type: `${bkashGw?.accountType || settings?.bkashType || 'Personal'} (${bkashGw?.txType || 'Send Money'})`,
       themeColor: 'text-pink-600',
       borderActive: 'border-pink-500 bg-pink-50/50 text-pink-900',
     },
     Nagad: {
       name: nagadGw?.name || 'Nagad',
-      number: nagadGw?.accountNumber || settings?.nagadNumber || '01812-345678',
+      number: nagadGw?.accountNumber || settings?.nagadNumber || '01887713212',
       type: `${nagadGw?.accountType || settings?.nagadType || 'Merchant'} (${nagadGw?.txType || 'Payment'})`,
       themeColor: 'text-orange-600',
       borderActive: 'border-orange-500 bg-orange-50/50 text-orange-900',
     },
     Rocket: {
       name: rocketGw?.name || 'Rocket',
-      number: rocketGw?.accountNumber || settings?.rocketNumber || '01912-345678-9',
+      number: rocketGw?.accountNumber || settings?.rocketNumber || '01887713212',
       type: `${rocketGw?.accountType || 'Personal'} (${rocketGw?.txType || 'Send Money'})`,
       themeColor: 'text-purple-600',
       borderActive: 'border-purple-500 bg-purple-50/50 text-purple-900',
@@ -2007,14 +2089,15 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     const staffName = currentStaff?.name || 'Super Admin';
     const staffRole = currentStaff?.role || currentRole || 'super_admin';
 
+    const normalizedManualPhone = normalizePhoneKey(custMobile.trim()) || custMobile.trim();
     const newOrder: Order = {
       id: orderId,
-      customerId: 'cust-manual-' + Date.now(),
+      customerId: buildPhoneCustomerId(normalizedManualPhone) || `cust-phone-${normalizedManualPhone}`,
       customerName: custName.trim(),
-      customerMobile: custMobile.trim(),
+      customerMobile: normalizedManualPhone,
       customerEmail: '',
       deliveryName: custName.trim(),
-      deliveryMobile: custMobile.trim(),
+      deliveryMobile: normalizedManualPhone,
       division: custDivision,
       district: custDistrict,
       upazila: custDistrict,
@@ -2683,6 +2766,185 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 }`}
               >
                 {confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Return Reason Picker Modal */}
+      {returnReasonDialog && (
+        <div className="fixed inset-0 z-[155] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {isBn ? 'রিটার্নের কারণ নির্বাচন করুন' : 'Select Return Reason'}
+            </h3>
+
+            {returnReasonDialog.error && (
+              <p className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                {returnReasonDialog.error}
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              {RETURN_REASON_OPTIONS.map((opt) => {
+                const active = returnReasonDialog.sharedReason === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => {
+                      const nextPerItem: Record<number, string> = {};
+                      if (returnReasonDialog.order?.items) {
+                        returnReasonDialog.order.items.forEach((_, idx) => {
+                          nextPerItem[idx] = opt;
+                        });
+                      }
+                      setReturnReasonDialog((prev) =>
+                        prev
+                          ? { ...prev, sharedReason: opt, perItemReasons: nextPerItem, error: null }
+                          : null
+                      );
+                    }}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                        : 'bg-[#FFF9EC]/50 dark:bg-slate-800 border-[#EAE0C8] dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-[#0F766E]'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+            </div>
+
+            {returnReasonDialog.mode === 'single' &&
+              returnReasonDialog.order &&
+              Array.isArray(returnReasonDialog.order.items) &&
+              returnReasonDialog.order.items.length > 1 && (
+                <div className="space-y-2 pt-2 border-t border-[#EAE0C8] dark:border-slate-800 max-h-48 overflow-y-auto">
+                  {returnReasonDialog.order.items.map((item, idx) => (
+                    <div
+                      key={`${item.productId || idx}-${idx}`}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {item.productName} × {toBanglaDigits(item.quantity || 1)}
+                      </span>
+                      <select
+                        value={
+                          returnReasonDialog.perItemReasons[idx] ||
+                          returnReasonDialog.sharedReason ||
+                          ''
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setReturnReasonDialog((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  perItemReasons: { ...prev.perItemReasons, [idx]: val },
+                                  error: null,
+                                }
+                              : null
+                          );
+                        }}
+                        className="h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                      >
+                        <option value="">{isBn ? 'কারণ বাছুন *' : 'Select reason *'}</option>
+                        {RETURN_REASON_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setReturnReasonDialog(null)}
+                className="h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!returnReasonDialog) return;
+                  if (returnReasonDialog.mode === 'bulk') {
+                    if (!returnReasonDialog.sharedReason.trim()) {
+                      setReturnReasonDialog((prev) =>
+                        prev
+                          ? { ...prev, error: isBn ? 'রিটার্নের কারণ নির্বাচন করুন।' : 'Select a return reason.' }
+                          : null
+                      );
+                      return;
+                    }
+                    const reason = returnReasonDialog.sharedReason.trim();
+                    const target = returnReasonDialog.nextStatus;
+                    setReturnReasonDialog(null);
+                    runBulkAction({ action: 'change_status', status: target, returnReason: reason });
+                    return;
+                  }
+
+                  const targetOrder = returnReasonDialog.order;
+                  if (!targetOrder) return;
+                  const items = Array.isArray(targetOrder.items) ? targetOrder.items : [];
+                  const missing =
+                    items.length > 0
+                      ? items.some(
+                          (_, idx) =>
+                            !(
+                              returnReasonDialog.perItemReasons[idx] ||
+                              returnReasonDialog.sharedReason
+                            ).trim()
+                        )
+                      : !returnReasonDialog.sharedReason.trim();
+                  if (missing) {
+                    setReturnReasonDialog((prev) =>
+                      prev
+                        ? { ...prev, error: isBn ? 'রিটার্নের কারণ নির্বাচন করুন।' : 'Select a return reason.' }
+                        : null
+                    );
+                    return;
+                  }
+
+                  const updatedItems = applyReturnReasonsToOrderItems(
+                    targetOrder,
+                    returnReasonDialog.perItemReasons,
+                    returnReasonDialog.sharedReason
+                  );
+                  const summaryReason = summarizeReturnReasonsForOrder(
+                    updatedItems,
+                    returnReasonDialog.sharedReason
+                  );
+                  const allDamaged =
+                    updatedItems.length > 0
+                      ? updatedItems.every((it) => it.returnReason === 'ড্যামেজ')
+                      : summaryReason === 'ড্যামেজ';
+
+                  executeStatusChange(
+                    targetOrder,
+                    returnReasonDialog.nextStatus,
+                    {
+                      returnDisposition: allDamaged ? 'damaged' : 'restock',
+                      preservePayment: true,
+                      extraUpdates: {
+                        ...(updatedItems.length > 0 ? { items: updatedItems } : {}),
+                        returnReason: summaryReason,
+                      },
+                    },
+                    summaryReason
+                  );
+                  setReturnReasonDialog(null);
+                }}
+                className="h-9 px-4 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 cursor-pointer"
+              >
+                {isBn ? 'নিশ্চিত করুন' : 'Confirm'}
               </button>
             </div>
           </div>

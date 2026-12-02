@@ -59,6 +59,10 @@ import {
   getSemanticAgeChipClass,
   getSemanticStageStyle,
 } from './orderDetailTheme.ts';
+import {
+  RETURN_REASON_OPTIONS,
+  summarizeReturnReasonsForOrder,
+} from '../../../../utils/returnAnalytics.ts';
 
 export type CodDeliverySettlementMode = 'paid' | 'courier_held' | 'customer_due';
 
@@ -69,6 +73,8 @@ export interface StatusTransitionRequest {
   codCollected?: boolean;
   codMode?: CodDeliverySettlementMode;
   returnDisposition?: ReturnStockDisposition;
+  returnReason?: string;
+  itemReturnReasons?: Record<number, string>;
 }
 
 interface OrderDetailHeaderProps {
@@ -165,12 +171,16 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
   const [transitionNote, setTransitionNote] = useState('');
   const [codSettlementMode, setCodSettlementMode] = useState<CodDeliverySettlementMode>('paid');
   const [rtoCondition, setRtoCondition] = useState<ReturnStockDisposition>('restock');
+  const [selectedReturnReason, setSelectedReturnReason] = useState<string>('');
+  const [itemReturnReasons, setItemReturnReasons] = useState<Record<number, string>>({});
   const [transitionError, setTransitionError] = useState<string | null>(null);
 
   // R8 Super Admin Correction Override panel
   const [showCorrectionPanel, setShowCorrectionPanel] = useState(false);
   const [correctionTarget, setCorrectionTarget] = useState<CanonicalOrderStage>('Pending');
   const [correctionNote, setCorrectionNote] = useState('');
+  const [correctionReturnReason, setCorrectionReturnReason] = useState<string>('');
+  const [correctionItemReasons, setCorrectionItemReasons] = useState<Record<number, string>>({});
   const [correctionError, setCorrectionError] = useState<string | null>(null);
 
   // Optional 1-tap note input
@@ -235,6 +245,8 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
     setTransitionNote(quickStatusNote.trim());
     setCodSettlementMode(order.courierName ? 'courier_held' : 'paid');
     setRtoCondition('restock');
+    setSelectedReturnReason('');
+    setItemReturnReasons({});
     setTransitionError(null);
     setShowCorrectionPanel(false);
   };
@@ -242,7 +254,40 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
   const handleConfirmPendingTransition = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingTransition) return;
-    if (pendingTransition.requiresNote && !transitionNote.trim()) {
+    const isReturnMove = pendingTransition.targetStage === 'Returned';
+    const orderItems = Array.isArray(order.items) ? order.items : [];
+
+    if (isReturnMove) {
+      const missingItemReason =
+        orderItems.length > 0
+          ? orderItems.some((_, idx) => !(itemReturnReasons[idx] || selectedReturnReason).trim())
+          : !selectedReturnReason.trim();
+      if (missingItemReason) {
+        setTransitionError(
+          isBn
+            ? 'রিটার্নের কারণ নির্বাচন করুন।'
+            : 'Please select a return reason.'
+        );
+        return;
+      }
+    }
+
+    const resolvedPerItemReasons: Record<number, string> = {};
+    if (isReturnMove) {
+      orderItems.forEach((_, idx) => {
+        const val = (itemReturnReasons[idx] || selectedReturnReason).trim();
+        if (val) resolvedPerItemReasons[idx] = val;
+      });
+    }
+    const summaryReturnReason = isReturnMove
+      ? summarizeReturnReasonsForOrder(
+          orderItems.map((it, idx) => ({ ...it, returnReason: resolvedPerItemReasons[idx] || selectedReturnReason })),
+          selectedReturnReason
+        )
+      : '';
+
+    const effectiveNote = transitionNote.trim() || summaryReturnReason;
+    if (pendingTransition.requiresNote && !effectiveNote) {
       setTransitionError(
         isBn
           ? 'এই স্ট্যাটাস পরিবর্তনের জন্য কারণ লেখা আবশ্যক।'
@@ -251,22 +296,64 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
       return;
     }
     setTransitionError(null);
+    const hasDamagedReason =
+      isReturnMove &&
+      (selectedReturnReason === 'ড্যামেজ' ||
+        Object.values(resolvedPerItemReasons).some((r) => r === 'ড্যামেজ'));
+    const effectiveDisposition: ReturnStockDisposition | undefined = pendingTransition.requiresReturnCondition
+      ? rtoCondition === 'damaged' ||
+        (orderItems.length > 0 && orderItems.every((_, idx) => resolvedPerItemReasons[idx] === 'ড্যামেজ')) ||
+        (orderItems.length === 0 && hasDamagedReason)
+        ? 'damaged'
+        : rtoCondition
+      : undefined;
+
     await onExecuteTransition({
       targetStage: pendingTransition.targetStage,
-      note: transitionNote.trim() || undefined,
+      note: effectiveNote || undefined,
       codCollected: pendingTransition.isCodDeliveryCheck ? codSettlementMode === 'paid' : undefined,
       codMode: pendingTransition.isCodDeliveryCheck ? codSettlementMode : undefined,
-      returnDisposition: pendingTransition.requiresReturnCondition ? rtoCondition : undefined,
+      returnDisposition: effectiveDisposition,
+      returnReason: isReturnMove ? summaryReturnReason : undefined,
+      itemReturnReasons: isReturnMove ? resolvedPerItemReasons : undefined,
     });
     setPendingTransition(null);
     setTransitionNote('');
+    setSelectedReturnReason('');
+    setItemReturnReasons({});
     setQuickStatusNote('');
   };
 
   const handleConfirmCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin) return;
-    if (!correctionNote.trim()) {
+    const isReturnTarget = correctionTarget === 'Returned';
+    const orderItems = Array.isArray(order.items) ? order.items : [];
+    const resolvedItemReasons: Record<number, string> = {};
+    if (isReturnTarget) {
+      const missingItemReason =
+        orderItems.length > 0
+          ? orderItems.some((_, idx) => !(correctionItemReasons[idx] || correctionReturnReason).trim())
+          : !correctionReturnReason.trim();
+      if (missingItemReason) {
+        setCorrectionError(
+          isBn ? 'রিটার্নের কারণ নির্বাচন করুন।' : 'Please select a return reason.'
+        );
+        return;
+      }
+      orderItems.forEach((_, idx) => {
+        const val = (correctionItemReasons[idx] || correctionReturnReason).trim();
+        if (val) resolvedItemReasons[idx] = val;
+      });
+    }
+    const summaryReason = isReturnTarget
+      ? summarizeReturnReasonsForOrder(
+          orderItems.map((it, idx) => ({ ...it, returnReason: resolvedItemReasons[idx] || correctionReturnReason })),
+          correctionReturnReason
+        )
+      : '';
+    const effectiveNote = correctionNote.trim() || summaryReason;
+    if (!effectiveNote) {
       setCorrectionError(
         isBn
           ? 'স্ট্যাটাস সংশোধনের কারণ লেখা আবশ্যক।'
@@ -277,11 +364,21 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
     setCorrectionError(null);
     await onExecuteTransition({
       targetStage: correctionTarget,
-      note: correctionNote.trim(),
+      note: effectiveNote,
       isCorrection: true,
+      returnReason: isReturnTarget ? summaryReason : undefined,
+      itemReturnReasons: isReturnTarget ? resolvedItemReasons : undefined,
+      returnDisposition:
+        isReturnTarget &&
+        ((orderItems.length > 0 && orderItems.every((_, idx) => resolvedItemReasons[idx] === 'ড্যামেজ')) ||
+          (orderItems.length === 0 && correctionReturnReason === 'ড্যামেজ'))
+          ? 'damaged'
+          : undefined,
     });
     setShowCorrectionPanel(false);
     setCorrectionNote('');
+    setCorrectionReturnReason('');
+    setCorrectionItemReasons({});
   };
 
   const paymentBadgeLabel =
@@ -562,6 +659,18 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                   className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-extrabold"
                 >
                   টেস্ট
+                </span>
+              )}
+
+              {Boolean(
+                order.isPreOrder ||
+                  (Array.isArray(order.items) && order.items.some((i) => i?.isPreOrder))
+              ) && (
+                <span
+                  data-testid="admin-order-detail-preorder-badge"
+                  className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-[#0F766E] text-[#0F766E] bg-white text-[11px] font-extrabold"
+                >
+                  প্রি অর্ডার
                 </span>
               )}
             </div>
@@ -980,6 +1089,79 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                   </div>
                 )}
 
+                {/* Return Reason Picker (per item) when marking Returned */}
+                {pendingTransition.targetStage === 'Returned' && (
+                  <div className="rounded-xl bg-white border border-[#EAE0C8] p-3 space-y-2.5">
+                    <label className="block text-xs font-bold text-slate-900">
+                      {isBn ? 'রিটার্নের কারণ নির্বাচন করুন *' : 'Return Reason *'}
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {RETURN_REASON_OPTIONS.map((reasonOpt) => {
+                        const isPicked = selectedReturnReason === reasonOpt;
+                        return (
+                          <button
+                            key={reasonOpt}
+                            type="button"
+                            onClick={() => {
+                              setSelectedReturnReason(reasonOpt);
+                              const nextPerItem: Record<number, string> = {};
+                              (order.items || []).forEach((_, idx) => {
+                                nextPerItem[idx] = reasonOpt;
+                              });
+                              setItemReturnReasons(nextPerItem);
+                              if (reasonOpt === 'ড্যামেজ') {
+                                setRtoCondition('damaged');
+                              } else {
+                                setRtoCondition('restock');
+                              }
+                              if (transitionError) setTransitionError(null);
+                            }}
+                            className={`px-2.5 py-2 rounded-lg border text-xs font-bold text-left cursor-pointer transition-colors ${
+                              isPicked
+                                ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                                : 'bg-[#FFF9EC]/50 border-[#EAE0C8] text-slate-800 hover:border-[#0F766E]'
+                            }`}
+                          >
+                            {reasonOpt}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {Array.isArray(order.items) && order.items.length > 1 && (
+                      <div className="pt-2 border-t border-[#EAE0C8]/80 space-y-2">
+                        {order.items.map((item, idx) => (
+                          <div
+                            key={`${item.productId || idx}-${idx}`}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="font-semibold text-slate-800 truncate">
+                              {item.productName} × {toBanglaDigits(item.quantity || 1)}
+                            </span>
+                            <select
+                              value={itemReturnReasons[idx] || selectedReturnReason || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setItemReturnReasons((prev) => ({ ...prev, [idx]: val }));
+                                if (val === 'ড্যামেজ') setRtoCondition('damaged');
+                                if (transitionError) setTransitionError(null);
+                              }}
+                              className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 outline-none focus:border-[#0F766E]"
+                            >
+                              <option value="">{isBn ? 'কারণ বাছুন *' : 'Select reason *'}</option>
+                              {RETURN_REASON_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* R4: RTO Return Condition Check */}
                 {pendingTransition.requiresReturnCondition && (
                   <div className="rounded-xl bg-white border border-[#EAE0C8] p-3 space-y-2">
@@ -1120,6 +1302,38 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                     />
                   </div>
                 </div>
+
+                {correctionTarget === 'Returned' && (
+                  <div className="rounded-xl bg-white border border-amber-300 p-3 space-y-2">
+                    <label className="block text-xs font-bold text-slate-900">
+                      {isBn ? 'রিটার্নের কারণ নির্বাচন করুন *' : 'Return Reason *'}
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {RETURN_REASON_OPTIONS.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => {
+                            setCorrectionReturnReason(opt);
+                            const map: Record<number, string> = {};
+                            (order.items || []).forEach((_, idx) => {
+                              map[idx] = opt;
+                            });
+                            setCorrectionItemReasons(map);
+                            if (correctionError) setCorrectionError(null);
+                          }}
+                          className={`px-2.5 py-2 rounded-lg border text-xs font-bold text-left cursor-pointer ${
+                            correctionReturnReason === opt
+                              ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                              : 'bg-[#FFF9EC]/50 border-[#EAE0C8] text-slate-800 hover:border-[#0F766E]'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex justify-end gap-2">
                   <button

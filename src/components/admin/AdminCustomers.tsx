@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
-  BadgeCheck,
   Calendar,
   ChevronLeft,
   ChevronRight,
@@ -163,7 +162,7 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
     initialCustomersSnap?.sortBy || 'recent_desc'
   );
   const [excludeTest, setExcludeTest] = useState<boolean>(
-    typeof initialCustomersSnap?.excludeTest === 'boolean' ? initialCustomersSnap.excludeTest : true
+    typeof initialCustomersSnap?.excludeTest === 'boolean' ? initialCustomersSnap.excludeTest : false
   );
   const [searchQuery, setSearchQuery] = useState<string>(initialCustomersSnap?.searchQuery || '');
 
@@ -433,13 +432,13 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
     });
   }, [dateScopedIdentities, areaFilter, tagFilter, specialFilter, searchQuery]);
 
-  // Live Chip Counts (S5)
+  // Live Chip Counts (S5: include EVERY guest customer, even with 0 counted orders)
   const chipCounts = useMemo(() => {
     let registered = 0;
     let guest = 0;
     for (const idn of subFilteredIdentities) {
       if (idn.isAccount) registered += 1;
-      else if (getIdentityOrdersCount(idn) > 0) guest += 1;
+      else guest += 1;
     }
     return {
       all: subFilteredIdentities.length,
@@ -453,8 +452,7 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
   const filteredIdentities = useMemo(() => {
     const chipMatched = subFilteredIdentities.filter((idn) => {
       if (chipFilter === 'registered') return idn.isAccount;
-      if (chipFilter === 'guest')
-        return !idn.isAccount && getIdentityOrdersCount(idn) > 0;
+      if (chipFilter === 'guest') return !idn.isAccount;
       return true;
     });
     return sortIdentities(chipMatched, sortBy);
@@ -1057,28 +1055,31 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                         onClick={() => onOpenCustomerPerformance(idn.identityKey)}
                         className="hover:bg-[#FFF9EC]/70 transition-colors cursor-pointer"
                       >
-                        {/* Customer Name & Initial (NO ID subtitle) */}
+                        {/* Customer Name & Guest/Registered Pill + Previous Name Aliases */}
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="w-9 h-9 rounded-full bg-teal-50 text-[#0F766E] border border-teal-200 font-bold flex items-center justify-center text-xs shrink-0">
                               {initial}
                             </div>
                             <div className="min-w-0">
-                              <div className="font-bold text-slate-900 hover:text-[#0F766E] flex items-center gap-1">
+                              <div className="font-bold text-slate-900 hover:text-[#0F766E] flex items-center gap-1.5 flex-wrap">
                                 <span className="truncate max-w-[180px]">{idn.displayName}</span>
-                                {idn.isAccount && (
-                                  <BadgeCheck className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                                {idn.isAccount ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#0F766E] text-white shrink-0">
+                                    {isBn ? 'রেজিস্টার্ড' : 'Registered'}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#F2A007] text-[#1E293B] shrink-0">
+                                    {isBn ? 'গেস্ট' : 'Guest'}
+                                  </span>
                                 )}
                               </div>
                               {aliasList.length > 0 && (
                                 <p
-                                  title={`${isBn ? 'আরও নাম:' : 'Also known as:'} ${aliasList.join(', ')}`}
-                                  className="text-[11px] text-slate-500 truncate max-w-[210px]"
+                                  title={`${isBn ? 'আগের নাম:' : 'Previous names:'} ${aliasList.join(', ')}`}
+                                  className="text-[12px] text-[#6B7280] leading-snug mt-0.5 break-words max-w-[240px]"
                                 >
-                                  <span className="font-semibold text-slate-600">
-                                    {isBn ? 'আরও নাম:' : 'Also known as:'}
-                                  </span>{' '}
-                                  {aliasList.join(', ')}
+                                  {isBn ? 'আগের নাম:' : 'Previous names:'} {aliasList.join(', ')}
                                 </p>
                               )}
                             </div>
@@ -1126,20 +1127,9 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                           </div>
                         </td>
 
-                        {/* Registered/Guest (S5) + Registration Date + Test/Duplicate/Manual Tag */}
+                        {/* Registration Date + Test/Duplicate/Manual Tag */}
                         <td className="py-3.5 px-4">
                           <div className="flex flex-wrap items-center gap-1">
-                            {idn.isAccount ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-teal-50 text-[#0F766E] border border-teal-200">
-                                <UserCheck className="w-3 h-3" />
-                                <span>{isBn ? 'রেজিস্টার্ড' : 'Registered'}</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                                {isBn ? 'গেস্ট' : 'Guest'}
-                              </span>
-                            )}
-
                             {tagMeta && (
                               <span
                                 className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${tagMeta.badgeClass}`}
@@ -1158,6 +1148,10 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                               <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-[#B45309] border border-amber-200">
                                 {isBn ? 'সম্ভাব্য ডুপ্লিকেট' : 'Possible Duplicate'}
                               </span>
+                            )}
+
+                            {!tagMeta && !isTest && !isDupePhone && !(idn.isAccount && regIso) && (
+                              <span className="text-xs text-slate-400">—</span>
                             )}
                           </div>
 
@@ -1367,18 +1361,21 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                           {initial}
                         </div>
                         <div className="min-w-0">
-                          <div className="font-bold text-slate-900 text-xs flex items-center gap-1">
+                          <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5 min-w-0">
                             <span className="truncate">{idn.displayName}</span>
-                            {idn.isAccount && (
-                              <BadgeCheck className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                            {idn.isAccount ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#0F766E] text-white shrink-0">
+                                {isBn ? 'রেজিস্টার্ড' : 'Registered'}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#F2A007] text-[#1E293B] shrink-0">
+                                {isBn ? 'গেস্ট' : 'Guest'}
+                              </span>
                             )}
                           </div>
                           {aliasList.length > 0 && (
-                            <p className="text-[10.5px] text-slate-500 break-words">
-                              <span className="font-semibold text-slate-600">
-                                {isBn ? 'আরও নাম:' : 'Also known as:'}
-                              </span>{' '}
-                              {aliasList.join(', ')}
+                            <p className="text-[12px] text-[#6B7280] leading-snug mt-0.5 break-words">
+                              {isBn ? 'আগের নাম:' : 'Previous names:'} {aliasList.join(', ')}
                             </p>
                           )}
                         </div>
@@ -1401,39 +1398,36 @@ export const AdminCustomers: React.FC<AdminCustomersProps> = ({
                       </span>
                     </div>
 
-                    {/* Badges Strip */}
-                    <div className="flex flex-wrap items-center gap-1">
-                      {idn.isAccount ? (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-[#0F766E] border border-teal-200">
-                          {isBn ? 'রেজিস্টার্ড' : 'Registered'}
-                          {regIso ? ` • ${formatCustDate(regIso, isBn)}` : ''}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                          {isBn ? 'গেস্ট' : 'Guest'}
-                        </span>
-                      )}
+                    {/* Secondary Badges Strip */}
+                    {(tagMeta || isTest || isDupePhone || (idn.isAccount && regIso)) && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {idn.isAccount && regIso && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-50 text-slate-600 border border-slate-200 tabular-nums">
+                            {isBn ? 'নিবন্ধন:' : 'Reg:'} {formatCustDate(regIso, isBn)}
+                          </span>
+                        )}
 
-                      {tagMeta && (
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${tagMeta.badgeClass}`}
-                        >
-                          {isBn ? tagMeta.bn : tagMeta.en}
-                        </span>
-                      )}
+                        {tagMeta && (
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${tagMeta.badgeClass}`}
+                          >
+                            {isBn ? tagMeta.bn : tagMeta.en}
+                          </span>
+                        )}
 
-                      {isTest && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-[#B45309] border border-amber-200">
-                          {isBn ? 'টেস্ট' : 'Test'}
-                        </span>
-                      )}
+                        {isTest && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-[#B45309] border border-amber-200">
+                            {isBn ? 'টেস্ট' : 'Test'}
+                          </span>
+                        )}
 
-                      {isDupePhone && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-[#B45309] border border-amber-200">
-                          {isBn ? 'সম্ভাব্য ডুপ্লিকেট' : 'Duplicate'}
-                        </span>
-                      )}
-                    </div>
+                        {isDupePhone && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-[#B45309] border border-amber-200">
+                            {isBn ? 'সম্ভাব্য ডুপ্লিকেট' : 'Duplicate'}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {/* Masked Contact Box */}
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 space-y-1 text-xs">

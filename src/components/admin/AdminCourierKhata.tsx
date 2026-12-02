@@ -52,9 +52,10 @@ interface AdminCourierKhataProps {
   onLogActivity?: (action: string, details: string, orderId?: string) => void;
   onDirtyStateChange?: (dirty: boolean) => void;
   onNavigateToIntegration?: () => void;
+  initialCourierFilter?: KhataCourierTab | null;
 }
 
-type KhataCourierTab = 'all' | 'steadfast' | 'pathao' | 'redx' | 'carrybee';
+export type KhataCourierTab = 'all' | 'steadfast' | 'pathao' | 'redx' | 'carrybee';
 type KhataWorkspaceTab =
   | 'held_orders'
   | 'running_parcels'
@@ -117,6 +118,7 @@ export const AdminCourierKhata: React.FC<AdminCourierKhataProps> = ({
   onLogActivity,
   onDirtyStateChange,
   onNavigateToIntegration,
+  initialCourierFilter = null,
 }) => {
   const { hubStatusMap } = useCourierIntegrationStatus();
   const connectedCouriers = useMemo(
@@ -131,7 +133,15 @@ export const AdminCourierKhata: React.FC<AdminCourierKhataProps> = ({
     [connectedCouriers]
   );
 
-  const [selectedCourierTab, setSelectedCourierTab] = useState<KhataCourierTab>('all');
+  const [selectedCourierTab, setSelectedCourierTab] = useState<KhataCourierTab>(
+    initialCourierFilter || 'all'
+  );
+
+  React.useEffect(() => {
+    if (initialCourierFilter) {
+      setSelectedCourierTab(initialCourierFilter);
+    }
+  }, [initialCourierFilter]);
   const [workspaceTab, setWorkspaceTab] = useState<KhataWorkspaceTab>('held_orders');
   const [periodFilter, setPeriodFilter] = useState<PeriodFilterKey>('all_time');
   const [agingFilter, setAgingFilter] = useState<AgingFilterKey>('all');

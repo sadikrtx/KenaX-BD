@@ -2,13 +2,13 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import {
-  OrderProtectionAction,
-  OrderProtectionDeviceLink,
-  OrderProtectionInvalidSignal,
-  OrderProtectionOverride,
-  OrderProtectionRule,
-  OrderProtectionSettings,
-  OrderProtectionState,
+  type OrderProtectionAction,
+  type OrderProtectionDeviceLink,
+  type OrderProtectionInvalidSignal,
+  type OrderProtectionOverride,
+  type OrderProtectionRule,
+  type OrderProtectionSettings,
+  type OrderProtectionState,
   DEFAULT_ORDER_PROTECTION_SETTINGS,
   DEFAULT_ORDER_PROTECTION_TEXTS,
   createEmptyOrderProtectionState,

@@ -1,44 +1,80 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  CreditCard,
-  CheckCircle2,
-  Clock,
-  Search,
-  User,
-  Phone,
-  MapPin,
-  Copy,
-  Check,
-  Eye,
-  ShieldCheck,
   AlertCircle,
-  Download,
-  ShoppingBag,
-  X,
-  FileText,
-  Truck,
-  Sparkles,
+  ArrowLeft,
+  Ban,
+  BarChart3,
+  Calendar,
+  Check,
   CheckCheck,
-  SlidersHorizontal,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  RotateCcw,
+  Clock,
+  Copy,
+  CreditCard,
+  Download,
+  Eye,
+  FileText,
+  Filter,
+  History,
   Info,
-  ArrowLeft,
-  Calendar,
-  BarChart3,
+  MapPin,
   Package,
+  Phone,
+  Plus,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  SlidersHorizontal,
+  Sparkles,
+  Truck,
+  Undo2,
+  User,
+  X,
 } from 'lucide-react';
-import { Order, UserRole, StaffUser, SiteSettings } from '../../types';
+import type {
+  AdvanceGateway,
+  AdvanceSource,
+  Order,
+  SiteSettings,
+  StaffUser,
+  UserRole,
+} from '../../types';
 import { ClickableOrderId } from '../common/ClickableOrderId';
-import { OrderSourceBadge } from '../common/OrderSourceBadge';
 import { useLanguage } from '../../context/LanguageContext';
-import { saveSettingsToDB } from '../../lib/firebase';
+import { saveSettingsToDB, updateOrderInDB } from '../../lib/firebase';
+import { hasPermission } from '../../lib/permissions';
+import { triggerWhatsAppEvent } from '../../lib/whatsappService';
+import { triggerSuperAdminAuditAlert } from '../../lib/emailService';
 import {
   patchMasterPaymentOptions,
   resolveMasterPaymentOptions,
   type MasterPaymentOptions,
 } from '../../utils/paymentOptionsMaster';
+import { isTestOrderRecord } from '../../utils/codCollectionEngine';
+import {
+  buildNormalizedAdvanceRecords,
+  CANONICAL_ADVANCE_GATEWAYS,
+  cancelAdvanceEntry,
+  computeAdvanceSummaryMetrics,
+  createManualAdvanceEntry,
+  findDuplicateAdvanceTrxId,
+  getActiveVerifiedAdvanceTotalForOrder,
+  getAdvanceGatewayLabel,
+  getAdvanceSourceLabel,
+  getAdvanceStatusLabel,
+  getSuggestedManualAdvanceAmount,
+  isCashAdvanceGateway,
+  isOrderTerminalCancelledOrReturned,
+  isWalletAdvanceGateway,
+  refundAdvanceEntry,
+  resolveStaffActor,
+  verifyAdvanceEntry,
+  type AdvanceDisplayStatus,
+  type NormalizedAdvanceRecord,
+} from '../../utils/advancePaymentEngine';
 
 interface AdminDeliveryAdvanceProps {
   orders: Order[];
@@ -49,20 +85,40 @@ interface AdminDeliveryAdvanceProps {
     courier?: string,
     tracking?: string
   ) => void;
+  onUpdateOrder?: (orderId: string, updates: Partial<Order>) => void | Promise<void>;
+  onOpenOrderDetails?: (order: Order) => void;
   onOpenInvoice?: (order: Order) => void;
+  onRecordAuditLog?: (
+    action: string,
+    module: string,
+    targetId: string,
+    details: string,
+    meta?: Record<string, any>
+  ) => void;
   currentRole: UserRole;
   currentStaff: StaffUser | null;
+  effectivePermissions?: string[];
   settings?: SiteSettings;
-  onUpdateSettings?: (settings: SiteSettings) => void;
+  onUpdateSettings?: (settings: SiteSettings) => void | Promise<void>;
 }
 
-type AdvanceViewTab = 'all' | 'delivery' | 'full' | 'pending' | 'verified' | 'landing_settings';
+type AdvanceViewTab =
+  | 'all'
+  | 'delivery'
+  | 'full'
+  | 'pending'
+  | 'verified'
+  | 'adjusted'
+  | 'refunded'
+  | 'cancelled'
+  | 'landing_settings';
+
 type DateRangeFilter = 'all' | 'today' | 'week' | 'month';
+type SourceFilter = 'all' | AdvanceSource;
 type SortOption = 'newest' | 'amount_desc' | 'amount_asc';
 
 const DHAKA_TZ = 'Asia/Dhaka';
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
-const CANONICAL_GATEWAYS = ['bKash', 'Nagad', 'Rocket', 'Bank Transfer'] as const;
 
 function toBnDigits(input: string | number): string {
   return String(input).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
@@ -160,90 +216,9 @@ function formatWaitDuration(isoString: string | undefined, isBn: boolean): strin
   return isBn ? `${formatNumber(Math.max(1, mins), true)} মিনিট` : `${Math.max(1, mins)}m`;
 }
 
-function normalizeGatewayName(method: string | undefined): string {
-  const raw = String(method || '').trim();
-  const lower = raw.toLowerCase();
-  if (lower.includes('bkash')) return 'bKash';
-  if (lower.includes('nagad')) return 'Nagad';
-  if (lower.includes('rocket')) return 'Rocket';
-  if (lower.includes('bank') || lower.includes('transfer') || lower.includes('card') || lower.includes('ssl')) {
-    return 'Bank Transfer';
-  }
-  if (lower.includes('upay')) return 'Upay';
-  return raw || 'Bank Transfer';
-}
-
-function isDeliveryAdvanceOrder(o: Order): boolean {
-  if (o.paymentOptionType === 'delivery_only') return true;
-  if (o.paymentMethod === 'Delivery Charge Only') return true;
-  if (
-    o.paymentOptionType !== 'full' &&
-    o.paymentOptionType !== 'cod' &&
-    o.paidAmount !== undefined &&
-    o.paidAmount > 0 &&
-    o.paidAmount === o.deliveryCharge &&
-    o.deliveryCharge > 0
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function isFullAdvanceOrder(o: Order): boolean {
-  if (o.paymentOptionType === 'full') return true;
-  if (o.paidAmount !== undefined && o.paidAmount >= o.totalAmount && o.totalAmount > 0) {
-    return true;
-  }
-  if (
-    o.paymentMethod !== 'Cash on Delivery' &&
-    o.paymentMethod !== 'Delivery Charge Only' &&
-    o.paymentOptionType !== 'delivery_only' &&
-    o.paymentOptionType !== 'cod' &&
-    (o.transactionId || (o.paidAmount && o.paidAmount > (o.deliveryCharge || 0)))
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function isAnyAdvanceOrder(o: Order): boolean {
-  return isDeliveryAdvanceOrder(o) || isFullAdvanceOrder(o);
-}
-
-function isAdvanceVerified(o: Order): boolean {
-  return o.paymentStatus === 'Verified' || o.paymentStatus === 'Paid';
-}
-
-function isAdvanceFailedOrRefunded(o: Order): boolean {
-  return (
-    o.paymentStatus === 'Failed' ||
-    o.paymentStatus === 'Refunded' ||
-    o.orderStatus === 'Cancelled' ||
-    o.orderStatus === 'Returned' ||
-    o.orderStatus === 'Rejected' ||
-    o.orderStatus === 'Fake Order'
-  );
-}
-
-function isAdvancePendingVerification(o: Order): boolean {
-  if (isAdvanceVerified(o) || isAdvanceFailedOrRefunded(o)) return false;
-  return (
-    o.paymentStatus === 'Pending Verification' ||
-    o.paymentStatus === 'Pending' ||
-    o.paymentStatus !== 'Verified'
-  );
-}
-
-function getAdvanceAmount(o: Order): number {
-  if (o.paidAmount !== undefined && o.paidAmount > 0) return Number(o.paidAmount);
-  if (isDeliveryAdvanceOrder(o)) return Number(o.deliveryCharge || 0);
-  return Number(o.totalAmount || 0);
-}
-
-function getAdvanceLinkedCodDue(o: Order): number {
-  if (isFullAdvanceOrder(o)) return 0;
-  if (o.dueAmount !== undefined) return Math.max(0, Number(o.dueAmount));
-  return Math.max(0, Number(o.totalAmount || 0) - getAdvanceAmount(o));
+function gatewayToFilterKey(gw: AdvanceGateway): string {
+  if (gw === 'Bank Transfer') return 'bank';
+  return gw.toLowerCase();
 }
 
 function csvEscape(val: string | number | undefined | null): string {
@@ -255,10 +230,10 @@ function csvEscape(val: string | number | undefined | null): string {
 }
 
 /* ============================================================================
- * C1: Advance Type & Verification Split Donut Chart
+ * C1: Advance Type Split Donut Chart (clean type breakdown — no mixed totals row)
  * ========================================================================== */
 interface DonutSlice {
-  id: 'delivery' | 'full' | 'pending' | 'failed';
+  id: 'delivery' | 'full' | 'pending' | 'refunded';
   label: string;
   value: number;
   count: number;
@@ -267,11 +242,10 @@ interface DonutSlice {
 
 const AdvanceSplitDonutChart: React.FC<{
   slices: DonutSlice[];
-  verifiedCount: number;
   activeTab: AdvanceViewTab;
-  onSelectSlice: (id: 'delivery' | 'full' | 'pending') => void;
+  onSelectSlice: (id: 'delivery' | 'full' | 'pending' | 'refunded') => void;
   isBn: boolean;
-}> = ({ slices, verifiedCount, activeTab, onSelectSlice, isBn }) => {
+}> = ({ slices, activeTab, onSelectSlice, isBn }) => {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   const nonZeroSlices = slices.filter((s) => s.value > 0);
@@ -298,23 +272,17 @@ const AdvanceSplitDonutChart: React.FC<{
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-          {isBn ? 'অগ্রিম ধরন ও যাচাই বিভাজন' : 'Advance Type & Verification Split'}
+          {isBn ? 'অগ্রিম ধরন বিভাজন' : 'Advance Type Split'}
         </h3>
-        {hasData && (
-          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            {isBn ? 'ফিল্টার করতে অংশে ক্লিক করুন' : 'Click a slice to filter'}
-          </span>
-        )}
       </div>
 
       <div className="flex flex-col sm:flex-row items-center gap-5">
-        {/* Donut SVG (real ring even at zero) */}
         <div className="relative w-[168px] h-[168px] shrink-0">
           <svg
             viewBox={`0 0 ${size} ${size}`}
             className="w-full h-full -rotate-90"
             role="img"
-            aria-label={isBn ? 'অগ্রিম ধরন ও যাচাই বিভাজন' : 'Advance Type & Verification Split'}
+            aria-label={isBn ? 'অগ্রিম ধরন বিভাজন' : 'Advance Type Split'}
           >
             <circle
               cx={size / 2}
@@ -326,7 +294,6 @@ const AdvanceSplitDonutChart: React.FC<{
               strokeWidth={strokeWidth}
             />
             {segments.map((seg) => {
-              const isClickable = seg.id === 'delivery' || seg.id === 'full' || seg.id === 'pending';
               const isSelected = activeTab === seg.id;
               const isHovered = hoveredId === seg.id;
               return (
@@ -341,18 +308,15 @@ const AdvanceSplitDonutChart: React.FC<{
                   strokeDasharray={`${seg.dashLength} ${circumference}`}
                   strokeDashoffset={seg.dashOffset}
                   strokeLinecap="butt"
-                  className={isClickable ? 'cursor-pointer transition-all duration-150' : 'transition-all duration-150'}
+                  className="cursor-pointer transition-all duration-150"
                   onMouseEnter={() => setHoveredId(seg.id)}
                   onMouseLeave={() => setHoveredId(null)}
-                  onClick={() => {
-                    if (isClickable) onSelectSlice(seg.id as 'delivery' | 'full' | 'pending');
-                  }}
+                  onClick={() => onSelectSlice(seg.id)}
                 />
               );
             })}
           </svg>
 
-          {/* Center Total */}
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3 pointer-events-none">
             <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
               {hoveredSlice
@@ -367,65 +331,46 @@ const AdvanceSplitDonutChart: React.FC<{
           </div>
         </div>
 
-        {/* Legend + Zero State Notice */}
-        <div className="flex-1 w-full space-y-2">
-          {!hasData && (
-            <div className="rounded-xl bg-[#FFF9EC] dark:bg-slate-800/70 border border-[#EAE0C8] dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300">
-              {isBn
-                ? 'এই সময়সীমায় এখনো কোনো অগ্রিম লেনদেন নেই।'
-                : 'No advance transactions in this date range yet.'}
-            </div>
-          )}
-
-          <div className="space-y-1.5">
-            {slices.map((s) => {
-              const canFilter = hasData && s.value > 0 && (s.id === 'delivery' || s.id === 'full' || s.id === 'pending');
-              const isSelected = activeTab === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  disabled={!canFilter}
-                  onClick={() => {
-                    if (canFilter) onSelectSlice(s.id as 'delivery' | 'full' | 'pending');
-                  }}
-                  onMouseEnter={() => s.value > 0 && setHoveredId(s.id)}
-                  onMouseLeave={() => setHoveredId(null)}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                    isSelected
-                      ? 'bg-[#FFF9EC] dark:bg-slate-800 border border-[#0F766E]'
-                      : 'border border-transparent'
-                  } ${canFilter ? 'hover:bg-[#FFF9EC] dark:hover:bg-slate-800 cursor-pointer' : 'cursor-default'}`}
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: s.color }}
-                    />
-                    <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
-                      {s.label}
-                    </span>
+        <div className="flex-1 w-full space-y-1.5">
+          {slices.map((s) => {
+            const canFilter = hasData && s.value > 0;
+            const isSelected = activeTab === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                disabled={!canFilter}
+                onClick={() => {
+                  if (canFilter) onSelectSlice(s.id);
+                }}
+                onMouseEnter={() => s.value > 0 && setHoveredId(s.id)}
+                onMouseLeave={() => setHoveredId(null)}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                  isSelected
+                    ? 'bg-[#FFF9EC] dark:bg-slate-800 border border-[#0F766E]'
+                    : 'border border-transparent'
+                } ${canFilter ? 'hover:bg-[#FFF9EC] dark:hover:bg-slate-800 cursor-pointer' : 'cursor-default'}`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                    {s.label}
                   </span>
-                  <span className="flex items-center gap-2 shrink-0 tabular-nums">
-                    <span className="text-slate-500 dark:text-slate-400">
-                      {isBn ? `${formatNumber(s.count, true)}টি` : s.count}
-                    </span>
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      {formatTaka(s.value, isBn)}
-                    </span>
+                </span>
+                <span className="flex items-center gap-2 shrink-0 tabular-nums">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {isBn ? `${formatNumber(s.count, true)}টি` : s.count}
                   </span>
-                </button>
-              );
-            })}
-
-            {/* Verified Summary Row in Legend */}
-            <div className="pt-1.5 mt-1 border-t border-[#EAE0C8]/70 dark:border-slate-800 flex items-center justify-between px-2.5 text-xs text-slate-600 dark:text-slate-400">
-              <span className="font-semibold">{isBn ? 'মোট যাচাইকৃত' : 'Total Verified'}</span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                {isBn ? `${formatNumber(verifiedCount, true)}টি অর্ডার` : `${verifiedCount} orders`}
-              </span>
-            </div>
-          </div>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {formatTaka(s.value, isBn)}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -433,10 +378,11 @@ const AdvanceSplitDonutChart: React.FC<{
 };
 
 /* ============================================================================
- * C2: Advance Collections by Payment Gateway Bar Chart + Per-Gateway Totals List
+ * C2: Advance Collections by Gateway Bar Chart (includes ক্যাশ, no cryptic badge)
  * ========================================================================== */
 interface GatewayRow {
-  gateway: string;
+  gateway: AdvanceGateway;
+  label: string;
   filterKey: string;
   amount: number;
   count: number;
@@ -454,7 +400,6 @@ const AdvanceGatewayBarChart: React.FC<{
     ? rows.reduce((best, cur) => (cur.amount > best.amount ? cur : best), rows[0]).gateway
     : null;
 
-  // Compute clean ৳ axis ticks when data exists
   const niceMax = hasData
     ? (() => {
         const mag = Math.pow(10, Math.floor(Math.log10(Math.max(maxVal, 10))));
@@ -466,25 +411,16 @@ const AdvanceGatewayBarChart: React.FC<{
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-          {isBn ? 'গেটওয়ে অনুযায়ী অগ্রিম সংগ্রহ' : 'Advance Collections by Gateway'}
+          {isBn ? 'মাধ্যম অনুযায়ী অগ্রিম সংগ্রহ' : 'Advance Collections by Gateway'}
         </h3>
-        <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-[#0F766E] dark:text-teal-400">
-          {isBn ? 'শুধু অগ্রিম' : 'Advances Only'}
-        </span>
       </div>
 
-      {!hasData && (
-        <div className="mb-3 rounded-xl bg-[#FFF9EC] dark:bg-slate-800/70 border border-[#EAE0C8] dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300">
-          {isBn
-            ? 'এই সময়সীমায় কোনো গেটওয়ে অগ্রিম সংগ্রহ নেই।'
-            : 'No advance gateway collections in this date range.'}
-        </div>
-      )}
-
-      {/* Horizontal Bars (labelled zero bars when empty, real ৳ bars when populated) */}
-      <div className="space-y-3">
+      <div className="space-y-2.5">
         {rows.map((row) => {
-          const pct = hasData && niceMax > 0 ? Math.max(row.amount > 0 ? 4 : 0, (row.amount / niceMax) * 100) : 0;
+          const pct =
+            hasData && niceMax > 0
+              ? Math.max(row.amount > 0 ? 4 : 0, (row.amount / niceMax) * 100)
+              : 0;
           const isTop = topGateway === row.gateway && row.amount > 0;
           const isSelected = gatewayFilter === row.filterKey;
 
@@ -500,10 +436,16 @@ const AdvanceGatewayBarChart: React.FC<{
               }}
               className={`w-full text-left space-y-1 rounded-lg p-1 -m-1 transition-colors ${
                 isSelected ? 'bg-[#FFF9EC] dark:bg-slate-800' : ''
-              } ${hasData && row.amount > 0 ? 'hover:bg-[#FFF9EC]/70 dark:hover:bg-slate-800/60 cursor-pointer' : 'cursor-default'}`}
+              } ${
+                hasData && row.amount > 0
+                  ? 'hover:bg-[#FFF9EC]/70 dark:hover:bg-slate-800/60 cursor-pointer'
+                  : 'cursor-default'
+              }`}
             >
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-800 dark:text-slate-100">{row.gateway}</span>
+                <span className="font-bold text-slate-800 dark:text-slate-100">
+                  {row.label}
+                </span>
                 <span className="font-bold text-slate-900 dark:text-white tabular-nums">
                   {formatTaka(row.amount, isBn)}
                 </span>
@@ -521,7 +463,6 @@ const AdvanceGatewayBarChart: React.FC<{
           );
         })}
 
-        {/* ৳ X-Axis Scale when data exists */}
         {hasData && niceMax > 0 && (
           <div className="flex items-center justify-between text-[10px] font-medium text-slate-400 dark:text-slate-500 pt-1 border-t border-[#EAE0C8]/60 dark:border-slate-800 tabular-nums">
             <span>{formatTaka(0, isBn)}</span>
@@ -531,23 +472,24 @@ const AdvanceGatewayBarChart: React.FC<{
         )}
       </div>
 
-      {/* Per-Gateway Totals Text List (always readable, even at 0) */}
       <div className="mt-4 pt-3 border-t border-[#EAE0C8] dark:border-slate-800">
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {rows.map((row) => (
             <div
               key={`${row.gateway}-summary`}
               className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FFF9EC]/70 dark:bg-slate-800/60 border border-[#EAE0C8]/70 dark:border-slate-800 text-[11px]"
             >
               <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
-                {row.gateway}
+                {row.label}
               </span>
               <span className="tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
                 <span className="text-slate-400 dark:text-slate-500">
                   {isBn ? `${formatNumber(row.count, true)}টি` : row.count}
                 </span>
                 {' · '}
-                <strong className="text-slate-900 dark:text-white">{formatTaka(row.amount, isBn)}</strong>
+                <strong className="text-slate-900 dark:text-white">
+                  {formatTaka(row.amount, isBn)}
+                </strong>
               </span>
             </div>
           ))}
@@ -558,7 +500,7 @@ const AdvanceGatewayBarChart: React.FC<{
 };
 
 /* ============================================================================
- * C3: Daily Advance Collection Trend Chart (Verified vs Pending Verification)
+ * C3: Daily Advance Collection Trend Chart
  * ========================================================================== */
 interface DailyAdvancePoint {
   dateKey: string;
@@ -706,10 +648,15 @@ const DailyAdvanceTrendChart: React.FC<{
 
           {data.map((d, idx) => {
             const cx = padLeft + slotW * idx + slotW / 2;
-            const vH = d.verifiedAmount > 0 ? Math.max(3, (d.verifiedAmount / niceMax) * plotH) : 0;
-            const pH = d.pendingAmount > 0 ? Math.max(3, (d.pendingAmount / niceMax) * plotH) : 0;
+            const vH =
+              d.verifiedAmount > 0 ? Math.max(3, (d.verifiedAmount / niceMax) * plotH) : 0;
+            const pH =
+              d.pendingAmount > 0 ? Math.max(3, (d.pendingAmount / niceMax) * plotH) : 0;
             const showDate =
-              data.length <= 8 || idx === 0 || idx === data.length - 1 || idx % Math.ceil(data.length / 6) === 0;
+              data.length <= 8 ||
+              idx === 0 ||
+              idx === data.length - 1 ||
+              idx % Math.ceil(data.length / 6) === 0;
 
             return (
               <g
@@ -725,7 +672,6 @@ const DailyAdvanceTrendChart: React.FC<{
                   height={plotH + padBottom}
                   fill="transparent"
                 />
-                {/* Verified bar (Deep Teal) */}
                 {vH > 0 && (
                   <rect
                     x={cx - pairBarW - 1.5}
@@ -737,7 +683,6 @@ const DailyAdvanceTrendChart: React.FC<{
                     fillOpacity={hoveredIdx === idx ? 1 : 0.9}
                   />
                 )}
-                {/* Pending Verification bar (Muted Amber) */}
                 {pH > 0 && (
                   <rect
                     x={cx + 1.5}
@@ -773,68 +718,214 @@ const DailyAdvanceTrendChart: React.FC<{
  * ========================================================================== */
 export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
   orders,
-  onVerifyPayment,
+  onUpdateOrder,
+  onOpenOrderDetails,
   onOpenInvoice,
+  onRecordAuditLog,
+  currentRole,
+  currentStaff,
+  effectivePermissions,
   settings,
   onUpdateSettings,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
 
+  const canVerifyAdvance = useMemo(
+    () =>
+      hasPermission(
+        currentRole,
+        effectivePermissions ?? currentStaff?.permissions,
+        'payments.verify'
+      ),
+    [currentRole, effectivePermissions, currentStaff?.permissions]
+  );
+
+  // Filters & view state
   const [activeTab, setActiveTab] = useState<AdvanceViewTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [gatewayFilter, setGatewayFilter] = useState<string>('all');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [dateFilter, setDateFilter] = useState<DateRangeFilter>('all');
   const [sortBy, setSortBy] = useState<SortOption>('newest');
   const [chartsOpen, setChartsOpen] = useState<boolean>(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
-  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  // Action feedback banner
+  const [bannerFeedback, setBannerFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Detail modal state (tracks `${order.id}::${entry.id}` so live `orders` state refreshes it automatically)
+  const [selectedRecordKey, setSelectedRecordKey] = useState<string | null>(null);
+  const [busyRecordKey, setBusyRecordKey] = useState<string | null>(null);
+
+  // Manual Entry Modal state ("অগ্রিম যোগ করুন")
+  const [showManualModal, setShowManualModal] = useState(false);
+  const [manualOrderQuery, setManualOrderQuery] = useState('');
+  const [manualOrderId, setManualOrderId] = useState<string>('');
+  const [manualType, setManualType] = useState<'delivery_only' | 'full'>('delivery_only');
+  const [manualAmount, setManualAmount] = useState<string>('');
+  const [manualGateway, setManualGateway] = useState<AdvanceGateway>('bKash');
+  const [manualSenderNumber, setManualSenderNumber] = useState('');
+  const [manualTrxId, setManualTrxId] = useState('');
+  const [manualNote, setManualNote] = useState('');
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [manualSubmitting, setManualSubmitting] = useState(false);
+
+  // Cancel ("বাতিল করুন") Modal state
+  const [cancelTarget, setCancelTarget] = useState<NormalizedAdvanceRecord | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+
+  // Refund ("ফেরত দিন") Modal state
+  const [refundTarget, setRefundTarget] = useState<NormalizedAdvanceRecord | null>(null);
+  const [refundGateway, setRefundGateway] = useState<AdvanceGateway>('bKash');
+  const [refundNumber, setRefundNumber] = useState('');
+  const [refundTrxId, setRefundTrxId] = useState('');
+  const [refundNote, setRefundNote] = useState('');
+  const [refundError, setRefundError] = useState<string | null>(null);
+  const [refundSubmitting, setRefundSubmitting] = useState(false);
+
+  // Payment Option Settings save feedback state
+  const [settingsSaveState, setSettingsSaveState] = useState<
+    { status: 'idle' | 'saving' | 'saved' | 'error'; text?: string }
+  >({ status: 'idle' });
+
   const masterPaymentOptions = useMemo(
     () => resolveMasterPaymentOptions(settings),
     [settings]
   );
 
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setBannerFeedback({ type, text });
+    if (type === 'success') {
+      setTimeout(() => {
+        setBannerFeedback((cur) => (cur?.text === text ? null : cur));
+      }, 4500);
+    }
+  };
+
+  const persistOrderUpdates = async (orderId: string, updates: Partial<Order>) => {
+    if (onUpdateOrder) {
+      await Promise.resolve(onUpdateOrder(orderId, updates));
+    } else {
+      await updateOrderInDB(orderId, updates);
+    }
+  };
+
   const handleToggleMasterPaymentOption = async (
     key: keyof MasterPaymentOptions,
     checked: boolean
   ) => {
-    const baseSettings = settings || ({} as SiteSettings);
-    const updated = patchMasterPaymentOptions(baseSettings, { [key]: checked });
-    if (onUpdateSettings) {
-      await Promise.resolve(onUpdateSettings(updated));
-    } else {
-      await saveSettingsToDB(updated);
+    setSettingsSaveState({
+      status: 'saving',
+      text: isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...',
+    });
+    try {
+      const baseSettings = settings || ({} as SiteSettings);
+      const updated = patchMasterPaymentOptions(baseSettings, { [key]: checked });
+      const patchOnly: Partial<SiteSettings> = {
+        enableCod: updated.enableCod,
+        enableDeliveryOnlyPayment: updated.enableDeliveryOnlyPayment,
+        enableFullPayment: updated.enableFullPayment,
+      };
+      if (onUpdateSettings) {
+        await Promise.resolve(onUpdateSettings(patchOnly as SiteSettings));
+      } else {
+        await saveSettingsToDB(updated);
+      }
+      setSettingsSaveState({
+        status: 'saved',
+        text: isBn ? 'সংরক্ষিত হয়েছে' : 'Saved',
+      });
+      setTimeout(() => {
+        setSettingsSaveState((cur) => (cur.status === 'saved' ? { status: 'idle' } : cur));
+      }, 3000);
+    } catch (err: any) {
+      setSettingsSaveState({
+        status: 'error',
+        text: err?.message || (isBn ? 'সংরক্ষণ ব্যর্থ হয়েছে।' : 'Failed to save.'),
+      });
     }
   };
 
-  const safeOrders = useMemo(() => (Array.isArray(orders) ? orders : []), [orders]);
+  const safeOrders = useMemo(
+    () => (Array.isArray(orders) ? orders : []).filter((o) => Boolean(o && o.id && !isTestOrderRecord(o))),
+    [orders]
+  );
 
-  // All advance orders across all dates (used to distinguish true empty state vs filtered empty state)
-  const allAdvanceOrders = useMemo(
-    () => safeOrders.filter((o) => isAnyAdvanceOrder(o)),
+  // Eligible unpaid / partially paid non-test orders for Manual Advance Entry
+  const manualEligibleOrders = useMemo(() => {
+    const q = manualOrderQuery.trim().toLowerCase();
+    return safeOrders
+      .filter((o) => {
+        if (isOrderTerminalCancelledOrReturned(o)) return false;
+        const total = Math.max(0, Math.round(Number(o.totalAmount || 0)));
+        const activeVerified = getActiveVerifiedAdvanceTotalForOrder(o);
+        const codPaid =
+          o.paymentStatus === 'Paid' || Number(o.codCollectedAmount || 0) >= total;
+        if (codPaid && activeVerified >= total) return false;
+        return total - activeVerified > 0;
+      })
+      .filter((o) => {
+        if (!q) return true;
+        return (
+          o.id.toLowerCase().includes(q) ||
+          (o.customerName || '').toLowerCase().includes(q) ||
+          (o.customerMobile || '').toLowerCase().includes(q) ||
+          (o.deliveryMobile || '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 25);
+  }, [safeOrders, manualOrderQuery]);
+
+  const selectedManualOrder = useMemo(
+    () => safeOrders.find((o) => o.id === manualOrderId) || null,
+    [safeOrders, manualOrderId]
+  );
+
+  // Live duplicate TrxID detection inside Manual Advance form
+  const manualDuplicateCollision = useMemo(() => {
+    if (isCashAdvanceGateway(manualGateway) || !manualTrxId.trim()) return null;
+    return findDuplicateAdvanceTrxId(manualTrxId, safeOrders);
+  }, [manualGateway, manualTrxId, safeOrders]);
+
+  // All normalized advance records (test orders excluded)
+  const allAdvanceRecords = useMemo(
+    () => buildNormalizedAdvanceRecords(safeOrders),
     [safeOrders]
   );
 
-  // Freshness timestamp: latest updatedAt / paymentVerifiedAt / createdAt across orders, or current render time
+  const selectedRecord = useMemo(
+    () =>
+      selectedRecordKey
+        ? allAdvanceRecords.find((r) => r.key === selectedRecordKey) || null
+        : null,
+    [allAdvanceRecords, selectedRecordKey]
+  );
+
+  // Freshness timestamp
   const lastUpdatedText = useMemo(() => {
     let latestTs = 0;
-    allAdvanceOrders.forEach((o) => {
-      [o.paymentVerifiedAt, o.updatedAt, o.createdAt].forEach((iso) => {
-        if (!iso) return;
-        const t = new Date(iso).getTime();
-        if (!Number.isNaN(t) && t > latestTs) latestTs = t;
-      });
+    allAdvanceRecords.forEach((r) => {
+      [r.entry.verifiedAt, r.entry.recordedAt, r.order.updatedAt, r.order.createdAt].forEach(
+        (iso) => {
+          if (!iso) return;
+          const t = new Date(iso).getTime();
+          if (!Number.isNaN(t) && t > latestTs) latestTs = t;
+        }
+      );
     });
     const refDate = latestTs > 0 ? new Date(latestTs) : new Date();
     return formatAbsoluteDateTime(refDate, isBn);
-  }, [allAdvanceOrders, isBn]);
+  }, [allAdvanceRecords, isBn]);
 
-  // Date-scoped advance orders (drives KPI cards, charts, and ledger consistently — Fix 9)
-  const dateScopedOrders = useMemo(() => {
-    if (dateFilter === 'all') return allAdvanceOrders;
-
+  // Date-scoped advance records
+  const dateScopedRecords = useMemo(() => {
+    if (dateFilter === 'all') return allAdvanceRecords;
     const todayKey = getDhakaDateKey(new Date());
     const [ty, tm, td] = todayKey.split('-').map(Number);
 
@@ -847,12 +938,12 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
       minKey = `${ty}-${String(tm).padStart(2, '0')}-01`;
     }
 
-    return allAdvanceOrders.filter((o) => {
-      const k = getDhakaDateKey(o.createdAt);
+    return allAdvanceRecords.filter((r) => {
+      const k = getDhakaDateKey(r.entry.recordedAt || r.order.createdAt);
       if (!k) return false;
       return k >= minKey && k <= todayKey;
     });
-  }, [allAdvanceOrders, dateFilter]);
+  }, [allAdvanceRecords, dateFilter]);
 
   const dateRangeLabel = useMemo(() => {
     if (dateFilter === 'today') return isBn ? 'আজ' : 'Today';
@@ -861,79 +952,45 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
     return isBn ? 'সব তারিখ' : 'All Dates';
   }, [dateFilter, isBn]);
 
-  // Categorized lists within selected date range
-  const deliveryAdvanceOrders = useMemo(
-    () => dateScopedOrders.filter(isDeliveryAdvanceOrder),
-    [dateScopedOrders]
-  );
-  const fullAdvanceOrders = useMemo(
-    () => dateScopedOrders.filter(isFullAdvanceOrder),
-    [dateScopedOrders]
-  );
-  const verifiedOrders = useMemo(
-    () => dateScopedOrders.filter(isAdvanceVerified),
-    [dateScopedOrders]
-  );
-  const pendingOrders = useMemo(
-    () => dateScopedOrders.filter(isAdvancePendingVerification),
-    [dateScopedOrders]
-  );
-  const failedOrders = useMemo(
-    () => dateScopedOrders.filter(isAdvanceFailedOrRefunded),
-    [dateScopedOrders]
+  const metrics = useMemo(
+    () => computeAdvanceSummaryMetrics(dateScopedRecords),
+    [dateScopedRecords]
   );
 
-  // Scoped financial KPIs
-  const metrics = useMemo(() => {
-    const verifiedDeliveryOrders = deliveryAdvanceOrders.filter(isAdvanceVerified);
-    const verifiedFullOrders = fullAdvanceOrders.filter(isAdvanceVerified);
+  // Counts for filter chips
+  const chipCounts = useMemo(() => {
+    let delivery = 0;
+    let full = 0;
+    let pending = 0;
+    let verified = 0;
+    let adjusted = 0;
+    let refunded = 0;
+    let cancelled = 0;
 
-    const verifiedDeliveryTotal = verifiedDeliveryOrders.reduce(
-      (sum, o) => sum + getAdvanceAmount(o),
-      0
-    );
-    const verifiedFullTotal = verifiedFullOrders.reduce(
-      (sum, o) => sum + getAdvanceAmount(o),
-      0
-    );
-    const combinedVerifiedTotal = verifiedDeliveryTotal + verifiedFullTotal;
+    for (const r of dateScopedRecords) {
+      if (r.advanceType === 'delivery_only') delivery += 1;
+      else full += 1;
 
-    const pendingTotal = pendingOrders.reduce((sum, o) => sum + getAdvanceAmount(o), 0);
-    const failedTotal = failedOrders.reduce((sum, o) => sum + getAdvanceAmount(o), 0);
-
-    // COD Due strictly on advance-linked (delivery advance) orders — never store-wide COD
-    const advanceLinkedCodDue = deliveryAdvanceOrders
-      .filter((o) => !isAdvanceFailedOrRefunded(o))
-      .reduce((sum, o) => sum + getAdvanceLinkedCodDue(o), 0);
-
-    // Oldest pending order for pending-age display
-    let oldestPending: Order | null = null;
-    let oldestTs = Infinity;
-    pendingOrders.forEach((o) => {
-      const ts = o.createdAt ? new Date(o.createdAt).getTime() : NaN;
-      if (!Number.isNaN(ts) && ts < oldestTs) {
-        oldestTs = ts;
-        oldestPending = o;
-      }
-    });
+      if (r.displayStatus === 'pending_verification') pending += 1;
+      else if (r.displayStatus === 'verified') verified += 1;
+      else if (r.displayStatus === 'adjusted') adjusted += 1;
+      else if (r.displayStatus === 'refunded') refunded += 1;
+      else if (r.displayStatus === 'cancelled') cancelled += 1;
+    }
 
     return {
-      verifiedDeliveryCount: verifiedDeliveryOrders.length,
-      verifiedDeliveryTotal,
-      verifiedFullCount: verifiedFullOrders.length,
-      verifiedFullTotal,
-      combinedVerifiedTotal,
-      verifiedCount: verifiedOrders.length,
-      pendingTotal,
-      pendingCount: pendingOrders.length,
-      failedTotal,
-      failedCount: failedOrders.length,
-      advanceLinkedCodDue,
-      oldestPending,
+      all: dateScopedRecords.length,
+      delivery,
+      full,
+      pending,
+      verified,
+      adjusted,
+      refunded,
+      cancelled,
     };
-  }, [deliveryAdvanceOrders, fullAdvanceOrders, verifiedOrders, pendingOrders, failedOrders]);
+  }, [dateScopedRecords]);
 
-  // Charts Data (C1 Donut, C2 Gateway Bars + Totals, C3 Daily Trend)
+  // Analytics (C1 Donut, C2 Gateway Bars including ক্যাশ, C3 Daily Trend)
   const analytics = useMemo(() => {
     const donutSlices: DonutSlice[] = [
       {
@@ -957,55 +1014,58 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
         count: metrics.pendingCount,
         color: '#D97706',
       },
-      ...(metrics.failedCount > 0
+      ...(metrics.refundedCount > 0
         ? [
             {
-              id: 'failed' as const,
-              label: isBn ? 'বাতিল / ফেরত' : 'Failed / Refunded',
-              value: metrics.failedTotal,
-              count: metrics.failedCount,
+              id: 'refunded' as const,
+              label: isBn ? 'ফেরত' : 'Refunded',
+              value: metrics.refundedTotal,
+              count: metrics.refundedCount,
               color: '#BE123C',
             },
           ]
         : []),
     ];
 
-    // C2: Canonical gateways always present (labelled zero bars when empty)
-    const gwMap = new Map<string, { filterKey: string; amount: number; count: number }>();
-    CANONICAL_GATEWAYS.forEach((gw) => {
-      const fk = gw === 'Bank Transfer' ? 'bank' : gw.toLowerCase();
-      gwMap.set(gw, { filterKey: fk, amount: 0, count: 0 });
+    const gwMap = new Map<
+      AdvanceGateway,
+      { filterKey: string; amount: number; count: number }
+    >();
+    CANONICAL_ADVANCE_GATEWAYS.forEach((gw) => {
+      gwMap.set(gw, { filterKey: gatewayToFilterKey(gw), amount: 0, count: 0 });
     });
 
-    dateScopedOrders.forEach((o) => {
-      if (isAdvanceFailedOrRefunded(o)) return;
-      const gw = normalizeGatewayName(o.paymentMethod);
-      const fk = gw === 'Bank Transfer' ? 'bank' : gw.toLowerCase();
-      const prev = gwMap.get(gw) || { filterKey: fk, amount: 0, count: 0 };
-      prev.amount += getAdvanceAmount(o);
+    dateScopedRecords.forEach((r) => {
+      if (r.displayStatus === 'cancelled' || r.displayStatus === 'refunded') return;
+      const prev = gwMap.get(r.gateway)!;
+      prev.amount += r.amount;
       prev.count += 1;
-      gwMap.set(gw, prev);
     });
 
-    const gatewayRows: GatewayRow[] = Array.from(gwMap.entries()).map(([gateway, val]) => ({
-      gateway,
-      filterKey: val.filterKey,
-      amount: val.amount,
-      count: val.count,
-    }));
+    const gatewayRows: GatewayRow[] = CANONICAL_ADVANCE_GATEWAYS.map((gw) => {
+      const val = gwMap.get(gw)!;
+      return {
+        gateway: gw,
+        label: getAdvanceGatewayLabel(gw, isBn),
+        filterKey: val.filterKey,
+        amount: val.amount,
+        count: val.count,
+      };
+    });
 
-    // C3: Daily trend (Verified vs Pending Verification)
-    const dailyMap = new Map<string, { verifiedAmount: number; pendingAmount: number }>();
-    dateScopedOrders.forEach((o) => {
-      if (isAdvanceFailedOrRefunded(o)) return;
-      const dateKey = getDhakaDateKey(o.createdAt);
+    const dailyMap = new Map<
+      string,
+      { verifiedAmount: number; pendingAmount: number }
+    >();
+    dateScopedRecords.forEach((r) => {
+      if (r.displayStatus === 'cancelled' || r.displayStatus === 'refunded') return;
+      const dateKey = getDhakaDateKey(r.entry.recordedAt || r.order.createdAt);
       if (!dateKey) return;
-      const amt = getAdvanceAmount(o);
       const prev = dailyMap.get(dateKey) || { verifiedAmount: 0, pendingAmount: 0 };
-      if (isAdvanceVerified(o)) {
-        prev.verifiedAmount += amt;
+      if (r.displayStatus === 'verified' || r.displayStatus === 'adjusted') {
+        prev.verifiedAmount += r.amount;
       } else {
-        prev.pendingAmount += amt;
+        prev.pendingAmount += r.amount;
       }
       dailyMap.set(dateKey, prev);
     });
@@ -1021,59 +1081,61 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
       }));
 
     return { donutSlices, gatewayRows, dailyTrend };
-  }, [dateScopedOrders, metrics, isBn]);
+  }, [dateScopedRecords, metrics, isBn]);
 
-  // Filtered & sorted ledger orders
-  const filteredOrders = useMemo(() => {
+  // Filtered & sorted records
+  const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    return dateScopedOrders
-      .filter((o) => {
-        if (activeTab === 'delivery' && !isDeliveryAdvanceOrder(o)) return false;
-        if (activeTab === 'full' && !isFullAdvanceOrder(o)) return false;
-        if (activeTab === 'pending' && !isAdvancePendingVerification(o)) return false;
-        if (activeTab === 'verified' && !isAdvanceVerified(o)) return false;
+    return dateScopedRecords
+      .filter((r) => {
+        if (activeTab === 'delivery' && r.advanceType !== 'delivery_only') return false;
+        if (activeTab === 'full' && r.advanceType !== 'full') return false;
+        if (activeTab === 'pending' && r.displayStatus !== 'pending_verification') return false;
+        if (activeTab === 'verified' && r.displayStatus !== 'verified') return false;
+        if (activeTab === 'adjusted' && r.displayStatus !== 'adjusted') return false;
+        if (activeTab === 'refunded' && r.displayStatus !== 'refunded') return false;
+        if (activeTab === 'cancelled' && r.displayStatus !== 'cancelled') return false;
 
         if (gatewayFilter !== 'all') {
-          const norm = normalizeGatewayName(o.paymentMethod).toLowerCase();
-          if (gatewayFilter === 'bank') {
-            if (!norm.includes('bank')) return false;
-          } else if (!norm.includes(gatewayFilter.toLowerCase())) {
-            return false;
-          }
+          if (gatewayToFilterKey(r.gateway) !== gatewayFilter.toLowerCase()) return false;
+        }
+
+        if (sourceFilter !== 'all' && r.source !== sourceFilter) {
+          return false;
         }
 
         if (q) {
           const matches =
-            (o.id || '').toLowerCase().includes(q) ||
-            (o.customerName || '').toLowerCase().includes(q) ||
-            (o.customerMobile || '').toLowerCase().includes(q) ||
-            (o.deliveryMobile || '').toLowerCase().includes(q) ||
-            (o.senderMobileNumber || '').toLowerCase().includes(q) ||
-            (o.transactionId || '').toLowerCase().includes(q) ||
-            (o.district || '').toLowerCase().includes(q) ||
-            (o.division || '').toLowerCase().includes(q) ||
-            normalizeGatewayName(o.paymentMethod).toLowerCase().includes(q);
+            r.order.id.toLowerCase().includes(q) ||
+            (r.order.customerName || '').toLowerCase().includes(q) ||
+            (r.order.customerMobile || '').toLowerCase().includes(q) ||
+            (r.order.deliveryMobile || '').toLowerCase().includes(q) ||
+            r.senderNumber.toLowerCase().includes(q) ||
+            r.transactionId.toLowerCase().includes(q) ||
+            (r.entry.note || '').toLowerCase().includes(q) ||
+            r.gateway.toLowerCase().includes(q) ||
+            r.gatewayLabelBn.toLowerCase().includes(q);
           if (!matches) return false;
         }
 
         return true;
       })
       .sort((a, b) => {
-        if (sortBy === 'amount_desc') {
-          return getAdvanceAmount(b) - getAdvanceAmount(a);
-        }
-        if (sortBy === 'amount_asc') {
-          return getAdvanceAmount(a) - getAdvanceAmount(b);
-        }
-        return (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0);
+        if (sortBy === 'amount_desc') return b.amount - a.amount;
+        if (sortBy === 'amount_asc') return a.amount - b.amount;
+        return (
+          (new Date(b.entry.recordedAt || b.order.createdAt || 0).getTime() || 0) -
+          (new Date(a.entry.recordedAt || a.order.createdAt || 0).getTime() || 0)
+        );
       });
-  }, [dateScopedOrders, activeTab, gatewayFilter, searchQuery, sortBy]);
+  }, [dateScopedRecords, activeTab, gatewayFilter, sourceFilter, searchQuery, sortBy]);
 
   const hasActiveFilters =
     (activeTab !== 'all' && activeTab !== 'landing_settings') ||
     searchQuery.trim() !== '' ||
     gatewayFilter !== 'all' ||
+    sourceFilter !== 'all' ||
     dateFilter !== 'all' ||
     sortBy !== 'newest';
 
@@ -1081,6 +1143,7 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
     setActiveTab('all');
     setSearchQuery('');
     setGatewayFilter('all');
+    setSourceFilter('all');
     setDateFilter('all');
     setSortBy('newest');
   };
@@ -1090,195 +1153,435 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
       navigator.clipboard.writeText(val);
       setCopiedKey(val);
       setTimeout(() => setCopiedKey(null), 2000);
-    } catch {
-      // Clipboard may be blocked in restricted contexts
+    } catch {}
+  };
+
+  /* ==========================================================================
+   * ACTION HANDLERS (Manual Add, Verify, Cancel/Reversal, Refund)
+   * ======================================================================== */
+
+  const openManualModal = () => {
+    setManualOrderQuery('');
+    setManualOrderId('');
+    setManualType('delivery_only');
+    setManualAmount('');
+    setManualGateway('bKash');
+    setManualSenderNumber('');
+    setManualTrxId('');
+    setManualNote('');
+    setManualError(null);
+    setShowManualModal(true);
+  };
+
+  const handleSelectManualOrder = (ord: Order) => {
+    setManualOrderId(ord.id);
+    const suggested = getSuggestedManualAdvanceAmount(ord, manualType);
+    setManualAmount(suggested > 0 ? String(suggested) : '');
+    setManualError(null);
+  };
+
+  const handleChangeManualType = (nextType: 'delivery_only' | 'full') => {
+    setManualType(nextType);
+    if (selectedManualOrder) {
+      const suggested = getSuggestedManualAdvanceAmount(selectedManualOrder, nextType);
+      setManualAmount(suggested > 0 ? String(suggested) : '');
     }
   };
 
-  const handleDirectVerify = async (orderId: string) => {
-    setVerifyingId(orderId);
-    try {
-      await onVerifyPayment(orderId);
-      if (selectedOrder && selectedOrder.id === orderId) {
-        const isDeliv = isDeliveryAdvanceOrder(selectedOrder);
-        const paidAmt = getAdvanceAmount(selectedOrder);
-        const dueAmt = isDeliv ? getAdvanceLinkedCodDue(selectedOrder) : 0;
+  const handleSubmitManualAdvance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedManualOrder) {
+      setManualError(isBn ? 'অনুগ্রহ করে একটি অর্ডার নির্বাচন করুন।' : 'Please select an order.');
+      return;
+    }
 
-        setSelectedOrder({
-          ...selectedOrder,
-          paymentStatus: 'Verified',
-          paymentVerifiedAt: new Date().toISOString(),
-          paidAmount: paidAmt,
-          dueAmount: dueAmt,
-        });
-      }
+    const res = createManualAdvanceEntry({
+      order: selectedManualOrder,
+      allOrders: safeOrders,
+      payload: {
+        advanceType: manualType,
+        amount: Number(manualAmount),
+        gateway: manualGateway,
+        senderNumber: manualSenderNumber,
+        transactionId: manualTrxId,
+        note: manualNote,
+      },
+      staff: currentStaff || resolveStaffActor(null, currentRole),
+    });
+
+    if (res.ok === false) {
+      setManualError(isBn ? res.errorBn : res.errorEn);
+      return;
+    }
+
+    setManualSubmitting(true);
+    setManualError(null);
+    try {
+      await persistOrderUpdates(res.orderId, res.orderUpdates);
+      onRecordAuditLog?.(res.auditAction, 'payments', res.orderId, res.auditDetails, {
+        orderId: res.orderId,
+        entityType: 'money',
+        entityId: res.entry.id,
+      });
+      setShowManualModal(false);
+      showToast(
+        'success',
+        isBn
+          ? `অর্ডার #${res.orderId}-এ অগ্রিম যোগ হয়েছে (যাচাই বাকি)।`
+          : `Advance recorded on #${res.orderId} (Pending Verification).`
+      );
+    } catch (err: any) {
+      setManualError(err?.message || (isBn ? 'সংরক্ষণ ব্যর্থ হয়েছে।' : 'Failed to save advance.'));
     } finally {
-      setVerifyingId(null);
+      setManualSubmitting(false);
+    }
+  };
+
+  const handleVerifyRecord = async (record: NormalizedAdvanceRecord) => {
+    setBusyRecordKey(record.key);
+    try {
+      const res = verifyAdvanceEntry({
+        order: record.order,
+        entryId: record.entry.id,
+        allOrders: safeOrders,
+        staff: currentStaff || resolveStaffActor(null, currentRole),
+        canVerify: canVerifyAdvance,
+      });
+
+      if (res.ok === false) {
+        showToast('error', isBn ? res.errorBn : res.errorEn);
+        return;
+      }
+
+      await persistOrderUpdates(res.orderId, res.orderUpdates);
+
+      onRecordAuditLog?.(res.auditAction, 'payments', res.orderId, res.auditDetails, {
+        orderId: res.orderId,
+        entityType: 'money',
+        entityId: res.entry.id,
+      });
+
+      const actor = resolveStaffActor(currentStaff, currentRole);
+      const mergedOrder: Order = { ...record.order, ...res.orderUpdates };
+
+      // Customer & Pinned Admin WhatsApp Notification
+      if (res.triggerWhatsApp) {
+        triggerWhatsAppEvent({
+          event: 'payment_received' as any,
+          order: mergedOrder,
+          staff: actor,
+          customerPhone: record.order.customerMobile || record.order.deliveryMobile,
+          customVariables: {
+            '{{staffName}}': actor.name,
+            '{{staffRole}}': actor.role,
+            '{{paymentMethod}}': record.gateway,
+            '{{trxId}}': record.transactionId || 'Cash',
+            '{{paidAmount}}': String(res.orderUpdates.paidAmount ?? record.amount),
+            '{{dueAmount}}': String(res.orderUpdates.dueAmount ?? 0),
+          },
+        }).catch((waErr) => console.warn('[Advance Verify WhatsApp Error]:', waErr));
+
+        triggerSuperAdminAuditAlert(
+          currentStaff,
+          `Payment Verified by Staff: ${actor.name}`,
+          'Payment',
+          res.auditDetails
+        ).catch(() => {});
+      }
+
+      showToast(
+        'success',
+        isBn
+          ? `অর্ডার #${res.orderId}-এর অগ্রিম যাচাই হয়েছে।`
+          : `Advance verified for #${res.orderId}.`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        err?.message || (isBn ? 'যাচাই করতে সমস্যা হয়েছে।' : 'Verification failed.')
+      );
+    } finally {
+      setBusyRecordKey(null);
+    }
+  };
+
+  const openCancelModal = (record: NormalizedAdvanceRecord) => {
+    setCancelTarget(record);
+    setCancelReason('');
+    setCancelError(null);
+  };
+
+  const handleConfirmCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget) return;
+
+    const res = cancelAdvanceEntry({
+      order: cancelTarget.order,
+      entryId: cancelTarget.entry.id,
+      reason: cancelReason,
+      staff: currentStaff || resolveStaffActor(null, currentRole),
+      canVerify: canVerifyAdvance,
+    });
+
+    if (res.ok === false) {
+      setCancelError(isBn ? res.errorBn : res.errorEn);
+      return;
+    }
+
+    setCancelSubmitting(true);
+    setCancelError(null);
+    try {
+      await persistOrderUpdates(res.orderId, res.orderUpdates);
+      onRecordAuditLog?.(res.auditAction, 'payments', res.orderId, res.auditDetails, {
+        orderId: res.orderId,
+        entityType: 'money',
+        entityId: res.entry.id,
+      });
+      setCancelTarget(null);
+      showToast(
+        'success',
+        isBn
+          ? `অর্ডার #${res.orderId}-এর অগ্রিম বাতিল ও COD বাকি পুনরুদ্ধার হয়েছে।`
+          : `Advance cancelled and COD due restored for #${res.orderId}.`
+      );
+    } catch (err: any) {
+      setCancelError(err?.message || (isBn ? 'বাতিল করতে সমস্যা হয়েছে।' : 'Cancel failed.'));
+    } finally {
+      setCancelSubmitting(false);
+    }
+  };
+
+  const openRefundModal = (record: NormalizedAdvanceRecord) => {
+    setRefundTarget(record);
+    setRefundGateway(record.gateway);
+    setRefundNumber(
+      record.senderNumber || record.order.customerMobile || record.order.deliveryMobile || ''
+    );
+    setRefundTrxId('');
+    setRefundNote('');
+    setRefundError(null);
+  };
+
+  const handleConfirmRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundTarget) return;
+
+    const res = refundAdvanceEntry({
+      order: refundTarget.order,
+      entryId: refundTarget.entry.id,
+      payload: {
+        refundGateway,
+        refundNumber,
+        refundTrxId,
+        note: refundNote,
+      },
+      staff: currentStaff || resolveStaffActor(null, currentRole),
+      canVerify: canVerifyAdvance,
+    });
+
+    if (res.ok === false) {
+      setRefundError(isBn ? res.errorBn : res.errorEn);
+      return;
+    }
+
+    setRefundSubmitting(true);
+    setRefundError(null);
+    try {
+      await persistOrderUpdates(res.orderId, res.orderUpdates);
+      onRecordAuditLog?.(res.auditAction, 'payments', res.orderId, res.auditDetails, {
+        orderId: res.orderId,
+        entityType: 'money',
+        entityId: res.entry.id,
+      });
+      setRefundTarget(null);
+      showToast(
+        'success',
+        isBn
+          ? `অর্ডার #${res.orderId}-এর অগ্রিম ফেরত সম্পন্ন হয়েছে।`
+          : `Advance refunded for #${res.orderId}.`
+      );
+    } catch (err: any) {
+      setRefundError(err?.message || (isBn ? 'ফেরত সংরক্ষণ ব্যর্থ হয়েছে।' : 'Refund failed.'));
+    } finally {
+      setRefundSubmitting(false);
     }
   };
 
   const handleExportCSV = () => {
-    if (filteredOrders.length === 0) return;
+    if (filteredRecords.length === 0) return;
     const headers = isBn
       ? [
           'অর্ডার আইডি',
           'ক্রেতার নাম',
           'মোবাইল',
-          'অগ্রিম ধরন',
+          'উৎস',
+          'ধরন',
           'অগ্রিম পরিমাণ (৳)',
           'মোট অর্ডার বিল (৳)',
           'COD বাকি (৳)',
-          'গেটওয়ে',
-          'সেন্ডার নম্বর',
+          'মাধ্যম',
+          'প্রেরকের নম্বর',
           'TrxID',
-          'যাচাই অবস্থা',
+          'অবস্থা',
+          'কে তুলেছেন',
+          'তোলার সময়',
+          'কে যাচাই করেছেন',
           'যাচাইয়ের সময়',
-          'অর্ডার অবস্থা',
-          'ঠিকানা',
-          'জেলা',
-          'অর্ডারের তারিখ',
+          'নোট',
         ]
       : [
           'Order ID',
           'Customer Name',
-          'Contact Mobile',
-          'Advance Type',
-          'Advance Paid (BDT)',
-          'Total Order Amount (BDT)',
+          'Mobile',
+          'Source',
+          'Type',
+          'Advance Amount (BDT)',
+          'Order Total (BDT)',
           'COD Due (BDT)',
-          'Payment Gateway',
-          'Sender Mobile',
+          'Gateway',
+          'Sender Number',
           'TrxID',
-          'Verification Status',
+          'Status',
+          'Recorded By',
+          'Recorded At',
+          'Verified By',
           'Verified At',
-          'Order Status',
-          'Address',
-          'District',
-          'Order Date',
+          'Note',
         ];
 
-    const rows = filteredOrders.map((o) => {
-      const isDeliv = isDeliveryAdvanceOrder(o);
-      const advancePaid = getAdvanceAmount(o);
-      const due = getAdvanceLinkedCodDue(o);
-      const statusLabel = isAdvanceVerified(o)
-        ? isBn
-          ? 'যাচাইকৃত'
-          : 'Verified'
-        : isAdvanceFailedOrRefunded(o)
-        ? isBn
-          ? 'বাতিল / ফেরত'
-          : 'Failed / Refunded'
-        : isBn
-        ? 'যাচাই বাকি'
-        : 'Pending Verification';
-
-      return [
-        o.id,
-        o.customerName || '',
-        o.customerMobile || o.deliveryMobile || '',
-        isDeliv
+    const rows = filteredRecords.map((r) =>
+      [
+        r.order.id,
+        r.order.customerName || r.order.deliveryName || '',
+        r.order.customerMobile || r.order.deliveryMobile || '',
+        getAdvanceSourceLabel(r.source, isBn),
+        r.advanceType === 'full'
           ? isBn
-            ? 'ডেলিভারি অগ্রিম'
-            : 'Delivery Advance'
+            ? 'সম্পূর্ণ অগ্রিম'
+            : 'Full Advance'
           : isBn
-          ? 'সম্পূর্ণ অগ্রিম (১০০%)'
-          : 'Full Advance (100%)',
-        advancePaid,
-        o.totalAmount,
-        due,
-        normalizeGatewayName(o.paymentMethod),
-        o.senderMobileNumber || '',
-        o.transactionId || '',
-        statusLabel,
-        o.paymentVerifiedAt ? formatAbsoluteDateTime(o.paymentVerifiedAt, isBn) : isBn ? 'অযাচাইকৃত' : 'Unverified',
-        o.orderStatus,
-        o.fullAddress || '',
-        o.district || '',
-        formatAbsoluteDateTime(o.createdAt, isBn),
+          ? 'ডেলিভারি অগ্রিম'
+          : 'Delivery Advance',
+        r.amount,
+        r.orderTotal,
+        r.linkedCodDue,
+        getAdvanceGatewayLabel(r.gateway, isBn),
+        r.senderNumber || '',
+        r.transactionId || '',
+        getAdvanceStatusLabel(r.displayStatus, isBn),
+        r.entry.recordedByName || '',
+        formatAbsoluteDateTime(r.entry.recordedAt, isBn),
+        r.entry.verifiedByName || '',
+        r.entry.verifiedAt ? formatAbsoluteDateTime(r.entry.verifiedAt, isBn) : '',
+        r.entry.note || r.entry.cancelReason || '',
       ]
         .map(csvEscape)
-        .join(',');
-    });
+        .join(',')
+    );
 
     const csv = '\uFEFF' + [headers.map(csvEscape).join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `kenax-advance-payments-ledger-${getDhakaDateKey(new Date()) || 'export'}.csv`;
+    link.download = `kenax-advance-payments-${getDhakaDateKey(new Date()) || 'export'}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
 
-  const renderStatusBadge = (o: Order) => {
-    if (isAdvanceVerified(o)) {
+  /* ==========================================================================
+   * BADGE RENDERERS
+   * ======================================================================== */
+
+  const renderStatusBadge = (status: AdvanceDisplayStatus) => {
+    const label = getAdvanceStatusLabel(status, isBn);
+    if (status === 'adjusted') {
       return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 whitespace-nowrap">
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>{isBn ? 'যাচাইকৃত' : 'Verified'}</span>
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-teal-50 text-[#0F766E] border border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800 whitespace-nowrap">
+          <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>{label}</span>
         </span>
       );
     }
-    if (isAdvanceFailedOrRefunded(o)) {
+    if (status === 'verified') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 whitespace-nowrap">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{label}</span>
+        </span>
+      );
+    }
+    if (status === 'refunded') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 whitespace-nowrap">
+          <Undo2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{label}</span>
+        </span>
+      );
+    }
+    if (status === 'cancelled') {
       return (
         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-[#BE123C] border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800 whitespace-nowrap">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>{isBn ? 'বাতিল / ফেরত' : 'Failed / Refunded'}</span>
+          <Ban className="w-3.5 h-3.5 shrink-0" />
+          <span>{label}</span>
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 whitespace-nowrap">
         <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-        <span>{isBn ? 'যাচাই বাকি' : 'Pending Verification'}</span>
+        <span>{label}</span>
       </span>
     );
   };
 
-  const renderGatewayBadge = (method: string | undefined) => {
-    const label = normalizeGatewayName(method);
+  const renderSourceBadge = (source: AdvanceSource) => {
+    const label = getAdvanceSourceLabel(source, isBn);
+    const cls =
+      source === 'manual'
+        ? 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+        : source === 'landing_page'
+        ? 'bg-[#FFF9EC] text-[#0F766E] border-[#EAE0C8] dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800'
+        : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800';
     return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#FFF9EC] dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-[#EAE0C8] dark:border-slate-700 whitespace-nowrap">
+      <span
+        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border whitespace-nowrap ${cls}`}
+      >
         {label}
       </span>
     );
   };
 
-  // Consistent rule across ALL 5 filter pills (E): show count ONLY when > 0
-  const filterPills: { key: Exclude<AdvanceViewTab, 'landing_settings'>; label: string; count: number }[] = [
-    { key: 'all', label: isBn ? 'সকল অগ্রিম' : 'All Advance', count: dateScopedOrders.length },
-    { key: 'delivery', label: isBn ? 'ডেলিভারি অগ্রিম' : 'Delivery Advance', count: deliveryAdvanceOrders.length },
-    { key: 'full', label: isBn ? 'সম্পূর্ণ অগ্রিম (১০০%)' : 'Full Advance (100%)', count: fullAdvanceOrders.length },
-    { key: 'pending', label: isBn ? 'যাচাই বাকি' : 'Pending Verification', count: pendingOrders.length },
-    { key: 'verified', label: isBn ? 'যাচাইকৃত' : 'Verified', count: verifiedOrders.length },
-  ];
+  const renderGatewayBadge = (gw: AdvanceGateway) => (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#FFF9EC] dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-[#EAE0C8] dark:border-slate-700 whitespace-nowrap">
+      {getAdvanceGatewayLabel(gw, isBn)}
+    </span>
+  );
 
-  const ledgerHeaders = [
-    isBn ? 'অর্ডার' : 'Order',
-    isBn ? 'ক্রেতা' : 'Customer',
-    'TrxID',
-    isBn ? 'পরিমাণ' : 'Amount',
-    isBn ? 'গেটওয়ে' : 'Gateway',
-    isBn ? 'ধরন' : 'Type',
-    isBn ? 'অবস্থা' : 'Status',
-    isBn ? 'অ্যাকশন' : 'Actions',
+  const filterPills: {
+    key: Exclude<AdvanceViewTab, 'landing_settings'>;
+    label: string;
+    count: number;
+  }[] = [
+    { key: 'all', label: isBn ? 'সকল অগ্রিম' : 'All Advance', count: chipCounts.all },
+    { key: 'delivery', label: isBn ? 'ডেলিভারি অগ্রিম' : 'Delivery Advance', count: chipCounts.delivery },
+    { key: 'full', label: isBn ? 'সম্পূর্ণ অগ্রিম' : 'Full Advance', count: chipCounts.full },
+    { key: 'pending', label: isBn ? 'যাচাই বাকি' : 'Pending', count: chipCounts.pending },
+    { key: 'verified', label: isBn ? 'যাচাইকৃত' : 'Verified', count: chipCounts.verified },
+    { key: 'adjusted', label: isBn ? 'সমন্বিত' : 'Adjusted', count: chipCounts.adjusted },
+    { key: 'refunded', label: isBn ? 'ফেরত' : 'Refunded', count: chipCounts.refunded },
+    { key: 'cancelled', label: isBn ? 'বাতিল' : 'Cancelled', count: chipCounts.cancelled },
   ];
-
-  const exportDisabled = filteredOrders.length === 0;
-  const exportDisabledHint = isBn
-    ? 'কোনো রেকর্ড না থাকায় এক্সপোর্ট বন্ধ আছে'
-    : 'Disabled because there are no records to export';
 
   const isLandingSettings = activeTab === 'landing_settings';
+  const exportDisabled = filteredRecords.length === 0;
 
   return (
     <div className="bg-[#FFF9EC] dark:bg-slate-950/60 rounded-3xl border border-[#EAE0C8] dark:border-slate-800 p-3 sm:p-5 space-y-5 min-w-0 max-w-full overflow-x-hidden">
       {/* ====================================================================
-       * TOP HEADER BANNER — SOLID Deep Teal #0F766E (no gradient, no LIVE badge, no subtitle)
-       * Landing Page Payment Settings moved here from filter-pill row
+       * TOP HEADER BANNER — SOLID Deep Teal #0F766E
        * ================================================================== */}
       <div className="bg-[#0F766E] rounded-2xl p-4 sm:p-6 text-white">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -1286,17 +1589,27 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
             <div className="w-11 h-11 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
               <CreditCard className="w-5 h-5 text-white" />
             </div>
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-white truncate">
-                {isBn ? 'অগ্রিম পেমেন্ট' : 'Advance Payment'}
-              </h1>
-            </div>
+            <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-white truncate">
+              {isBn ? 'অগ্রিম পেমেন্ট' : 'Advance Payment'}
+            </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Landing Page Payment Settings (moved here — unchanged destination & behavior) */}
+            {!isLandingSettings && (
+              <button
+                type="button"
+                data-testid="add-manual-advance-btn"
+                onClick={openManualModal}
+                className="px-3.5 py-2 rounded-xl bg-[#F2A007] hover:bg-[#d98f06] text-slate-950 text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>{isBn ? 'অগ্রিম যোগ করুন' : 'Add Advance'}</span>
+              </button>
+            )}
+
             <button
               type="button"
+              data-testid="toggle-payment-options-settings-btn"
               onClick={() => setActiveTab(isLandingSettings ? 'all' : 'landing_settings')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 border ${
                 isLandingSettings
@@ -1307,7 +1620,7 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
               {isLandingSettings ? (
                 <>
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isBn ? 'অগ্রিম লেজারে ফিরুন' : 'Back to Advance Ledger'}</span>
+                  <span>{isBn ? 'অগ্রিম লেজারে ফিরুন' : 'Back to Ledger'}</span>
                 </>
               ) : (
                 <>
@@ -1317,161 +1630,168 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
               )}
             </button>
 
-            {/* Export Ledger (CSV) with explicit disabled tooltip & hint */}
             {!isLandingSettings && (
-              <div className="inline-flex flex-col items-start sm:items-end">
-                <button
-                  type="button"
-                  onClick={handleExportCSV}
-                  disabled={exportDisabled}
-                  title={exportDisabled ? exportDisabledHint : isBn ? 'লেজার CSV ডাউনলোড করুন' : 'Export Ledger (CSV)'}
-                  aria-describedby={exportDisabled ? 'advance-export-disabled-hint' : undefined}
-                  className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors border border-white/25 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isBn ? 'লেজার এক্সপোর্ট (CSV)' : 'Export Ledger (CSV)'}</span>
-                </button>
-                {exportDisabled && (
-                  <span
-                    id="advance-export-disabled-hint"
-                    className="mt-1 text-[10px] text-white/80"
-                  >
-                    {exportDisabledHint}
-                  </span>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                disabled={exportDisabled}
+                title={
+                  exportDisabled
+                    ? isBn
+                      ? 'কোনো রেকর্ড না থাকায় এক্সপোর্ট বন্ধ আছে'
+                      : 'No records to export'
+                    : isBn
+                    ? 'লেজার CSV ডাউনলোড করুন'
+                    : 'Export Ledger (CSV)'
+                }
+                className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors border border-white/25 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>{isBn ? 'লেজার এক্সপোর্ট (CSV)' : 'Export Ledger (CSV)'}</span>
+              </button>
             )}
           </div>
         </div>
       </div>
 
+      {/* Inline Feedback Banner */}
+      {bannerFeedback && (
+        <div
+          role="status"
+          className={`rounded-xl px-4 py-2.5 border flex items-center justify-between gap-2 text-xs font-semibold ${
+            bannerFeedback.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-[#BE123C] dark:text-rose-200'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {bannerFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{bannerFeedback.text}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setBannerFeedback(null)}
+            className="p-0.5 hover:opacity-75 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* ====================================================================
-       * UNIFIED PAYMENT OPTION SETTINGS VIEW (bound to single master SiteSettings)
+       * PAYMENT OPTION SETTINGS VIEW (label + control only, visible save state)
        * ================================================================== */}
       {isLandingSettings ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-6 space-y-4 max-w-4xl">
-          <div className="border-b border-[#EAE0C8] dark:border-slate-800 pb-3.5 space-y-1.5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-6 space-y-4 max-w-3xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE0C8] dark:border-slate-800 pb-3.5">
             <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
               {isBn ? 'পেমেন্ট অপশন সেটিংস' : 'Payment Option Settings'}
             </h2>
-            <p className="text-xs font-medium text-[#0F766E] dark:text-teal-300">
-              {isBn
-                ? 'এই সেটিংস চেকআউট ও ল্যান্ডিং পেজ — দুটোতেই প্রযোজ্য।'
-                : 'These settings apply to both Checkout and Landing Pages.'}
-            </p>
+            {settingsSaveState.status !== 'idle' && (
+              <span
+                data-testid="payment-options-save-status"
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                  settingsSaveState.status === 'saved'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                    : settingsSaveState.status === 'error'
+                    ? 'bg-rose-50 text-[#BE123C] border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                    : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                }`}
+              >
+                {settingsSaveState.status === 'saved' && <CheckCircle2 className="w-3.5 h-3.5" />}
+                {settingsSaveState.status === 'error' && <AlertCircle className="w-3.5 h-3.5" />}
+                {settingsSaveState.status === 'saving' && <Clock className="w-3.5 h-3.5" />}
+                <span>{settingsSaveState.text}</span>
+              </span>
+            )}
           </div>
 
           <div className="space-y-3">
-            {/* Option 1: Cash on Delivery */}
-            <label className="flex items-start justify-between gap-4 p-4 rounded-2xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/40 dark:bg-slate-800/40 hover:border-[#0F766E] transition-colors cursor-pointer">
-              <div className="space-y-1 min-w-0">
-                <span className="text-sm font-bold text-slate-900 dark:text-white block">
-                  {isBn ? '১. ক্যাশ অন ডেলিভারি' : '1. Cash on Delivery'}
-                </span>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {isBn
-                    ? 'ক্রেতা পার্সেল হাতে পেয়ে ডেলিভারি রাইডারের কাছে সম্পূর্ণ টাকা পরিশোধ করবেন।'
-                    : 'Customer pays 100% of the order amount upon doorstep parcel delivery.'}
-                </p>
-              </div>
+            <label className="flex items-center justify-between gap-4 p-4 rounded-2xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/40 dark:bg-slate-800/40 hover:border-[#0F766E] transition-colors cursor-pointer">
+              <span className="text-sm font-bold text-slate-900 dark:text-white">
+                {isBn ? '১. ক্যাশ অন ডেলিভারি' : '1. Cash on Delivery'}
+              </span>
               <input
                 type="checkbox"
+                data-testid="toggle-master-cod"
                 checked={masterPaymentOptions.enableCod}
-                onChange={(e) => {
-                  handleToggleMasterPaymentOption('enableCod', e.target.checked);
-                }}
-                className="w-5 h-5 rounded accent-[#0F766E] mt-0.5 cursor-pointer shrink-0"
+                onChange={(e) => handleToggleMasterPaymentOption('enableCod', e.target.checked)}
+                className="w-5 h-5 rounded accent-[#0F766E] cursor-pointer shrink-0"
               />
             </label>
 
-            {/* Option 2: Delivery Charge Advance Only */}
-            <label className="flex items-start justify-between gap-4 p-4 rounded-2xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/40 dark:bg-slate-800/40 hover:border-[#0F766E] transition-colors cursor-pointer">
-              <div className="space-y-1 min-w-0">
-                <span className="text-sm font-bold text-slate-900 dark:text-white block">
-                  {isBn ? '২. শুধু ডেলিভারি চার্জ অগ্রিম' : '2. Delivery Charge Advance Only'}
-                </span>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {isBn
-                    ? 'ক্রেতা শুধু ডেলিভারি চার্জ অগ্রিম পরিশোধ করবেন এবং পণ্যের মূল্য ডেলিভারির সময় দেবেন।'
-                    : 'Customer pays only the delivery fee in advance, with product cost due upon delivery.'}
-                </p>
-              </div>
+            <label className="flex items-center justify-between gap-4 p-4 rounded-2xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/40 dark:bg-slate-800/40 hover:border-[#0F766E] transition-colors cursor-pointer">
+              <span className="text-sm font-bold text-slate-900 dark:text-white">
+                {isBn ? '২. শুধু ডেলিভারি চার্জ অগ্রিম' : '2. Delivery Charge Advance Only'}
+              </span>
               <input
                 type="checkbox"
+                data-testid="toggle-master-delivery-advance"
                 checked={masterPaymentOptions.enableDeliveryOnlyPayment}
-                onChange={(e) => {
-                  handleToggleMasterPaymentOption('enableDeliveryOnlyPayment', e.target.checked);
-                }}
-                className="w-5 h-5 rounded accent-[#0F766E] mt-0.5 cursor-pointer shrink-0"
+                onChange={(e) =>
+                  handleToggleMasterPaymentOption('enableDeliveryOnlyPayment', e.target.checked)
+                }
+                className="w-5 h-5 rounded accent-[#0F766E] cursor-pointer shrink-0"
               />
             </label>
 
-            {/* Option 3: Full Advance Payment (100%) */}
-            <label className="flex items-start justify-between gap-4 p-4 rounded-2xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/40 dark:bg-slate-800/40 hover:border-[#0F766E] transition-colors cursor-pointer">
-              <div className="space-y-1 min-w-0">
-                <span className="text-sm font-bold text-slate-900 dark:text-white block">
-                  {isBn ? '৩. সম্পূর্ণ অগ্রিম পেমেন্ট (১০০%)' : '3. Full Advance Payment (100%)'}
-                </span>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {isBn
-                    ? 'ক্রেতা সক্রিয় পেমেন্ট গেটওয়ের মাধ্যমে মোট টাকার ১০০% অগ্রিম পরিশোধ করবেন।'
-                    : 'Customer pays 100% total amount in advance using configured payment gateways.'}
-                </p>
-              </div>
+            <label className="flex items-center justify-between gap-4 p-4 rounded-2xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/40 dark:bg-slate-800/40 hover:border-[#0F766E] transition-colors cursor-pointer">
+              <span className="text-sm font-bold text-slate-900 dark:text-white">
+                {isBn ? '৩. সম্পূর্ণ অগ্রিম পেমেন্ট (১০০%)' : '3. Full Advance Payment (100%)'}
+              </span>
               <input
                 type="checkbox"
+                data-testid="toggle-master-full-advance"
                 checked={masterPaymentOptions.enableFullPayment}
-                onChange={(e) => {
-                  handleToggleMasterPaymentOption('enableFullPayment', e.target.checked);
-                }}
-                className="w-5 h-5 rounded accent-[#0F766E] mt-0.5 cursor-pointer shrink-0"
+                onChange={(e) =>
+                  handleToggleMasterPaymentOption('enableFullPayment', e.target.checked)
+                }
+                className="w-5 h-5 rounded accent-[#0F766E] cursor-pointer shrink-0"
               />
             </label>
           </div>
         </div>
       ) : (
         <>
-          {/* Freshness Line + Visible Date-Range Scope Bar (Fix 9) */}
+          {/* Scope & Freshness Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 px-1">
             <div className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
               <Calendar className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
-              <span>
-                {isBn ? `সময়সীমা: ${dateRangeLabel}` : `Range: ${dateRangeLabel}`}
-              </span>
+              <span>{isBn ? `সময়সীমা: ${dateRangeLabel}` : `Range: ${dateRangeLabel}`}</span>
             </div>
             <div className="inline-flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <span>
-                {isBn
-                  ? `সর্বশেষ হালনাগাদ: ${lastUpdatedText}`
-                  : `Last updated: ${lastUpdatedText}`}
+                {isBn ? `সর্বশেষ হালনাগাদ: ${lastUpdatedText}` : `Last updated: ${lastUpdatedText}`}
               </span>
             </div>
           </div>
 
           {/* ================================================================
-           * 4 KPI SUMMARY CARDS (always rendered, zero subtitles, no purple, no duplicate zeros)
+           * 4 KPI SUMMARY CARDS
            * ============================================================== */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-            {/* Card 1: Total Verified Advance — SOLID Deep Teal #0F766E, no duplicate Confirmed badge */}
+            {/* Card 1: Total Verified Advance */}
             <div className="p-4 sm:p-5 rounded-2xl bg-[#0F766E] text-white flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-white/90 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-white/90 shrink-0" />
-                  <span>{isBn ? 'মোট যাচাইকৃত অগ্রিম' : 'Total Verified Advance'}</span>
-                </span>
-              </div>
+              <span className="text-xs font-semibold text-white/90 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-white/90 shrink-0" />
+                <span>{isBn ? 'মোট যাচাইকৃত অগ্রিম' : 'Total Verified Advance'}</span>
+              </span>
               <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <p className="text-2xl sm:text-3xl font-bold tracking-tight text-white tabular-nums">
-                  {formatTaka(metrics.combinedVerifiedTotal, isBn)}
+                  {formatTaka(metrics.verifiedTotal, isBn)}
                 </p>
                 <span className="text-xs font-semibold text-white/85 tabular-nums">
-                  · {isBn ? `${formatNumber(metrics.verifiedCount, true)}টি অর্ডার` : `${metrics.verifiedCount} orders`}
+                  · {isBn ? `${formatNumber(metrics.verifiedCount, true)}টি` : metrics.verifiedCount}
                 </span>
               </div>
             </div>
 
-            {/* Card 2: Delivery Advance — explicit scope label for advance-linked COD due (no purple!) */}
+            {/* Card 2: Delivery Advance */}
             <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
@@ -1479,11 +1799,11 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                     <Truck className="w-4 h-4 text-[#0F766E] shrink-0" />
                     <span>{isBn ? 'ডেলিভারি অগ্রিম' : 'Delivery Advance'}</span>
                   </span>
-                  {deliveryAdvanceOrders.length > 0 && (
+                  {metrics.verifiedDeliveryCount > 0 && (
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-400 border border-[#EAE0C8] dark:border-slate-700 tabular-nums">
                       {isBn
-                        ? `${formatNumber(deliveryAdvanceOrders.length, true)}টি অর্ডার`
-                        : `${deliveryAdvanceOrders.length} orders`}
+                        ? `${formatNumber(metrics.verifiedDeliveryCount, true)}টি`
+                        : metrics.verifiedDeliveryCount}
                     </span>
                   )}
                 </div>
@@ -1493,7 +1813,7 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
               </div>
               <div className="mt-3 pt-2.5 border-t border-[#EAE0C8]/70 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-slate-500 dark:text-slate-400">
-                  {isBn ? 'অগ্রিম-সংযুক্ত অর্ডারে COD বাকি' : 'COD Due on Advance Orders'}
+                  {isBn ? 'COD বাকি' : 'COD Due'}
                 </span>
                 <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
                   {formatTaka(metrics.advanceLinkedCodDue, isBn)}
@@ -1501,7 +1821,7 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
               </div>
             </div>
 
-            {/* Card 3: Full Advance (100%) — NO contradictory "Courier Collection ৳0 Due (Paid)" footer (Fix 1) */}
+            {/* Card 3: Full Advance (100%) */}
             <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
@@ -1509,11 +1829,11 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                     <Sparkles className="w-4 h-4 text-[#0F766E] shrink-0" />
                     <span>{isBn ? 'সম্পূর্ণ অগ্রিম (১০০%)' : 'Full Advance (100%)'}</span>
                   </span>
-                  {fullAdvanceOrders.length > 0 && (
+                  {metrics.verifiedFullCount > 0 && (
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 tabular-nums">
                       {isBn
-                        ? `${formatNumber(fullAdvanceOrders.length, true)}টি অর্ডার`
-                        : `${fullAdvanceOrders.length} orders`}
+                        ? `${formatNumber(metrics.verifiedFullCount, true)}টি`
+                        : metrics.verifiedFullCount}
                     </span>
                   )}
                 </div>
@@ -1527,24 +1847,26 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                   {formatTaka(metrics.verifiedFullTotal, isBn)}
                 </p>
               </div>
-              {metrics.verifiedFullCount > 0 && (
+              {metrics.adjustedCount > 0 && (
                 <div className="mt-3 pt-2.5 border-t border-[#EAE0C8]/70 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>{isBn ? 'যাচাইকৃত সম্পূর্ণ অগ্রিম' : 'Verified Full Advance'}</span>
-                  <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                    {isBn
-                      ? `${formatNumber(metrics.verifiedFullCount, true)}টি অর্ডার`
-                      : `${metrics.verifiedFullCount} orders`}
+                  <span>{isBn ? 'সমন্বিত' : 'Adjusted'}</span>
+                  <span className="font-bold text-[#0F766E] dark:text-teal-400 tabular-nums">
+                    {formatTaka(metrics.adjustedTotal, isBn)}
                   </span>
                 </div>
               )}
             </div>
 
-            {/* Card 4: Pending Verification — "Action Required" ONLY when pending > 0 (Fix 2); no ↗ arrow (Fix 4); pending age when > 0 */}
-            <div
-              className={`p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border flex flex-col justify-between ${
-                metrics.pendingCount > 0
-                  ? 'border-[#F2A007]/60 dark:border-amber-700'
-                  : 'border-[#EAE0C8] dark:border-slate-800'
+            {/* Card 4: Pending Verification — obvious filter card with Filter icon & active state */}
+            <button
+              type="button"
+              onClick={() => setActiveTab((prev) => (prev === 'pending' ? 'all' : 'pending'))}
+              className={`text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border flex flex-col justify-between transition-all cursor-pointer ${
+                activeTab === 'pending'
+                  ? 'border-[#F2A007] ring-2 ring-[#F2A007]/40 bg-[#FFF9EC]/60'
+                  : metrics.pendingCount > 0
+                  ? 'border-[#F2A007]/60 dark:border-amber-700 hover:border-[#F2A007]'
+                  : 'border-[#EAE0C8] dark:border-slate-800 hover:border-[#0F766E]'
               }`}
             >
               <div>
@@ -1556,8 +1878,8 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                   {metrics.pendingCount > 0 && (
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 tabular-nums">
                       {isBn
-                        ? `${formatNumber(metrics.pendingCount, true)}টি বাকি`
-                        : `${metrics.pendingCount} awaiting`}
+                        ? `${formatNumber(metrics.pendingCount, true)}টি`
+                        : metrics.pendingCount}
                     </span>
                   )}
                 </div>
@@ -1571,37 +1893,47 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                   {formatTaka(metrics.pendingTotal, isBn)}
                 </p>
 
-                {/* Pending-age display ONLY when pending items exist (B) */}
                 {metrics.oldestPending && (
                   <p className="mt-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
                     {isBn
-                      ? `সবচেয়ে পুরোনো: ${formatAbsoluteDateTime(metrics.oldestPending.createdAt, true)} (${formatWaitDuration(metrics.oldestPending.createdAt, true)})`
-                      : `Oldest: ${formatAbsoluteDateTime(metrics.oldestPending.createdAt, false)} (${formatWaitDuration(metrics.oldestPending.createdAt, false)})`}
+                      ? `পুরোনো: ${formatWaitDuration(
+                          metrics.oldestPending.entry.recordedAt ||
+                            metrics.oldestPending.order.createdAt,
+                          true
+                        )}`
+                      : `Oldest: ${formatWaitDuration(
+                          metrics.oldestPending.entry.recordedAt ||
+                            metrics.oldestPending.order.createdAt,
+                          false
+                        )}`}
                   </p>
                 )}
               </div>
 
               <div className="mt-3 pt-2.5 border-t border-[#EAE0C8]/70 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-                {metrics.pendingCount > 0 ? (
-                  <span className="font-semibold text-amber-800 dark:text-amber-300">
+                <span className="inline-flex items-center gap-1 font-bold text-[#0F766E] dark:text-teal-400">
+                  <Filter className="w-3 h-3" />
+                  <span>
+                    {activeTab === 'pending'
+                      ? isBn
+                        ? 'ফিল্টার সক্রিয়'
+                        : 'Filter Active'
+                      : isBn
+                      ? 'যাচাই বাকি ফিল্টার'
+                      : 'Filter Pending'}
+                  </span>
+                </span>
+                {metrics.pendingCount > 0 && (
+                  <span className="font-semibold text-amber-700 dark:text-amber-300">
                     {isBn ? 'পদক্ষেপ প্রয়োজন' : 'Action Required'}
                   </span>
-                ) : (
-                  <span />
                 )}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('pending')}
-                  className="text-[#0F766E] dark:text-teal-400 font-bold hover:underline cursor-pointer"
-                >
-                  {isBn ? 'যাচাই বাকি ফিল্টার' : 'Filter Pending'}
-                </button>
               </div>
-            </div>
+            </button>
           </div>
 
           {/* ================================================================
-           * COLLAPSIBLE ANALYTICS SECTION (C1 Donut, C2 Gateway Bars + List, C3 Daily Trend)
+           * COLLAPSIBLE ANALYTICS SECTION
            * ============================================================== */}
           <div className="bg-white/70 dark:bg-slate-900/60 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
             <button
@@ -1623,16 +1955,15 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
             {chartsOpen && (
               <div className="p-4 sm:p-5 pt-1 space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {/* C1: Donut */}
                   <AdvanceSplitDonutChart
                     slices={analytics.donutSlices}
-                    verifiedCount={metrics.verifiedCount}
                     activeTab={activeTab}
-                    onSelectSlice={(id) => setActiveTab((prev) => (prev === id ? 'all' : id))}
+                    onSelectSlice={(id) =>
+                      setActiveTab((prev) => (prev === id ? 'all' : id))
+                    }
                     isBn={isBn}
                   />
 
-                  {/* C2: Gateway Bar Chart + Per-Gateway Totals List */}
                   <AdvanceGatewayBarChart
                     rows={analytics.gatewayRows}
                     gatewayFilter={gatewayFilter}
@@ -1641,7 +1972,6 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                   />
                 </div>
 
-                {/* C3: Daily Advance Collection Trend */}
                 <DailyAdvanceTrendChart
                   data={analytics.dailyTrend}
                   rangeLabel={dateRangeLabel}
@@ -1651,23 +1981,22 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
             )}
           </div>
 
-          {/* Downstream-effect factual note (verified directly in handleVerifyPayment) */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 px-4 py-2.5 flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
-            <Info className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+          {/* One-line verification note */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 px-4 py-2.5 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <Info className="w-4 h-4 text-[#0F766E] shrink-0" />
             <span>
               {isBn
-                ? 'অগ্রিম যাচাই করলে অর্ডারের পেমেন্ট অবস্থা যাচাইকৃত হয়, অবশিষ্ট COD বাকি হালনাগাদ হয়, অডিট লগ সংরক্ষিত হয় এবং কাস্টমারকে হোয়াটসঅ্যাপ নোটিফিকেশন পাঠানো হয়।'
-                : 'Verifying an advance marks payment as Verified, updates the order’s remaining COD due, logs the audit entry, and sends a WhatsApp notification to the customer.'}
+                ? 'অগ্রিম যাচাই করলে বাকি COD কমে, অডিট লগ সংরক্ষিত হয় এবং কাস্টমার হোয়াটসঅ্যাপ নোটিফিকেশন পান।'
+                : 'Verifying an advance reduces COD due, logs the audit entry, and sends a WhatsApp notice.'}
             </span>
           </div>
 
           {/* ================================================================
-           * FILTER BAR + LEDGER TABLE (always rendered WITH headers — Fix 10)
+           * FILTER BAR + TABLE / MOBILE CARDS
            * ============================================================== */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
-            {/* Filter Controls */}
             <div className="p-4 sm:p-5 border-b border-[#EAE0C8] dark:border-slate-800 space-y-3.5">
-              {/* 5 Filter Pills + Single Record Count + Reset Filters (Fix 8) */}
+              {/* Filter Pills */}
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {filterPills.map((pill) => {
@@ -1708,22 +2037,21 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800 border border-[#0F766E]/40 text-[#0F766E] dark:text-teal-400 font-semibold hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>{isBn ? 'সব ফিল্টার মুছুন' : 'Clear All Filters'}</span>
+                      <span>{isBn ? 'সব ফিল্টার মুছুন' : 'Clear All'}</span>
                     </button>
                   )}
 
-                  {/* Single result count */}
                   <span className="text-slate-600 dark:text-slate-400 font-medium tabular-nums">
                     {isBn
-                      ? `${formatNumber(filteredOrders.length, true)}টি রেকর্ড দেখানো হচ্ছে`
-                      : `${filteredOrders.length} records shown`}
+                      ? `${formatNumber(filteredRecords.length, true)}টি রেকর্ড`
+                      : `${filteredRecords.length} records`}
                   </span>
                 </div>
               </div>
 
-              {/* Search + Gateway / Date / Sort Dropdowns */}
+              {/* Search + Gateway + Source + Date + Sort */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-                <div className="lg:col-span-5 relative min-w-0">
+                <div className="lg:col-span-4 relative min-w-0">
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
                     type="text"
@@ -1731,8 +2059,8 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={
                       isBn
-                        ? 'অর্ডার আইডি, নাম, ফোন বা TrxID খুঁজুন'
-                        : 'Search order ID, name, phone or TrxID'
+                        ? 'অর্ডার আইডি, নাম, ফোন, প্রেরকের নম্বর বা TrxID'
+                        : 'Order ID, name, phone, sender or TrxID'
                     }
                     className="w-full pl-9 pr-8 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E]"
                   />
@@ -1741,25 +2069,40 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                       type="button"
                       onClick={() => setSearchQuery('')}
                       aria-label={isBn ? 'অনুসন্ধান মুছুন' : 'Clear search'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
 
-                <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <select
                     value={gatewayFilter}
                     onChange={(e) => setGatewayFilter(e.target.value)}
-                    aria-label={isBn ? 'পেমেন্ট গেটওয়ে ফিল্টার' : 'Payment gateway filter'}
+                    aria-label={isBn ? 'মাধ্যম ফিল্টার' : 'Gateway filter'}
                     className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0F766E] cursor-pointer"
                   >
-                    <option value="all">{isBn ? 'সকল পেমেন্ট গেটওয়ে' : 'All Payment Gateways'}</option>
-                    <option value="bkash">bKash</option>
-                    <option value="nagad">Nagad</option>
-                    <option value="rocket">Rocket</option>
-                    <option value="bank">Bank Transfer</option>
+                    <option value="all">{isBn ? 'সকল মাধ্যম' : 'All Gateways'}</option>
+                    <option value="bkash">{getAdvanceGatewayLabel('bKash', isBn)}</option>
+                    <option value="nagad">{getAdvanceGatewayLabel('Nagad', isBn)}</option>
+                    <option value="rocket">{getAdvanceGatewayLabel('Rocket', isBn)}</option>
+                    <option value="bank">{getAdvanceGatewayLabel('Bank Transfer', isBn)}</option>
+                    <option value="cash">{getAdvanceGatewayLabel('Cash', isBn)}</option>
+                  </select>
+
+                  <select
+                    value={sourceFilter}
+                    onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
+                    aria-label={isBn ? 'উৎস ফিল্টার' : 'Source filter'}
+                    className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0F766E] cursor-pointer"
+                  >
+                    <option value="all">{isBn ? 'সকল উৎস' : 'All Sources'}</option>
+                    <option value="checkout">{getAdvanceSourceLabel('checkout', isBn)}</option>
+                    <option value="landing_page">
+                      {getAdvanceSourceLabel('landing_page', isBn)}
+                    </option>
+                    <option value="manual">{getAdvanceSourceLabel('manual', isBn)}</option>
                   </select>
 
                   <select
@@ -1788,55 +2131,57 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
               </div>
             </div>
 
-            {/* Desktop Ledger Table — ALWAYS rendered WITH its 8 column headers (Fix 10) */}
+            {/* Desktop Ledger Table */}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-[#FFF9EC] dark:bg-slate-800/80 border-b border-[#EAE0C8] dark:border-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
-                    <th className="py-3 px-4">{ledgerHeaders[0]}</th>
-                    <th className="py-3 px-4">{ledgerHeaders[1]}</th>
-                    <th className="py-3 px-4">{ledgerHeaders[2]}</th>
-                    <th className="py-3 px-4 text-right">{ledgerHeaders[3]}</th>
-                    <th className="py-3 px-4">{ledgerHeaders[4]}</th>
-                    <th className="py-3 px-4">{ledgerHeaders[5]}</th>
-                    <th className="py-3 px-4">{ledgerHeaders[6]}</th>
-                    <th className="py-3 px-4 text-right">{ledgerHeaders[7]}</th>
+                    <th className="py-3 px-3.5">{isBn ? 'অর্ডার' : 'Order'}</th>
+                    <th className="py-3 px-3.5">{isBn ? 'ক্রেতা' : 'Customer'}</th>
+                    <th className="py-3 px-3.5">{isBn ? 'মাধ্যম ও নম্বর' : 'Gateway & Sender'}</th>
+                    <th className="py-3 px-3.5">TrxID</th>
+                    <th className="py-3 px-3.5">{isBn ? 'উৎস' : 'Source'}</th>
+                    <th className="py-3 px-3.5">{isBn ? 'ধরন' : 'Type'}</th>
+                    <th className="py-3 px-3.5 text-right">{isBn ? 'পরিমাণ' : 'Amount'}</th>
+                    <th className="py-3 px-3.5">{isBn ? 'অবস্থা' : 'Status'}</th>
+                    <th className="py-3 px-3.5 text-right">{isBn ? 'অ্যাকশন' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EAE0C8]/70 dark:divide-slate-800">
-                  {allAdvanceOrders.length === 0 ? (
-                    /* Fix 3: Default empty state (no advance records exist at all) */
+                  {allAdvanceRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-12 px-6 text-center">
-                        <div className="max-w-xl mx-auto space-y-2">
+                      <td colSpan={9} className="py-12 px-6 text-center">
+                        <div className="max-w-md mx-auto space-y-3">
                           <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
                             {isBn
                               ? 'এখনো কোনো অগ্রিম পেমেন্ট রেকর্ড নেই।'
                               : 'No advance payment records yet.'}
                           </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                            {isBn
-                              ? 'কাস্টমার চেকআউট বা ল্যান্ডিং পেজে ডেলিভারি অগ্রিম অথবা সম্পূর্ণ অগ্রিম বেছে নিয়ে bKash, Nagad, Rocket বা Bank Transfer-এ সেন্ডার নম্বর ও TrxID জমা দিলে রেকর্ড এখানে তৈরি হয়; এরপর স্টাফ TrxID মিলিয়ে যাচাই করুন বাটনে অনুমোদন করেন।'
-                              : 'Records appear here when customers choose Delivery Advance or Full Advance at checkout or on a product landing page and submit their sender mobile and TrxID; staff then review the TrxID and click Verify to approve.'}
-                          </p>
+                          <button
+                            type="button"
+                            onClick={openManualModal}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{isBn ? 'অগ্রিম যোগ করুন' : 'Add Advance'}</span>
+                          </button>
                         </div>
                       </td>
                     </tr>
-                  ) : filteredOrders.length === 0 ? (
-                    /* Fix 3: Filtered empty state (filters/search active, no match) */
+                  ) : filteredRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-12 px-6 text-center">
+                      <td colSpan={9} className="py-12 px-6 text-center">
                         <div className="max-w-md mx-auto space-y-3">
                           <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
                             {isBn
-                              ? 'বর্তমান ফিল্টার বা অনুসন্ধানে কোনো অগ্রিম পেমেন্ট পাওয়া যায়নি।'
-                              : 'No advance payment records match your current filters.'}
+                              ? 'ফিল্টার অনুযায়ী কোনো অগ্রিম পেমেন্ট পাওয়া যায়নি।'
+                              : 'No advance records match your filters.'}
                           </p>
                           {hasActiveFilters && (
                             <button
                               type="button"
                               onClick={handleResetFilters}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-semibold transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-semibold cursor-pointer"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
                               <span>{isBn ? 'সব ফিল্টার মুছুন' : 'Clear All Filters'}</span>
@@ -1846,65 +2191,68 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredOrders.map((o) => {
-                      const isVerified = isAdvanceVerified(o);
-                      const isFailed = isAdvanceFailedOrRefunded(o);
-                      const isFull = isFullAdvanceOrder(o);
-                      const advanceAmt = getAdvanceAmount(o);
-                      const dueAmt = getAdvanceLinkedCodDue(o);
-
+                    filteredRecords.map((r) => {
+                      const isFull = r.advanceType === 'full';
+                      const isBusy = busyRecordKey === r.key;
                       return (
                         <tr
-                          key={o.id}
-                          onClick={() => setSelectedOrder(o)}
+                          key={r.key}
+                          onClick={() => setSelectedRecordKey(r.key)}
                           className="hover:bg-[#FFF9EC]/50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
                         >
                           {/* Order */}
-                          <td className="py-3.5 px-4 align-top whitespace-nowrap">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <ClickableOrderId
-                                orderId={o.id}
-                                className="text-xs font-bold text-[#0F766E] dark:text-teal-400"
-                              />
-                              <OrderSourceBadge order={o} compact />
-                            </div>
+                          <td className="py-3.5 px-3.5 align-top whitespace-nowrap">
+                            <ClickableOrderId
+                              orderId={r.order.id}
+                              className="text-xs font-bold text-[#0F766E] dark:text-teal-400"
+                            />
                             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              {formatAbsoluteDateTime(o.createdAt, isBn)}
+                              {formatAbsoluteDateTime(
+                                r.entry.recordedAt || r.order.createdAt,
+                                isBn
+                              )}
                             </p>
                           </td>
 
                           {/* Customer */}
-                          <td className="py-3.5 px-4 align-top max-w-[200px]">
+                          <td className="py-3.5 px-3.5 align-top max-w-[170px]">
                             <p className="font-semibold text-slate-900 dark:text-white truncate">
-                              {o.customerName || o.deliveryName || '—'}
+                              {r.order.customerName || r.order.deliveryName || '—'}
                             </p>
                             <p className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
-                              {o.customerMobile || o.deliveryMobile || '—'}
+                              {r.order.customerMobile || r.order.deliveryMobile || '—'}
                             </p>
-                            {(o.district || o.division) && (
-                              <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                                {o.district || o.division}
+                          </td>
+
+                          {/* Gateway & Sender Number */}
+                          <td className="py-3.5 px-3.5 align-top whitespace-nowrap">
+                            {renderGatewayBadge(r.gateway)}
+                            {!isCashAdvanceGateway(r.gateway) && (
+                              <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-1 tabular-nums">
+                                {r.senderNumber || '—'}
                               </p>
                             )}
                           </td>
 
                           {/* TrxID */}
                           <td
-                            className="py-3.5 px-4 align-top whitespace-nowrap"
+                            className="py-3.5 px-3.5 align-top whitespace-nowrap"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1">
                               <span className="font-mono font-bold text-slate-900 dark:text-white">
-                                {o.transactionId || '—'}
+                                {isCashAdvanceGateway(r.gateway)
+                                  ? '—'
+                                  : r.transactionId || '—'}
                               </span>
-                              {o.transactionId && (
+                              {!isCashAdvanceGateway(r.gateway) && r.transactionId && (
                                 <button
                                   type="button"
-                                  onClick={() => handleCopyText(o.transactionId!)}
+                                  onClick={() => handleCopyText(r.transactionId)}
                                   title={isBn ? 'TrxID কপি করুন' : 'Copy TrxID'}
                                   className="text-slate-400 hover:text-[#0F766E] cursor-pointer p-0.5"
                                 >
-                                  {copiedKey === o.transactionId ? (
+                                  {copiedKey === r.transactionId ? (
                                     <Check className="w-3.5 h-3.5 text-emerald-600" />
                                   ) : (
                                     <Copy className="w-3.5 h-3.5" />
@@ -1912,94 +2260,107 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                                 </button>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                              {isBn ? 'সেন্ডার:' : 'Sender:'} {o.senderMobileNumber || o.customerMobile || '—'}
-                            </p>
                           </td>
 
-                          {/* Amount (dark slate / Deep Teal / muted green — NEVER purple) */}
-                          <td className="py-3.5 px-4 align-top text-right whitespace-nowrap tabular-nums">
-                            <p
-                              className={`font-bold text-sm ${
-                                isVerified
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-[#0F766E] dark:text-teal-400'
-                              }`}
-                            >
-                              {formatTaka(advanceAmt, isBn)}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                              {isBn ? 'মোট:' : 'Total:'} {formatTaka(o.totalAmount, isBn)}
-                            </p>
-                            {!isFull && dueAmt > 0 && (
-                              <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                {isBn ? 'COD বাকি:' : 'COD Due:'} {formatTaka(dueAmt, isBn)}
-                              </p>
-                            )}
-                          </td>
-
-                          {/* Gateway */}
-                          <td className="py-3.5 px-4 align-top whitespace-nowrap">
-                            {renderGatewayBadge(o.paymentMethod)}
+                          {/* Source */}
+                          <td className="py-3.5 px-3.5 align-top whitespace-nowrap">
+                            {renderSourceBadge(r.source)}
                           </td>
 
                           {/* Type */}
-                          <td className="py-3.5 px-4 align-top whitespace-nowrap">
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#FFF9EC] dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-[#EAE0C8] dark:border-slate-700">
+                          <td className="py-3.5 px-3.5 align-top whitespace-nowrap">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FFF9EC] dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-[#EAE0C8] dark:border-slate-700">
                               {isFull
                                 ? isBn
-                                  ? 'সম্পূর্ণ অগ্রিম (১০০%)'
-                                  : 'Full Advance (100%)'
+                                  ? 'সম্পূর্ণ অগ্রিম'
+                                  : 'Full Advance'
                                 : isBn
                                 ? 'ডেলিভারি অগ্রিম'
                                 : 'Delivery Advance'}
                             </span>
                           </td>
 
+                          {/* Amount */}
+                          <td className="py-3.5 px-3.5 align-top text-right whitespace-nowrap tabular-nums">
+                            <p
+                              className={`font-bold text-sm ${
+                                r.displayStatus === 'cancelled' ||
+                                r.displayStatus === 'refunded'
+                                  ? 'text-slate-400 line-through'
+                                  : r.displayStatus === 'verified' ||
+                                    r.displayStatus === 'adjusted'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-[#0F766E] dark:text-teal-400'
+                              }`}
+                            >
+                              {formatTaka(r.amount, isBn)}
+                            </p>
+                            {!isFull &&
+                              r.linkedCodDue > 0 &&
+                              r.displayStatus !== 'cancelled' &&
+                              r.displayStatus !== 'refunded' && (
+                                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5">
+                                  {isBn ? 'বাকি:' : 'Due:'} {formatTaka(r.linkedCodDue, isBn)}
+                                </p>
+                              )}
+                          </td>
+
                           {/* Status */}
-                          <td className="py-3.5 px-4 align-top whitespace-nowrap">
-                            {renderStatusBadge(o)}
-                            {isVerified && o.paymentVerifiedAt && (
-                              <p className="text-[10px] text-slate-400 mt-1">
-                                {formatAbsoluteDateTime(o.paymentVerifiedAt, isBn)}
-                              </p>
-                            )}
+                          <td className="py-3.5 px-3.5 align-top whitespace-nowrap">
+                            {renderStatusBadge(r.displayStatus)}
                           </td>
 
                           {/* Actions */}
                           <td
-                            className="py-3.5 px-4 align-top text-right whitespace-nowrap"
+                            className="py-3.5 px-3.5 align-top text-right whitespace-nowrap"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="inline-flex items-center justify-end gap-1.5">
-                              {!isVerified && !isFailed && (
+                              {r.canVerify && canVerifyAdvance && (
                                 <button
                                   type="button"
-                                  disabled={verifyingId === o.id}
-                                  onClick={() => handleDirectVerify(o.id)}
-                                  className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0B5D56] text-white font-semibold text-xs transition-colors cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                                  disabled={isBusy}
+                                  onClick={() => handleVerifyRecord(r)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0B5D56] text-white font-semibold text-xs transition-colors cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
                                 >
                                   <Check className="w-3.5 h-3.5" />
                                   <span>
-                                    {verifyingId === o.id
-                                      ? isBn
-                                        ? 'যাচাই হচ্ছে...'
-                                        : 'Verifying...'
+                                    {isBusy
+                                      ? '...'
                                       : isBn
                                       ? 'যাচাই করুন'
                                       : 'Verify'}
                                   </span>
                                 </button>
                               )}
-                              {isVerified && (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
-                                  <CheckCheck className="w-3.5 h-3.5" />
-                                  <span>{isBn ? 'অনুমোদিত' : 'Approved'}</span>
-                                </span>
+
+                              {r.canRefund && canVerifyAdvance && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => openRefundModal(r)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#F2A007] hover:bg-[#d98f06] text-slate-950 font-bold text-xs transition-colors cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Undo2 className="w-3.5 h-3.5" />
+                                  <span>{isBn ? 'ফেরত দিন' : 'Refund'}</span>
+                                </button>
                               )}
+
+                              {r.canCancel && canVerifyAdvance && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => openCancelModal(r)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 text-[#BE123C] dark:text-rose-300 hover:bg-rose-100 font-semibold text-xs transition-colors cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>{isBn ? 'বাতিল করুন' : 'Cancel'}</span>
+                                </button>
+                              )}
+
                               <button
                                 type="button"
-                                onClick={() => setSelectedOrder(o)}
+                                onClick={() => setSelectedRecordKey(r.key)}
                                 title={isBn ? 'বিস্তারিত দেখুন' : 'View details'}
                                 className="p-1.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#0F766E] hover:text-[#0F766E] cursor-pointer"
                               >
@@ -2015,37 +2376,30 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
               </table>
             </div>
 
-            {/* Mobile View (< md, 360px safe, zero horizontal page overflow) */}
+            {/* Mobile Responsive Cards (< md) */}
             <div className="md:hidden">
-              {allAdvanceOrders.length === 0 ? (
-                <div>
-                  {/* Compact scrollable column headers so headers remain present even when empty on mobile */}
-                  <div className="overflow-x-auto bg-[#FFF9EC] dark:bg-slate-800/80 border-b border-[#EAE0C8] dark:border-slate-800 px-3 py-2.5">
-                    <div className="flex items-center gap-4 text-[11px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {ledgerHeaders.map((h) => (
-                        <span key={h}>{h}</span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="p-6 text-center space-y-2">
-                    <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                      {isBn
-                        ? 'এখনো কোনো অগ্রিম পেমেন্ট রেকর্ড নেই।'
-                        : 'No advance payment records yet.'}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {isBn
-                        ? 'কাস্টমার চেকআউট বা ল্যান্ডিং পেজে ডেলিভারি অগ্রিম অথবা সম্পূর্ণ অগ্রিম বেছে নিয়ে bKash, Nagad, Rocket বা Bank Transfer-এ সেন্ডার নম্বর ও TrxID জমা দিলে রেকর্ড এখানে তৈরি হয়; এরপর স্টাফ TrxID মিলিয়ে যাচাই করুন বাটনে অনুমোদন করেন।'
-                        : 'Records appear here when customers choose Delivery Advance or Full Advance at checkout or on a product landing page and submit their sender mobile and TrxID; staff then review the TrxID and click Verify to approve.'}
-                    </p>
-                  </div>
-                </div>
-              ) : filteredOrders.length === 0 ? (
+              {allAdvanceRecords.length === 0 ? (
                 <div className="p-6 text-center space-y-3">
                   <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
                     {isBn
-                      ? 'বর্তমান ফিল্টার বা অনুসন্ধানে কোনো অগ্রিম পেমেন্ট পাওয়া যায়নি।'
-                      : 'No advance payment records match your current filters.'}
+                      ? 'এখনো কোনো অগ্রিম পেমেন্ট রেকর্ড নেই।'
+                      : 'No advance payment records yet.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={openManualModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'অগ্রিম যোগ করুন' : 'Add Advance'}</span>
+                  </button>
+                </div>
+              ) : filteredRecords.length === 0 ? (
+                <div className="p-6 text-center space-y-3">
+                  <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                    {isBn
+                      ? 'ফিল্টার অনুযায়ী কোনো অগ্রিম পেমেন্ট পাওয়া যায়নি।'
+                      : 'No advance records match your filters.'}
                   </p>
                   {hasActiveFilters && (
                     <button
@@ -2054,54 +2408,53 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>{isBn ? 'সব ফিল্টার মুছুন' : 'Clear All Filters'}</span>
+                      <span>{isBn ? 'সব ফিল্টার মুছুন' : 'Clear All'}</span>
                     </button>
                   )}
                 </div>
               ) : (
                 <div className="divide-y divide-[#EAE0C8] dark:divide-slate-800">
-                  {filteredOrders.map((o) => {
-                    const isVerified = isAdvanceVerified(o);
-                    const isFailed = isAdvanceFailedOrRefunded(o);
-                    const isFull = isFullAdvanceOrder(o);
-                    const advanceAmt = getAdvanceAmount(o);
-                    const dueAmt = getAdvanceLinkedCodDue(o);
-
+                  {filteredRecords.map((r) => {
+                    const isFull = r.advanceType === 'full';
+                    const isBusy = busyRecordKey === r.key;
                     return (
                       <div
-                        key={o.id}
-                        onClick={() => setSelectedOrder(o)}
+                        key={r.key}
+                        onClick={() => setSelectedRecordKey(r.key)}
                         className="p-4 space-y-3 cursor-pointer"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <ClickableOrderId
-                                orderId={o.id}
+                                orderId={r.order.id}
                                 className="text-xs font-bold text-[#0F766E] dark:text-teal-400"
                               />
-                              <OrderSourceBadge order={o} compact />
+                              {renderSourceBadge(r.source)}
                             </div>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                              {formatAbsoluteDateTime(o.createdAt, isBn)}
+                              {formatAbsoluteDateTime(
+                                r.entry.recordedAt || r.order.createdAt,
+                                isBn
+                              )}
                             </p>
                           </div>
-                          {renderStatusBadge(o)}
+                          {renderStatusBadge(r.displayStatus)}
                         </div>
 
                         <div className="flex items-start justify-between gap-2 text-xs">
                           <div className="min-w-0">
                             <p className="font-bold text-slate-900 dark:text-white truncate">
-                              {o.customerName || o.deliveryName || '—'}
+                              {r.order.customerName || r.order.deliveryName || '—'}
                             </p>
                             <p className="text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
-                              {o.customerMobile || o.deliveryMobile || '—'}
+                              {r.order.customerMobile || r.order.deliveryMobile || '—'}
                             </p>
                             <p className="text-[11px] text-slate-500 mt-0.5">
                               {isFull
                                 ? isBn
-                                  ? 'সম্পূর্ণ অগ্রিম (১০০%)'
-                                  : 'Full Advance (100%)'
+                                  ? 'সম্পূর্ণ অগ্রিম'
+                                  : 'Full Advance'
                                 : isBn
                                 ? 'ডেলিভারি অগ্রিম'
                                 : 'Delivery Advance'}
@@ -2111,62 +2464,91 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                           <div className="text-right shrink-0 tabular-nums">
                             <p
                               className={`text-sm font-bold ${
-                                isVerified
+                                r.displayStatus === 'cancelled' ||
+                                r.displayStatus === 'refunded'
+                                  ? 'text-slate-400 line-through'
+                                  : r.displayStatus === 'verified' ||
+                                    r.displayStatus === 'adjusted'
                                   ? 'text-emerald-700 dark:text-emerald-400'
                                   : 'text-[#0F766E] dark:text-teal-400'
                               }`}
                             >
-                              {formatTaka(advanceAmt, isBn)}
+                              {formatTaka(r.amount, isBn)}
                             </p>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              {isBn ? 'মোট:' : 'Total:'} {formatTaka(o.totalAmount, isBn)}
-                            </p>
-                            {!isFull && dueAmt > 0 && (
-                              <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                {isBn ? 'COD বাকি:' : 'COD Due:'} {formatTaka(dueAmt, isBn)}
-                              </p>
-                            )}
+                            {!isFull &&
+                              r.linkedCodDue > 0 &&
+                              r.displayStatus !== 'cancelled' &&
+                              r.displayStatus !== 'refunded' && (
+                                <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mt-0.5">
+                                  {isBn ? 'COD বাকি:' : 'Due:'} {formatTaka(r.linkedCodDue, isBn)}
+                                </p>
+                              )}
                           </div>
                         </div>
 
                         <div
-                          className="p-2.5 rounded-xl bg-[#FFF9EC]/70 dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          className="p-2.5 rounded-xl bg-[#FFF9EC]/70 dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 space-y-2 text-xs"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="min-w-0">
-                            {renderGatewayBadge(o.paymentMethod)}
-                            <p className="font-mono font-bold text-slate-800 dark:text-slate-100 mt-1 truncate">
-                              TrxID: {o.transactionId || '—'}
-                            </p>
+                          <div className="flex items-center justify-between gap-2">
+                            {renderGatewayBadge(r.gateway)}
+                            {!isCashAdvanceGateway(r.gateway) && (
+                              <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                                {r.senderNumber || '—'}
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex items-center gap-1.5">
-                            {o.transactionId && (
+                          {!isCashAdvanceGateway(r.gateway) && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono font-bold text-slate-800 dark:text-slate-100 truncate">
+                                TrxID: {r.transactionId || '—'}
+                              </span>
+                              {r.transactionId && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyText(r.transactionId)}
+                                  className="p-1 rounded-lg bg-white dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
+                                >
+                                  {copiedKey === r.transactionId ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {r.canVerify && canVerifyAdvance && (
                               <button
                                 type="button"
-                                onClick={() => handleCopyText(o.transactionId!)}
-                                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                                aria-label={isBn ? 'TrxID কপি করুন' : 'Copy TrxID'}
+                                disabled={isBusy}
+                                onClick={() => handleVerifyRecord(r)}
+                                className="flex-1 py-1.5 px-3 rounded-lg bg-[#0F766E] text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
                               >
-                                {copiedKey === o.transactionId ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
+                                {isBusy ? '...' : isBn ? 'যাচাই করুন' : 'Verify'}
                               </button>
                             )}
-                            {!isVerified && !isFailed && (
+                            {r.canRefund && canVerifyAdvance && (
                               <button
                                 type="button"
-                                disabled={verifyingId === o.id}
-                                onClick={() => handleDirectVerify(o.id)}
-                                className="px-3 py-1.5 rounded-lg bg-[#0F766E] text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
+                                disabled={isBusy}
+                                onClick={() => openRefundModal(r)}
+                                className="flex-1 py-1.5 px-3 rounded-lg bg-[#F2A007] text-slate-950 font-bold text-xs cursor-pointer"
                               >
-                                {verifyingId === o.id
-                                  ? '...'
-                                  : isBn
-                                  ? 'যাচাই করুন'
-                                  : 'Verify'}
+                                {isBn ? 'ফেরত দিন' : 'Refund'}
+                              </button>
+                            )}
+                            {r.canCancel && canVerifyAdvance && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => openCancelModal(r)}
+                                className="py-1.5 px-3 rounded-lg border border-rose-200 bg-rose-50 text-[#BE123C] font-semibold text-xs cursor-pointer"
+                              >
+                                {isBn ? 'বাতিল করুন' : 'Cancel'}
                               </button>
                             )}
                           </div>
@@ -2182,36 +2564,553 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
       )}
 
       {/* ====================================================================
-       * ORDER & ADVANCE DETAIL MODAL (Bangla-first, zero subtitles, no purple)
+       * MODAL 1: MANUAL ENTRY ("অগ্রিম যোগ করুন") — bottom sheet on mobile
        * ================================================================== */}
-      {selectedOrder && (() => {
-        const isVerified = isAdvanceVerified(selectedOrder);
-        const isFailed = isAdvanceFailedOrRefunded(selectedOrder);
-        const isFull = isFullAdvanceOrder(selectedOrder);
-        const advanceAmt = getAdvanceAmount(selectedOrder);
-        const dueAmt = getAdvanceLinkedCodDue(selectedOrder);
-        const gwLabel = normalizeGatewayName(selectedOrder.paymentMethod);
+      {showManualModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setShowManualModal(false)}
+        >
+          <div
+            data-testid="manual-advance-modal"
+            className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col shadow-xl overflow-hidden border border-[#EAE0C8] dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#0F766E] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <h3 className="text-base font-bold text-white">
+                {isBn ? 'অগ্রিম যোগ করুন' : 'Add Advance Payment'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowManualModal(false)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSubmitManualAdvance}
+              className="p-5 overflow-y-auto space-y-4 text-xs sm:text-sm"
+            >
+              {/* Order Search & Picker */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                  {isBn ? 'অর্ডার নির্বাচন করুন *' : 'Select Order *'}
+                </label>
+
+                {selectedManualOrder ? (
+                  <div className="p-3 rounded-xl bg-[#FFF9EC] dark:bg-slate-800 border border-[#0F766E]/40 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#0F766E] dark:text-teal-400">
+                        #{selectedManualOrder.id} ·{' '}
+                        {selectedManualOrder.customerName || selectedManualOrder.deliveryName}
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums mt-0.5">
+                        {selectedManualOrder.customerMobile || selectedManualOrder.deliveryMobile} ·{' '}
+                        {isBn ? 'মোট:' : 'Total:'}{' '}
+                        {formatTaka(selectedManualOrder.totalAmount, isBn)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManualOrderId('');
+                        setManualAmount('');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                    >
+                      {isBn ? 'বদলান' : 'Change'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={manualOrderQuery}
+                        onChange={(e) => setManualOrderQuery(e.target.value)}
+                        placeholder={
+                          isBn
+                            ? 'অর্ডার আইডি বা মোবাইল নম্বর লিখুন'
+                            : 'Search Order ID or phone number'
+                        }
+                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC]/50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+
+                    <div className="max-h-40 overflow-y-auto rounded-xl border border-[#EAE0C8] dark:border-slate-700 divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                      {manualEligibleOrders.length === 0 ? (
+                        <div className="p-3 text-center text-xs text-slate-500">
+                          {isBn ? 'কোনো বকেয়া অর্ডার পাওয়া যায়নি' : 'No unpaid orders found'}
+                        </div>
+                      ) : (
+                        manualEligibleOrders.map((ord) => (
+                          <button
+                            key={ord.id}
+                            type="button"
+                            onClick={() => handleSelectManualOrder(ord)}
+                            className="w-full text-left px-3 py-2 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold text-[#0F766E] dark:text-teal-400">
+                                #{ord.id}
+                              </span>{' '}
+                              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                {ord.customerName || ord.deliveryName}
+                              </span>
+                              <p className="text-[11px] text-slate-500 tabular-nums">
+                                {ord.customerMobile || ord.deliveryMobile}
+                              </p>
+                            </div>
+                            <span className="font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
+                              {formatTaka(ord.totalAmount, isBn)}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Type + Amount */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                    {isBn ? 'ধরন *' : 'Type *'}
+                  </label>
+                  <select
+                    value={manualType}
+                    onChange={(e) =>
+                      handleChangeManualType(e.target.value as 'delivery_only' | 'full')
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                  >
+                    <option value="delivery_only">
+                      {isBn ? 'ডেলিভারি অগ্রিম' : 'Delivery Advance'}
+                    </option>
+                    <option value="full">
+                      {isBn ? 'সম্পূর্ণ অগ্রিম' : 'Full Advance'}
+                    </option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                    {isBn ? 'পরিমাণ (৳) *' : 'Amount (৳) *'}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={manualAmount}
+                    onChange={(e) => setManualAmount(e.target.value)}
+                    placeholder="৳"
+                    className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+              </div>
+
+              {/* Gateway */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                  {isBn ? 'মাধ্যম *' : 'Gateway *'}
+                </label>
+                <select
+                  value={manualGateway}
+                  onChange={(e) => setManualGateway(e.target.value as AdvanceGateway)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                >
+                  {CANONICAL_ADVANCE_GATEWAYS.map((gw) => (
+                    <option key={gw} value={gw}>
+                      {getAdvanceGatewayLabel(gw, isBn)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Sender Number & TrxID / Reference (hidden for Cash) */}
+              {!isCashAdvanceGateway(manualGateway) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                      {isBn ? 'প্রেরকের নম্বর' : 'Sender Number'}
+                      {isWalletAdvanceGateway(manualGateway) && (
+                        <span className="text-[#BE123C]"> *</span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={manualSenderNumber}
+                      onChange={(e) => setManualSenderNumber(e.target.value)}
+                      placeholder="01XXXXXXXXX"
+                      className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                      {manualGateway === 'Bank Transfer'
+                        ? isBn
+                          ? 'রেফারেন্স নম্বর / TrxID'
+                          : 'Reference No. / TrxID'
+                        : 'TrxID'}
+                      {isWalletAdvanceGateway(manualGateway) && (
+                        <span className="text-[#BE123C]"> *</span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={manualTrxId}
+                      onChange={(e) => setManualTrxId(e.target.value)}
+                      placeholder={manualGateway === 'Bank Transfer' ? 'REF-...' : 'TrxID'}
+                      className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Live Duplicate TrxID Warning */}
+              {manualDuplicateCollision && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[#BE123C] dark:text-rose-200 text-xs font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {isBn
+                      ? `সতর্কতা: এই TrxID ইতিমধ্যে অর্ডার #${manualDuplicateCollision.orderId}-এ ব্যবহৃত হয়েছে।`
+                      : `Warning: This TrxID is already used on Order #${manualDuplicateCollision.orderId}.`}
+                  </span>
+                </div>
+              )}
+
+              {/* Optional Short Note */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                  {isBn ? 'নোট (ঐচ্ছিক)' : 'Note (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={manualNote}
+                  onChange={(e) => setManualNote(e.target.value)}
+                  maxLength={240}
+                  placeholder={isBn ? 'সংক্ষিপ্ত নোট' : 'Short note'}
+                  className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              {manualError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[#BE123C] dark:text-rose-200 text-xs font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{manualError}</span>
+                </div>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowManualModal(false)}
+                  className="px-4 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {isBn ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={manualSubmitting || Boolean(manualDuplicateCollision)}
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {manualSubmitting
+                    ? isBn
+                      ? 'সংরক্ষণ হচ্ছে...'
+                      : 'Saving...'
+                    : isBn
+                    ? 'সংরক্ষণ করুন'
+                    : 'Save Advance'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+       * MODAL 2: CANCEL / REVERSAL ("বাতিল করুন")
+       * ================================================================== */}
+      {cancelTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setCancelTarget(null)}
+        >
+          <div
+            data-testid="cancel-advance-modal"
+            className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-xl overflow-hidden border border-[#EAE0C8] dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#BE123C] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <h3 className="text-base font-bold text-white">
+                {isBn ? 'অগ্রিম বাতিল করুন' : 'Cancel Advance Entry'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmCancel} className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 flex items-center justify-between gap-2">
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-white">
+                    #{cancelTarget.order.id} · {cancelTarget.gatewayLabelBn}
+                  </p>
+                  {cancelTarget.transactionId && (
+                    <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                      TrxID: {cancelTarget.transactionId}
+                    </p>
+                  )}
+                </div>
+                <span className="text-sm font-bold text-[#BE123C] tabular-nums">
+                  {formatTaka(cancelTarget.amount, isBn)}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block font-bold text-slate-700 dark:text-slate-200">
+                  {isBn ? 'বাতিলের কারণ *' : 'Cancellation Reason *'}
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(isBn
+                    ? ['ভুল TrxID', 'ভুল পরিমাণ', 'টাকা পাওয়া যায়নি']
+                    : ['Wrong TrxID', 'Wrong amount', 'Not received']
+                  ).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setCancelReason(preset)}
+                      className="px-2.5 py-1 rounded-lg bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0F766E] cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder={isBn ? 'কারণ লিখুন...' : 'Enter cancellation reason...'}
+                  className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#BE123C]"
+                />
+              </div>
+
+              {cancelError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[#BE123C] font-semibold">
+                  {cancelError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCancelTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {isBn ? 'ফিরে যান' : 'Close'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={cancelSubmitting}
+                  className="px-4 py-2 rounded-xl bg-[#BE123C] hover:bg-rose-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {cancelSubmitting
+                    ? isBn
+                      ? 'বাতিল হচ্ছে...'
+                      : 'Cancelling...'
+                    : isBn
+                    ? 'বাতিল নিশ্চিত করুন'
+                    : 'Confirm Cancel'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+       * MODAL 3: REFUND ("ফেরত দিন")
+       * ================================================================== */}
+      {refundTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setRefundTarget(null)}
+        >
+          <div
+            data-testid="refund-advance-modal"
+            className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-xl overflow-hidden border border-[#EAE0C8] dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#0F766E] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <h3 className="text-base font-bold text-white">
+                {isBn ? 'অগ্রিম ফেরত দিন' : 'Refund Advance'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRefundTarget(null)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmRefund} className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 flex items-center justify-between gap-2">
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-white">
+                    #{refundTarget.order.id} ·{' '}
+                    {refundTarget.order.customerName || refundTarget.order.deliveryName}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {refundTarget.order.orderStatus}
+                  </p>
+                </div>
+                <span className="text-sm font-bold text-[#0F766E] dark:text-teal-400 tabular-nums">
+                  {formatTaka(refundTarget.amount, isBn)}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-700 dark:text-slate-200">
+                  {isBn ? 'ফেরতের মাধ্যম *' : 'Refund Gateway *'}
+                </label>
+                <select
+                  value={refundGateway}
+                  onChange={(e) => setRefundGateway(e.target.value as AdvanceGateway)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                >
+                  {CANONICAL_ADVANCE_GATEWAYS.map((gw) => (
+                    <option key={gw} value={gw}>
+                      {getAdvanceGatewayLabel(gw, isBn)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {!isCashAdvanceGateway(refundGateway) && (
+                <>
+                  <div className="space-y-1.5">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200">
+                      {isBn ? 'যেই নম্বরে ফেরত গেল' : 'Refund Recipient Number'}
+                      {isWalletAdvanceGateway(refundGateway) && (
+                        <span className="text-[#BE123C]"> *</span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={refundNumber}
+                      onChange={(e) => setRefundNumber(e.target.value)}
+                      placeholder="01XXXXXXXXX"
+                      className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200">
+                      {refundGateway === 'Bank Transfer'
+                        ? isBn
+                          ? 'রেফারেন্স নম্বর / TrxID'
+                          : 'Reference No. / TrxID'
+                        : 'TrxID'}
+                      {isWalletAdvanceGateway(refundGateway) && (
+                        <span className="text-[#BE123C]"> *</span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={refundTrxId}
+                      onChange={(e) => setRefundTrxId(e.target.value)}
+                      placeholder="TrxID"
+                      className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-700 dark:text-slate-200">
+                  {isBn ? 'নোট (ঐচ্ছিক)' : 'Note (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={refundNote}
+                  onChange={(e) => setRefundNote(e.target.value)}
+                  placeholder={isBn ? 'সংক্ষিপ্ত নোট' : 'Optional note'}
+                  className="w-full px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              {refundError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[#BE123C] font-semibold">
+                  {refundError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRefundTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {isBn ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={refundSubmitting}
+                  className="px-4 py-2 rounded-xl bg-[#F2A007] hover:bg-[#d98f06] text-slate-950 font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {refundSubmitting
+                    ? isBn
+                      ? 'সংরক্ষণ হচ্ছে...'
+                      : 'Processing...'
+                    : isBn
+                    ? 'ফেরত নিশ্চিত করুন'
+                    : 'Confirm Refund'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+       * MODAL 4: ADVANCE DETAIL VIEW
+       * ================================================================== */}
+      {selectedRecord && (() => {
+        const r = selectedRecord;
+        const o = r.order;
+        const e = r.entry;
+        const isFull = r.advanceType === 'full';
+        const isBusy = busyRecordKey === r.key;
+        const orderHistory = Array.isArray(o.advanceHistory) ? o.advanceHistory : [];
 
         return (
           <div
-            className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
-            onClick={() => setSelectedOrder(null)}
+            className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4"
+            onClick={() => setSelectedRecordKey(null)}
           >
             <div
-              className="bg-white dark:bg-slate-900 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-xl overflow-hidden border border-[#EAE0C8] dark:border-slate-800"
-              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-xl overflow-hidden border border-[#EAE0C8] dark:border-slate-800"
+              onClick={(ev) => ev.stopPropagation()}
             >
-              {/* Modal Header — SOLID Deep Teal #0F766E, no subtitle */}
               <div className="bg-[#0F766E] text-white px-5 py-4 flex items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <h3 className="text-base sm:text-lg font-bold text-white truncate">
-                    {isBn ? `অগ্রিম পেমেন্ট #${selectedOrder.id}` : `Advance Payment #${selectedOrder.id}`}
+                    {isBn ? `অগ্রিম পেমেন্ট #${o.id}` : `Advance Payment #${o.id}`}
                   </h3>
                   <span className="text-xs px-2 py-0.5 rounded-md bg-white/15 text-white font-semibold">
                     {isFull
                       ? isBn
-                        ? 'সম্পূর্ণ অগ্রিম (১০০%)'
-                        : 'Full Advance (100%)'
+                        ? 'সম্পূর্ণ অগ্রিম'
+                        : 'Full Advance'
                       : isBn
                       ? 'ডেলিভারি অগ্রিম'
                       : 'Delivery Advance'}
@@ -2219,88 +3118,66 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedOrder(null)}
+                  onClick={() => setSelectedRecordKey(null)}
                   className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Modal Body */}
               <div className="p-5 overflow-y-auto space-y-5 text-sm">
-                {/* Verification Status Banner */}
-                <div
-                  className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                    isVerified
-                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
-                      : isFailed
-                      ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-[#BE123C] dark:text-rose-200'
-                      : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                  }`}
-                >
-                  <div className="flex items-start gap-2.5">
-                    {isVerified ? (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-                    ) : isFailed ? (
-                      <AlertCircle className="w-5 h-5 text-[#BE123C] shrink-0 mt-0.5" />
-                    ) : (
-                      <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                    )}
-                    <div className="space-y-0.5">
-                      <p className="text-xs font-bold">
-                        {isVerified
-                          ? isBn
-                            ? 'অগ্রিম পেমেন্ট যাচাইকৃত'
-                            : 'Advance Payment Verified'
-                          : isFailed
-                          ? isBn
-                            ? 'অর্ডার বাতিল / ফেরত'
-                            : 'Order Cancelled / Refunded'
-                          : isBn
-                          ? 'TrxID যাচাই বাকি'
-                          : 'TrxID Verification Pending'}
-                      </p>
-                      <p className="text-xs opacity-90">
-                        {isVerified && selectedOrder.paymentVerifiedAt
-                          ? isBn
-                            ? `যাচাইয়ের সময়: ${formatAbsoluteDateTime(selectedOrder.paymentVerifiedAt, true)}`
-                            : `Verified at: ${formatAbsoluteDateTime(selectedOrder.paymentVerifiedAt, false)}`
-                          : isBn
-                          ? `জমাকৃত TrxID: ${selectedOrder.transactionId || 'নেই'}`
-                          : `Submitted TrxID: ${selectedOrder.transactionId || 'None'}`}
-                      </p>
-                    </div>
+                {/* Status Banner + Direct Actions */}
+                <div className="p-4 rounded-xl bg-[#FFF9EC] dark:bg-slate-800/80 border border-[#EAE0C8] dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    {renderStatusBadge(r.displayStatus)}
+                    {renderSourceBadge(r.source)}
                   </div>
 
-                  {!isVerified && !isFailed && (
-                    <button
-                      type="button"
-                      disabled={verifyingId === selectedOrder.id}
-                      onClick={() => handleDirectVerify(selectedOrder.id)}
-                      className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-semibold shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Check className="w-4 h-4" />
-                      <span>
-                        {verifyingId === selectedOrder.id
-                          ? isBn
-                            ? 'যাচাই হচ্ছে...'
-                            : 'Verifying...'
-                          : isBn
-                          ? 'যাচাই ও অনুমোদন করুন'
-                          : 'Verify & Approve'}
-                      </span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {r.canVerify && canVerifyAdvance && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleVerifyRecord(r)}
+                        className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>{isBusy ? '...' : isBn ? 'যাচাই করুন' : 'Verify'}</span>
+                      </button>
+                    )}
+                    {r.canRefund && canVerifyAdvance && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => openRefundModal(r)}
+                        className="px-3.5 py-2 rounded-xl bg-[#F2A007] hover:bg-[#d98f06] text-slate-950 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <Undo2 className="w-4 h-4" />
+                        <span>{isBn ? 'ফেরত দিন' : 'Refund'}</span>
+                      </button>
+                    )}
+                    {r.canCancel && canVerifyAdvance && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => openCancelModal(r)}
+                        className="px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 text-[#BE123C] text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <Ban className="w-4 h-4" />
+                        <span>{isBn ? 'বাতিল করুন' : 'Cancel'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {/* Financial Breakdown (No purple!) */}
+                {/* Financial Breakdown */}
                 <div className={`grid gap-2.5 ${isFull ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'}`}>
                   <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 text-center">
                     <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
-                      {isBn ? 'অগ্রিম পরিমাণ' : 'Advance Paid'}
+                      {isBn ? 'অগ্রিম পরিমাণ' : 'Advance Amount'}
                     </span>
                     <p className="text-lg font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">
-                      {formatTaka(advanceAmt, isBn)}
+                      {formatTaka(r.amount, isBn)}
                     </p>
                   </div>
 
@@ -2309,93 +3186,180 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                       {isBn ? 'মোট অর্ডার বিল' : 'Order Total'}
                     </span>
                     <p className="text-lg font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-                      {formatTaka(selectedOrder.totalAmount, isBn)}
+                      {formatTaka(r.orderTotal, isBn)}
                     </p>
                   </div>
 
                   {!isFull && (
                     <div className="p-3.5 rounded-xl bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-center">
                       <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                        {isBn ? 'ডেলিভারিতে COD বাকি' : 'COD Due on Delivery'}
+                        {isBn ? 'COD বাকি' : 'COD Due'}
                       </span>
                       <p className="text-lg font-bold text-[#0F766E] dark:text-teal-400 mt-1 tabular-nums">
-                        {formatTaka(dueAmt, isBn)}
+                        {formatTaka(r.linkedCodDue, isBn)}
                       </p>
                     </div>
                   )}
                 </div>
 
-                {/* Gateway, Sender & TrxID Card */}
+                {/* Payment Metadata + Audit Trail (Recorded By / Verified By / Note / Cancel / Refund) */}
                 <div className="p-4 rounded-xl bg-[#FFF9EC] dark:bg-slate-800/80 border border-[#EAE0C8] dark:border-slate-700 space-y-3 text-xs">
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EAE0C8] dark:border-slate-700">
-                    <span className="font-semibold text-slate-600 dark:text-slate-400">
-                      {isBn ? 'পেমেন্ট গেটওয়ে' : 'Payment Gateway'}
-                    </span>
-                    <span className="font-bold text-slate-900 dark:text-white">{gwLabel}</span>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                        {isBn ? 'সেন্ডার মোবাইল নম্বর' : 'Sender Mobile'}
+                      <span className="text-slate-500 dark:text-slate-400 block">
+                        {isBn ? 'মাধ্যম' : 'Gateway'}
                       </span>
-                      <span className="font-mono font-bold text-sm text-slate-900 dark:text-white">
-                        {selectedOrder.senderMobileNumber || selectedOrder.customerMobile || '—'}
+                      <span className="font-bold text-slate-900 dark:text-white mt-0.5 inline-block">
+                        {r.gatewayLabelBn}
                       </span>
                     </div>
-                    {(selectedOrder.senderMobileNumber || selectedOrder.customerMobile) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleCopyText(selectedOrder.senderMobileNumber || selectedOrder.customerMobile!)
-                        }
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-[#0F766E] dark:text-teal-400 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedKey === (selectedOrder.senderMobileNumber || selectedOrder.customerMobile) ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>{isBn ? 'কপি হয়েছে' : 'Copied'}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>{isBn ? 'কপি' : 'Copy'}</span>
-                          </>
-                        )}
-                      </button>
+
+                    {!isCashAdvanceGateway(r.gateway) && (
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400 block">
+                          {isBn ? 'প্রেরকের নম্বর' : 'Sender Number'}
+                        </span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-white mt-0.5 inline-block">
+                          {r.senderNumber || '—'}
+                        </span>
+                      </div>
                     )}
-                  </div>
 
-                  <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700">
+                    {!isCashAdvanceGateway(r.gateway) && (
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400 block">TrxID</span>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="font-mono font-bold text-[#0F766E] dark:text-teal-400">
+                            {r.transactionId || '—'}
+                          </span>
+                          {r.transactionId && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(r.transactionId)}
+                              className="p-1 rounded bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 cursor-pointer"
+                            >
+                              {copiedKey === r.transactionId ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     <div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                        TrxID
+                      <span className="text-slate-500 dark:text-slate-400 block">
+                        {isBn ? 'কে তুলেছেন' : 'Recorded By'}
                       </span>
-                      <span className="font-mono font-bold text-sm text-[#0F766E] dark:text-teal-400">
-                        {selectedOrder.transactionId || '—'}
+                      <span className="font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                        {e.recordedByName || '—'}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {formatAbsoluteDateTime(e.recordedAt, isBn)}
                       </span>
                     </div>
-                    {selectedOrder.transactionId && (
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText(selectedOrder.transactionId!)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0B5D56] text-white font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedKey === selectedOrder.transactionId ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" />
-                            <span>{isBn ? 'কপি হয়েছে' : 'Copied'}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>{isBn ? 'TrxID কপি' : 'Copy TrxID'}</span>
-                          </>
-                        )}
-                      </button>
+
+                    {e.verifiedByName && (
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400 block">
+                          {isBn ? 'কে যাচাই করেছেন' : 'Verified By'}
+                        </span>
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5 block">
+                          {e.verifiedByName}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {formatAbsoluteDateTime(e.verifiedAt, isBn)}
+                        </span>
+                      </div>
+                    )}
+
+                    {e.note && (
+                      <div className="sm:col-span-2">
+                        <span className="text-slate-500 dark:text-slate-400 block">
+                          {isBn ? 'নোট' : 'Note'}
+                        </span>
+                        <p className="font-medium text-slate-800 dark:text-slate-200 mt-0.5">
+                          {e.note}
+                        </p>
+                      </div>
+                    )}
+
+                    {e.status === 'cancelled' && (
+                      <div className="sm:col-span-2 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[#BE123C] dark:text-rose-200">
+                        <p className="font-bold">
+                          {isBn ? 'বাতিলের কারণ:' : 'Cancel Reason:'} {e.cancelReason || '—'}
+                        </p>
+                        <p className="text-[11px] mt-0.5">
+                          {e.cancelledByName} · {formatAbsoluteDateTime(e.cancelledAt, isBn)}
+                        </p>
+                      </div>
+                    )}
+
+                    {e.status === 'refunded' && (
+                      <div className="sm:col-span-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200">
+                        <p className="font-bold">
+                          {isBn ? 'ফেরত মাধ্যম:' : 'Refunded via:'}{' '}
+                          {getAdvanceGatewayLabel(e.refundGateway || r.gateway, isBn)}
+                          {e.refundNumber ? ` · ${e.refundNumber}` : ''}
+                          {e.refundTrxId ? ` · TrxID: ${e.refundTrxId}` : ''}
+                        </p>
+                        <p className="text-[11px] mt-0.5">
+                          {e.refundedByName} · {formatAbsoluteDateTime(e.refundedAt, isBn)}
+                        </p>
+                      </div>
                     )}
                   </div>
                 </div>
+
+                {/* History of Advance Events on this Order */}
+                {orderHistory.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-[#0F766E]" />
+                      <span>{isBn ? 'অগ্রিম লেনদেন ইতিহাস' : 'Advance History'}</span>
+                    </h4>
+                    <div className="divide-y divide-[#EAE0C8] dark:divide-slate-800 rounded-xl border border-[#EAE0C8] dark:border-slate-800 bg-white dark:bg-slate-900">
+                      {orderHistory.map((h) => (
+                        <div
+                          key={h.id}
+                          className="px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {h.action === 'recorded'
+                                ? isBn
+                                  ? 'যোগ করা হয়েছে'
+                                  : 'Recorded'
+                                : h.action === 'verified'
+                                ? isBn
+                                  ? 'যাচাইকৃত'
+                                  : 'Verified'
+                                : h.action === 'cancelled'
+                                ? isBn
+                                  ? 'বাতিল হয়েছে'
+                                  : 'Cancelled'
+                                : isBn
+                                ? 'ফেরত দেওয়া হয়েছে'
+                                : 'Refunded'}{' '}
+                              · {formatTaka(h.amount, isBn)} (
+                              {getAdvanceGatewayLabel(h.gateway, isBn)})
+                            </p>
+                            {h.reason && (
+                              <p className="text-[11px] text-[#BE123C] mt-0.5">
+                                {isBn ? 'কারণ:' : 'Reason:'} {h.reason}
+                              </p>
+                            )}
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {h.actorName} · {formatAbsoluteDateTime(h.timestamp, isBn)}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Customer Info */}
                 <div className="rounded-xl bg-[#FFF9EC]/60 dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-800 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -2405,7 +3369,7 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                     </span>
                     <p className="font-bold text-slate-900 dark:text-white mt-0.5 flex items-center gap-1.5">
                       <User className="w-3.5 h-3.5 text-[#0F766E]" />
-                      <span>{selectedOrder.customerName || '—'}</span>
+                      <span>{o.customerName || '—'}</span>
                     </p>
                   </div>
                   <div>
@@ -2414,38 +3378,27 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                     </span>
                     <p className="font-bold text-slate-900 dark:text-white mt-0.5 flex items-center gap-1.5 tabular-nums">
                       <Phone className="w-3.5 h-3.5 text-[#0F766E]" />
-                      <span>{selectedOrder.customerMobile || selectedOrder.deliveryMobile || '—'}</span>
+                      <span>{o.customerMobile || o.deliveryMobile || '—'}</span>
                     </p>
                   </div>
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400 block">
-                      {isBn ? 'অর্ডারের তারিখ' : 'Order Date'}
-                    </span>
-                    <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
-                      {formatAbsoluteDateTime(selectedOrder.createdAt, isBn)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400 block">
-                      {isBn ? 'এলাকা / জেলা' : 'District'}
-                    </span>
-                    <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5 flex items-center gap-1">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                      <span>
-                        {[selectedOrder.district, selectedOrder.division]
-                          .filter(Boolean)
-                          .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
-                          .join(', ') || '—'}
+                  {(o.district || o.division) && (
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">
+                        {isBn ? 'জেলা' : 'District'}
                       </span>
-                    </p>
-                  </div>
-                  {selectedOrder.fullAddress && (
+                      <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5 flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                        <span>{o.district || o.division}</span>
+                      </p>
+                    </div>
+                  )}
+                  {o.fullAddress && (
                     <div className="sm:col-span-2">
                       <span className="text-slate-500 dark:text-slate-400 block">
-                        {isBn ? 'সম্পূর্ণ ঠিকানা' : 'Full Address'}
+                        {isBn ? 'ঠিকানা' : 'Address'}
                       </span>
                       <p className="font-medium text-slate-800 dark:text-slate-200 mt-0.5">
-                        {selectedOrder.fullAddress}
+                        {o.fullAddress}
                       </p>
                     </div>
                   )}
@@ -2457,13 +3410,16 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                     <ShoppingBag className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>
                       {isBn
-                        ? `অর্ডারকৃত পণ্য (${formatNumber(selectedOrder.items?.length || 0, true)}টি)`
-                        : `Ordered Items (${selectedOrder.items?.length || 0})`}
+                        ? `পণ্য (${formatNumber(o.items?.length || 0, true)}টি)`
+                        : `Items (${o.items?.length || 0})`}
                     </span>
                   </h4>
                   <div className="divide-y divide-[#EAE0C8] dark:divide-slate-800 rounded-xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
-                    {(selectedOrder.items || []).map((item, idx) => (
-                      <div key={idx} className="p-3 flex items-center justify-between gap-3 text-xs bg-white dark:bg-slate-900">
+                    {(o.items || []).map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 flex items-center justify-between gap-3 text-xs bg-white dark:bg-slate-900"
+                      >
                         <div className="flex items-center gap-2.5 min-w-0">
                           {item.productImage ? (
                             <img
@@ -2483,8 +3439,8 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                               {isBn
-                                ? `পরিমাণ: ${formatNumber(item.quantity, true)}টি · একক মূল্য: ${formatTaka(item.price, true)}`
-                                : `Qty: ${item.quantity} · Unit: ${formatTaka(item.price, false)}`}
+                                ? `পরিমাণ: ${formatNumber(item.quantity, true)}টি`
+                                : `Qty: ${item.quantity}`}
                             </p>
                           </div>
                         </div>
@@ -2497,15 +3453,14 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                 </div>
               </div>
 
-              {/* Modal Footer */}
               <div className="px-5 py-3.5 border-t border-[#EAE0C8] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
-                <div>
+                <div className="flex items-center gap-2">
                   {onOpenInvoice && (
                     <button
                       type="button"
                       onClick={() => {
-                        onOpenInvoice(selectedOrder);
-                        setSelectedOrder(null);
+                        onOpenInvoice(o);
+                        setSelectedRecordKey(null);
                       }}
                       className="px-3.5 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:border-[#0F766E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -2517,7 +3472,7 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setSelectedOrder(null)}
+                  onClick={() => setSelectedRecordKey(null)}
                   className="px-4 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
                 >
                   {isBn ? 'বন্ধ করুন' : 'Close'}

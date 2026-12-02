@@ -1152,6 +1152,61 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
             </div>
           </div>
 
+          {/* Compact Return Report Strip (Labels & Numbers Only) */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-orange-600 shrink-0" />
+                <span>{isBn ? 'রিটার্ন রিপোর্ট' : 'Return Report'}</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => handleSelectPerformanceTab('returns')}
+                className="text-xs font-bold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                {isBn ? 'বিস্তারিত দেখুন →' : 'View details →'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-3 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/80 dark:border-teal-800">
+                <div className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                  {isBn ? 'মোট বিক্রি' : 'Total Delivered'}
+                </div>
+                <div className="text-lg font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                  {formatPerfNumber(perf.totalSoldUnitsAllTime, isBn)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/30 border border-orange-200/80 dark:border-orange-800">
+                <div className="text-[11px] font-semibold text-orange-700 dark:text-orange-300">
+                  {isBn ? 'রিটার্ন এসেছে' : 'Returned'}
+                </div>
+                <div className="text-lg font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                  {formatPerfNumber(perf.returnedUnitsTotal, isBn)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800">
+                <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                  {isBn ? 'রিটার্ন রেট' : 'Return Rate'}
+                </div>
+                <div className="text-lg font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                  {perf.returnRatePct === 0
+                    ? isBn
+                      ? '০%'
+                      : '0%'
+                    : `${formatPerfDecimal(perf.returnRatePct, 1, isBn)}%`}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800">
+                <div className="text-[11px] font-semibold text-[#BE123C] dark:text-rose-300">
+                  {isBn ? 'ড্যামেজ' : 'Damaged'}
+                </div>
+                <div className="text-lg font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                  {formatPerfNumber(perf.totalDamagedUnits, isBn)}
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Row 3: Recent Orders (~10 latest) */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[#EAE0C8] dark:border-slate-800 flex items-center justify-between gap-2">
@@ -1462,7 +1517,9 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
                         <th className="py-2.5 px-3 font-bold">{isBn ? 'বৈশিষ্ট্য' : 'Attributes'}</th>
                         <th className="py-2.5 px-3 font-bold">SKU</th>
                         <th className="py-2.5 px-3 font-bold text-right">{isBn ? 'স্টক' : 'Stock'}</th>
-                        <th className="py-2.5 px-4 font-bold text-right">{isBn ? 'বিক্রিত পিস' : 'Units Sold'}</th>
+                        <th className="py-2.5 px-3 font-bold text-right">{isBn ? 'বিক্রিত পিস' : 'Units Sold'}</th>
+                        <th className="py-2.5 px-3 font-bold text-right">{isBn ? 'রিটার্ন' : 'Returns'}</th>
+                        <th className="py-2.5 px-4 font-bold text-right">{isBn ? 'রিটার্ন রেট' : 'Return Rate'}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EAE0C8]/70 dark:divide-slate-800">
@@ -1513,8 +1570,18 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
                                 <span className="text-slate-400">—</span>
                               )}
                             </td>
-                            <td className="py-2.5 px-4 text-right font-bold text-violet-700 dark:text-violet-300 tabular-nums">
+                            <td className="py-2.5 px-3 text-right font-bold text-violet-700 dark:text-violet-300 tabular-nums">
                               {formatPerfNumber(v.unitsSold, isBn)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-orange-700 dark:text-orange-300 tabular-nums">
+                              {formatPerfNumber(v.returnedUnits, isBn)}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+                              {v.returnRatePct === 0
+                                ? isBn
+                                  ? '০%'
+                                  : '0%'
+                                : `${formatPerfDecimal(v.returnRatePct, 1, isBn)}%`}
                             </td>
                           </tr>
                         );
@@ -1568,7 +1635,7 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
                 </div>
 
                 <div className="text-xs font-mono text-sky-700 dark:text-sky-400 break-all">
-                  /?lp={perf.landingPage.slug}
+                  /lp/{perf.landingPage.slug}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1872,12 +1939,95 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
        * ================================================================== */}
       {activeTab === 'returns' && (
         <div className="space-y-4 no-print">
-          {/* Returned Orders Section */}
+          {/* Per-Product Return Report Metrics (Labels & Numbers Only) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+              <div className="text-xs font-semibold text-[#0F766E] dark:text-teal-300">
+                {isBn ? 'মোট বিক্রি' : 'Total Delivered'}
+              </div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
+                {formatPerfNumber(perf.totalSoldUnitsAllTime, isBn)}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+              <div className="text-xs font-semibold text-orange-700 dark:text-orange-300">
+                {isBn ? 'রিটার্ন এসেছে' : 'Returned'}
+              </div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
+                {formatPerfNumber(perf.returnedUnitsTotal, isBn)}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+              <div className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                {isBn ? 'রিটার্ন রেট' : 'Return Rate'}
+              </div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
+                {perf.returnRatePct === 0
+                  ? isBn
+                    ? '০%'
+                    : '0%'
+                  : `${formatPerfDecimal(perf.returnRatePct, 1, isBn)}%`}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4">
+              <div className="text-xs font-semibold text-[#BE123C] dark:text-rose-300">
+                {isBn ? 'ড্যামেজ' : 'Damaged'}
+              </div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
+                {formatPerfNumber(perf.totalDamagedUnits, isBn)}
+              </div>
+            </div>
+          </div>
+
+          {/* Variant-level Return Share (when variants exist) */}
+          {perf.hasVariants && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-[#EAE0C8] dark:border-slate-800">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  {isBn ? 'ভ্যারিয়েন্ট অনুযায়ী রিটার্ন' : 'Returns by Variant'}
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#FFF9EC] dark:bg-slate-800/80 border-b border-[#EAE0C8] dark:border-slate-800 text-slate-700 dark:text-slate-300">
+                      <th className="py-2.5 px-4 font-bold">{isBn ? 'ভ্যারিয়েন্ট' : 'Variant'}</th>
+                      <th className="py-2.5 px-3 font-bold text-right">{isBn ? 'মোট বিক্রি' : 'Delivered'}</th>
+                      <th className="py-2.5 px-3 font-bold text-right">{isBn ? 'রিটার্ন এসেছে' : 'Returned'}</th>
+                      <th className="py-2.5 px-4 font-bold text-right">{isBn ? 'রিটার্ন রেট' : 'Return Rate'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE0C8]/70 dark:divide-slate-800">
+                    {perf.variantRows.map((v) => (
+                      <tr key={`ret-var-${v.id}`} className="hover:bg-[#FFF9EC]/50 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 px-4 font-bold text-slate-900 dark:text-white">{v.name}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
+                          {formatPerfNumber(v.deliveredUnits, isBn)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-orange-700 dark:text-orange-300 tabular-nums">
+                          {formatPerfNumber(v.returnedUnits, isBn)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-bold tabular-nums">
+                          {v.returnRatePct === 0
+                            ? isBn
+                              ? '০%'
+                              : '0%'
+                            : `${formatPerfDecimal(v.returnRatePct, 1, isBn)}%`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Returned Orders Section (Return History) */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[#EAE0C8] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <RotateCcw className="w-4 h-4 text-orange-600" />
-                <span>{isBn ? 'রিটার্ন অর্ডার' : 'Returned Orders'}</span>
+                <span>{isBn ? 'রিটার্ন ইতিহাস' : 'Return History'}</span>
               </h2>
               <div className="flex items-center gap-3 text-xs font-bold tabular-nums">
                 <span className="text-orange-700 dark:text-orange-300">
@@ -1899,12 +2049,14 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-orange-50/60 dark:bg-slate-800/80 border-b border-[#EAE0C8] dark:border-slate-800 text-slate-700 dark:text-slate-300">
-                      <th className="py-2.5 px-4 font-bold">{isBn ? 'অর্ডার আইডি' : 'Order ID'}</th>
-                      <th className="py-2.5 px-3 font-bold">{isBn ? 'তারিখ' : 'Date'}</th>
-                      <th className="py-2.5 px-3 font-bold">{isBn ? 'গ্রাহক' : 'Customer'}</th>
-                      <th className="py-2.5 px-3 font-bold text-right">{isBn ? 'পিস' : 'Qty'}</th>
+                      <th className="py-2.5 px-4 font-bold">{isBn ? 'তারিখ' : 'Date'}</th>
+                      <th className="py-2.5 px-3 font-bold">{isBn ? 'অর্ডার আইডি' : 'Order ID'}</th>
+                      {perf.hasVariants && (
+                        <th className="py-2.5 px-3 font-bold">{isBn ? 'ভ্যারিয়েন্ট' : 'Variant'}</th>
+                      )}
+                      <th className="py-2.5 px-3 font-bold text-right">{isBn ? 'পরিমাণ' : 'Qty'}</th>
                       <th className="py-2.5 px-3 font-bold">{isBn ? 'কারণ' : 'Reason'}</th>
-                      <th className="py-2.5 px-4 font-bold text-right">{isBn ? 'রিফান্ড / রিস্টক অবস্থা' : 'State'}</th>
+                      <th className="py-2.5 px-4 font-bold text-right">{isBn ? 'অবস্থা' : 'State'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EAE0C8]/70 dark:divide-slate-800">
@@ -1915,20 +2067,23 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
                           ? isBn
                             ? 'স্টকে ফেরত'
                             : 'Restocked'
-                          : disp === 'damaged'
+                          : disp === 'damaged' || row.isDamagedReturn
                           ? isBn
-                            ? 'ড্যামেজ নথিভুক্ত'
-                            : 'Marked Damaged'
+                            ? 'ড্যামেজ'
+                            : 'Damaged'
                           : row.order.orderStatus === 'Refunded'
                           ? isBn
                             ? 'রিফান্ড সম্পন্ন'
                             : 'Refunded'
                           : isBn
-                          ? 'অমীমাংসিত'
-                          : 'Pending Review';
+                          ? 'রিটার্ন'
+                          : 'Returned';
                       return (
                         <tr key={row.orderId} className="hover:bg-[#FFF9EC]/50 dark:hover:bg-slate-800/40">
-                          <td className="py-2.5 px-4 whitespace-nowrap">
+                          <td className="py-2.5 px-4 whitespace-nowrap text-slate-600 dark:text-slate-300 tabular-nums">
+                            {formatPerfDate(row.createdAt, isBn)}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => onNavigateToOrder(row.orderId)}
@@ -1937,24 +2092,23 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
                               #{row.orderId}
                             </button>
                           </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300 tabular-nums">
-                            {formatPerfDate(row.createdAt, isBn)}
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white">
-                            {row.customerName}
-                          </td>
+                          {perf.hasVariants && (
+                            <td className="py-2.5 px-3 text-slate-700 dark:text-slate-200">
+                              {row.variantLabels.length > 0 ? row.variantLabels.join(', ') : '—'}
+                            </td>
+                          )}
                           <td className="py-2.5 px-3 text-right font-bold tabular-nums">
                             {formatPerfNumber(row.quantity, isBn)}
                           </td>
-                          <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 max-w-[220px] truncate">
-                            {row.note || '—'}
+                          <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200 max-w-[220px]">
+                            {row.returnReason}
                           </td>
                           <td className="py-2.5 px-4 text-right whitespace-nowrap">
                             <span
                               className={`inline-flex px-2 py-0.5 rounded-md border text-[11px] font-bold ${
                                 disp === 'restocked'
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                                  : disp === 'damaged'
+                                  : disp === 'damaged' || row.isDamagedReturn
                                   ? 'bg-rose-50 text-[#BE123C] border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
                                   : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
                               }`}
@@ -2410,6 +2564,18 @@ export const ProductPerformancePage: React.FC<ProductPerformancePageProps> = ({
               <th className="text-left">{isBn ? 'ড্যামেজ / লস্ট' : 'Damage / Lost'}</th>
               <td>
                 {formatPerfNumber(perf.totalDamagedUnits, isBn)} / {formatPerfNumber(perf.totalLostUnits, isBn)}
+              </td>
+            </tr>
+            <tr>
+              <th className="text-left">{isBn ? 'রিটার্ন এসেছে' : 'Returned'}</th>
+              <td>{formatPerfNumber(perf.returnedUnitsTotal, isBn)}</td>
+              <th className="text-left">{isBn ? 'রিটার্ন রেট' : 'Return Rate'}</th>
+              <td>
+                {perf.returnRatePct === 0
+                  ? isBn
+                    ? '০%'
+                    : '0%'
+                  : `${formatPerfDecimal(perf.returnRatePct, 1, isBn)}%`}
               </td>
             </tr>
             {isSuperAdmin && (

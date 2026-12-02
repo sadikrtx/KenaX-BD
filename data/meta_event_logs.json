@@ -1,5 +1,257 @@
 [
   {
+    "id": "log_1796037926289_o1uuf",
+    "eventName": "ViewContent",
+    "eventId": "vc-prod-1789353178884-1796033885935-zy80f4",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "ViewContent",
+      "value": 1200,
+      "currency": "BDT"
+    },
+    "sentAt": "2026-11-30T11:25:26.289Z",
+    "timestamp": "11:25:26 AM"
+  },
+  {
+    "id": "log_1796037926285_hfrb3",
+    "eventName": "ViewContent",
+    "eventId": "vc-prod-1789353178884-1796033885930-x1jh4e",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "ViewContent",
+      "value": 1200,
+      "currency": "BDT"
+    },
+    "sentAt": "2026-11-30T11:25:26.285Z",
+    "timestamp": "11:25:26 AM"
+  },
+  {
+    "id": "log_1796037926282_7r983",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033885933-d91arv",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:25:26.282Z",
+    "timestamp": "11:25:26 AM"
+  },
+  {
+    "id": "log_1796037926276_72wda",
+    "eventName": "ViewContent",
+    "eventId": "vc-prod-1789353178884-1796033885880-refb5g",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "ViewContent",
+      "value": 1200,
+      "currency": "BDT"
+    },
+    "sentAt": "2026-11-30T11:25:26.276Z",
+    "timestamp": "11:25:26 AM"
+  },
+  {
+    "id": "log_1796037872167_g2l75",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033831866-wf2xk6",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:24:32.167Z",
+    "timestamp": "11:24:32 AM"
+  },
+  {
+    "id": "log_1796037865246_t22jh",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033824951-3v0e6a",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:24:25.246Z",
+    "timestamp": "11:24:25 AM"
+  },
+  {
+    "id": "log_1796037863328_q19l6",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033823028-z7swe2",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:24:23.328Z",
+    "timestamp": "11:24:23 AM"
+  },
+  {
+    "id": "log_1796037862429_bui6e",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033822128-coy9vd",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:24:22.429Z",
+    "timestamp": "11:24:22 AM"
+  },
+  {
+    "id": "log_1796037856239_bueqd",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033815870-yag62z",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:24:16.239Z",
+    "timestamp": "11:24:16 AM"
+  },
+  {
+    "id": "log_1796037849251_vyr57",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033808943-4cnbli",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:24:09.252Z",
+    "timestamp": "11:24:09 AM"
+  },
+  {
+    "id": "log_1796037799884_x6uev",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033759506-jtwyvt",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:23:19.884Z",
+    "timestamp": "11:23:19 AM"
+  },
+  {
+    "id": "log_1796037781786_3b7v5",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033741412-5azpgi",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:23:01.786Z",
+    "timestamp": "11:23:01 AM"
+  },
+  {
+    "id": "log_1796037774244_a006t",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033733868-oqaglm",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:22:54.245Z",
+    "timestamp": "11:22:54 AM"
+  },
+  {
+    "id": "log_1796037773435_8em8x",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033733127-od601i",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:22:53.435Z",
+    "timestamp": "11:22:53 AM"
+  },
+  {
+    "id": "log_1796037724356_m8ya5",
+    "eventName": "ViewContent",
+    "eventId": "vc-prod-1789488562719-1796033683595-cpaqcm",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "ViewContent",
+      "value": 600,
+      "currency": "BDT"
+    },
+    "sentAt": "2026-11-30T11:22:04.356Z",
+    "timestamp": "11:22:04 AM"
+  },
+  {
+    "id": "log_1796037724285_cu3ep",
+    "eventName": "ViewContent",
+    "eventId": "vc-prod-1789488562719-1796033683582-q7t5n0",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "ViewContent",
+      "value": 600,
+      "currency": "BDT"
+    },
+    "sentAt": "2026-11-30T11:22:04.285Z",
+    "timestamp": "11:22:04 AM"
+  },
+  {
+    "id": "log_1796037723261_55sjq",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033682823-8xpbtm",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:22:03.261Z",
+    "timestamp": "11:22:03 AM"
+  },
+  {
+    "id": "log_1796037723209_7n6gs",
+    "eventName": "ViewContent",
+    "eventId": "vc-prod-1789488562719-1796033682812-6mogdz",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "ViewContent",
+      "value": 600,
+      "currency": "BDT"
+    },
+    "sentAt": "2026-11-30T11:22:03.209Z",
+    "timestamp": "11:22:03 AM"
+  },
+  {
+    "id": "log_1796037689272_r6hjp",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033648970-uubpuq",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:21:29.272Z",
+    "timestamp": "11:21:29 AM"
+  },
+  {
+    "id": "log_1796037679743_4v7m2",
+    "eventName": "PageView",
+    "eventId": "pageview-1796033639361-fubxdn",
+    "status": "skipped",
+    "errorMessage": "Meta CAPI not configured (missing Pixel ID or Access Token)",
+    "payloadSummary": {
+      "eventName": "PageView"
+    },
+    "sentAt": "2026-11-30T11:21:19.743Z",
+    "timestamp": "11:21:19 AM"
+  },
+  {
     "id": "log_1795861551413_bn0rp",
     "eventName": "PageView",
     "eventId": "pageview-1795861551219-9uewec",

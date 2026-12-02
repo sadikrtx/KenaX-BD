@@ -4,6 +4,7 @@ import type { AdminTab } from '../components/admin/AdminSidebar.tsx';
 
 export type SettingsSubTab =
   | 'hero'
+  | 'sections'
   | 'promo_grid'
   | 'promo'
   | 'nav_items'
@@ -13,6 +14,7 @@ export type SettingsSubTab =
 
 export const ORDERED_SETTINGS_SUBTABS: readonly SettingsSubTab[] = [
   'hero',
+  'sections',
   'nav_items',
   'profile',
   'seo',
@@ -42,7 +44,10 @@ export function normalizeSettingsSubTab(tab?: string | null): SettingsSubTab | n
   if (tab === 'footer' || tab === 'store-profile') return 'profile';
   if (tab === 'seo-settings') return 'seo';
   if (tab === 'header') return 'nav_items';
-  if (tab === 'homepage' || tab === 'promo_grid' || tab === 'promo') return 'hero';
+  if (tab === 'homepage') return 'hero';
+  if (tab === 'section' || tab === 'sections' || tab === 'promo_grid' || tab === 'promo') {
+    return 'sections';
+  }
   if (VALID_SETTINGS_SUBTABS.has(tab as SettingsSubTab)) {
     return tab as SettingsSubTab;
   }

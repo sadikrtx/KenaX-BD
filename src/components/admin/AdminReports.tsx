@@ -75,6 +75,7 @@ interface AdminReportsProps {
   settings?: SiteSettings | null;
   currentRole: UserRole;
   onSelectTab?: (tab: AdminTab) => void;
+  onOpenProductPerformance?: (product: Product) => void;
 }
 
 const PINNED_REPORT_STORAGE_KEY = 'kenax_pinned_report_view_v1';
@@ -162,6 +163,7 @@ export const AdminReports: React.FC<AdminReportsProps> = ({
   settings = null,
   currentRole: _currentRole,
   onSelectTab,
+  onOpenProductPerformance,
 }) => {
   const [initialPinned] = useState<PinnedReportConfig | null>(() => loadPinnedReportConfig());
 
@@ -198,6 +200,7 @@ export const AdminReports: React.FC<AdminReportsProps> = ({
   const [productSortKey, setProductSortKey] = useState<ProductSortKey>('revenue');
   const [productSortDir, setProductSortDir] = useState<'asc' | 'desc'>('desc');
   const [expandedPnlRowId, setExpandedPnlRowId] = useState<string | null>(null);
+  const [returnRankingTab, setReturnRankingTab] = useState<'returns' | 'damage'>('returns');
   const [activeNavId, setActiveNavId] = useState<string>('rpt-summary');
 
   const filters: ReportFilters = useMemo(
@@ -1913,145 +1916,254 @@ export const AdminReports: React.FC<AdminReportsProps> = ({
        * ===================================================================== */}
       <section id="rpt-returns" className="scroll-mt-4 space-y-4">
         <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-          ৭. রিটার্ন, বাতিল ও ড্যামেজ রিপোর্ট
+          ৭. রিটার্ন ও ড্যামেজ রিপোর্ট
         </h2>
 
-        {/* Summary KPI Strip for Returns, Cancelled, Damage (strictly separate!) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+        {/* 4 Summary Cards (Labels & Numbers Only, No Subtitles) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
-            <span className="text-xs font-extrabold text-rose-700 dark:text-rose-400 block">
-              ফেরত অর্ডার
+            <span className="text-xs font-extrabold text-[#0F766E] dark:text-teal-400 block">
+              মোট রিটার্ন
             </span>
-            <div className="flex items-baseline justify-between gap-2 mt-1">
-              <span className="text-xl font-extrabold text-slate-900 dark:text-white">
-                {formatReportCount(returnsAndDamageReport.returnedOrders.length)}টি (
-                {formatReportPercent(returnsAndDamageReport.returnRatePct, 1)})
-              </span>
-              <span className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                {formatReportTaka(returnsAndDamageReport.totalReturnedAmount)}
-              </span>
-            </div>
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
-              রিটার্ন ডেলিভারি ক্ষতি: {formatReportTaka(returnsAndDamageReport.totalReturnDeliveryLoss)}
-            </p>
+            <span className="text-xl font-extrabold text-slate-900 dark:text-white mt-1 block">
+              {formatReportCount(returnsAndDamageReport.totalReturnedUnits)}
+            </span>
           </div>
 
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
             <span className="text-xs font-extrabold text-[#B46900] dark:text-[#F2A007] block">
-              বাতিল অর্ডার
+              সার্বিক রিটার্ন রেট
             </span>
-            <div className="flex items-baseline justify-between gap-2 mt-1">
-              <span className="text-xl font-extrabold text-slate-900 dark:text-white">
-                {formatReportCount(returnsAndDamageReport.cancelledOrders.length)}টি (
-                {formatReportPercent(returnsAndDamageReport.cancelledRatePct, 1)})
-              </span>
-              <span className="text-xs font-bold text-[#B46900] dark:text-[#F2A007]">
-                {formatReportTaka(returnsAndDamageReport.totalCancelledAmount)}
-              </span>
-            </div>
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
-              বাতিল অর্ডার বিক্রয় ও সিওডি হিসাব থেকে সম্পূর্ণ বাদ রাখা হয়েছে
-            </p>
+            <span className="text-xl font-extrabold text-slate-900 dark:text-white mt-1 block">
+              {returnsAndDamageReport.returnRatePct === 0
+                ? '০%'
+                : formatReportPercent(returnsAndDamageReport.returnRatePct, 1)}
+            </span>
           </div>
 
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4">
-            <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
-              ড্যামেজ ও লস্ট স্টক
+            <span className="text-xs font-extrabold text-rose-700 dark:text-rose-400 block">
+              মোট ড্যামেজ
             </span>
-            <div className="flex items-baseline justify-between gap-2 mt-1">
-              <span className="text-xl font-extrabold text-slate-900 dark:text-white">
-                {formatReportCount(returnsAndDamageReport.totalDamageQty)} পিস
-              </span>
-              <span className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                {formatReportTaka(returnsAndDamageReport.totalDamageValue)}
-              </span>
-            </div>
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
-              স্টক লগ এন্ট্রি: {formatReportCount(returnsAndDamageReport.damageLogs.length)}টি
-            </p>
+            <span className="text-xl font-extrabold text-slate-900 dark:text-white mt-1 block">
+              {formatReportCount(returnsAndDamageReport.totalDamageQty)}
+            </span>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 min-w-0">
+            <span className="text-xs font-extrabold text-slate-700 dark:text-slate-300 block">
+              সবচেয়ে বেশি রিটার্ন হওয়া প্রোডাক্ট
+            </span>
+            {returnsAndDamageReport.topReturnedProduct ? (
+              (() => {
+                const top = returnsAndDamageReport.topReturnedProduct!;
+                const matchedProd = products.find((p) => p.id === top.productId);
+                return matchedProd && onOpenProductPerformance ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenProductPerformance(matchedProd)}
+                    className="mt-1 text-left w-full group cursor-pointer"
+                  >
+                    <span className="text-sm font-extrabold text-[#0F766E] dark:text-teal-400 group-hover:underline truncate block">
+                      {top.name}
+                    </span>
+                    <span className="text-base font-extrabold text-slate-900 dark:text-white block">
+                      {formatReportCount(top.returnedUnits)}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="mt-1">
+                    <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate block">
+                      {top.name}
+                    </span>
+                    <span className="text-base font-extrabold text-slate-900 dark:text-white block">
+                      {formatReportCount(top.returnedUnits)}
+                    </span>
+                  </div>
+                );
+              })()
+            ) : (
+              <span className="text-xl font-extrabold text-slate-400 mt-1 block">—</span>
+            )}
           </div>
         </div>
 
-        {/* Returned Orders List + Most Returned Products */}
+        {/* Switchable Product Return / Damage Ranking + Reason Breakdown */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-8 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
-            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-              ফেরত অর্ডারের বিস্তারিত তালিকা
-            </h3>
-            {returnsAndDamageReport.returnedOrders.length === 0 ? (
-              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
-                এই সময়ে কোনো ফেরত অর্ডার নেই
-              </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs tabular-nums">
-                  <thead>
-                    <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
-                      <th className="py-2 px-3">অর্ডার</th>
-                      <th className="py-2 px-3">পণ্য</th>
-                      <th className="py-2 px-3">কারণ</th>
-                      <th className="py-2 px-3 text-right">টাকা</th>
-                      <th className="py-2 px-3 text-right">তারিখ</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
-                    {returnsAndDamageReport.returnedOrders.map((ro) => (
-                      <tr key={ro.orderId}>
-                        <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
-                          #{ro.orderId}
-                          <span className="block text-[11px] font-normal text-slate-500">
-                            {ro.customerName}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-slate-700 dark:text-slate-300">
-                          {ro.itemsSummary}
-                        </td>
-                        <td className="py-2 px-3 text-rose-700 dark:text-rose-400 font-semibold">
-                          {ro.reason}
-                        </td>
-                        <td className="py-2 px-3 text-right font-extrabold text-slate-900 dark:text-white">
-                          {formatReportTaka(ro.amount)}
-                        </td>
-                        <td className="py-2 px-3 text-right text-slate-500 dark:text-slate-400">
-                          {ro.date ? formatReportBnDate(new Date(ro.date), true) : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setReturnRankingTab('returns')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                    returnRankingTab === 'returns'
+                      ? 'bg-[#0F766E] text-white'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  সবচেয়ে বেশি রিটার্ন
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReturnRankingTab('damage')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                    returnRankingTab === 'damage'
+                      ? 'bg-[#F2A007] text-slate-950'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  সবচেয়ে বেশি ড্যামেজ
+                </button>
               </div>
-            )}
+              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                {formatReportCount(
+                  (returnRankingTab === 'returns'
+                    ? returnsAndDamageReport.allProductReturnRanking
+                    : returnsAndDamageReport.allProductDamageRanking
+                  ).length
+                )}
+              </span>
+            </div>
+
+            {(() => {
+              const rankingRows =
+                returnRankingTab === 'returns'
+                  ? returnsAndDamageReport.allProductReturnRanking
+                  : returnsAndDamageReport.allProductDamageRanking;
+              const maxCount = Math.max(
+                1,
+                ...rankingRows.map((r) =>
+                  returnRankingTab === 'returns' ? r.returnedUnits : r.damagedUnits
+                )
+              );
+              if (rankingRows.length === 0) {
+                return (
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+                    কোনো পণ্য নেই
+                  </p>
+                );
+              }
+              return (
+                <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1 tabular-nums">
+                  {rankingRows.map((item, idx) => {
+                    const count =
+                      returnRankingTab === 'returns' ? item.returnedUnits : item.damagedUnits;
+                    const widthPct = count > 0 ? Math.max(4, (count / maxCount) * 100) : 0;
+                    const matchedProd = products.find((p) => p.id === item.productId);
+                    const canOpen = Boolean(matchedProd && onOpenProductPerformance);
+                    const fillColor = returnRankingTab === 'returns' ? '#0F766E' : '#F2A007';
+
+                    const content = (
+                      <>
+                        <div className="flex items-center justify-between gap-3 text-xs font-bold">
+                          <span className="text-slate-900 dark:text-white truncate">
+                            {toBanglaDigits(idx + 1)}. {item.name}
+                          </span>
+                          <span className="text-slate-900 dark:text-white shrink-0">
+                            {formatReportCount(count)}
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-[#F3EFE3] dark:bg-slate-800 overflow-hidden mt-1.5">
+                          <div
+                            className="h-2 rounded-full transition-all duration-300"
+                            style={{ width: `${widthPct}%`, backgroundColor: fillColor }}
+                          />
+                        </div>
+                      </>
+                    );
+
+                    return canOpen ? (
+                      <button
+                        key={`${returnRankingTab}-${item.productId}`}
+                        type="button"
+                        onClick={() => onOpenProductPerformance!(matchedProd!)}
+                        className="w-full text-left p-2.5 rounded-lg bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-[#EAE0C8] dark:border-slate-700 hover:border-[#0F766E] transition-colors cursor-pointer"
+                      >
+                        {content}
+                      </button>
+                    ) : (
+                      <div
+                        key={`${returnRankingTab}-${item.productId}`}
+                        className="w-full text-left p-2.5 rounded-lg bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-[#EAE0C8] dark:border-slate-700"
+                      >
+                        {content}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
 
-          <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-              সর্বাধিক ফেরত হওয়া পণ্য
+              কারণ অনুযায়ী ভাগ
             </h3>
-            {returnsAndDamageReport.mostReturnedProducts.length === 0 ? (
-              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
-                কোনো ফেরত পণ্যের তথ্য নেই
-              </p>
-            ) : (
-              <div className="space-y-2 tabular-nums">
-                {returnsAndDamageReport.mostReturnedProducts.slice(0, 8).map((mp) => (
-                  <div
-                    key={mp.productId}
-                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#FFF9EC] dark:bg-slate-800/60 border border-[#EAE0C8] dark:border-slate-700 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-slate-900 dark:text-white truncate">{mp.name}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {formatReportCount(mp.returnedOrdersCount)}টি অর্ডারে ফেরত
-                      </p>
-                    </div>
-                    <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0">
-                      {formatReportCount(mp.returnedUnits)} পিস ({formatReportTaka(mp.returnedAmount)})
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <div className="divide-y divide-[#EAE0C8]/70 dark:divide-slate-800 tabular-nums">
+              {returnsAndDamageReport.reasonBreakdown.map((row) => (
+                <div
+                  key={row.reason}
+                  className="py-2.5 flex items-center justify-between gap-2 text-xs font-bold"
+                >
+                  <span className="text-slate-800 dark:text-slate-200">{row.reason}</span>
+                  <span className="text-slate-900 dark:text-white shrink-0">
+                    {formatReportCount(row.units)}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
+        </div>
+
+        {/* Returned Orders List */}
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 space-y-3">
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+            ফেরত অর্ডারের বিস্তারিত তালিকা
+          </h3>
+          {returnsAndDamageReport.returnedOrders.length === 0 ? (
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 py-6 text-center bg-[#FFF9EC] dark:bg-slate-800/40 rounded-lg">
+              এই সময়ে কোনো ফেরত অর্ডার নেই
+            </p>
+          ) : (
+            <div className="overflow-x-auto max-h-80 overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs tabular-nums">
+                <thead>
+                  <tr className="border-b border-[#EAE0C8] dark:border-slate-800 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-[#FFF9EC]/70 dark:bg-slate-800/50">
+                    <th className="py-2 px-3">অর্ডার</th>
+                    <th className="py-2 px-3">পণ্য</th>
+                    <th className="py-2 px-3">কারণ</th>
+                    <th className="py-2 px-3 text-right">টাকা</th>
+                    <th className="py-2 px-3 text-right">তারিখ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EAE0C8]/60 dark:divide-slate-800">
+                  {returnsAndDamageReport.returnedOrders.map((ro) => (
+                    <tr key={ro.orderId}>
+                      <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                        #{ro.orderId}
+                        <span className="block text-[11px] font-normal text-slate-500">
+                          {ro.customerName}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-slate-700 dark:text-slate-300">
+                        {ro.itemsSummary}
+                      </td>
+                      <td className="py-2 px-3 text-rose-700 dark:text-rose-400 font-semibold">
+                        {ro.reason}
+                      </td>
+                      <td className="py-2 px-3 text-right font-extrabold text-slate-900 dark:text-white">
+                        {formatReportTaka(ro.amount)}
+                      </td>
+                      <td className="py-2 px-3 text-right text-slate-500 dark:text-slate-400">
+                        {ro.date ? formatReportBnDate(new Date(ro.date), true) : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {/* Cancelled Orders List & Damage Stock Logs (strictly separate from Returned!) */}

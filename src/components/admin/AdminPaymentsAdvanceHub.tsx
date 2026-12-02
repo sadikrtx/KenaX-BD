@@ -43,6 +43,7 @@ export interface AdminPaymentsAdvanceHubProps {
     trackingUrl?: string,
     options?: any
   ) => void;
+  onUpdateOrder?: (orderId: string, updates: Partial<Order>) => void;
   onOpenOrderDetails?: (order: Order) => void;
   onOpenInvoice?: (order: Order) => void;
   currentRole: UserRole;
@@ -51,6 +52,14 @@ export interface AdminPaymentsAdvanceHubProps {
   settings?: SiteSettings;
   onUpdateSettings?: (newSettings: SiteSettings) => void;
   onSelectTab?: (tab: AdminTab) => void;
+  onOpenCourierKhata?: (courierKey?: 'all' | 'steadfast' | 'pathao' | 'redx' | 'carrybee') => void;
+  onRecordAuditLog?: (
+    action: string,
+    module: string,
+    targetId: string,
+    details: string,
+    meta?: Record<string, any>
+  ) => void;
   targetSubTab?: PaymentsAdvanceSubTab | null;
   onSubTabChange?: (subTab: PaymentsAdvanceSubTab) => void;
 }
@@ -65,6 +74,7 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
   products = [],
   onVerifyPayment,
   onUpdateOrderStatus,
+  onUpdateOrder,
   onOpenOrderDetails,
   onOpenInvoice,
   currentRole,
@@ -73,6 +83,8 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
   settings,
   onUpdateSettings,
   onSelectTab,
+  onOpenCourierKhata,
+  onRecordAuditLog,
   targetSubTab,
   onSubTabChange,
 }) => {
@@ -212,59 +224,114 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
           </div>
         </div>
 
-        {/* Slim Combined Summary Strip (মোট আদায় হয়েছে / অগ্রিম গৃহীত / আদায় বাকি) */}
-        <div
-          data-testid="payments-advance-summary-strip"
-          className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-700/70"
-        >
-          {/* 1. মোট আদায় হয়েছে (COD collectedTotal) */}
+        {/* Slim Summary Strip — COD tab shows COD+Advance strip; Advance tab shows ONLY advance figures */}
+        {activeSubTab === 'advance' ? (
           <div
-            data-testid="summary-strip-collected"
-            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/60"
+            data-testid="payments-advance-summary-strip"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-700/70"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
-                {isBn ? 'মোট আদায় হয়েছে' : 'Total Collected'}
+            {/* 1. অগ্রিম গৃহীত (verified + adjusted) */}
+            <div
+              data-testid="summary-strip-advance"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/70 dark:border-teal-900/60"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <BadgePercent className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {isBn ? 'অগ্রিম গৃহীত' : 'Advance Received'}
+                </span>
+              </div>
+              <span className="text-sm font-black text-[#0F766E] dark:text-teal-300 tabular-nums shrink-0">
+                {formatTaka(summary.advanceVerifiedTotal, isBn)}
               </span>
             </div>
-            <span className="text-sm font-black text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0">
-              {formatTaka(summary.collectedTotal, isBn)}
-            </span>
-          </div>
 
-          {/* 2. অগ্রিম গৃহীত (Advance combinedVerifiedTotal) */}
-          <div
-            data-testid="summary-strip-advance"
-            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/70 dark:border-teal-900/60"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <BadgePercent className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
-                {isBn ? 'অগ্রিম গৃহীত' : 'Advance Received'}
+            {/* 2. যাচাই বাকি (Advance pending verification) */}
+            <div
+              data-testid="summary-strip-advance-pending"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/60"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {isBn ? 'যাচাই বাকি' : 'Pending Verification'}
+                </span>
+              </div>
+              <span className="text-sm font-black text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
+                {formatTaka(summary.advancePendingTotal, isBn)}
               </span>
             </div>
-            <span className="text-sm font-black text-[#0F766E] dark:text-teal-300 tabular-nums shrink-0">
-              {formatTaka(summary.advanceVerifiedTotal, isBn)}
-            </span>
-          </div>
 
-          {/* 3. আদায় বাকি (COD pendingTotal) */}
-          <div
-            data-testid="summary-strip-pending"
-            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/60"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
-                {isBn ? 'আদায় বাকি' : 'Pending Collection'}
+            {/* 3. সমন্বিত (ডেলিভার্ড অর্ডার) */}
+            <div
+              data-testid="summary-strip-advance-adjusted"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/60"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {isBn ? 'সমন্বিত (ডেলিভার্ড)' : 'Adjusted (Delivered)'}
+                </span>
+              </div>
+              <span className="text-sm font-black text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0">
+                {formatTaka(summary.advanceAdjustedTotal, isBn)}
               </span>
             </div>
-            <span className="text-sm font-black text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
-              {formatTaka(summary.pendingTotal, isBn)}
-            </span>
           </div>
-        </div>
+        ) : (
+          <div
+            data-testid="payments-advance-summary-strip"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-700/70"
+          >
+            {/* 1. মোট আদায় হয়েছে (COD collectedTotal) */}
+            <div
+              data-testid="summary-strip-collected"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/60"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {isBn ? 'মোট আদায় হয়েছে' : 'Total Collected'}
+                </span>
+              </div>
+              <span className="text-sm font-black text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0">
+                {formatTaka(summary.collectedTotal, isBn)}
+              </span>
+            </div>
+
+            {/* 2. অগ্রিম গৃহীত (Advance combinedVerifiedTotal) */}
+            <div
+              data-testid="summary-strip-advance"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/70 dark:border-teal-900/60"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <BadgePercent className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {isBn ? 'অগ্রিম গৃহীত' : 'Advance Received'}
+                </span>
+              </div>
+              <span className="text-sm font-black text-[#0F766E] dark:text-teal-300 tabular-nums shrink-0">
+                {formatTaka(summary.advanceVerifiedTotal, isBn)}
+              </span>
+            </div>
+
+            {/* 3. আদায় বাকি (COD pendingTotal) */}
+            <div
+              data-testid="summary-strip-pending"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/60"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {isBn ? 'আদায় বাকি' : 'Pending Collection'}
+                </span>
+              </div>
+              <span className="text-sm font-black text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
+                {formatTaka(summary.pendingTotal, isBn)}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sub-Tab 1: পেমেন্ট (COD আদায়) */}
@@ -274,11 +341,14 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
           products={products}
           onVerifyPayment={onVerifyPayment}
           onUpdateOrderStatus={onUpdateOrderStatus}
+          onUpdateOrder={onUpdateOrder}
           onOpenOrderDetails={onOpenOrderDetails}
           currentRole={currentRole}
           currentStaff={currentStaff}
+          effectivePermissions={effectivePermissions ?? currentStaff?.permissions}
           settings={settings}
           onSelectTab={onSelectTab}
+          onOpenCourierKhata={onOpenCourierKhata}
         />
       )}
 
@@ -288,9 +358,13 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
           orders={orders}
           onVerifyPayment={onVerifyPayment}
           onUpdateOrderStatus={onUpdateOrderStatus}
+          onUpdateOrder={onUpdateOrder}
+          onOpenOrderDetails={onOpenOrderDetails}
           onOpenInvoice={onOpenInvoice}
+          onRecordAuditLog={onRecordAuditLog}
           currentRole={currentRole}
           currentStaff={currentStaff}
+          effectivePermissions={effectivePermissions ?? currentStaff?.permissions}
           settings={settings}
           onUpdateSettings={onUpdateSettings}
         />

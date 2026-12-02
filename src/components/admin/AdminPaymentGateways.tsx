@@ -66,7 +66,7 @@ import {
 interface AdminPaymentGatewaysProps {
   settings: SiteSettings;
   orders?: Order[];
-  onUpdateSettings: (newSettings: SiteSettings) => void;
+  onUpdateSettings: (newSettings: Partial<SiteSettings> | SiteSettings) => Promise<void> | void;
   onRecordAudit?: (action: string, module: string, target: string, details: string) => void;
   onNavigateToIntegration?: () => void;
 }
@@ -75,7 +75,7 @@ const DEFAULT_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'bkash',
     name: 'bKash',
-    accountNumber: '01712-345678',
+    accountNumber: '01887713212',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions:
@@ -86,7 +86,7 @@ const DEFAULT_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'nagad',
     name: 'Nagad',
-    accountNumber: '01812-345678',
+    accountNumber: '01887713212',
     accountType: 'Merchant',
     txType: 'Payment',
     instructions:
@@ -201,16 +201,10 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   const isBn = language === 'bn';
 
   const [gateways, setGateways] = useState<PaymentGatewayConfig[]>(() => {
-    if (settings.paymentGateways && settings.paymentGateways.length > 0) {
-      const existing = [...settings.paymentGateways];
-      DEFAULT_GATEWAYS.forEach((def) => {
-        if (!existing.some((g) => g.id === def.id)) {
-          existing.push(def);
-        }
-      });
-      return existing;
+    if (Array.isArray(settings.paymentGateways) && settings.paymentGateways.length > 0) {
+      return settings.paymentGateways.map((g) => ({ ...g }));
     }
-    return DEFAULT_GATEWAYS;
+    return DEFAULT_GATEWAYS.map((g) => ({ ...g }));
   });
 
   const initialMasterOptions = resolveMasterPaymentOptions(settings);
@@ -229,8 +223,8 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   );
 
   React.useEffect(() => {
-    if (settings.paymentGateways && settings.paymentGateways.length > 0) {
-      setGateways(settings.paymentGateways);
+    if (Array.isArray(settings.paymentGateways) && settings.paymentGateways.length > 0) {
+      setGateways(settings.paymentGateways.map((g) => ({ ...g })));
     }
     const resolvedMaster = resolveMasterPaymentOptions(settings);
     setEnableCod(resolvedMaster.enableCod);
@@ -254,6 +248,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   ]);
 
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [analyticsOpen, setAnalyticsOpen] = useState(true);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
@@ -361,6 +356,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     customNotice = paymentNotice
   ) => {
     setIsSaving(true);
+    setSaveError(null);
     const savedAtIso = new Date().toISOString();
     try {
       const bkashItem = customGateways.find(
@@ -373,16 +369,15 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
         (g) => g.id === 'rocket' || g.name.toLowerCase().includes('rocket')
       );
 
-      const updatedSettings: SiteSettings = patchMasterPaymentOptions(
+      const gatewayPatch = patchMasterPaymentOptions(
         {
-          ...settings,
           paymentGateways: customGateways,
           paymentGatewaysUpdatedAt: savedAtIso,
           paymentInstructionsNotice: customNotice,
           bkashNumber: bkashItem?.accountNumber || settings.bkashNumber,
-          bkashType: bkashItem?.accountType || settings.bkashType,
+          bkashType: (bkashItem?.accountType as any) || settings.bkashType,
           nagadNumber: nagadItem?.accountNumber || settings.nagadNumber,
-          nagadType: nagadItem?.accountType || settings.nagadType,
+          nagadType: (nagadItem?.accountType as any) || settings.nagadType,
           rocketNumber: rocketItem?.accountNumber || settings.rocketNumber,
         },
         {
@@ -392,15 +387,14 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
         }
       );
 
-      setLastSavedAt(savedAtIso);
+      // Single authoritative persistence call — no racing duplicate saveSettingsToDB call
       if (onUpdateSettings) {
-        onUpdateSettings(updatedSettings);
+        await Promise.resolve(onUpdateSettings(gatewayPatch));
+      } else {
+        await saveSettingsToDB({ ...settings, ...gatewayPatch });
       }
 
-      await Promise.race([
-        saveSettingsToDB(updatedSettings),
-        new Promise((resolve) => setTimeout(resolve, 2500)),
-      ]);
+      setLastSavedAt(savedAtIso);
 
       if (onRecordAudit) {
         onRecordAudit(
@@ -428,8 +422,13 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
       setTimeout(() => setSaveSuccess(false), 4000);
     } catch (err) {
       console.error('Failed to save payment gateways:', err);
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 4000);
+      setSaveSuccess(false);
+      setSaveError(
+        t(
+          'পেমেন্ট গেটওয়ে সেটিংস সেভ করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+          'Failed to save payment gateway settings. Please try again.'
+        )
+      );
     } finally {
       setIsSaving(false);
     }
@@ -754,8 +753,9 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     const brand = getProviderBrand(gw.id, gw.name);
     const IconComponent = brand.icon;
     const assignedInfo = getAssignedLabel(gw.assignedTo);
-    const isRevealed = Boolean(revealedIds[gw.id]) || Boolean(gw.payverifySynced);
+    const isRevealed = Boolean(revealedIds[gw.id]);
     const hasPvMissingNumber = Boolean(gw.payverifySynced && gw.payverifyHasNumber === false);
+    const hasSavedNumber = !hasPvMissingNumber && Boolean(String(gw.accountNumber || '').trim());
     const displayNumber = hasPvMissingNumber
       ? ''
       : isRevealed
@@ -767,6 +767,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     return (
       <div
         key={gw.id}
+        data-testid={`pg-card-${gw.id}`}
         className={`bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 shadow-xs overflow-hidden flex flex-col justify-between transition-all hover:shadow-sm min-w-0 ${
           !gw.isEnabled ? 'opacity-90' : ''
         }`}
@@ -816,12 +817,14 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
 
             <button
               type="button"
+              data-testid={`pg-edit-${gw.id}`}
               onClick={() => handleOpenEditModal(gw)}
-              className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-[#0F766E] dark:hover:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 rounded-lg transition-colors cursor-pointer"
+              className="px-2 py-1 text-slate-700 dark:text-slate-200 hover:text-[#0F766E] dark:hover:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px] font-bold"
               aria-label={t('মেথড এডিট করুন', 'Edit payment method')}
               title={t('মেথড এডিট করুন', 'Edit payment method')}
             >
               <Edit3 className="w-3.5 h-3.5" />
+              <span>{t('এডিট', 'Edit')}</span>
             </button>
 
             {!gw.payverifySynced && (
@@ -860,24 +863,30 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 {t('সেটআপ অবস্থা', 'Setup')}
               </span>
               <span
+                data-testid={`pg-status-${gw.id}`}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border ${
                   hasPvMissingNumber
                     ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                    : completeness.isComplete
+                    : hasSavedNumber && completeness.isComplete
                       ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                       : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                 }`}
               >
-                {hasPvMissingNumber
-                  ? t('নম্বর নেই', 'No Number')
-                  : completeness.isComplete
-                    ? t('সম্পূর্ণ', 'Complete')
-                    : t('অসম্পূর্ণ', 'Incomplete')}
+                {hasPvMissingNumber ? (
+                  t('নম্বর নেই', 'No Number')
+                ) : hasSavedNumber ? (
+                  <>
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>{t('সেট করা আছে', 'Configured')}</span>
+                  </>
+                ) : (
+                  t('অসম্পূর্ণ', 'Incomplete')
+                )}
               </span>
             </div>
           </div>
 
-          {/* Account Number (PayVerify-locked OR Masked with Reveal/Hide) */}
+          {/* Account Number (Locked & Masked by default with Reveal/Hide and Edit) */}
           <div>
             <div className="flex items-center justify-between gap-2 mb-1">
               <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
@@ -907,20 +916,19 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                <p
-                  data-testid={`pg-number-${gw.id}`}
-                  className="font-mono font-bold text-slate-900 dark:text-slate-100 text-sm tracking-wide truncate"
-                >
-                  {displayNumber}
-                </p>
-                {gw.payverifyLocked ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-teal-50 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 border border-teal-200 dark:border-teal-800 shrink-0">
-                    <Lock className="w-3 h-3" />
-                    <span>PayVerify</span>
-                  </span>
-                ) : (
+                <div className="flex items-center gap-2 min-w-0">
+                  <Lock className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                  <p
+                    data-testid={`pg-number-${gw.id}`}
+                    className="font-mono font-bold text-slate-900 dark:text-slate-100 text-sm tracking-wide truncate"
+                  >
+                    {displayNumber}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
+                    data-testid={`pg-reveal-${gw.id}`}
                     onClick={() => toggleRevealNumber(gw.id)}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#0F766E] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/60 transition-colors cursor-pointer shrink-0"
                     aria-label={isRevealed ? t('নম্বর লুকান', 'Hide number') : t('নম্বর দেখুন', 'Reveal number')}
@@ -928,7 +936,13 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                     {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     <span>{isRevealed ? t('লুকান', 'Hide') : t('দেখুন', 'Show')}</span>
                   </button>
-                )}
+                  {gw.payverifyLocked && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-teal-50 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 border border-teal-200 dark:border-teal-800 shrink-0">
+                      <Lock className="w-3 h-3" />
+                      <span>PayVerify</span>
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1016,7 +1030,10 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           </div>
 
           {formattedSavedAt && (
-            <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+            <div
+              data-testid="pg-last-saved-line"
+              className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400"
+            >
               <Clock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
               <span>
                 {t('সর্বশেষ সেভ:', 'Last saved:')} {formattedSavedAt}
@@ -1037,6 +1054,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
 
           <button
             type="button"
+            data-testid="pg-save-all-btn"
             onClick={() => handleSave()}
             disabled={isSaving}
             className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] active:bg-[#0B554F] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
@@ -1052,10 +1070,25 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
       </div>
 
       {saveSuccess && (
-        <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-2xl flex items-center gap-3 text-xs font-bold text-emerald-800 dark:text-emerald-300 shadow-xs">
+        <div
+          data-testid="pg-save-success-banner"
+          className="p-3.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-2xl flex items-center gap-3 text-xs font-bold text-emerald-800 dark:text-emerald-300 shadow-xs"
+        >
           <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <p className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200">
             {t('পেমেন্ট গেটওয়ে সেটিংস সফলভাবে সেভ হয়েছে।', 'Payment gateway settings saved successfully.')}
+          </p>
+        </div>
+      )}
+
+      {saveError && (
+        <div
+          data-testid="pg-save-error-banner"
+          className="p-3.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-2xl flex items-center gap-3 text-xs font-bold text-rose-800 dark:text-rose-300 shadow-xs"
+        >
+          <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
+          <p className="text-xs sm:text-sm font-bold text-rose-900 dark:text-rose-200">
+            {saveError}
           </p>
         </div>
       )}
@@ -1635,43 +1668,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
             </p>
           </label>
 
-          {/* 2. Full Advance Payment (lists ONLY configured methods) */}
-          <label
-            className={`p-4 rounded-xl border transition-colors cursor-pointer block ${
-              enableFullPayment
-                ? 'bg-teal-50/45 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800'
-                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 opacity-75'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                {t('২. সম্পূর্ণ অগ্রিম পেমেন্ট', '2. Full Advance Payment')}
-              </span>
-              <input
-                type="checkbox"
-                checked={enableFullPayment}
-                onChange={(e) => {
-                  const val = e.target.checked;
-                  setEnableFullPayment(val);
-                  persistSettings(
-                    gateways,
-                    enableCod,
-                    val,
-                    enableDeliveryOnlyPayment,
-                    paymentNotice
-                  );
-                }}
-                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
-              />
-            </div>
-            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-              {isBn
-                ? `ক্রেতা ${configuredGatewayNames}-এর মাধ্যমে মোট টাকার ১০০% অগ্রিম পরিশোধ করবেন।`
-                : `Customer pays 100% total amount in advance using ${configuredGatewayNames}.`}
-            </p>
-          </label>
-
-          {/* 3. Delivery Charge Only */}
+          {/* 2. Delivery Charge Advance Only */}
           <label
             className={`p-4 rounded-xl border transition-colors cursor-pointer block ${
               enableDeliveryOnlyPayment
@@ -1681,7 +1678,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           >
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                {t('৩. শুধু ডেলিভারি চার্জ', '3. Delivery Charge Only')}
+                {t('২. শুধু ডেলিভারি চার্জ অগ্রিম', '2. Delivery Charge Advance Only')}
               </span>
               <input
                 type="checkbox"
@@ -1705,6 +1702,42 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 'ক্রেতা শুধু ডেলিভারি চার্জ অগ্রিম পরিশোধ করবেন এবং পণ্যের মূল্য ডেলিভারির সময় দেবেন।',
                 'Customer pays only the delivery fee in advance, with product cost due upon delivery.'
               )}
+            </p>
+          </label>
+
+          {/* 3. Full Advance Payment (lists ONLY configured methods) */}
+          <label
+            className={`p-4 rounded-xl border transition-colors cursor-pointer block ${
+              enableFullPayment
+                ? 'bg-teal-50/45 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800'
+                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 opacity-75'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {t('৩. সম্পূর্ণ অগ্রিম পেমেন্ট', '3. Full Advance Payment')}
+              </span>
+              <input
+                type="checkbox"
+                checked={enableFullPayment}
+                onChange={(e) => {
+                  const val = e.target.checked;
+                  setEnableFullPayment(val);
+                  persistSettings(
+                    gateways,
+                    enableCod,
+                    val,
+                    enableDeliveryOnlyPayment,
+                    paymentNotice
+                  );
+                }}
+                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
+              />
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isBn
+                ? `ক্রেতা ${configuredGatewayNames}-এর মাধ্যমে মোট টাকার ১০০% অগ্রিম পরিশোধ করবেন।`
+                : `Customer pays 100% total amount in advance using ${configuredGatewayNames}.`}
             </p>
           </label>
         </div>

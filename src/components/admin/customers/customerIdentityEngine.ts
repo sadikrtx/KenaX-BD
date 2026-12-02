@@ -25,6 +25,10 @@ import {
   maskPhoneBangla,
 } from '../products/productPerformanceEngine';
 import { getRealCustomerEmail } from '../../../utils/customerEmailPlaceholder';
+import {
+  isRegisteredCustomerAccount,
+  mergeAliasList,
+} from '../../../utils/customerPhoneIdentity';
 
 export type CustomerPerformanceTab =
   | 'overview'
@@ -330,12 +334,7 @@ export function getOrderRawPhone(order: Order): string {
 }
 
 export function isRegisteredCustomerRecord(c: CustomerRecord): boolean {
-  if (!c || !c.id || c.id.startsWith('staff-cust-')) return false;
-  return Boolean(
-    c.password ||
-      normalizeCustomerEmail(c.email) ||
-      (c.id && !c.id.toLowerCase().includes('guest'))
-  );
+  return isRegisteredCustomerAccount(c);
 }
 
 function parseTs(iso?: string | null): number {
@@ -638,41 +637,42 @@ export function resolveCustomerIdentities(
     for (const o of sortedOrders) addEmail(o.customerEmail);
     const primaryEmail = emailList[0] || '';
 
-    // Collect names chronologically (newest first -> latest name is displayName!)
-    type DatedName = { name: string; ts: number; priority: number };
-    const datedNames: DatedName[] = [];
+    // Collect names chronologically: latest real order's name wins as displayName;
+    // earlier order names, merged account names, and stored aliases remain visible under "আগের নাম".
+    const orderNamesNewestFirst: string[] = [];
     for (const o of sortedOrders) {
       const n = String(o.customerName || o.deliveryName || '').trim();
-      if (n) {
-        datedNames.push({
-          name: n,
-          ts: parseTs(o.createdAt || o.updatedAt),
-          priority: 2,
-        });
-      }
+      if (n) orderNamesNewestFirst.push(n);
     }
-    for (const acc of sortedAccounts) {
-      const n = String(acc.name || '').trim();
-      if (n) {
-        datedNames.push({
-          name: n,
-          ts: parseTs((acc as any).updatedAt || acc.createdAt || acc.registeredAt),
-          priority: 1,
-        });
-      }
-    }
-    datedNames.sort((a, b) => b.ts - a.ts || b.priority - a.priority);
 
-    const namesUsed: string[] = [];
-    const seenNameKeys = new Set<string>();
-    for (const item of datedNames) {
-      const key = item.name.toLowerCase();
-      if (!seenNameKeys.has(key)) {
-        seenNameKeys.add(key);
-        namesUsed.push(item.name);
-      }
-    }
-    const displayName = namesUsed[0] || primaryPhone || primaryEmail || 'Customer';
+    const accountNamesNewestFirst = [...sortedAccounts]
+      .sort(
+        (a, b) =>
+          parseTs((b as any).updatedAt || b.createdAt || b.registeredAt) -
+          parseTs((a as any).updatedAt || a.createdAt || a.registeredAt)
+      )
+      .map((acc) => String(acc.name || '').trim())
+      .filter(Boolean);
+
+    const storedAliases = sortedAccounts.flatMap((acc) => [
+      ...(Array.isArray(acc.aliases) ? acc.aliases : []),
+      ...(Array.isArray(acc.previousNames) ? acc.previousNames : []),
+    ]);
+
+    const displayName =
+      orderNamesNewestFirst[0] ||
+      accountNamesNewestFirst[0] ||
+      primaryPhone ||
+      primaryEmail ||
+      'Customer';
+
+    const aliasNames = mergeAliasList(
+      displayName,
+      orderNamesNewestFirst.slice(1),
+      accountNamesNewestFirst,
+      storedAliases
+    );
+    const namesUsed = [displayName, ...aliasNames];
 
     // Dates
     const orderTimestamps = sortedOrders

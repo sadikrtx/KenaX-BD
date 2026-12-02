@@ -24,6 +24,7 @@ import {
   type PayVerifyPublicSyncState,
 } from '../utils/payverifySyncHelper.ts';
 import { resolveSurfacePaymentOptions } from '../utils/paymentOptionsMaster.ts';
+import { DEFAULT_PAYMENT_GATEWAYS } from '../data/initialSettings.ts';
 
 /**
  * Legacy per-product Landing Page fields retired in the 2026-11-23 Dedicated Landing Pages Rebuild.
@@ -202,7 +203,7 @@ export function validateLandingPageSlug(
     return {
       valid: false,
       normalizedSlug: cleanedInput,
-      errorBn: 'কমপক্ষে ২ অক্ষরের একটি পাবলিক লিংক (?lp=) লিখুন।',
+      errorBn: 'কমপক্ষে ২ অক্ষরের একটি স্লাগ লিখুন।',
     };
   }
   const normalizedSlug = generateLandingPageSlug(cleanedInput);
@@ -210,7 +211,7 @@ export function validateLandingPageSlug(
     return {
       valid: false,
       normalizedSlug,
-      errorBn: 'কমপক্ষে ২ অক্ষরের একটি পাবলিক লিংক (?lp=) লিখুন।',
+      errorBn: 'কমপক্ষে ২ অক্ষরের একটি স্লাগ লিখুন।',
     };
   }
   const normalizedLower = normalizedSlug.toLowerCase();
@@ -228,7 +229,7 @@ export function validateLandingPageSlug(
       normalizedSlug,
       conflictingPageId: duplicate.id,
       conflictingPageName: duplicate.name,
-      errorBn: `এই পাবলিক লিংকটি ("${normalizedSlug}") আগে থেকেই "${duplicate.name}" পেজে ব্যবহৃত হয়েছে — অন্য লিংক দিন।`,
+      errorBn: `এই স্লাগটি ("${normalizedSlug}") আগে থেকেই "${duplicate.name}" পেজে ব্যবহৃত হয়েছে — অন্য একটি স্লাগ দিন।`,
     };
   }
   return { valid: true, normalizedSlug };
@@ -240,7 +241,7 @@ export function buildLandingPagePublicUrl(slug: string, origin?: string): string
     (typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://kenaxbd.com');
-  return `${safeOrigin.replace(/\/$/, '')}/?lp=${encodeURIComponent(slug)}`;
+  return `${safeOrigin.replace(/\/$/, '')}/lp/${encodeURIComponent(slug)}`;
 }
 
 export function getDefaultLandingPageDraft(params: {
@@ -650,9 +651,12 @@ export function resolveLandingPagePaymentMethods(
     };
   }
 
-  const gatewaysRaw = Array.isArray(siteSettings?.paymentGateways)
-    ? siteSettings!.paymentGateways!
-    : [];
+  const gatewaysRaw =
+    Array.isArray(siteSettings?.paymentGateways) && siteSettings!.paymentGateways!.length > 0
+      ? siteSettings!.paymentGateways!
+      : payverifyState?.connected
+      ? []
+      : DEFAULT_PAYMENT_GATEWAYS;
   const effectiveGateways = resolveEffectivePaymentGateways(gatewaysRaw, payverifyState);
   const enabledGateways = getCheckoutEligibleGateways(effectiveGateways);
 

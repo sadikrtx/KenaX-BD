@@ -995,31 +995,71 @@ html.dark .admin-portal-root::before {
   z-index: 1;
 }
 
-/* Scrollbar-free smooth touch experience */
+/* Scrollbar-free smooth touch experience (except explicit visible scrollbar containers) */
 .no-scrollbar::-webkit-scrollbar,
 .scrollbar-none::-webkit-scrollbar,
-.overflow-x-auto::-webkit-scrollbar,
-.overflow-x-scroll::-webkit-scrollbar {
+.overflow-x-auto:not(.visible-x-scrollbar)::-webkit-scrollbar,
+.overflow-x-scroll:not(.visible-x-scrollbar)::-webkit-scrollbar {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
 }
 .no-scrollbar,
 .scrollbar-none,
-.overflow-x-auto,
-.overflow-x-scroll {
+.overflow-x-auto:not(.visible-x-scrollbar),
+.overflow-x-scroll:not(.visible-x-scrollbar) {
   -ms-overflow-style: none !important;
   scrollbar-width: none !important;
 }
 
-/* Hide all scrollbars on mobile screens for a clean app-like experience */
+/* Explicit visible vertical scrollbar for dropdown menus (e.g. Orders Columns selector) */
+.admin-portal-root .visible-y-scrollbar,
+.visible-y-scrollbar {
+  -ms-overflow-style: auto !important;
+  scrollbar-width: thin !important;
+  scrollbar-color: #94a3b8 #f1f5f9 !important;
+}
+.admin-portal-root .visible-y-scrollbar::-webkit-scrollbar,
+.visible-y-scrollbar::-webkit-scrollbar {
+  display: block !important;
+  width: 7px !important;
+  height: 7px !important;
+}
+.admin-portal-root .visible-y-scrollbar::-webkit-scrollbar-track,
+.visible-y-scrollbar::-webkit-scrollbar-track {
+  background: #f1f5f9 !important;
+  border-radius: 9999px !important;
+}
+.admin-portal-root .visible-y-scrollbar::-webkit-scrollbar-thumb,
+.visible-y-scrollbar::-webkit-scrollbar-thumb {
+  background: #94a3b8 !important;
+  border-radius: 9999px !important;
+}
+.admin-portal-root .visible-y-scrollbar::-webkit-scrollbar-thumb:hover,
+.visible-y-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #64748b !important;
+}
+html.dark .admin-portal-root .visible-y-scrollbar,
+html.dark .visible-y-scrollbar {
+  scrollbar-color: #64748b #1e293b !important;
+}
+html.dark .admin-portal-root .visible-y-scrollbar::-webkit-scrollbar-track,
+html.dark .visible-y-scrollbar::-webkit-scrollbar-track {
+  background: #1e293b !important;
+}
+html.dark .admin-portal-root .visible-y-scrollbar::-webkit-scrollbar-thumb,
+html.dark .visible-y-scrollbar::-webkit-scrollbar-thumb {
+  background: #64748b !important;
+}
+
+/* Hide all scrollbars on mobile screens except explicit visible-x/y-scrollbar containers */
 @media (max-width: 768px) {
-  ::-webkit-scrollbar {
+  *:not(.visible-x-scrollbar):not(.visible-y-scrollbar)::-webkit-scrollbar {
     display: none !important;
     width: 0 !important;
     height: 0 !important;
   }
-  * {
+  *:not(.visible-x-scrollbar):not(.visible-y-scrollbar) {
     -ms-overflow-style: none !important;
     scrollbar-width: none !important;
   }

@@ -1069,7 +1069,13 @@ service cloud.firestore {
 
     match /incomes/{incomeId} {
       allow read: if isModeratorOrAbove();
-      allow create, update: if isValidAccountingIncome(incoming(), incomeId)
+      allow create: if isValidAccountingIncome(incoming(), incomeId)
+        && (
+          isSuperAdmin()
+          || (isManagerOrAbove() && incoming().entryKind == 'order_adjustment')
+          || (isModeratorOrAbove() && incoming().entryKind == 'manual')
+        );
+      allow update: if isValidAccountingIncome(incoming(), incomeId)
         && (isSuperAdmin() || (isModeratorOrAbove() && incoming().entryKind == 'manual'));
       allow delete: if isValidId(incomeId)
         && (isSuperAdmin() || (isModeratorOrAbove() && resource.data.entryKind == 'manual'));

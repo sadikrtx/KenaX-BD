@@ -272,60 +272,99 @@ export function evaluateOrderStockTransition(params: {
   }
 
   // -------------------------------------------------------------------------
-  // Case 3: Order RETURNED / CANCELLED AFTER DELIVERY
+  // Case 3: Order RETURNED / CANCELLED AFTER DELIVERY (plus damaged returns pre-deduction)
   // -------------------------------------------------------------------------
-  if (alreadyDeducted && (isReturned || isCancelled)) {
-    // Subcase 3A: Returned item is DAMAGED -> NEVER silently add back to sellable stock
-    if (isReturned && returnDisposition === 'damaged' && !alreadyReturnedDamaged) {
-      for (const item of orderItems) {
-        const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
-        if (!matched) continue;
-        const qty = Math.max(1, item.quantity);
-        const currentPhysical = getEffectivePhysicalStock(matched);
-        const nextDamaged = (Number(matched.damagedStock) || 0) + qty;
-        const updatedProd: Product = {
-          ...matched,
-          damagedStock: nextDamaged,
-          lastStockUpdatedAt: nowISO,
-          updatedAt: nowISO,
+  if (isReturned || (alreadyDeducted && isCancelled)) {
+    const itemIsDamaged = (item: any) =>
+      returnDisposition === 'damaged' ||
+      String(item?.returnReason || '').trim() === 'ড্যামেজ' ||
+      (!item?.returnReason && String(existingOrder.returnReason || '').trim() === 'ড্যামেজ');
+
+    // Subcase 3A: Any returned item is DAMAGED (routes to damagedStock + damage StockLog even if parcel wasn't marked Delivered first)
+    if (isReturned && !alreadyReturnedDamaged) {
+      const damagedItems = orderItems.filter(itemIsDamaged);
+      const restockItems = alreadyDeducted && !alreadyReturnedRestocked
+        ? orderItems.filter((it) => !itemIsDamaged(it))
+        : [];
+
+      if (damagedItems.length > 0 || restockItems.length > 0) {
+        for (const item of damagedItems) {
+          const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
+          if (!matched) continue;
+          const qty = Math.max(1, item.quantity);
+          const currentPhysical = getEffectivePhysicalStock(matched);
+          const nextDamaged = (Number(matched.damagedStock) || 0) + qty;
+          const updatedProd: Product = {
+            ...matched,
+            damagedStock: nextDamaged,
+            lastStockUpdatedAt: nowISO,
+            updatedAt: nowISO,
+          };
+          workingProducts.set(matched.id, updatedProd);
+          touchedProductIds.add(matched.id);
+
+          stockLogsToWrite.push({
+            productId: matched.id,
+            productName: matched.name,
+            sku: matched.sku,
+            movementType: 'damage',
+            staffId: staffId || 'staff-return',
+            staffName: staffName || 'রিটার্ন ড্যামেজ',
+            staffRole: staffRole || 'Staff',
+            previousStock: currentPhysical,
+            newStock: currentPhysical,
+            quantityChanged: 0,
+            damagedQty: qty,
+            reason: `রিটার্ন ড্যামেজড: #${existingOrder.id} (${qty}টি পণ্য ক্ষতিগ্রস্ত — বিক্রিযোগ্য স্টকে যোগ হয়নি)`,
+            orderId: existingOrder.id,
+          });
+        }
+
+        for (const item of restockItems) {
+          const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
+          if (!matched) continue;
+          const qty = Math.max(1, item.quantity);
+          const applied = applyQuantityDeltaToProduct(matched, +qty, item, nowISO);
+          workingProducts.set(matched.id, applied.updatedProduct);
+          touchedProductIds.add(matched.id);
+
+          stockLogsToWrite.push({
+            productId: matched.id,
+            productName: matched.name,
+            sku: matched.sku,
+            variantId: applied.variantId,
+            variantName: applied.variantName,
+            movementType: 'return_to_stock',
+            staffId: staffId || 'staff-return',
+            staffName: staffName || 'স্টক রিস্টোর',
+            staffRole: staffRole || 'Staff',
+            previousStock: applied.previousStock,
+            newStock: applied.newStock,
+            quantityChanged: +qty,
+            reason: `রিটার্ন থেকে স্টকে ফেরত (${nextStatus}): #${existingOrder.id} (+${qty}টি পণ্য)`,
+            orderId: existingOrder.id,
+          });
+        }
+
+        const allDamaged = damagedItems.length === orderItems.length;
+        return {
+          action: damagedItems.length > 0 && restockItems.length === 0 ? 'route_return_to_damage' : 'restore_on_return',
+          orderStockUpdates: {
+            stockDeducted: allDamaged ? existingOrder.stockDeducted : false,
+            stockLifecycleState: allDamaged ? 'returned_damaged' : 'returned_to_stock',
+            returnStockDisposition: allDamaged ? 'damaged' : 'restocked',
+            returnStockHandledAt: nowISO,
+            returnStockHandledBy: staffName,
+          },
+          updatedProducts: Array.from(touchedProductIds).map((id) => workingProducts.get(id)!),
+          stockLogsToWrite,
+          lowStockCrossings: [],
         };
-        workingProducts.set(matched.id, updatedProd);
-        touchedProductIds.add(matched.id);
-
-        stockLogsToWrite.push({
-          productId: matched.id,
-          productName: matched.name,
-          sku: matched.sku,
-          movementType: 'damage',
-          staffId: staffId || 'staff-return',
-          staffName: staffName || 'রিটার্ন ড্যামেজ',
-          staffRole: staffRole || 'Staff',
-          previousStock: currentPhysical,
-          newStock: currentPhysical,
-          quantityChanged: 0,
-          damagedQty: qty,
-          reason: `রিটার্ন ড্যামেজড: #${existingOrder.id} (${qty}টি পণ্য ক্ষতিগ্রস্ত — বিক্রিযোগ্য স্টকে যোগ হয়নি)`,
-          orderId: existingOrder.id,
-        });
       }
-
-      return {
-        action: 'route_return_to_damage',
-        orderStockUpdates: {
-          stockDeducted: true,
-          stockLifecycleState: 'returned_damaged',
-          returnStockDisposition: 'damaged',
-          returnStockHandledAt: nowISO,
-          returnStockHandledBy: staffName,
-        },
-        updatedProducts: Array.from(touchedProductIds).map((id) => workingProducts.get(id)!),
-        stockLogsToWrite,
-        lowStockCrossings: [],
-      };
     }
 
-    // Subcase 3B: Returned item in sellable condition -> Return to Physical/Available ONCE
-    if (!alreadyReturnedRestocked && !alreadyReturnedDamaged) {
+    // Subcase 3B: Cancelled after delivery -> Return to Physical/Available ONCE
+    if (alreadyDeducted && isCancelled && !alreadyReturnedRestocked && !alreadyReturnedDamaged) {
       for (const item of orderItems) {
         const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
         if (!matched) continue;
@@ -356,11 +395,7 @@ export function evaluateOrderStockTransition(params: {
         action: 'restore_on_return',
         orderStockUpdates: {
           stockDeducted: false,
-          stockDeductedAt: undefined,
-          stockLifecycleState: isReturned ? 'returned_to_stock' : 'released',
-          returnStockDisposition: isReturned ? 'restocked' : undefined,
-          returnStockHandledAt: isReturned ? nowISO : undefined,
-          returnStockHandledBy: isReturned ? staffName : undefined,
+          stockLifecycleState: 'released',
         },
         updatedProducts: Array.from(touchedProductIds).map((id) => workingProducts.get(id)!),
         stockLogsToWrite,

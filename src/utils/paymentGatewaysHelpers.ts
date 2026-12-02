@@ -57,14 +57,115 @@ export function maskGatewayAccountNumber(raw?: string | null): string {
     return `${trimmed.slice(0, 3)}••••${trimmed.slice(-3)}`;
   }
 
-  // Standard or quasi-mobile numbers starting with 01 (e.g. 01719143897 -> 01••• •••897)
+  // Standard or quasi-mobile numbers starting with 01 (e.g. 01887713212 -> 018•••••212)
   if (compactDigits.startsWith('01') && /^\d+$/.test(compactDigits) && compactDigits.length >= 6) {
-    return `01••• •••${compactDigits.slice(-3)}`;
+    return `${compactDigits.slice(0, 3)}•••••${compactDigits.slice(-3)}`;
   }
 
   // Cards / IBAN / general alphanumeric account numbers
   if (compactDigits.length <= 3) return compactDigits;
   return `•••• •••${compactDigits.slice(-3)}`;
+}
+
+/**
+ * Synchronizes top-level `bkashNumber`, `bkashType`, `nagadNumber`, `nagadType`, `rocketNumber`
+ * and `paymentGateways` array so neither can hold a stale conflicting number.
+ * - If `paymentGateways` is explicitly provided in the patch/settings, its bKash/Nagad/Rocket entries
+ *   are authoritative and update the top-level fields.
+ * - If `paymentGateways` is empty/missing, falls back to top-level fields or DEFAULT_PAYMENT_GATEWAYS.
+ */
+export function syncGatewayArrayAndTopLevelNumbers<
+  T extends {
+    paymentGateways?: PaymentGatewayConfig[];
+    bkashNumber?: string;
+    bkashType?: any;
+    nagadNumber?: string;
+    nagadType?: any;
+    rocketNumber?: string;
+  }
+>(
+  settings: T,
+  defaultGateways: PaymentGatewayConfig[],
+  preferTopLevelOverArray = false
+): T {
+  const rawList =
+    Array.isArray(settings.paymentGateways) && settings.paymentGateways.length > 0
+      ? settings.paymentGateways.filter((g) => g && typeof g === 'object')
+      : defaultGateways.map((g) => ({ ...g }));
+
+  let syncedBkashNum = settings.bkashNumber;
+  let syncedBkashType = settings.bkashType;
+  let syncedNagadNum = settings.nagadNumber;
+  let syncedNagadType = settings.nagadType;
+  let syncedRocketNum = settings.rocketNumber;
+
+  const syncedGateways: PaymentGatewayConfig[] = rawList.map((g) => {
+    const idLower = String(g.id || '').trim().toLowerCase();
+    const nameLower = String(g.name || '').trim().toLowerCase();
+    const isBkash = idLower === 'bkash' || nameLower.includes('bkash') || nameLower.includes('বিকাশ');
+    const isNagad = idLower === 'nagad' || nameLower.includes('nagad') || nameLower.includes('নগদ');
+    const isRocket = idLower === 'rocket' || nameLower.includes('rocket') || nameLower.includes('রকেট');
+
+    if (isBkash) {
+      const num =
+        preferTopLevelOverArray && settings.bkashNumber
+          ? String(settings.bkashNumber).trim()
+          : String(g.accountNumber || settings.bkashNumber || '').trim();
+      const accType =
+        preferTopLevelOverArray && settings.bkashType
+          ? settings.bkashType
+          : g.accountType || settings.bkashType || 'Personal';
+      if (num) syncedBkashNum = num;
+      if (accType) syncedBkashType = accType;
+      return {
+        ...g,
+        accountNumber: num,
+        accountType: accType,
+      };
+    }
+
+    if (isNagad) {
+      const num =
+        preferTopLevelOverArray && settings.nagadNumber
+          ? String(settings.nagadNumber).trim()
+          : String(g.accountNumber || settings.nagadNumber || '').trim();
+      const accType =
+        preferTopLevelOverArray && settings.nagadType
+          ? settings.nagadType
+          : g.accountType || settings.nagadType || 'Merchant';
+      if (num) syncedNagadNum = num;
+      if (accType) syncedNagadType = accType;
+      return {
+        ...g,
+        accountNumber: num,
+        accountType: accType,
+      };
+    }
+
+    if (isRocket) {
+      const num =
+        preferTopLevelOverArray && settings.rocketNumber
+          ? String(settings.rocketNumber).trim()
+          : String(g.accountNumber || settings.rocketNumber || '').trim();
+      if (num) syncedRocketNum = num;
+      return {
+        ...g,
+        accountNumber: num,
+      };
+    }
+
+    return { ...g };
+  });
+
+  return {
+    ...settings,
+    paymentGateways: syncedGateways,
+    ...(syncedBkashNum ? { bkashNumber: syncedBkashNum } : {}),
+    ...(syncedBkashType ? { bkashType: syncedBkashType } : {}),
+    ...(syncedNagadNum ? { nagadNumber: syncedNagadNum } : {}),
+    ...(syncedNagadType ? { nagadType: syncedNagadType } : {}),
+    ...(syncedRocketNum ? { rocketNumber: syncedRocketNum } : {}),
+  };
 }
 
 /**

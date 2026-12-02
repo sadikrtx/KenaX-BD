@@ -15,7 +15,7 @@ import {
   RotateCcw,
   History,
 } from 'lucide-react';
-import { Order, CustomerRecord, SiteSettings } from '../types';
+import { Order, CustomerRecord, SiteSettings, Product, CategoryItem } from '../types';
 import { fetchSingleOrderFromDB, trackOrderViaServer } from '../lib/firebase';
 import { CartItemImage } from './CartItemImage';
 import {
@@ -38,6 +38,8 @@ import {
   type LastTrackedOrderRef,
 } from '../lib/trackOrderV1Helpers';
 import { useLanguage } from '../context/LanguageContext';
+import { resolvePageBlocks } from '../utils/storePageBuilder';
+import { StorefrontContentBlock } from './StorefrontContentBlock';
 
 export interface TrackOrderViewProps {
   orders: Order[];
@@ -45,6 +47,15 @@ export interface TrackOrderViewProps {
   currentCustomer?: CustomerRecord | null;
   customers?: CustomerRecord[];
   siteSettings?: SiteSettings;
+  products?: Product[];
+  categories?: CategoryItem[];
+  wishlist?: Product[];
+  onNavigate?: (view: string, subtab?: string) => void;
+  onSelectCategory?: (cat: string) => void;
+  onOpenProductDetail?: (product: Product) => void;
+  onAddToCart?: (product: Product, quantity?: number, variant?: string, customImage?: string) => void;
+  onBuyNow?: (product: Product, quantity?: number, variant?: string, customImage?: string) => void;
+  onToggleWishlist?: (product: Product) => void;
   onNavigateShop?: () => void;
   onNavigateHome?: () => void;
   onSelectTrackOrder?: (order: Order | null) => void;
@@ -133,9 +144,22 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
   currentCustomer,
   customers = [],
   siteSettings,
+  products = [],
+  categories = [],
+  wishlist = [],
+  onNavigate,
+  onSelectCategory,
+  onOpenProductDetail,
+  onAddToCart,
+  onBuyNow,
+  onToggleWishlist,
   onSelectTrackOrder,
 }) => {
   const { language, t } = useLanguage();
+  const trackBlocks = React.useMemo(
+    () => resolvePageBlocks('trackOrder', siteSettings).filter((b) => b.enabled !== false),
+    [siteSettings]
+  );
   const isBn = language === 'bn';
   const contact = getStoreContactInfo(siteSettings);
   const realPhoneDisplay = contact.phone || '';
@@ -385,116 +409,118 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
     }
   };
 
-  return (
-    <div className="min-h-[calc(100vh-72px)] bg-[#FFF9EC] py-6 sm:py-10 px-3.5 sm:px-6 overflow-x-hidden">
-      <div className="w-full max-w-[640px] mx-auto space-y-5">
-        {/* Page Heading — Single language, NO subtitle */}
-        <div className="text-center">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            {t('অর্ডার ট্র্যাক করুন', 'Track Order')}
-          </h1>
+  const renderHeadingBlock = (headingOverride?: string) => (
+    <div className="text-center">
+      <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+        {headingOverride?.trim() || t('অর্ডার ট্র্যাক করুন', 'Track Order')}
+      </h1>
+    </div>
+  );
+
+  const renderFormBlock = (buttonLabelOverride?: string) => (
+    <section className="bg-white rounded-2xl border border-[#EAE0C8] shadow-sm p-4 sm:p-6">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="min-w-0">
+            <label
+              htmlFor="track-order-id"
+              className="block text-xs font-bold text-slate-800 mb-1.5"
+            >
+              {t('অর্ডার নম্বর', 'Order Number')}
+            </label>
+            <input
+              id="track-order-id"
+              type="text"
+              value={orderIdInput}
+              onChange={(e) => {
+                setOrderIdInput(e.target.value);
+                if (orderIdError) setOrderIdError('');
+              }}
+              placeholder={t('যেমন: KB-404400', 'e.g. KB-404400')}
+              autoComplete="off"
+              className={`w-full min-h-[48px] px-3.5 py-2.5 text-sm font-semibold rounded-xl border bg-slate-50/70 focus:bg-white focus:outline-none transition-colors ${
+                orderIdError
+                  ? 'border-rose-400 focus:border-rose-500'
+                  : 'border-slate-200 focus:border-[#0F766E]'
+              }`}
+            />
+            {orderIdError && (
+              <p role="alert" className="mt-1 text-xs font-semibold text-rose-600">
+                {orderIdError}
+              </p>
+            )}
+          </div>
+
+          <div className="min-w-0">
+            <label
+              htmlFor="track-order-phone"
+              className="block text-xs font-bold text-slate-800 mb-1.5"
+            >
+              {t('মোবাইল নম্বর', 'Mobile Number')}
+            </label>
+            <input
+              id="track-order-phone"
+              type="tel"
+              inputMode="tel"
+              value={phoneInput}
+              onChange={(e) => {
+                setPhoneInput(e.target.value);
+                if (phoneError) setPhoneError('');
+              }}
+              placeholder={t('যেমন: 017XXXXXXXX', 'e.g. 017XXXXXXXX')}
+              autoComplete="tel"
+              className={`w-full min-h-[48px] px-3.5 py-2.5 text-sm font-semibold rounded-xl border bg-slate-50/70 focus:bg-white focus:outline-none transition-colors ${
+                phoneError
+                  ? 'border-rose-400 focus:border-rose-500'
+                  : 'border-slate-200 focus:border-[#0F766E]'
+              }`}
+            />
+            {phoneError && (
+              <p role="alert" className="mt-1 text-xs font-semibold text-rose-600">
+                {phoneError}
+              </p>
+            )}
+          </div>
         </div>
 
-        {/* 1. TRACKING FORM CARD */}
-        <section className="bg-white rounded-2xl border border-[#EAE0C8] shadow-sm p-4 sm:p-6">
-          <form onSubmit={handleSubmit} noValidate className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div className="min-w-0">
-                <label
-                  htmlFor="track-order-id"
-                  className="block text-xs font-bold text-slate-800 mb-1.5"
-                >
-                  {t('অর্ডার নম্বর', 'Order Number')}
-                </label>
-                <input
-                  id="track-order-id"
-                  type="text"
-                  value={orderIdInput}
-                  onChange={(e) => {
-                    setOrderIdInput(e.target.value);
-                    if (orderIdError) setOrderIdError('');
-                  }}
-                  placeholder={t('যেমন: KB-404400', 'e.g. KB-404400')}
-                  autoComplete="off"
-                  className={`w-full min-h-[48px] px-3.5 py-2.5 text-sm font-semibold rounded-xl border bg-slate-50/70 focus:bg-white focus:outline-none transition-colors ${
-                    orderIdError
-                      ? 'border-rose-400 focus:border-rose-500'
-                      : 'border-slate-200 focus:border-[#0F766E]'
-                  }`}
-                />
-                {orderIdError && (
-                  <p role="alert" className="mt-1 text-xs font-semibold text-rose-600">
-                    {orderIdError}
-                  </p>
-                )}
-              </div>
-
-              <div className="min-w-0">
-                <label
-                  htmlFor="track-order-phone"
-                  className="block text-xs font-bold text-slate-800 mb-1.5"
-                >
-                  {t('মোবাইল নম্বর', 'Mobile Number')}
-                </label>
-                <input
-                  id="track-order-phone"
-                  type="tel"
-                  inputMode="tel"
-                  value={phoneInput}
-                  onChange={(e) => {
-                    setPhoneInput(e.target.value);
-                    if (phoneError) setPhoneError('');
-                  }}
-                  placeholder={t('যেমন: 017XXXXXXXX', 'e.g. 017XXXXXXXX')}
-                  autoComplete="tel"
-                  className={`w-full min-h-[48px] px-3.5 py-2.5 text-sm font-semibold rounded-xl border bg-slate-50/70 focus:bg-white focus:outline-none transition-colors ${
-                    phoneError
-                      ? 'border-rose-400 focus:border-rose-500'
-                      : 'border-slate-200 focus:border-[#0F766E]'
-                  }`}
-                />
-                {phoneError && (
-                  <p role="alert" className="mt-1 text-xs font-semibold text-rose-600">
-                    {phoneError}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isSearching}
-              className="w-full min-h-[48px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] active:bg-[#0B554F] disabled:opacity-60 text-white text-sm sm:text-base font-extrabold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              {isSearching ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>{t('খোঁজা হচ্ছে...', 'Searching...')}</span>
-                </>
-              ) : (
-                <>
-                  <Search className="w-4 h-4" />
-                  <span>{t('ট্র্যাক করুন', 'Track Now')}</span>
-                </>
-              )}
-            </button>
-          </form>
-
-          {/* Last Tracked Order Quick Chip */}
-          {lastTracked && (!searchedOrder || searchedOrder.id !== lastTracked.id) && (
-            <div className="mt-3.5 pt-3.5 border-t border-slate-100 flex items-center justify-center sm:justify-start">
-              <button
-                type="button"
-                onClick={handleQuickLastTracked}
-                disabled={isSearching}
-                className="min-h-[38px] max-w-full px-3.5 py-1.5 rounded-xl bg-[#FFF9EC] hover:bg-amber-50 border border-[#EAE0C8] text-xs font-bold text-[#0F766E] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <History className="w-3.5 h-3.5 text-[#F2A007] shrink-0" />
-                <span className="truncate">{t('শেষ ট্র্যাক করা অর্ডার:', 'Last Tracked Order:')} #{lastTracked.id}</span>
-              </button>
-            </div>
+        <button
+          type="submit"
+          disabled={isSearching}
+          className="w-full min-h-[48px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] active:bg-[#0B554F] disabled:opacity-60 text-white text-sm sm:text-base font-extrabold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+        >
+          {isSearching ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>{t('খোঁজা হচ্ছে...', 'Searching...')}</span>
+            </>
+          ) : (
+            <>
+              <Search className="w-4 h-4" />
+              <span>{buttonLabelOverride?.trim() || t('ট্র্যাক করুন', 'Track Now')}</span>
+            </>
           )}
-        </section>
+        </button>
+      </form>
+
+      {/* Last Tracked Order Quick Chip */}
+      {lastTracked && (!searchedOrder || searchedOrder.id !== lastTracked.id) && (
+        <div className="mt-3.5 pt-3.5 border-t border-slate-100 flex items-center justify-center sm:justify-start">
+          <button
+            type="button"
+            onClick={handleQuickLastTracked}
+            disabled={isSearching}
+            className="min-h-[38px] max-w-full px-3.5 py-1.5 rounded-xl bg-[#FFF9EC] hover:bg-amber-50 border border-[#EAE0C8] text-xs font-bold text-[#0F766E] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <History className="w-3.5 h-3.5 text-[#F2A007] shrink-0" />
+            <span className="truncate">{t('শেষ ট্র্যাক করা অর্ডার:', 'Last Tracked Order:')} #{lastTracked.id}</span>
+          </button>
+        </div>
+      )}
+    </section>
+  );
+
+  const renderResultBlock = () => (
+    <>
 
         {/* 2. NOT FOUND CARD */}
         {notFound && !isSearching && (
@@ -547,8 +573,18 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
             {/* 3A. 4-STEP RESPONSIVE STEPPER OR SPECIAL STATE CARD */}
             <section className="bg-white rounded-2xl border border-[#EAE0C8] shadow-sm p-4 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-5 border-b border-slate-100">
-                <div className="text-sm sm:text-base font-extrabold text-slate-900">
-                  {t('অর্ডার', 'Order')} #{searchedOrder.id}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="text-sm sm:text-base font-extrabold text-slate-900">
+                    {t('অর্ডার', 'Order')} #{searchedOrder.id}
+                  </div>
+                  {Boolean(searchedOrder.isPreOrder || orderItems.some((i) => i?.isPreOrder)) && (
+                    <span
+                      data-testid="track-order-preorder-badge"
+                      className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-[#0F766E] text-[#0F766E] bg-white text-xs font-bold"
+                    >
+                      প্রি অর্ডার
+                    </span>
+                  )}
                 </div>
                 {orderDateText && (
                   <div className="text-xs font-semibold text-slate-500">{orderDateText}</div>
@@ -759,9 +795,19 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
                             sizeClassName="w-14 h-14"
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-bold text-slate-900 leading-snug break-words">
-                              {item.name}
-                            </p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-sm font-bold text-slate-900 leading-snug break-words">
+                                {item.name || item.productName}
+                              </p>
+                              {Boolean(item.isPreOrder) && (
+                                <span
+                                  data-testid="track-order-item-preorder-badge"
+                                  className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#0F766E] text-[#0F766E] bg-white text-[10px] font-bold shrink-0"
+                                >
+                                  প্রি অর্ডার
+                                </span>
+                              )}
+                            </div>
                             {variantLabel && (
                               <p className="text-xs text-slate-500 mt-0.5">{variantLabel}</p>
                             )}
@@ -876,6 +922,42 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
             </section>
           </div>
         )}
+    </>
+  );
+
+  return (
+    <div className="min-h-[calc(100vh-72px)] bg-[#FFF9EC] py-6 sm:py-10 px-3.5 sm:px-6 overflow-x-hidden">
+      <div className="w-full max-w-[640px] mx-auto space-y-5">
+        {trackBlocks.map((block) => {
+          if (block.type === 'track_heading') {
+            return <React.Fragment key={block.id}>{renderHeadingBlock(block.heading)}</React.Fragment>;
+          }
+          if (block.type === 'track_form') {
+            return <React.Fragment key={block.id}>{renderFormBlock(block.buttonLabel)}</React.Fragment>;
+          }
+          if (block.type === 'track_result') {
+            return <React.Fragment key={block.id}>{renderResultBlock()}</React.Fragment>;
+          }
+          if (siteSettings) {
+            return (
+              <StorefrontContentBlock
+                key={block.id}
+                block={block}
+                siteSettings={siteSettings}
+                products={products}
+                categories={categories}
+                wishlist={wishlist}
+                onSelectCategory={(cat) => onSelectCategory?.(cat)}
+                onNavigate={(view, subtab) => onNavigate?.(view, subtab)}
+                onOpenProductDetail={onOpenProductDetail}
+                onAddToCart={(p, q, v, img) => onAddToCart?.(p, q, v, img)}
+                onBuyNow={(p, q, v, img) => onBuyNow?.(p, q, v, img)}
+                onToggleWishlist={(p) => onToggleWishlist?.(p)}
+              />
+            );
+          }
+          return null;
+        })}
       </div>
     </div>
   );

@@ -667,16 +667,16 @@ export function buildProductPayload(options: {
   const autoSeoTitle = form.seoTitle.trim() || getAutoSeoTitle(form) || undefined;
   const autoSeoDesc = form.seoDescription.trim() || getAutoSeoDescription(form) || undefined;
 
-  const resolvedStockStatus: 'in_stock' | 'out_of_stock' | 'upcoming' = form.isPreOrder
-    ? 'upcoming'
-    : isEditing &&
-      editingProduct.stockStatus === 'upcoming' &&
-      !form.isPreOrder &&
-      stockNum === editingProduct.stock
-    ? editingProduct.stockStatus
-    : stockNum > 0
-    ? 'in_stock'
-    : 'out_of_stock';
+  const resolvedStockStatus: 'in_stock' | 'out_of_stock' | 'upcoming' =
+    !form.isPreOrder &&
+    isEditing &&
+    editingProduct.stockStatus === 'upcoming' &&
+    !editingProduct.isPreOrder &&
+    stockNum === editingProduct.stock
+      ? editingProduct.stockStatus
+      : stockNum > 0
+      ? 'in_stock'
+      : 'out_of_stock';
 
   const base: Partial<Product> = isEditing
     ? { ...editingProduct }

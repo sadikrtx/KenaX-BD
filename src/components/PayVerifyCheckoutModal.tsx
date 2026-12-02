@@ -12,17 +12,26 @@ import {
   verifyPayVerifyCheckoutPayment,
   type PayVerifyCheckoutSessionResponse,
 } from '../lib/integrationsApiClient.ts';
+import {
+  matchPayVerifyMethodKey,
+  type EffectivePaymentGatewayConfig,
+  type PayVerifyMethodKey,
+} from '../utils/payverifySyncHelper.ts';
 import { cleanBDPhoneNumber, isValidBDMobileNumber } from '../utils/phoneUtils.ts';
 import { useLanguage } from '../context/LanguageContext.tsx';
 
 export interface PayVerifyCheckoutModalProps {
   isOpen: boolean;
   session: PayVerifyCheckoutSessionResponse | null;
+  availableGateways?: EffectivePaymentGatewayConfig[];
+  onSwitchGateway?: (gateway: EffectivePaymentGatewayConfig) => Promise<void> | void;
+  isSwitchingGateway?: boolean;
   initialSenderMobile?: string;
   initialTransactionId?: string;
   onClose: () => void;
   onPaymentVerified: (result: {
     sessionId: string;
+    method: PayVerifyMethodKey;
     receivingNumber: string;
     senderMobile: string;
     transactionId: string;
@@ -34,6 +43,9 @@ export interface PayVerifyCheckoutModalProps {
 export const PayVerifyCheckoutModal: React.FC<PayVerifyCheckoutModalProps> = ({
   isOpen,
   session,
+  availableGateways = [],
+  onSwitchGateway,
+  isSwitchingGateway = false,
   initialSenderMobile = '',
   initialTransactionId = '',
   onClose,
@@ -115,6 +127,7 @@ export const PayVerifyCheckoutModal: React.FC<PayVerifyCheckoutModalProps> = ({
 
       onPaymentVerified({
         sessionId: session.sessionId,
+        method: session.method,
         receivingNumber: resp.receivingNumber || session.receivingNumber,
         senderMobile: cleanedSender,
         transactionId: cleanTrx,
@@ -134,6 +147,10 @@ export const PayVerifyCheckoutModal: React.FC<PayVerifyCheckoutModalProps> = ({
     }
   };
 
+  const syncedGateways = availableGateways.filter(
+    (g) => Boolean(g.payverifyMethodKey || matchPayVerifyMethodKey(g)) && Boolean(g.accountNumber)
+  );
+
   return (
     <div
       className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center sm:p-4 bg-slate-950/65 backdrop-blur-xs"
@@ -141,7 +158,7 @@ export const PayVerifyCheckoutModal: React.FC<PayVerifyCheckoutModalProps> = ({
       aria-modal="true"
       aria-label="PayVerify Payment"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isVerifying) onClose();
+        if (e.target === e.currentTarget && !isVerifying && !isSwitchingGateway) onClose();
       }}
     >
       <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-[#EAE0C8] overflow-hidden text-slate-900 animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200">
@@ -169,7 +186,7 @@ export const PayVerifyCheckoutModal: React.FC<PayVerifyCheckoutModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            disabled={isVerifying}
+            disabled={isVerifying || isSwitchingGateway}
             aria-label={t('বন্ধ করুন', 'Close')}
             className="p-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
           >
@@ -179,6 +196,32 @@ export const PayVerifyCheckoutModal: React.FC<PayVerifyCheckoutModalProps> = ({
 
         {/* Body */}
         <form onSubmit={handleVerifySubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+          {syncedGateways.length > 1 && onSwitchGateway && (
+            <div className="flex flex-wrap gap-1.5">
+              {syncedGateways.map((gw) => {
+                const pvKey = gw.payverifyMethodKey || matchPayVerifyMethodKey(gw);
+                if (!pvKey) return null;
+                const isSelected = pvKey === session.method;
+                return (
+                  <button
+                    key={gw.id}
+                    type="button"
+                    disabled={isVerifying || isSwitchingGateway || isSelected}
+                    onClick={() => onSwitchGateway(gw)}
+                    className={`py-1.5 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:border-[#0F766E]'
+                    }`}
+                  >
+                    <IntegrationLogo id={pvKey} size="sm" className="!w-4 !h-4 !rounded bg-white shrink-0" />
+                    <span>{gw.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Method + Amount Card */}
           <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#EDE7DD] flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">

@@ -14,11 +14,13 @@ import {
   CheckCircle,
   AlertCircle,
 } from 'lucide-react';
-import { CustomerRecord, Order } from '../types';
+import { CustomerRecord, Order, SiteSettings, Product, CategoryItem } from '../types';
 import { CartItemImage } from './CartItemImage';
 import { formatOrderItemVariantLabel } from '../utils/variantSystem';
 import { useLanguage } from '../context/LanguageContext';
 import { claimGuestAccountViaServer } from '../lib/firebase';
+import { resolvePageBlocks } from '../utils/storePageBuilder';
+import { StorefrontContentBlock } from './StorefrontContentBlock';
 
 export interface OrderSuccessPageViewProps {
   order: Order | null;
@@ -26,83 +28,31 @@ export interface OrderSuccessPageViewProps {
   onContinueShopping: () => void;
   currentCustomer?: CustomerRecord | null;
   onCustomerClaimed?: (customer: CustomerRecord) => void;
+  siteSettings?: SiteSettings;
+  products?: Product[];
+  categories?: CategoryItem[];
+  wishlist?: Product[];
+  onNavigate?: (view: string, subtab?: string) => void;
+  onSelectCategory?: (cat: string) => void;
+  onOpenProductDetail?: (product: Product) => void;
+  onAddToCart?: (product: Product, quantity?: number, variant?: string, customImage?: string) => void;
+  onBuyNow?: (product: Product, quantity?: number, variant?: string, customImage?: string) => void;
+  onToggleWishlist?: (product: Product) => void;
 }
 
-interface PetalParticle {
-  id: number;
-  tx: number;
-  ty: number;
-  rot: number;
-  color: string;
-  size: number;
-  shape: 'petal' | 'dot' | 'sparkle';
-  delay: number;
-  duration: number;
-}
+const ROTATING_MESSAGES_BN = [
+  'রিভিউ দিতে ভুলবেন না',
+  'অর্ডার ট্র্যাক করুন যেকোনো সময়',
+  'সাহায্যে কল করুন: 01887-713212',
+  'আবার স্বাগতম KenaX BD-তে',
+] as const;
 
-interface RisingBackgroundParticle {
-  id: number;
-  leftPercent: number;
-  startBottomPercent: number;
-  driftX: number;
-  riseDistance: number;
-  rotStart: number;
-  rotEnd: number;
-  color: string;
-  size: number;
-  shape: 'petal' | 'dot' | 'sparkle';
-  duration: number;
-  delay: number;
-}
-
-const PETAL_COLORS = [
-  '#0F766E', // Deep Teal
-  '#F2A007', // Marigold
-  '#FFF9EC', // Warm Ivory
-  '#F472B6', // Soft Pink
-  '#14B8A6', // Soft Teal Accent
-  '#FBBF24', // Warm Gold
-];
-
-const INITIAL_PETALS: PetalParticle[] = Array.from({ length: 18 }, (_, idx) => {
-  const angle = (idx / 18) * Math.PI * 2 + (idx % 2 === 0 ? 0.14 : -0.14);
-  const distance = idx % 3 === 0 ? 64 : idx % 2 === 0 ? 52 : 42;
-  const shapes: Array<'petal' | 'dot' | 'sparkle'> = ['petal', 'sparkle', 'dot'];
-  return {
-    id: idx,
-    tx: Math.round(Math.cos(angle) * distance),
-    ty: Math.round(Math.sin(angle) * distance - 16 - (idx % 3) * 8),
-    rot: Math.round((idx * 45) % 360),
-    color: PETAL_COLORS[idx % PETAL_COLORS.length],
-    size: idx % 3 === 1 ? 9 : idx % 2 === 0 ? 8 : 6,
-    shape: shapes[idx % shapes.length],
-    delay: (idx * 240) % 3400,
-    duration: 3000 + (idx % 4) * 450,
-  };
-});
-
-const RISING_BG_PARTICLES: RisingBackgroundParticle[] = Array.from({ length: 24 }, (_, idx) => {
-  // Position gently across the background and around the card margins so it feels festive and airy
-  const lanePositions = [
-    4, 8, 12, 17, 23, 29, 36, 44, 52, 60, 68, 75, 81, 86, 91, 95,
-    6, 15, 26, 39, 63, 77, 88, 93,
-  ];
-  const shapes: Array<'petal' | 'dot' | 'sparkle'> = ['sparkle', 'petal', 'dot', 'sparkle'];
-  return {
-    id: idx,
-    leftPercent: lanePositions[idx % lanePositions.length],
-    startBottomPercent: (idx * 13) % 75,
-    driftX: (idx % 2 === 0 ? 1 : -1) * (12 + (idx % 4) * 7),
-    riseDistance: 210 + (idx % 5) * 45,
-    rotStart: (idx * 30) % 360,
-    rotEnd: ((idx * 30) % 360) + (idx % 2 === 0 ? 160 : -160),
-    color: PETAL_COLORS[idx % PETAL_COLORS.length],
-    size: idx % 4 === 0 ? 10 : idx % 2 === 0 ? 8 : 6,
-    shape: shapes[idx % shapes.length],
-    duration: 5800 + (idx % 5) * 950,
-    delay: (idx * 370) % 6200,
-  };
-});
+const ROTATING_MESSAGES_EN = [
+  "Don't forget to leave a review",
+  'Track your order anytime',
+  'Need help? Call 01887-713212',
+  'Welcome back to KenaX BD',
+] as const;
 
 export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
   order,
@@ -110,12 +60,31 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
   onContinueShopping,
   currentCustomer,
   onCustomerClaimed,
+  siteSettings,
+  products = [],
+  categories = [],
+  wishlist = [],
+  onNavigate,
+  onSelectCategory,
+  onOpenProductDetail,
+  onAddToCart,
+  onBuyNow,
+  onToggleWishlist,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
+  const successBlocks = React.useMemo(
+    () => resolvePageBlocks('orderSuccess', siteSettings).filter((b) => b.enabled !== false),
+    [siteSettings]
+  );
+  const buttonsBlock = successBlocks.find((b) => b.type === 'success_buttons');
+  const primaryBtnText = buttonsBlock?.buttonLabel?.trim() || t('অর্ডার ট্র্যাক করুন', 'Track Order');
+  const secondaryBtnText =
+    buttonsBlock?.secondaryButtonLabel?.trim() || t('আরও শপিং করুন', 'Continue Shopping');
   const [copiedId, setCopiedId] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
-  const [isPageVisible, setIsPageVisible] = useState(true);
+  const [activeMsgIndex, setActiveMsgIndex] = useState(0);
+  const [msgPhase, setMsgPhase] = useState<'in' | 'out'>('in');
   const [claimPassword, setClaimPassword] = useState('');
   const [claimStatus, setClaimStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
   const [claimFeedback, setClaimFeedback] = useState<string | null>(null);
@@ -132,15 +101,22 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
     }
   }, []);
 
+  const activeOrderId = order?.id || null;
+
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const handleVisibilityChange = () => {
-      setIsPageVisible(document.visibilityState === 'visible');
-    };
-    handleVisibilityChange();
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, []);
+    if (!activeOrderId) return;
+    // 0.45s fade/slide in + 2.6s hold = 3.05s, then 0.45s fade/slide out -> next message immediately
+    const delayMs = msgPhase === 'in' ? 3050 : 450;
+    const timer = window.setTimeout(() => {
+      if (msgPhase === 'in') {
+        setMsgPhase('out');
+      } else {
+        setActiveMsgIndex((prev) => (prev + 1) % ROTATING_MESSAGES_BN.length);
+        setMsgPhase('in');
+      }
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [activeOrderId, activeMsgIndex, msgPhase]);
 
   // Empty state if someone opens /order-success directly with no fresh order in memory
   if (!order) {
@@ -243,7 +219,8 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
     } catch {}
   };
 
-  const animPlayState = isPageVisible ? 'running' : 'paused';
+  const rotatingMessages = language === 'en' ? ROTATING_MESSAGES_EN : ROTATING_MESSAGES_BN;
+  const activeMessage = rotatingMessages[activeMsgIndex] || rotatingMessages[0];
 
   return (
     <div className="relative min-h-screen bg-[#FFF9EC] text-[#1B1B1B] py-6 sm:py-10 px-4 pb-28 sm:pb-12 font-bangla overflow-hidden">
@@ -270,130 +247,57 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
             opacity: 1;
           }
         }
-        @keyframes kenaxPetalBloomLoop {
+        @keyframes kenaxMsgEnter {
           0% {
-            transform: translate(0px, 6px) scale(0.25) rotate(0deg);
             opacity: 0;
-          }
-          20% {
-            opacity: 0.92;
-          }
-          50% {
-            transform: translate(calc(var(--tx) * 0.65), calc(var(--ty) * 0.65)) scale(1.08) rotate(calc(var(--rot) * 0.5));
-            opacity: 0.55;
-          }
-          75% {
-            opacity: 0.88;
+            transform: translateY(8px);
           }
           100% {
-            transform: translate(var(--tx), var(--ty)) scale(0.75) rotate(var(--rot));
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        @keyframes kenaxMsgExit {
+          0% {
+            opacity: 1;
+            transform: translateY(0);
+          }
+          100% {
+            opacity: 0;
+            transform: translateY(-8px);
+          }
+        }
+        @keyframes kenaxMsgFadeIn {
+          0% {
+            opacity: 0;
+          }
+          100% {
+            opacity: 1;
+          }
+        }
+        @keyframes kenaxMsgFadeOut {
+          0% {
+            opacity: 1;
+          }
+          100% {
             opacity: 0;
           }
         }
-        @keyframes kenaxAmbientFloatUp {
-          0% {
-            transform: translate3d(0px, 24px, 0) scale(0.45) rotate(var(--rot-start));
-            opacity: 0;
+        @media (prefers-reduced-motion: reduce) {
+          .kenax-rotating-msg-in {
+            animation: kenaxMsgFadeIn 0.45s ease forwards !important;
           }
-          18% {
-            opacity: 0.72;
-          }
-          42% {
-            transform: translate3d(calc(var(--drift-x) * 0.45), calc(var(--rise-y) * -0.42), 0) scale(1.05) rotate(calc((var(--rot-start) + var(--rot-end)) * 0.5));
-            opacity: 0.35;
-          }
-          68% {
-            opacity: 0.78;
-          }
-          100% {
-            transform: translate3d(var(--drift-x), calc(var(--rise-y) * -1), 0) scale(0.6) rotate(var(--rot-end));
-            opacity: 0;
+          .kenax-rotating-msg-out {
+            animation: kenaxMsgFadeOut 0.45s ease forwards !important;
           }
         }
       `}</style>
 
-      {/* Continuous Soft Background Celebration Layer (sits behind cards, never covers text or buttons) */}
-      {!prefersReducedMotion && (
-        <div
-          className="fixed inset-0 pointer-events-none z-0 overflow-hidden"
-          aria-hidden="true"
-        >
-          {RISING_BG_PARTICLES.map((p) => (
-            <span
-              key={p.id}
-              style={
-                {
-                  left: `${p.leftPercent}%`,
-                  bottom: `${p.startBottomPercent}%`,
-                  '--drift-x': `${p.driftX}px`,
-                  '--rise-y': `${p.riseDistance}px`,
-                  '--rot-start': `${p.rotStart}deg`,
-                  '--rot-end': `${p.rotEnd}deg`,
-                  width: `${p.size}px`,
-                  height: p.shape === 'petal' ? `${p.size + 4}px` : `${p.size}px`,
-                  backgroundColor: p.color,
-                  border: p.color === '#FFF9EC' ? '1px solid #F2A007' : 'none',
-                  borderRadius:
-                    p.shape === 'petal'
-                      ? '9999px 2px 9999px 2px'
-                      : p.shape === 'sparkle'
-                        ? '2px'
-                        : '9999px',
-                  boxShadow:
-                    p.shape === 'sparkle'
-                      ? `0 0 6px ${p.color === '#FFF9EC' ? '#F2A007' : p.color}55`
-                      : 'none',
-                  animation: `kenaxAmbientFloatUp ${p.duration}ms ease-in-out ${p.delay}ms infinite`,
-                  animationPlayState: animPlayState,
-                  willChange: 'transform, opacity',
-                } as React.CSSProperties
-              }
-              className="absolute opacity-0"
-            />
-          ))}
-        </div>
-      )}
-
       <div className="relative z-10 max-w-[600px] mx-auto space-y-4 sm:space-y-5">
         {/* 1. Top Celebration & Order ID Card */}
         <div className="relative overflow-hidden bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.08)] p-6 sm:p-8 text-center">
-          {/* Deep Teal Circle + Checkmark + Continuous Gentle Petal & Sparkle Loop */}
+          {/* Deep Teal Circle + Checkmark */}
           <div className="relative w-24 h-24 mx-auto flex items-center justify-center mb-4">
-            {!prefersReducedMotion && (
-              <div className="absolute inset-0 pointer-events-none z-0" aria-hidden="true">
-                {INITIAL_PETALS.map((p) => (
-                  <span
-                    key={p.id}
-                    style={
-                      {
-                        '--tx': `${p.tx}px`,
-                        '--ty': `${p.ty}px`,
-                        '--rot': `${p.rot}deg`,
-                        width: `${p.size}px`,
-                        height: p.shape === 'petal' ? `${p.size + 4}px` : `${p.size}px`,
-                        backgroundColor: p.color,
-                        border: p.color === '#FFF9EC' ? '1px solid #F2A007' : 'none',
-                        borderRadius:
-                          p.shape === 'petal'
-                            ? '9999px 2px 9999px 2px'
-                            : p.shape === 'sparkle'
-                              ? '2px'
-                              : '9999px',
-                        boxShadow:
-                          p.shape === 'sparkle'
-                            ? `0 0 5px ${p.color === '#FFF9EC' ? '#F2A007' : p.color}66`
-                            : 'none',
-                        animation: `kenaxPetalBloomLoop ${p.duration}ms ease-in-out ${p.delay}ms infinite`,
-                        animationPlayState: animPlayState,
-                        willChange: 'transform, opacity',
-                      } as React.CSSProperties
-                    }
-                    className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 opacity-0"
-                  />
-                ))}
-              </div>
-            )}
-
             <div
               className="w-20 h-20 rounded-full bg-[#0F766E] shadow-[0_8px_20px_-4px_rgba(15,118,110,0.35)] ring-8 ring-[#0F766E]/10 flex items-center justify-center relative z-10"
               style={
@@ -436,6 +340,49 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
             {t('ধন্যবাদ! আপনার অর্ডারটি আমরা পেয়ে গেছি।', 'Thank you! We have received your order.')}
           </p>
 
+          {/* Rotating Message Line + Progress Dots */}
+          <div
+            data-testid="order-success-rotating-message"
+            className="mt-3.5 flex flex-col items-center"
+          >
+            <div className="h-6 w-full overflow-hidden flex items-center justify-center">
+              <p
+                key={activeMsgIndex}
+                data-testid="order-success-rotating-text"
+                data-no-translate="true"
+                className={`text-[13px] sm:text-sm font-medium text-[#0F172A] text-center whitespace-nowrap truncate leading-6 ${
+                  msgPhase === 'in' ? 'kenax-rotating-msg-in' : 'kenax-rotating-msg-out'
+                }`}
+                style={{
+                  animation: prefersReducedMotion
+                    ? msgPhase === 'in'
+                      ? 'kenaxMsgFadeIn 0.45s ease forwards'
+                      : 'kenaxMsgFadeOut 0.45s ease forwards'
+                    : msgPhase === 'in'
+                      ? 'kenaxMsgEnter 0.45s ease forwards'
+                      : 'kenaxMsgExit 0.45s ease forwards',
+                }}
+              >
+                {activeMessage}
+              </p>
+            </div>
+            <div
+              data-testid="order-success-rotating-dots"
+              className="mt-2 flex items-center justify-center gap-1.5"
+              aria-hidden="true"
+            >
+              {rotatingMessages.map((_, idx) => (
+                <span
+                  key={idx}
+                  data-active={idx === activeMsgIndex ? 'true' : 'false'}
+                  className={`w-1.5 h-1.5 rounded-full transition-colors duration-300 ${
+                    idx === activeMsgIndex ? 'bg-[#0F766E]' : 'bg-slate-300'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+
           {/* Order ID with Copy Button */}
           <div className="mt-5 pt-5 border-t border-[#F1ECE1] flex items-center justify-center gap-3 flex-wrap">
             <div className="text-left sm:text-center">
@@ -461,162 +408,248 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
                 </>
               )}
             </button>
+            {Boolean(order.isPreOrder || items.some((i) => i?.isPreOrder)) && (
+              <span
+                data-testid="order-success-preorder-badge"
+                className="inline-flex items-center px-2.5 py-1 rounded-lg border border-[#0F766E] text-[#0F766E] bg-white text-xs font-bold"
+              >
+                প্রি অর্ডার
+              </span>
+            )}
           </div>
         </div>
 
-        {/* 2. Order Summary Card */}
-        <div className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-[#F1ECE1] pb-3">
-            <h2 className="text-base sm:text-lg font-bold text-[#1B1B1B]">{t('অর্ডারের বিবরণ', 'Order Summary')}</h2>
-            <button
-              type="button"
-              onClick={handleCopyFullSummary}
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F766E] hover:text-[#0D655E] transition-colors cursor-pointer"
-            >
-              {copiedSummary ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{t('কপি হয়েছে', 'Copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{t('বিবরণ কপি করুন', 'Copy Summary')}</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* Ordered Items List */}
-          <div className="divide-y divide-[#F3EFE6]">
-            {items.map((item, idx) => {
-              const variantText = formatOrderItemVariantLabel(item);
-              const unitPrice = Number(item.price || 0);
-              const qty = Number(item.quantity || 1);
-              return (
-                <div
-                  key={`${item.productId || idx}_${item.variant || idx}`}
-                  className="py-3 first:pt-0 last:pb-0 flex items-start gap-3.5"
-                >
-                  <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#FFF9EC] border border-[#EDE5D5] shrink-0">
-                    <CartItemImage
-                      item={item}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-bold text-[#1B1B1B] leading-snug break-words">
-                      {item.productName}
-                    </p>
-                    {variantText && (
-                      <p className="text-xs text-[#6B7280] mt-0.5">{variantText}</p>
+        {/* Dynamic Order Success Blocks in Owner's Configured Order */}
+        {successBlocks.map((block) => {
+          if (block.type === 'success_product_info') {
+            return (
+              <div
+                key={block.id}
+                className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-4"
+              >
+                <div className="flex items-center justify-between border-b border-[#F1ECE1] pb-3">
+                  <h2 className="text-base sm:text-lg font-bold text-[#1B1B1B]">
+                    {block.heading?.trim() || t('অর্ডারের বিবরণ', 'Order Summary')}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={handleCopyFullSummary}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F766E] hover:text-[#0D655E] transition-colors cursor-pointer"
+                  >
+                    {copiedSummary ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{t('কপি হয়েছে', 'Copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t('বিবরণ কপি করুন', 'Copy Summary')}</span>
+                      </>
                     )}
-                    <p className="text-xs text-[#4B5563] mt-1 font-medium">
-                      {t('পরিমাণ:', 'Qty:')} {qty} × <span className="font-mono">৳{unitPrice.toLocaleString('en-BD')}</span>
-                    </p>
+                  </button>
+                </div>
+
+                <div className="divide-y divide-[#F3EFE6]">
+                  {items.map((item, idx) => {
+                    const variantText = formatOrderItemVariantLabel(item);
+                    const unitPrice = Number(item.price || 0);
+                    const qty = Number(item.quantity || 1);
+                    return (
+                      <div
+                        key={`${item.productId || idx}_${item.variant || idx}`}
+                        className="py-3 first:pt-0 last:pb-0 flex items-start gap-3.5"
+                      >
+                        <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#FFF9EC] border border-[#EDE5D5] shrink-0">
+                          <CartItemImage item={item} className="w-full h-full object-cover" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-sm font-bold text-[#1B1B1B] leading-snug break-words">
+                              {item.productName}
+                            </p>
+                            {Boolean(item.isPreOrder) && (
+                              <span
+                                data-testid="order-success-item-preorder-badge"
+                                className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#0F766E] text-[#0F766E] bg-white text-[10px] font-bold shrink-0"
+                              >
+                                প্রি অর্ডার
+                              </span>
+                            )}
+                          </div>
+                          {variantText && (
+                            <p className="text-xs text-[#6B7280] mt-0.5">{variantText}</p>
+                          )}
+                          <p className="text-xs text-[#4B5563] mt-1 font-medium">
+                            {t('পরিমাণ:', 'Qty:')} {qty} ×{' '}
+                            <span className="font-mono">৳{unitPrice.toLocaleString('en-BD')}</span>
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className="font-mono text-sm font-bold text-[#1B1B1B]">
+                            ৳{(unitPrice * qty).toLocaleString('en-BD')}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-3 border-t border-[#F1ECE1] space-y-2 text-sm">
+                  <div className="flex items-center justify-between text-[#4B5563]">
+                    <span>{t('সাবটোটাল', 'Subtotal')}</span>
+                    <span className="font-mono">৳{computedSubtotal.toLocaleString('en-BD')}</span>
                   </div>
-                  <div className="text-right shrink-0">
-                    <span className="font-mono text-sm font-bold text-[#1B1B1B]">
-                      ৳{(unitPrice * qty).toLocaleString('en-BD')}
+                  <div className="flex items-center justify-between text-[#4B5563]">
+                    <span>{t('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
+                    <span className="font-mono">৳{deliveryCharge.toLocaleString('en-BD')}</span>
+                  </div>
+                  {discount > 0 && (
+                    <div className="flex items-center justify-between text-[#0F766E]">
+                      <span>{t('ডিসকাউন্ট', 'Discount')}</span>
+                      <span className="font-mono">-৳{discount.toLocaleString('en-BD')}</span>
+                    </div>
+                  )}
+                  <div className="pt-2.5 border-t border-[#EDE5D5] flex items-center justify-between text-base sm:text-lg font-extrabold text-[#1B1B1B]">
+                    <span>{t('মোট', 'Total')}</span>
+                    <span className="font-mono text-[#0F766E]">
+                      ৳{totalAmount.toLocaleString('en-BD')}
                     </span>
                   </div>
                 </div>
-              );
-            })}
-          </div>
 
-          {/* Cost Breakdown */}
-          <div className="pt-3 border-t border-[#F1ECE1] space-y-2 text-sm">
-            <div className="flex items-center justify-between text-[#4B5563]">
-              <span>{t('সাবটোটাল', 'Subtotal')}</span>
-              <span className="font-mono">৳{computedSubtotal.toLocaleString('en-BD')}</span>
-            </div>
-            <div className="flex items-center justify-between text-[#4B5563]">
-              <span>{t('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
-              <span className="font-mono">৳{deliveryCharge.toLocaleString('en-BD')}</span>
-            </div>
-            {discount > 0 && (
-              <div className="flex items-center justify-between text-[#0F766E]">
-                <span>{t('ডিসকাউন্ট', 'Discount')}</span>
-                <span className="font-mono">-৳{discount.toLocaleString('en-BD')}</span>
+                {isCashOnDelivery && (
+                  <div className="pt-3 border-t border-[#F1ECE1]">
+                    <p className="text-sm font-bold text-[#1B1B1B] bg-[#FFF9EC] border border-[#F2A007]/35 rounded-xl px-3.5 py-2.5">
+                      {t('ডেলিভারির সময় পরিশোধ করতে হবে:', 'Payable on Delivery:')} ৳
+                      {codPayableAmount.toLocaleString('en-BD')}
+                    </p>
+                  </div>
+                )}
               </div>
-            )}
-            <div className="pt-2.5 border-t border-[#EDE5D5] flex items-center justify-between text-base sm:text-lg font-extrabold text-[#1B1B1B]">
-              <span>{t('মোট', 'Total')}</span>
-              <span className="font-mono text-[#0F766E]">
-                ৳{totalAmount.toLocaleString('en-BD')}
-              </span>
-            </div>
-          </div>
+            );
+          }
 
-          {/* Cash on Delivery Line */}
-          {isCashOnDelivery && (
-            <div className="pt-3 border-t border-[#F1ECE1]">
-              <p className="text-sm font-bold text-[#1B1B1B] bg-[#FFF9EC] border border-[#F2A007]/35 rounded-xl px-3.5 py-2.5">
-                {t('ডেলিভারির সময় পরিশোধ করতে হবে:', 'Payable on Delivery:')} ৳{codPayableAmount.toLocaleString('en-BD')}
-              </p>
-            </div>
-          )}
-        </div>
+          if (block.type === 'success_customer_info') {
+            return (
+              <div
+                key={block.id}
+                className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-3"
+              >
+                <h2 className="text-base sm:text-lg font-bold text-[#1B1B1B] border-b border-[#F1ECE1] pb-2.5">
+                  {block.heading?.trim() || t('গ্রাহকের তথ্য', 'Customer Details')}
+                </h2>
+                <div className="space-y-2.5 text-sm">
+                  <div className="flex items-start gap-2.5">
+                    <User className="w-4 h-4 text-[#0F766E] mt-0.5 shrink-0" />
+                    <div>
+                      <span className="text-xs text-[#6B7280] block">{t('নাম', 'Name')}</span>
+                      <span className="font-bold text-[#1B1B1B]">{customerName}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2.5">
+                    <Phone className="w-4 h-4 text-[#0F766E] mt-0.5 shrink-0" />
+                    <div>
+                      <span className="text-xs text-[#6B7280] block">
+                        {t('ফোন নম্বর', 'Phone Number')}
+                      </span>
+                      <span className="font-mono font-bold text-[#1B1B1B]">{customerPhone}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2.5">
+                    <MapPin className="w-4 h-4 text-[#0F766E] mt-0.5 shrink-0" />
+                    <div>
+                      <span className="text-xs text-[#6B7280] block">{t('ঠিকানা', 'Address')}</span>
+                      <span className="font-medium text-[#1B1B1B] leading-relaxed">
+                        {customerAddress}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          }
 
-        {/* 3. Customer Card */}
-        <div className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-3">
-          <h2 className="text-base sm:text-lg font-bold text-[#1B1B1B] border-b border-[#F1ECE1] pb-2.5">
-            {t('গ্রাহকের তথ্য', 'Customer Details')}
-          </h2>
-          <div className="space-y-2.5 text-sm">
-            <div className="flex items-start gap-2.5">
-              <User className="w-4 h-4 text-[#0F766E] mt-0.5 shrink-0" />
-              <div>
-                <span className="text-xs text-[#6B7280] block">{t('নাম', 'Name')}</span>
-                <span className="font-bold text-[#1B1B1B]">{customerName}</span>
+          if (block.type === 'success_whats_next') {
+            const stepLines =
+              Array.isArray(block.steps) && block.steps.length > 0
+                ? block.steps
+                : [
+                    t('১) আমরা কল করে আপনার অর্ডারটি নিশ্চিত করব', '1) We will call you to confirm your order'),
+                    t('২) পণ্যটি প্যাক করে কুরিয়ারে পাঠিয়ে দেব', '2) Your items will be packed and handed over to the courier'),
+                    t('৩) পণ্য হাতে পেয়ে ডেলিভারি ম্যানকে টাকা পরিশোধ করুন', '3) Pay the delivery rider upon receiving your parcel'),
+                  ];
+            const icons = [PhoneCall, Package, Banknote];
+            return (
+              <div
+                key={block.id}
+                className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-3.5"
+              >
+                <h2 className="text-base sm:text-lg font-bold text-[#1B1B1B] border-b border-[#F1ECE1] pb-2.5">
+                  {block.heading?.trim() || t('এরপর কী হবে', 'What Happens Next')}
+                </h2>
+                <div className="space-y-3 text-sm text-[#1B1B1B]">
+                  {stepLines.map((line, i) => {
+                    const StepIcon = icons[i % icons.length];
+                    return (
+                      <div key={i} className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                          <StepIcon className="w-4 h-4" />
+                        </div>
+                        <p className="font-medium">{line}</p>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <Phone className="w-4 h-4 text-[#0F766E] mt-0.5 shrink-0" />
-              <div>
-                <span className="text-xs text-[#6B7280] block">{t('ফোন নম্বর', 'Phone Number')}</span>
-                <span className="font-mono font-bold text-[#1B1B1B]">{customerPhone}</span>
-              </div>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <MapPin className="w-4 h-4 text-[#0F766E] mt-0.5 shrink-0" />
-              <div>
-                <span className="text-xs text-[#6B7280] block">{t('ঠিকানা', 'Address')}</span>
-                <span className="font-medium text-[#1B1B1B] leading-relaxed">{customerAddress}</span>
-              </div>
-            </div>
-          </div>
-        </div>
+            );
+          }
 
-        {/* 4. “এরপর কী হবে” Card */}
-        <div className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-3.5">
-          <h2 className="text-base sm:text-lg font-bold text-[#1B1B1B] border-b border-[#F1ECE1] pb-2.5">
-            {t('এরপর কী হবে', 'What Happens Next')}
-          </h2>
-          <div className="space-y-3 text-sm text-[#1B1B1B]">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
-                <PhoneCall className="w-4 h-4" />
+          if (block.type === 'success_buttons') {
+            return (
+              <div key={block.id} className="hidden sm:flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onTrackOrder(order)}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white font-bold text-sm transition-colors cursor-pointer shadow-xs"
+                >
+                  <Truck className="w-4 h-4" />
+                  <span>{primaryBtnText}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onContinueShopping}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-xl bg-white hover:bg-[#FAF3E3] text-[#1B1B1B] border border-[#D8CEBE] font-bold text-sm transition-colors cursor-pointer"
+                >
+                  <ShoppingBag className="w-4 h-4 text-[#0F766E]" />
+                  <span>{secondaryBtnText}</span>
+                </button>
               </div>
-              <p className="font-medium">{t('১) আমরা কল করে আপনার অর্ডারটি নিশ্চিত করব', '1) We will call you to confirm your order')}</p>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
-                <Package className="w-4 h-4" />
-              </div>
-              <p className="font-medium">{t('২) পণ্যটি প্যাক করে কুরিয়ারে পাঠিয়ে দেব', '2) Your items will be packed and handed over to the courier')}</p>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
-                <Banknote className="w-4 h-4" />
-              </div>
-              <p className="font-medium">{t('৩) পণ্য হাতে পেয়ে ডেলিভারি ম্যানকে টাকা পরিশোধ করুন', '3) Pay the delivery rider upon receiving your parcel')}</p>
-            </div>
-          </div>
-        </div>
+            );
+          }
 
-        {/* 4b. Guest Account Activation Card (lets guest claim their account using order mobile) */}
+          if (siteSettings) {
+            return (
+              <StorefrontContentBlock
+                key={block.id}
+                block={block}
+                siteSettings={siteSettings}
+                products={products}
+                categories={categories}
+                wishlist={wishlist}
+                onSelectCategory={(cat) => onSelectCategory?.(cat)}
+                onNavigate={(view, subtab) => onNavigate?.(view, subtab)}
+                onOpenProductDetail={onOpenProductDetail}
+                onAddToCart={(p, q, v, img) => onAddToCart?.(p, q, v, img)}
+                onBuyNow={(p, q, v, img) => onBuyNow?.(p, q, v, img)}
+                onToggleWishlist={(p) => onToggleWishlist?.(p)}
+              />
+            );
+          }
+          return null;
+        })}
+
+        {/* Guest Account Activation Card (lets guest claim their account using order mobile) */}
         {!currentCustomer && customerPhone && onCustomerClaimed && (
           <div className="bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.06)] p-5 sm:p-6 space-y-3">
             <div className="flex items-center gap-2.5 border-b border-[#F1ECE1] pb-2.5">
@@ -699,47 +732,29 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
             )}
           </div>
         )}
+      </div>
 
-        {/* 5. Desktop / Tablet Action Buttons */}
-        <div className="hidden sm:flex items-center gap-3 pt-1">
+      {/* Mobile Sticky Bottom Button Bar */}
+      {Boolean(buttonsBlock) && (
+        <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xs border-t border-[#EDE5D5] px-4 py-3 flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => onTrackOrder(order)}
-            className="flex-1 inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white font-bold text-sm transition-colors cursor-pointer shadow-xs"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-3 px-3 rounded-xl bg-[#0F766E] active:bg-[#0D655E] text-white font-bold text-xs transition-colors cursor-pointer"
           >
-            <Truck className="w-4 h-4" />
-            <span>{t('অর্ডার ট্র্যাক করুন', 'Track Order')}</span>
+            <Truck className="w-4 h-4 shrink-0" />
+            <span>{primaryBtnText}</span>
           </button>
           <button
             type="button"
             onClick={onContinueShopping}
-            className="flex-1 inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-xl bg-white hover:bg-[#FAF3E3] text-[#1B1B1B] border border-[#D8CEBE] font-bold text-sm transition-colors cursor-pointer"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-3 px-3 rounded-xl bg-white active:bg-[#FAF3E3] text-[#1B1B1B] border border-[#D8CEBE] font-bold text-xs transition-colors cursor-pointer"
           >
-            <ShoppingBag className="w-4 h-4 text-[#0F766E]" />
-            <span>{t('আরও শপিং করুন', 'Continue Shopping')}</span>
+            <ShoppingBag className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span>{secondaryBtnText}</span>
           </button>
         </div>
-      </div>
-
-      {/* Mobile Sticky Bottom Button Bar */}
-      <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xs border-t border-[#EDE5D5] px-4 py-3 flex items-center gap-2.5">
-        <button
-          type="button"
-          onClick={() => onTrackOrder(order)}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 py-3 px-3 rounded-xl bg-[#0F766E] active:bg-[#0D655E] text-white font-bold text-xs transition-colors cursor-pointer"
-        >
-          <Truck className="w-4 h-4 shrink-0" />
-          <span>{t('অর্ডার ট্র্যাক করুন', 'Track Order')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onContinueShopping}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 py-3 px-3 rounded-xl bg-white active:bg-[#FAF3E3] text-[#1B1B1B] border border-[#D8CEBE] font-bold text-xs transition-colors cursor-pointer"
-        >
-          <ShoppingBag className="w-4 h-4 text-[#0F766E] shrink-0" />
-          <span>{t('আরও শপিং করুন', 'Continue Shopping')}</span>
-        </button>
-      </div>
+      )}
     </div>
   );
 };

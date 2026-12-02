@@ -24,7 +24,7 @@ export const DEFAULT_PAYMENT_GATEWAYS: PaymentGatewayConfig[] = [
   {
     id: 'bkash',
     name: 'bKash',
-    accountNumber: '01719143897',
+    accountNumber: '01887713212',
     accountType: 'Personal',
     txType: 'Send Money',
     instructions:
@@ -474,7 +474,7 @@ export const INITIAL_WEBSITE_SETTINGS: WebsiteSettings = {
   deliveryInsideDhaka: 60,
   deliveryOutsideDhaka: 120,
   freeDeliveryThreshold: 5000,
-  bkashNumber: '01719143897',
+  bkashNumber: '01887713212',
   bkashType: 'Personal',
   nagadNumber: '01887713212',
   nagadType: 'Merchant',

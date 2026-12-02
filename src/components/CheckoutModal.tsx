@@ -54,7 +54,13 @@ import {
   getBDPhoneValidationError,
   normalizeBDPhoneNumber,
 } from '../utils/phoneUtils';
+import {
+  buildPhoneCustomerId,
+  isPseudoStaffCustomerId,
+  normalizePhoneKey,
+} from '../utils/customerPhoneIdentity';
 import { classifyIncompleteProgressStage } from '../lib/landingPageHelpers';
+import { resolvePageBlocks, type StorePageBlock } from '../utils/storePageBuilder';
 import {
   OrderProtectionModal,
   type AdvanceConfirmationPayload,
@@ -200,6 +206,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   // Mid-checkout snapshot immutability (Part C.3)
   const lockedGatewayNumbersRef = useRef<Record<string, string>>({});
   const lockedPayverifySyncedAtRef = useRef<string | undefined>(undefined);
+  const lockedSettingsUpdatedAtRef = useRef<string | undefined>(undefined);
 
   // Customer Details
   const [customerName, setCustomerName] = useState('');
@@ -311,6 +318,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         ? { variantId: item.variantId || variantEval?.matchedVariant?.id }
         : {}),
       ...(Object.keys(attrs).length > 0 ? { variantAttributes: attrs } : {}),
+      isPreOrder: Boolean(prod ? prod.isPreOrder : item.isPreOrder),
       price: resolvedPrice,
       total: resolvedPrice * (item.quantity || 1),
     };
@@ -567,7 +575,35 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [fullAddress, setFullAddress] = useState('');
   const [postalCode, setPostalCode] = useState('');
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
+  const [deliverySpecialNote, setDeliverySpecialNote] = useState('');
+  const [preferredDeliveryTime, setPreferredDeliveryTime] = useState('');
   const [showOrderNote, setShowOrderNote] = useState(false);
+
+  // Store Design Checkout blocks (mandatory fields always enabled; optional fields & order controlled by owner)
+  const checkoutBlocks = useMemo(
+    () => resolvePageBlocks('checkout', siteSettings),
+    [siteSettings]
+  );
+  const enabledCheckoutBlocks = useMemo(
+    () => checkoutBlocks.filter((b) => b.mandatory || b.enabled !== false),
+    [checkoutBlocks]
+  );
+  const showDivisionField = useMemo(
+    () => checkoutBlocks.some((b) => b.type === 'checkout_division' && b.enabled !== false),
+    [checkoutBlocks]
+  );
+  const showDistrictField = useMemo(
+    () => checkoutBlocks.some((b) => b.type === 'checkout_district' && b.enabled !== false),
+    [checkoutBlocks]
+  );
+  const showThanaField = useMemo(
+    () => checkoutBlocks.some((b) => b.type === 'checkout_thana' && b.enabled !== false),
+    [checkoutBlocks]
+  );
+  const showEmailField = useMemo(
+    () => checkoutBlocks.some((b) => b.type === 'checkout_email' && b.enabled !== false),
+    [checkoutBlocks]
+  );
 
   // Delivery method
   const [selectedDeliveryMethod, setSelectedDeliveryMethod] = useState<'inside' | 'sub_dhaka' | 'outside' | 'express'>(() => {
@@ -580,7 +616,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   });
 
   // Payment Options & Gateways
-  const [paymentOptionType, setPaymentOptionType] = useState<PaymentOptionType>('cod');
+  const [paymentOptionType, setPaymentOptionType] = useState<PaymentOptionType>(() => {
+    const initial = resolveSurfacePaymentOptions(siteSettings);
+    if (initial.codAllowed) return 'cod';
+    if (initial.deliveryOnlyAllowed) return 'delivery_only';
+    if (initial.fullAllowed) return 'full';
+    return 'cod';
+  });
   const [selectedGatewayId, setSelectedGatewayId] = useState<string>('bkash');
   const [senderMobile, setSenderMobile] = useState('');
   const [transactionId, setTransactionId] = useState('');
@@ -618,8 +660,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const allowedOptionsCount =
     (effectiveCodAllowed ? 1 : 0) +
-    (effectiveFullAllowed ? 1 : 0) +
-    (effectiveDeliveryAllowed ? 1 : 0);
+    (effectiveDeliveryAllowed ? 1 : 0) +
+    (effectiveFullAllowed ? 1 : 0);
+
+  const isCodOnlyMode =
+    allowedOptionsCount === 1 &&
+    effectiveCodAllowed &&
+    !effectiveDeliveryAllowed &&
+    !effectiveFullAllowed;
+  const isSingleAdvanceOnlyMode =
+    allowedOptionsCount === 1 &&
+    !effectiveCodAllowed &&
+    (effectiveDeliveryAllowed || effectiveFullAllowed);
+  const showPaymentPicker = allowedOptionsCount >= 2;
+
+  const resolvedPaymentOptionType: PaymentOptionType = isCodOnlyMode
+    ? 'cod'
+    : isSingleAdvanceOnlyMode
+    ? effectiveDeliveryAllowed
+      ? 'delivery_only'
+      : 'full'
+    : paymentOptionType;
 
   const paymentGridCols =
     allowedOptionsCount <= 1
@@ -633,12 +694,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (paymentOptionType === 'cod' && !effectiveCodAllowed) {
       if (effectiveDeliveryAllowed) setPaymentOptionType('delivery_only');
       else if (effectiveFullAllowed) setPaymentOptionType('full');
-    } else if (paymentOptionType === 'full' && !effectiveFullAllowed) {
-      if (effectiveCodAllowed) setPaymentOptionType('cod');
-      else if (effectiveDeliveryAllowed) setPaymentOptionType('delivery_only');
     } else if (paymentOptionType === 'delivery_only' && !effectiveDeliveryAllowed) {
       if (effectiveCodAllowed) setPaymentOptionType('cod');
       else if (effectiveFullAllowed) setPaymentOptionType('full');
+    } else if (paymentOptionType === 'full' && !effectiveFullAllowed) {
+      if (effectiveCodAllowed) setPaymentOptionType('cod');
+      else if (effectiveDeliveryAllowed) setPaymentOptionType('delivery_only');
     }
   }, [effectiveCodAllowed, effectiveFullAllowed, effectiveDeliveryAllowed, paymentOptionType]);
 
@@ -915,6 +976,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     const effective = resolveEffectivePaymentGateways(manualBaseGateways, payverifyState);
 
+    if (lockedSettingsUpdatedAtRef.current !== siteSettings?.paymentGatewaysUpdatedAt) {
+      lockedGatewayNumbersRef.current = {};
+      lockedSettingsUpdatedAtRef.current = siteSettings?.paymentGatewaysUpdatedAt;
+    }
+
     // Snapshot lock for open checkout session (Part C.3)
     const snapshotted: EffectivePaymentGatewayConfig[] = effective.map((gw) => {
       if (isOpen) {
@@ -940,7 +1006,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     const eligibleAll = getCheckoutEligibleGateways(snapshotted);
     const matching = eligibleAll.filter((g) => {
       if (!g.assignedTo || g.assignedTo === 'all') return true;
-      return g.assignedTo === paymentOptionType;
+      return g.assignedTo === resolvedPaymentOptionType;
     });
     const activeList = matching.length > 0 ? matching : eligibleAll;
     const current =
@@ -950,7 +1016,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       activeGateways: activeList,
       currentGateway: current,
     };
-  }, [siteSettings, payverifyState, isOpen, paymentOptionType, selectedGatewayId]);
+  }, [siteSettings, payverifyState, isOpen, resolvedPaymentOptionType, selectedGatewayId]);
 
   useEffect(() => {
     if (
@@ -966,19 +1032,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Amount payable right now
   const advanceAmountPayable =
-    paymentOptionType === 'cod'
+    resolvedPaymentOptionType === 'cod'
       ? 0
-      : paymentOptionType === 'delivery_only'
+      : resolvedPaymentOptionType === 'delivery_only'
       ? deliveryCharge
       : finalTotal;
 
   // Amount due on delivery
   const dueOnDelivery =
-    paymentOptionType === 'cod'
+    resolvedPaymentOptionType === 'cod'
       ? finalTotal
-      : paymentOptionType === 'delivery_only'
+      : resolvedPaymentOptionType === 'delivery_only'
       ? Math.max(0, finalTotal - deliveryCharge)
       : 0;
+
+  const isPayVerifyConnected = Boolean(payverifyState?.connected);
+  const isPayVerifyAdvanceMode =
+    isPayVerifyConnected &&
+    !isCodOnlyMode &&
+    resolvedPaymentOptionType !== 'cod' &&
+    advanceAmountPayable > 0;
 
   const handleCopyNumber = (num: string) => {
     navigator.clipboard.writeText(num);
@@ -986,8 +1059,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setTimeout(() => setCopiedNumber(false), 2000);
   };
 
-  const handleOpenPayVerifyCheckout = async () => {
-    if (!currentGateway || !currentGateway.payverifyMethodKey) return;
+  const handleOpenPayVerifyCheckout = async (gatewayOverride?: EffectivePaymentGatewayConfig) => {
+    const targetGw = gatewayOverride || currentGateway;
+    const pvMethodKey =
+      targetGw?.payverifyMethodKey || (targetGw ? matchPayVerifyMethodKey(targetGw) : null);
+    if (!targetGw || !pvMethodKey || !targetGw.accountNumber) {
+      setErrors((prev) => ({
+        ...prev,
+        general: t(
+          'PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি। অনুগ্রহ করে ক্যাশ অন ডেলিভারি বেছে নিন।',
+          'No receiving payment number is configured in PayVerify yet. Please use Cash on Delivery.'
+        ),
+      }));
+      return;
+    }
     setErrors((prev) => {
       const next = { ...prev };
       delete next.general;
@@ -996,13 +1081,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setPayverifySessionLoading(true);
     try {
       const session = await createPayVerifyCheckoutSession({
-        method: currentGateway.payverifyMethodKey,
-        methodName: currentGateway.name,
+        method: pvMethodKey,
+        methodName: targetGw.name,
         amount: advanceAmountPayable,
-        accountType: currentGateway.accountType,
-        txType: currentGateway.txType,
-        snapshotReceivingNumber: currentGateway.accountNumber,
+        accountType: targetGw.accountType,
+        txType: targetGw.txType,
+        customerPhone: cleanBDPhoneNumber(deliveryMobile || customerMobile),
+        snapshotReceivingNumber: targetGw.accountNumber,
       });
+      if (gatewayOverride) {
+        setSelectedGatewayId(gatewayOverride.id);
+      }
       setPayverifyCheckoutSession(session);
       setPayverifyCheckoutOpen(true);
     } catch (err: any) {
@@ -1011,8 +1100,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         general:
           err?.message ||
           t(
-            'PayVerify পেমেন্ট পেজ চালু করা যায়নি।',
-            'Unable to open PayVerify payment page.'
+            'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।',
+            'Unable to connect to PayVerify right now. Please try again later or choose Cash on Delivery.'
           ),
       }));
     } finally {
@@ -1039,25 +1128,28 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       );
     }
 
-    // Ensure division/district/upazila defaults for mobile single-address flow
-    const effectiveDivision = division || 'Dhaka';
-    const effectiveDistrict =
-      district ||
-      (selectedDeliveryMethod === 'inside'
-        ? 'Dhaka'
-        : selectedDeliveryMethod === 'sub_dhaka'
-        ? 'Sub-Dhaka'
-        : 'Outside Dhaka');
-    const effectiveUpazila =
-      upazila ||
-      (selectedDeliveryMethod === 'inside'
-        ? 'Dhaka City'
-        : selectedDeliveryMethod === 'sub_dhaka'
-        ? 'Sub-Dhaka'
-        : 'General');
-    if (!division) setDivision(effectiveDivision);
-    if (!district) setDistrict(effectiveDistrict);
-    if (!upazila) setUpazila(effectiveUpazila);
+    // Only default location fields that are enabled in Store Design → Checkout; disabled selectors are never required
+    if (showDivisionField && !division) {
+      setDivision('Dhaka');
+    }
+    if (showDistrictField && !district) {
+      setDistrict(
+        selectedDeliveryMethod === 'inside'
+          ? 'Dhaka'
+          : selectedDeliveryMethod === 'sub_dhaka'
+          ? 'Sub-Dhaka'
+          : 'Outside Dhaka'
+      );
+    }
+    if (showThanaField && !upazila) {
+      setUpazila(
+        selectedDeliveryMethod === 'inside'
+          ? 'Dhaka City'
+          : selectedDeliveryMethod === 'sub_dhaka'
+          ? 'Sub-Dhaka'
+          : 'General'
+      );
+    }
 
     // Guest email and password check - smart fallback for fast-checkout or explicit account creation
     if (!currentCustomer) {
@@ -1134,22 +1226,28 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       );
     }
 
-    if (allowedOptionsCount > 0 && paymentOptionType !== 'cod' && !forcedAdvanceOverride) {
+    if (allowedOptionsCount > 0 && resolvedPaymentOptionType !== 'cod' && !forcedAdvanceOverride) {
       if (!currentGateway || !currentGateway.accountNumber) {
-        errs.general = t(
-          'বর্তমানে কোনো পেমেন্ট নম্বর সক্রিয় নেই — ক্যাশ অন ডেলিভারি বেছে নিন অথবা পরে চেষ্টা করুন।',
-          'No receiving payment number is currently active. Please choose Cash on Delivery or try again later.'
-        );
-      }
-      const cleanSender = cleanBDPhoneNumber(senderMobile);
-      const gwLabel = currentGateway?.name || 'Mobile Banking';
-      if (!cleanSender) {
-        errs.senderMobile = t(`যে নম্বর থেকে টাকা পাঠিয়েছেন সেই ১১ ডিজিটের ${gwLabel} নম্বর লিখুন`, `Enter the 11-digit ${gwLabel} number you paid from`);
-      } else if (!isValidBDMobileNumber(cleanSender)) {
-        errs.senderMobile = t('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩ থেকে ০১৯ দিয়ে শুরু)', 'Enter a valid 11-digit mobile number starting with 013 to 019');
-      }
-      if (!transactionId.trim()) {
-        errs.transactionId = t('পেমেন্টের ট্রানজেকশন আইডি (TrxID) লিখুন', 'Enter the payment Transaction ID (TrxID)');
+        errs.general = isPayVerifyConnected
+          ? t(
+              'PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি। অনুগ্রহ করে ক্যাশ অন ডেলিভারি বেছে নিন।',
+              'No receiving payment number is configured in PayVerify yet. Please use Cash on Delivery.'
+            )
+          : t(
+              'বর্তমানে কোনো পেমেন্ট নম্বর সক্রিয় নেই — ক্যাশ অন ডেলিভারি বেছে নিন অথবা পরে চেষ্টা করুন।',
+              'No receiving payment number is currently active. Please choose Cash on Delivery or try again later.'
+            );
+      } else if (!isPayVerifyAdvanceMode) {
+        const cleanSender = cleanBDPhoneNumber(senderMobile);
+        const gwLabel = currentGateway?.name || 'Mobile Banking';
+        if (!cleanSender) {
+          errs.senderMobile = t(`যে নম্বর থেকে টাকা পাঠিয়েছেন সেই ১১ ডিজিটের ${gwLabel} নম্বর লিখুন`, `Enter the 11-digit ${gwLabel} number you paid from`);
+        } else if (!isValidBDMobileNumber(cleanSender)) {
+          errs.senderMobile = t('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (০১৩ থেকে ০১৯ দিয়ে শুরু)', 'Enter a valid 11-digit mobile number starting with 013 to 019');
+        }
+        if (!transactionId.trim()) {
+          errs.transactionId = t('পেমেন্টের ট্রানজেকশন আইডি (TrxID) লিখুন', 'Enter the payment Transaction ID (TrxID)');
+        }
       }
     }
 
@@ -1309,7 +1407,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     // Server-backed Order Protection evaluation (unrestricted customers proceed untouched)
     const effectivePhoneForProtection = cleanBDPhoneNumber(deliveryMobile || customerMobile);
     const effectivePaymentOption: PaymentOptionType =
-      forcedAdvanceOverride?.paymentOptionType || paymentOptionType;
+      forcedAdvanceOverride?.paymentOptionType || resolvedPaymentOptionType;
     const effectiveSenderMobile =
       forcedAdvanceOverride?.senderMobile || senderMobile.trim();
     const effectiveTrxId =
@@ -1346,7 +1444,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             opEval.action === 'advance_full' ? 'full' : 'delivery_only';
           const alreadySatisfies =
             effectivePaymentOption !== 'cod' &&
-            Boolean(effectiveTrxId) &&
+            (Boolean(effectiveTrxId) || isPayVerifyAdvanceMode) &&
             (opEval.action === 'advance_delivery' || effectivePaymentOption === 'full');
 
           if (!alreadySatisfies) {
@@ -1361,6 +1459,58 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       }
     } catch {
       // Fail-open on network glitch; server POST /api/orders still enforces hard rules
+    }
+
+    // Rule 3 & 4: When PayVerify is connected and an advance option is selected,
+    // tapping "পেমেন্ট করুন" creates the PayVerify payment session for advanceAmountPayable
+    // and opens the PayVerify payment session. If session creation fails, show honest Bangla
+    // message and do NOT silently place an unpaid order.
+    if (isPayVerifyAdvanceMode && !forcedAdvanceOverride) {
+      const pvMethodKey =
+        currentGateway?.payverifyMethodKey ||
+        (currentGateway ? matchPayVerifyMethodKey(currentGateway) : null);
+      if (!currentGateway || !pvMethodKey || !currentGateway.accountNumber) {
+        setIsSubmitting(false);
+        setErrors((prev) => ({
+          ...prev,
+          general: t(
+            'PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি। অনুগ্রহ করে ক্যাশ অন ডেলিভারি বেছে নিন।',
+            'No receiving payment number is configured in PayVerify yet. Please use Cash on Delivery.'
+          ),
+        }));
+        return;
+      }
+
+      setPayverifySessionLoading(true);
+      try {
+        const session = await createPayVerifyCheckoutSession({
+          method: pvMethodKey,
+          methodName: currentGateway.name,
+          amount: advanceAmountPayable,
+          accountType: currentGateway.accountType,
+          txType: currentGateway.txType,
+          customerPhone: effectivePhoneForProtection,
+          snapshotReceivingNumber: currentGateway.accountNumber,
+        });
+        setPayverifyCheckoutSession(session);
+        setPayverifyCheckoutOpen(true);
+        setIsSubmitting(false);
+        setPayverifySessionLoading(false);
+        return;
+      } catch (err: any) {
+        setIsSubmitting(false);
+        setPayverifySessionLoading(false);
+        setErrors((prev) => ({
+          ...prev,
+          general:
+            err?.message ||
+            t(
+              'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।',
+              'Unable to connect to PayVerify right now. Please try again later or choose Cash on Delivery.'
+            ),
+        }));
+        return;
+      }
     }
 
     const nowISO = new Date().toISOString();
@@ -1386,11 +1536,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         ? Math.max(0, finalTotal - deliveryCharge)
         : 0;
 
-    // Link guest checkout cleanly to central customer store without overwriting existing accounts or storing plaintext passwords
-    let finalCustomerId = currentCustomer?.id;
-    if (!currentCustomer) {
+    // ONE WRITE PATH: Customer = normalized phone number.
+    // Never attach staff-cust-* masquerade profiles or random cust-guest-* IDs to orders.
+    const checkoutPhone = normalizePhoneKey(customerMobile.trim() || deliveryMobile.trim());
+    const currentCustomerIsRealSamePhone = Boolean(
+      currentCustomer &&
+        currentCustomer.id &&
+        !isPseudoStaffCustomerId(currentCustomer.id) &&
+        checkoutPhone &&
+        normalizePhoneKey(currentCustomer.mobile || currentCustomer.phone) === checkoutPhone
+    );
+    let finalCustomerId = currentCustomerIsRealSamePhone ? currentCustomer?.id : undefined;
+
+    if (!finalCustomerId) {
       const guestEmail = customerEmail.trim().toLowerCase();
-      const guestPhone = customerMobile.trim() || deliveryMobile.trim();
+      const guestPhone = checkoutPhone || customerMobile.trim() || deliveryMobile.trim();
       const guestName = customerName.trim() || deliveryName.trim() || 'Guest Customer';
       const defaultAddrObj = {
         id: 'addr-' + Date.now(),
@@ -1431,14 +1591,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             email: guestEmail,
             address: defaultAddrObj,
           });
-          if (linkRes.ok && linkRes.customerId) {
+          if (linkRes.ok && linkRes.customerId && !isPseudoStaffCustomerId(linkRes.customerId)) {
             finalCustomerId = linkRes.customerId;
           }
         } catch {}
       }
 
       if (!finalCustomerId) {
-        finalCustomerId = 'cust-guest-' + Date.now();
+        finalCustomerId = buildPhoneCustomerId(guestPhone) || 'cust-phone-unknown';
       }
     }
 
@@ -1467,6 +1627,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       effectivePaymentOption !== 'cod' &&
       Boolean(forcedAdvanceOverride?.advancePaidVerified || payverifyVerifiedResult?.verified);
 
+    const noteParts = [
+      deliveryInstructions.trim(),
+      deliverySpecialNote.trim() ? `ডেলিভারি নির্দেশনা: ${deliverySpecialNote.trim()}` : '',
+      preferredDeliveryTime.trim() ? `ডেলিভারির সময়: ${preferredDeliveryTime.trim()}` : '',
+    ].filter(Boolean);
+    const combinedNotes = noteParts.join(' | ');
+    const orderDivision = showDivisionField ? division : '';
+    const orderDistrict = showDistrictField ? district : '';
+    const orderUpazila = showThanaField ? upazila : '';
+
     const orderData: Order = {
       id: 'KB-PENDING',
       customerId: finalCustomerId || 'cust-guest',
@@ -1483,20 +1653,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       // Immutable Delivery Snapshot
       deliveryName: deliveryName.trim() || customerName.trim(),
       deliveryMobile: deliveryMobile.trim() || customerMobile.trim(),
-      division,
-      district,
-      upazila,
-      area: area.trim() || upazila,
+      division: orderDivision,
+      district: orderDistrict,
+      upazila: orderUpazila,
+      area: area.trim() || orderUpazila,
       houseRoad: houseRoad.trim() || '',
       fullAddress: fullAddress.trim(),
       shippingAddress: fullAddress.trim(),
       address: fullAddress.trim(),
       postalCode: postalCode.trim() || '',
-      deliveryInstructions: deliveryInstructions.trim() || '',
-      customerNotes: deliveryInstructions.trim() || '',
-      notes: deliveryInstructions.trim() || '',
+      deliveryInstructions: combinedNotes,
+      customerNotes: combinedNotes,
+      notes: combinedNotes,
+      ...(preferredDeliveryTime.trim() ? { preferredDeliveryTime: preferredDeliveryTime.trim() } : {}),
 
-      items: itemsList,
+      items: itemsList.map((it) => ({
+        ...it,
+        isPreOrder: Boolean(it.isPreOrder),
+      })),
+      isPreOrder: itemsList.some((it) => Boolean(it.isPreOrder)),
       subtotal,
       deliveryCharge,
       discount: discountAmount,
@@ -1514,6 +1689,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           : 'Pending Verification',
       senderMobileNumber: effectivePaymentOption !== 'cod' ? effectiveSenderMobile : undefined,
       transactionId: effectivePaymentOption !== 'cod' ? effectiveTrxId : undefined,
+      ...(effectivePaymentOption !== 'cod'
+        ? { advanceSource: orderSource === 'landing_page' ? ('landing_page' as const) : ('checkout' as const) }
+        : {}),
       ...(effectiveReceivingNumber ? { receivingNumber: effectiveReceivingNumber } : {}),
       ...(effectivePayVerifyPaymentId ? { payverifyPaymentId: effectivePayVerifyPaymentId } : {}),
       ...(effectivePayVerifySyncedAt ? { payverifySyncedAt: effectivePayVerifySyncedAt } : {}),
@@ -1745,123 +1923,366 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </h3>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Your Name */}
-                <div>
-                  <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
-                    {t('আপনার নাম', 'Your Name')} <span className="text-[#B91C1C]">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={customerName}
-                    onChange={(e) => {
-                      setCustomerName(e.target.value);
-                      setDeliveryName(e.target.value);
-                    }}
-                    placeholder={t('আপনার সম্পূর্ণ নাম লিখুন', 'Enter your full name')}
-                    className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
-                      errors.name ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
-                    } focus:outline-hidden focus:border-[#0E6B5C] transition-colors`}
-                  />
-                  {errors.name && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.name}</p>}
-                </div>
+              {(() => {
+                const paymentIndex = enabledCheckoutBlocks.findIndex((b) => b.type === 'checkout_payment');
+                const customerSectionBlocks = enabledCheckoutBlocks.filter((b, idx) => {
+                  if (b.type === 'checkout_payment') return false;
+                  if (b.type === 'text_announcement' && paymentIndex >= 0 && idx > paymentIndex) {
+                    return false;
+                  }
+                  return true;
+                });
 
-                {/* Mobile Number */}
-                <div>
-                  <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
-                    {t('মোবাইল নম্বর', 'Mobile Number')} <span className="text-[#B91C1C]">*</span>
-                  </label>
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={11}
-                    value={customerMobile}
-                    onChange={(e) => {
-                      const cleaned = cleanBDPhoneNumber(e.target.value);
-                      setCustomerMobile(cleaned);
-                      setDeliveryMobile(cleaned);
-                      if (errors.mobile) {
-                        setErrors((prev) => {
-                          const n = { ...prev };
-                          delete n.mobile;
-                          return n;
-                        });
-                      }
-                    }}
-                    placeholder="017XXXXXXXX"
-                    className={`w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
-                      errors.mobile ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
-                    } focus:outline-hidden focus:border-[#0E6B5C] transition-colors`}
-                  />
-                  {errors.mobile && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.mobile}</p>}
-                </div>
-              </div>
-
-              {/* Full Delivery Address */}
-              <div>
-                <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
-                  <span>{t('সম্পূর্ণ ডেলিভারি ঠিকানা', 'Full Delivery Address')}</span> <span className="text-[#B91C1C]">*</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={fullAddress}
-                  onChange={(e) => {
-                    setFullAddress(e.target.value);
-                    if (errors.address) {
-                      setErrors((prev) => {
-                        const n = { ...prev };
-                        delete n.address;
-                        return n;
-                      });
+                const renderSingleField = (blk: StorePageBlock) => {
+                  switch (blk.type) {
+                    case 'checkout_name': {
+                      const label = blk.nameBn && blk.nameBn !== 'নাম' ? blk.nameBn : t('আপনার নাম', 'Your Name');
+                      return (
+                        <div key={blk.id}>
+                          <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                            {label} <span className="text-[#B91C1C]">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={customerName}
+                            onChange={(e) => {
+                              setCustomerName(e.target.value);
+                              setDeliveryName(e.target.value);
+                            }}
+                            placeholder={blk.placeholder?.trim() || t('আপনার সম্পূর্ণ নাম লিখুন', 'Enter your full name')}
+                            className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                              errors.name ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                            } focus:outline-hidden focus:border-[#0E6B5C] transition-colors`}
+                          />
+                          {errors.name && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.name}</p>}
+                        </div>
+                      );
                     }
-                  }}
-                  placeholder={t('বাসা নং, রোড, এলাকা, থানা ও জেলা লিখুন...', 'House, road, area, thana & district...')}
-                  className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
-                    errors.address ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
-                  } focus:outline-hidden focus:border-[#0E6B5C] transition-colors leading-relaxed`}
-                />
-                {errors.address && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.address}</p>}
-              </div>
+                    case 'checkout_phone': {
+                      const label = blk.nameBn && blk.nameBn !== 'ফোন' ? blk.nameBn : t('মোবাইল নম্বর', 'Mobile Number');
+                      return (
+                        <div key={blk.id}>
+                          <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                            {label} <span className="text-[#B91C1C]">*</span>
+                          </label>
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            maxLength={11}
+                            value={customerMobile}
+                            onChange={(e) => {
+                              const cleaned = cleanBDPhoneNumber(e.target.value);
+                              setCustomerMobile(cleaned);
+                              setDeliveryMobile(cleaned);
+                              if (errors.mobile) {
+                                setErrors((prev) => {
+                                  const n = { ...prev };
+                                  delete n.mobile;
+                                  return n;
+                                });
+                              }
+                            }}
+                            placeholder={blk.placeholder?.trim() || '017XXXXXXXX'}
+                            className={`w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                              errors.mobile ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                            } focus:outline-hidden focus:border-[#0E6B5C] transition-colors`}
+                          />
+                          {errors.mobile && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.mobile}</p>}
+                        </div>
+                      );
+                    }
+                    case 'checkout_address': {
+                      const label =
+                        blk.nameBn && blk.nameBn !== 'ঠিকানা'
+                          ? blk.nameBn
+                          : t('সম্পূর্ণ ডেলিভারি ঠিকানা', 'Full Delivery Address');
+                      return (
+                        <div key={blk.id}>
+                          <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                            <span>{label}</span> <span className="text-[#B91C1C]">*</span>
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={fullAddress}
+                            onChange={(e) => {
+                              setFullAddress(e.target.value);
+                              if (errors.address) {
+                                setErrors((prev) => {
+                                  const n = { ...prev };
+                                  delete n.address;
+                                  return n;
+                                });
+                              }
+                            }}
+                            placeholder={
+                              blk.placeholder?.trim() ||
+                              t('বাসা নং, রোড, এলাকা, থানা ও জেলা লিখুন...', 'House, road, area, thana & district...')
+                            }
+                            className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                              errors.address ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                            } focus:outline-hidden focus:border-[#0E6B5C] transition-colors leading-relaxed`}
+                          />
+                          {errors.address && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.address}</p>}
+                        </div>
+                      );
+                    }
+                    case 'checkout_division': {
+                      const label = blk.nameBn && blk.nameBn !== 'Division' ? blk.nameBn : t('বিভাগ', 'Division');
+                      return (
+                        <div key={blk.id} data-testid="checkout-field-division">
+                          <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
+                            {label}
+                          </label>
+                          <select
+                            value={division}
+                            onChange={(e) => handleDivisionChange(e.target.value)}
+                            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
+                          >
+                            {Object.keys(BANGLADESH_LOCATIONS).map((div) => (
+                              <option key={div} value={div}>
+                                {div}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    }
+                    case 'checkout_district': {
+                      const label = blk.nameBn && blk.nameBn !== 'District' ? blk.nameBn : t('জেলা', 'District');
+                      const distOptions =
+                        availableDistricts.length > 0
+                          ? availableDistricts
+                          : Object.keys(BANGLADESH_LOCATIONS.Dhaka?.districts || {});
+                      return (
+                        <div key={blk.id} data-testid="checkout-field-district">
+                          <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
+                            {label}
+                          </label>
+                          <select
+                            value={district}
+                            onChange={(e) => handleDistrictChange(e.target.value)}
+                            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
+                          >
+                            {distOptions.map((dist) => (
+                              <option key={dist} value={dist}>
+                                {dist}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    }
+                    case 'checkout_thana': {
+                      const label = blk.nameBn && blk.nameBn !== 'Thana' ? blk.nameBn : t('থানা / উপজেলা', 'Thana / Upazila');
+                      return (
+                        <div key={blk.id} data-testid="checkout-field-thana">
+                          <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
+                            {label}
+                          </label>
+                          <select
+                            value={upazila}
+                            onChange={(e) => setUpazila(e.target.value)}
+                            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
+                          >
+                            {availableUpazilas.map((upz) => (
+                              <option key={upz} value={upz}>
+                                {upz}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    }
+                    case 'checkout_order_note': {
+                      const label = blk.nameBn || t('অর্ডার নোট', 'Order Note');
+                      return (
+                        <div key={blk.id} className="pt-1" data-testid="checkout-field-order-note">
+                          {!showOrderNote && !deliveryInstructions.trim() ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowOrderNote(true)}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>{t(`${label} যোগ করুন`, 'Add order note')}</span>
+                            </button>
+                          ) : (
+                            <div className="p-3 rounded-xl bg-white border border-[#EDE7DD] space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <label className="text-xs font-semibold text-[#1B1B1B] flex items-center gap-1.5">
+                                  <FileText className="w-3.5 h-3.5 text-[#0E6B5C]" />
+                                  <span>{label}</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeliveryInstructions('');
+                                    setShowOrderNote(false);
+                                  }}
+                                  className="text-[11px] text-[#9A968F] hover:text-[#1B1B1B] transition-colors cursor-pointer font-medium"
+                                >
+                                  {deliveryInstructions.trim() ? t('মুছুন', 'Remove') : t('লুকান', 'Hide')}
+                                </button>
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={deliveryInstructions}
+                                onChange={(e) => setDeliveryInstructions(e.target.value)}
+                                placeholder={
+                                  blk.placeholder?.trim() ||
+                                  t('ডেলিভারি সময় বা বিশেষ কোনো নির্দেশনা থাকলে লিখুন (ঐচ্ছিক)...', 'Delivery timing or special note (optional)...')
+                                }
+                                className="w-full px-3 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-hidden focus:border-[#0E6B5C]"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    case 'checkout_delivery_instructions': {
+                      const label = blk.nameBn || t('ডেলিভারি নির্দেশনা', 'Delivery Instructions');
+                      return (
+                        <div key={blk.id} data-testid="checkout-field-delivery-instructions">
+                          <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                            {label}
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={deliverySpecialNote}
+                            onChange={(e) => setDeliverySpecialNote(e.target.value)}
+                            placeholder={
+                              blk.placeholder?.trim() ||
+                              t('ডেলিভারি ম্যানের জন্য বিশেষ নির্দেশনা (ঐচ্ছিক)', 'Special instructions for delivery rider (optional)')
+                            }
+                            className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-hidden focus:border-[#0E6B5C] transition-colors"
+                          />
+                        </div>
+                      );
+                    }
+                    case 'checkout_email': {
+                      const label = blk.nameBn || t('ইমেইল', 'Email');
+                      return (
+                        <div key={blk.id} data-testid="checkout-field-email">
+                          <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                            {label}
+                          </label>
+                          <input
+                            type="email"
+                            value={customerEmail}
+                            onChange={(e) => {
+                              setCustomerEmail(e.target.value);
+                              if (errors.email) {
+                                setErrors((prev) => {
+                                  const n = { ...prev };
+                                  delete n.email;
+                                  return n;
+                                });
+                              }
+                            }}
+                            placeholder={blk.placeholder?.trim() || 'yourname@gmail.com'}
+                            className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                              errors.email ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                            } focus:outline-hidden focus:border-[#0E6B5C] transition-colors`}
+                          />
+                          {errors.email && <p className="text-[11px] text-[#B91C1C] mt-1">{errors.email}</p>}
+                        </div>
+                      );
+                    }
+                    case 'checkout_delivery_time': {
+                      const label = blk.nameBn || t('ডেলিভারির সময়ের পছন্দ', 'Preferred Delivery Time');
+                      return (
+                        <div key={blk.id} data-testid="checkout-field-delivery-time">
+                          <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                            {label}
+                          </label>
+                          <input
+                            type="text"
+                            value={preferredDeliveryTime}
+                            onChange={(e) => setPreferredDeliveryTime(e.target.value)}
+                            placeholder={blk.placeholder?.trim() || t('যেমন: বিকাল ৩টা - ৬টা', 'e.g. Afternoon 3 PM - 6 PM')}
+                            className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-hidden focus:border-[#0E6B5C] transition-colors"
+                          />
+                        </div>
+                      );
+                    }
+                    case 'text_announcement': {
+                      const td = blk.textData;
+                      if (!td?.title?.trim() && !td?.body?.trim()) return null;
+                      return (
+                        <div
+                          key={blk.id}
+                          className="p-3 rounded-xl border border-[#E7E0CF]"
+                          style={{
+                            backgroundColor: td?.bgColor || '#FFF9EC',
+                            color: td?.textColor || '#1B1B1B',
+                          }}
+                        >
+                          {td?.title?.trim() && (
+                            <p className="text-xs font-bold mb-0.5">{td.title}</p>
+                          )}
+                          {td?.body?.trim() && (
+                            <p className="text-xs leading-relaxed whitespace-pre-line">{td.body}</p>
+                          )}
+                        </div>
+                      );
+                    }
+                    default:
+                      return null;
+                  }
+                };
 
-              {/* Add Order Note Toggle */}
-              <div className="pt-1">
-                {!showOrderNote && !deliveryInstructions.trim() ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowOrderNote(true)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{t('অর্ডার নোট যোগ করুন', 'Add order note')}</span>
-                  </button>
-                ) : (
-                  <div className="p-3 rounded-xl bg-white border border-[#EDE7DD] space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-[#1B1B1B] flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5 text-[#0E6B5C]" />
-                        <span>{t('অর্ডার নোট', 'Order Note')}</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDeliveryInstructions('');
-                          setShowOrderNote(false);
-                        }}
-                        className="text-[11px] text-[#9A968F] hover:text-[#1B1B1B] transition-colors cursor-pointer font-medium"
-                      >
-                        {deliveryInstructions.trim() ? t('মুছুন', 'Remove') : t('লুকান', 'Hide')}
-                      </button>
-                    </div>
-                    <textarea
-                      rows={2}
-                      value={deliveryInstructions}
-                      onChange={(e) => setDeliveryInstructions(e.target.value)}
-                      placeholder={t('ডেলিভারি সময় বা বিশেষ কোনো নির্দেশনা থাকলে লিখুন (ঐচ্ছিক)...', 'Delivery timing or special note (optional)...')}
-                      className="w-full px-3 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-hidden focus:border-[#0E6B5C]"
-                    />
-                  </div>
-                )}
-              </div>
+                const nodes: React.ReactNode[] = [];
+                const isLocationType = (type: string) =>
+                  type === 'checkout_division' || type === 'checkout_district' || type === 'checkout_thana';
+
+                for (let i = 0; i < customerSectionBlocks.length; i++) {
+                  const blk = customerSectionBlocks[i];
+                  const next = customerSectionBlocks[i + 1];
+
+                  // Pair adjacent Name + Phone into a clean 2-col row
+                  if (
+                    next &&
+                    ((blk.type === 'checkout_name' && next.type === 'checkout_phone') ||
+                      (blk.type === 'checkout_phone' && next.type === 'checkout_name'))
+                  ) {
+                    nodes.push(
+                      <div key={`${blk.id}-${next.id}`} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {renderSingleField(blk)}
+                        {renderSingleField(next)}
+                      </div>
+                    );
+                    i++;
+                    continue;
+                  }
+
+                  // Group contiguous enabled location selectors (Division / District / Thana) on mobile & desktop
+                  if (isLocationType(blk.type)) {
+                    const group: StorePageBlock[] = [blk];
+                    while (i + 1 < customerSectionBlocks.length && isLocationType(customerSectionBlocks[i + 1].type)) {
+                      i++;
+                      group.push(customerSectionBlocks[i]);
+                    }
+                    const gridCols =
+                      group.length === 1
+                        ? 'grid-cols-1'
+                        : group.length === 2
+                        ? 'grid-cols-1 sm:grid-cols-2'
+                        : 'grid-cols-1 sm:grid-cols-3';
+                    nodes.push(
+                      <div key={group.map((g) => g.id).join('-')} className="pt-2 border-t border-[#EDE7DD]">
+                        <div className={`grid ${gridCols} gap-2.5`}>
+                          {group.map((g) => renderSingleField(g))}
+                        </div>
+                      </div>
+                    );
+                    continue;
+                  }
+
+                  nodes.push(renderSingleField(blk));
+                }
+
+                return nodes;
+              })()}
 
               {/* Create an Account Checkbox for Guests */}
               {!currentCustomer ? (
@@ -1890,30 +2311,32 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                   {shouldCreateAccount && (
                     <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-white border border-[#EDE7DD]">
-                      <div>
-                        <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
-                          {t('ইমেইল', 'Email Address')} <span className="text-[#B91C1C]">*</span>
-                        </label>
-                        <input
-                          type="email"
-                          value={customerEmail}
-                          onChange={(e) => {
-                            setCustomerEmail(e.target.value);
-                            if (errors.email) {
-                              setErrors((prev) => {
-                                const n = { ...prev };
-                                delete n.email;
-                                return n;
-                              });
-                            }
-                          }}
-                          placeholder="yourname@gmail.com"
-                          className={`w-full px-3 py-2 text-xs rounded-xl border bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] ${
-                            errors.email ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
-                          } focus:outline-hidden focus:border-[#0E6B5C]`}
-                        />
-                        {errors.email && <p className="text-[10px] text-[#B91C1C] mt-0.5">{errors.email}</p>}
-                      </div>
+                      {!showEmailField && (
+                        <div>
+                          <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
+                            {t('ইমেইল', 'Email Address')} <span className="text-[#B91C1C]">*</span>
+                          </label>
+                          <input
+                            type="email"
+                            value={customerEmail}
+                            onChange={(e) => {
+                              setCustomerEmail(e.target.value);
+                              if (errors.email) {
+                                setErrors((prev) => {
+                                  const n = { ...prev };
+                                  delete n.email;
+                                  return n;
+                                });
+                              }
+                            }}
+                            placeholder="yourname@gmail.com"
+                            className={`w-full px-3 py-2 text-xs rounded-xl border bg-[#FAF6F0] text-[#1B1B1B] placeholder:text-[#9A968F] ${
+                              errors.email ? 'border-[#B91C1C]' : 'border-[#EDE7DD]'
+                            } focus:outline-hidden focus:border-[#0E6B5C]`}
+                          />
+                          {errors.email && <p className="text-[10px] text-[#B91C1C] mt-0.5">{errors.email}</p>}
+                        </div>
+                      )}
 
                       <div>
                         <label className="text-xs font-semibold text-[#1B1B1B] block mb-1">
@@ -1960,62 +2383,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </span>
                 </div>
               )}
-
-              {/* Optional Selectors - Desktop Only */}
-              <div className="hidden sm:block pt-2 border-t border-[#EDE7DD]">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
-                      {t('বিভাগ', 'Division')}
-                    </label>
-                    <select
-                      value={division}
-                      onChange={(e) => handleDivisionChange(e.target.value)}
-                      className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
-                    >
-                      {Object.keys(BANGLADESH_LOCATIONS).map((div) => (
-                        <option key={div} value={div}>
-                          {div}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
-                      {t('জেলা', 'District')}
-                    </label>
-                    <select
-                      value={district}
-                      onChange={(e) => handleDistrictChange(e.target.value)}
-                      className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
-                    >
-                      {availableDistricts.map((dist) => (
-                        <option key={dist} value={dist}>
-                          {dist}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-semibold text-[#5C5A57] block mb-1">
-                      {t('থানা / উপজেলা', 'Thana / Upazila')}
-                    </label>
-                    <select
-                      value={upazila}
-                      onChange={(e) => setUpazila(e.target.value)}
-                      className="w-full px-2.5 py-2 text-xs rounded-xl border border-[#EDE7DD] bg-white text-[#1B1B1B] font-medium focus:outline-hidden focus:border-[#0E6B5C] cursor-pointer"
-                    >
-                      {availableUpazilas.map((upz) => (
-                        <option key={upz} value={upz}>
-                          {upz}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
             </div>
 
             {/* 2. Delivery Method - Inside Dhaka & Outside Dhaka */}
@@ -2081,12 +2448,35 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
             </div>
 
-            {/* 3. Payment Method - 3 Compact White Cards, 1 Deep Teal Icon Each, COD Pre-selected */}
-            <div className="bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl p-4 space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#1B1B1B] flex items-center gap-2">
-                <span className="w-5 h-5 rounded-md bg-[#0E6B5C] text-white flex items-center justify-center text-[11px] font-bold">3</span>
-                <span>{t('পেমেন্ট মাধ্যম', 'Payment Method')}</span>
-              </h3>
+            {/* 3. Payment Method — hidden completely when COD is the ONLY enabled option (Rule 2) */}
+            {!isCodOnlyMode && (
+            <div className="bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl p-4 space-y-3" data-testid="checkout-payment-section">
+              {showPaymentPicker ? (
+                <h3
+                  data-testid="checkout-payment-method-heading"
+                  className="text-xs font-bold uppercase tracking-wider text-[#1B1B1B] flex items-center gap-2"
+                >
+                  <span className="w-5 h-5 rounded-md bg-[#0E6B5C] text-white flex items-center justify-center text-[11px] font-bold">3</span>
+                  <span>{t('পেমেন্ট মাধ্যম', 'Payment Method')}</span>
+                </h3>
+              ) : isSingleAdvanceOnlyMode ? (
+                <div
+                  data-testid="checkout-single-advance-heading"
+                  className="flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-md bg-[#0E6B5C] text-white flex items-center justify-center text-[11px] font-bold">3</span>
+                    <span className="text-sm font-bold text-[#1B1B1B]">
+                      {effectiveDeliveryAllowed
+                        ? t('শুধু ডেলিভারি চার্জ অগ্রিম', 'Delivery Charge Advance Only')
+                        : t('সম্পূর্ণ অগ্রিম পেমেন্ট', 'Full Advance Payment')}
+                    </span>
+                  </div>
+                  <span className="text-xs font-bold text-[#0E6B5C]">
+                    ৳{advanceAmountPayable.toLocaleString('en-BD')}
+                  </span>
+                </div>
+              ) : null}
 
               {allowedOptionsCount === 0 ? (
                 <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#E9A426]/40 text-xs text-[#92400E] font-medium">
@@ -2095,102 +2485,149 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     'No payment options are currently enabled. Please try again later.'
                   )}
                 </div>
-              ) : (
-              <div className={`grid ${paymentGridCols} gap-2.5`}>
-                {/* A. Cash on Delivery */}
-                {effectiveCodAllowed && (
-                  <button
-                    type="button"
-                    onClick={() => setPaymentOptionType('cod')}
-                    className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
-                      paymentOptionType === 'cod'
-                        ? 'border-[#0E6B5C] bg-[#ECF5F3]'
-                        : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 w-full">
-                      <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
-                        <Banknote className="w-4 h-4" />
-                      </div>
-                      {paymentOptionType === 'cod' && (
-                        <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
-                        {t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}
-                      </span>
-                      <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
-                        ৳{finalTotal.toLocaleString('en-BD')}
-                      </span>
-                    </div>
-                  </button>
-                )}
+              ) : showPaymentPicker ? (
+                <>
+                  <div className={`grid ${paymentGridCols} gap-2.5`} data-testid="checkout-payment-picker">
+                    {/* 1. Cash on Delivery */}
+                    {effectiveCodAllowed && (
+                      <button
+                        type="button"
+                        data-testid="checkout-picker-option-cod"
+                        onClick={() => {
+                          setPaymentOptionType('cod');
+                          setErrors((prev) => {
+                            if (!prev.general) return prev;
+                            const next = { ...prev };
+                            delete next.general;
+                            return next;
+                          });
+                        }}
+                        className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                          resolvedPaymentOptionType === 'cod'
+                            ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                            : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 w-full">
+                          <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
+                            <Banknote className="w-4 h-4" />
+                          </div>
+                          {resolvedPaymentOptionType === 'cod' && (
+                            <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                          )}
+                        </div>
+                        <div>
+                          <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
+                            {t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}
+                          </span>
+                          <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
+                            ৳{finalTotal.toLocaleString('en-BD')}
+                          </span>
+                        </div>
+                      </button>
+                    )}
 
-                {/* B. Full Advance */}
-                {effectiveFullAllowed && (
-                  <button
-                    type="button"
-                    onClick={() => setPaymentOptionType('full')}
-                    className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
-                      paymentOptionType === 'full'
-                        ? 'border-[#0E6B5C] bg-[#ECF5F3]'
-                        : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 w-full">
-                      <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
-                        <Wallet className="w-4 h-4" />
-                      </div>
-                      {paymentOptionType === 'full' && (
-                        <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
-                        {t('সম্পূর্ণ অগ্রিম', 'Full Advance')}
-                      </span>
-                      <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
-                        ৳{finalTotal.toLocaleString('en-BD')}
-                      </span>
-                    </div>
-                  </button>
-                )}
+                    {/* 2. Delivery Charge Advance */}
+                    {effectiveDeliveryAllowed && (
+                      <button
+                        type="button"
+                        data-testid="checkout-picker-option-delivery_only"
+                        onClick={() => {
+                          setPaymentOptionType('delivery_only');
+                          setErrors((prev) => {
+                            if (!prev.general) return prev;
+                            const next = { ...prev };
+                            delete next.general;
+                            return next;
+                          });
+                        }}
+                        className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                          resolvedPaymentOptionType === 'delivery_only'
+                            ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                            : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 w-full">
+                          <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
+                            <Truck className="w-4 h-4" />
+                          </div>
+                          {resolvedPaymentOptionType === 'delivery_only' && (
+                            <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                          )}
+                        </div>
+                        <div>
+                          <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
+                            {t('শুধু ডেলিভারি চার্জ অগ্রিম', 'Delivery Charge Advance')}
+                          </span>
+                          <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
+                            ৳{deliveryCharge.toLocaleString('en-BD')}
+                          </span>
+                        </div>
+                      </button>
+                    )}
 
-                {/* C. Delivery Charge Advance */}
-                {effectiveDeliveryAllowed && (
-                  <button
-                    type="button"
-                    onClick={() => setPaymentOptionType('delivery_only')}
-                    className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
-                      paymentOptionType === 'delivery_only'
-                        ? 'border-[#0E6B5C] bg-[#ECF5F3]'
-                        : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 w-full">
-                      <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
-                        <Truck className="w-4 h-4" />
-                      </div>
-                      {paymentOptionType === 'delivery_only' && (
-                        <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
-                        {t('ডেলিভারি চার্জ', 'Delivery Charge')}
-                      </span>
-                      <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
-                        ৳{deliveryCharge.toLocaleString('en-BD')}
-                      </span>
-                    </div>
-                  </button>
-                )}
-              </div>
-              )}
+                    {/* 3. Full Advance */}
+                    {effectiveFullAllowed && (
+                      <button
+                        type="button"
+                        data-testid="checkout-picker-option-full"
+                        onClick={() => {
+                          setPaymentOptionType('full');
+                          setErrors((prev) => {
+                            if (!prev.general) return prev;
+                            const next = { ...prev };
+                            delete next.general;
+                            return next;
+                          });
+                        }}
+                        className={`p-3 rounded-xl border-[1.5px] text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                          resolvedPaymentOptionType === 'full'
+                            ? 'border-[#0E6B5C] bg-[#ECF5F3]'
+                            : 'border-[#EDE7DD] bg-white hover:border-[#0E6B5C]/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 w-full">
+                          <div className="w-7 h-7 rounded-lg bg-white border border-[#EDE7DD] text-[#0E6B5C] flex items-center justify-center shrink-0">
+                            <Wallet className="w-4 h-4" />
+                          </div>
+                          {resolvedPaymentOptionType === 'full' && (
+                            <CheckCircle className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+                          )}
+                        </div>
+                        <div>
+                          <span className="text-xs font-bold text-[#1B1B1B] leading-tight block">
+                            {t('সম্পূর্ণ অগ্রিম পেমেন্ট', 'Full Advance Payment')}
+                          </span>
+                          <span className="text-xs font-bold text-[#0E6B5C] mt-0.5 block">
+                            ৳{finalTotal.toLocaleString('en-BD')}
+                          </span>
+                        </div>
+                      </button>
+                    )}
+                  </div>
 
-              {/* Mobile Banking & Gateway Box if Full Advance or Delivery Charge is selected */}
-              {allowedOptionsCount > 0 && paymentOptionType !== 'cod' && (
+                  {/* Rule 4: When picker is visible and COD is selected, show the plain COD line under the picker */}
+                  {resolvedPaymentOptionType === 'cod' && (
+                    <div
+                      data-testid="checkout-cod-info-line"
+                      className="flex items-start gap-2.5 pt-1"
+                    >
+                      <Truck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                      <div>
+                        <p className="text-[15px] font-semibold text-slate-900 leading-snug">
+                          {t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}
+                        </p>
+                        <p className="text-[13px] text-[#6B7280] leading-snug">
+                          {t('প্রোডাক্ট হাতে পেয়ে মূল্য পরিশোধ করুন', 'Pay when you receive your product')}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : null}
+
+              {/* Manual Mobile Banking & Gateway Box ONLY when PayVerify is NOT connected */}
+              {!isPayVerifyConnected && allowedOptionsCount > 0 && resolvedPaymentOptionType !== 'cod' && (
                 <div className="p-3.5 rounded-xl bg-white border border-[#EDE7DD] text-xs space-y-3">
                   {activeGateways.length === 0 ? (
                     <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#E9A426]/40 text-xs text-[#92400E]">
@@ -2307,7 +2744,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                                 type="button"
                                 data-testid="checkout-open-payverify-btn"
                                 disabled={payverifySessionLoading}
-                                onClick={handleOpenPayVerifyCheckout}
+                                onClick={() => handleOpenPayVerifyCheckout()}
                                 className="w-full py-2 px-3 rounded-xl bg-[#ECF5F3] hover:bg-teal-100 border border-[#0E6B5C]/30 text-[#0E6B5C] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
                               >
                                 {payverifySessionLoading ? (
@@ -2343,7 +2780,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             </div>
                           )}
 
-                          {paymentOptionType === 'delivery_only' && (
+                          {resolvedPaymentOptionType === 'delivery_only' && (
                             <p className="text-[11px] text-[#5C5A57] bg-[#FDF5E4] p-2 rounded-xl border border-[#E9A426]/40">
                               {t('বাকি টাকা', 'Remaining balance')} <strong className="text-[#1B1B1B]">৳{dueOnDelivery.toLocaleString('en-BD')}</strong> {t('পণ্য পাওয়ার পর ডেলিভারিম্যানকে পরিশোধ করবেন।', 'payable upon delivery.')}
                             </p>
@@ -2415,6 +2852,36 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               )}
             </div>
+            )}
+
+            {/* Any owner-added text/notice blocks placed after Payment Method */}
+            {(() => {
+              const paymentIndex = enabledCheckoutBlocks.findIndex((b) => b.type === 'checkout_payment');
+              if (paymentIndex < 0) return null;
+              const trailingNotices = enabledCheckoutBlocks.filter(
+                (b, idx) => b.type === 'text_announcement' && idx > paymentIndex
+              );
+              if (trailingNotices.length === 0) return null;
+              return trailingNotices.map((blk) => {
+                const td = blk.textData;
+                if (!td?.title?.trim() && !td?.body?.trim()) return null;
+                return (
+                  <div
+                    key={blk.id}
+                    className="p-3.5 rounded-xl border border-[#E7E0CF]"
+                    style={{
+                      backgroundColor: td?.bgColor || '#FFF9EC',
+                      color: td?.textColor || '#1B1B1B',
+                    }}
+                  >
+                    {td?.title?.trim() && <p className="text-xs font-bold mb-0.5">{td.title}</p>}
+                    {td?.body?.trim() && (
+                      <p className="text-xs leading-relaxed whitespace-pre-line">{td.body}</p>
+                    )}
+                  </div>
+                );
+              });
+            })()}
           </div>
 
           {/* Right Column: Sticky Order Summary & Placement */}
@@ -2537,9 +3004,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                               sizeClassName="w-11 h-11 rounded-lg shrink-0"
                             />
                             <div className="flex-1 min-w-0">
-                              <p className="text-xs font-semibold text-[#1B1B1B] truncate leading-snug" title={item.productName}>
-                                {item.productName}
-                              </p>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-xs font-semibold text-[#1B1B1B] truncate leading-snug" title={item.productName}>
+                                  {item.productName}
+                                </p>
+                                {Boolean(item.isPreOrder) && (
+                                  <span
+                                    data-testid="checkout-item-preorder-badge"
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded border border-[#0F766E] text-[#0F766E] bg-white text-[10px] font-bold leading-none shrink-0"
+                                  >
+                                    প্রি অর্ডার
+                                  </span>
+                                )}
+                              </div>
                               <div className="flex items-center justify-between gap-2 mt-1.5">
                                 <div className="flex items-center gap-1.5">
                                   {(() => {
@@ -2718,7 +3195,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </div>
 
                   {/* Dynamic breakdown based on payment method */}
-                  {paymentOptionType === 'delivery_only' && (
+                  {resolvedPaymentOptionType === 'delivery_only' && (
                     <div className="p-2.5 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/40 text-[11px] space-y-1">
                       <div className="flex justify-between text-[#1B1B1B] font-semibold">
                         <span>{t('অগ্রিম (ডেলিভারি চার্জ):', 'Advance (Delivery Charge):')}</span>
@@ -2731,7 +3208,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     </div>
                   )}
 
-                  {paymentOptionType === 'full' && (
+                  {resolvedPaymentOptionType === 'full' && (
                     <div className="p-2.5 rounded-xl bg-[#ECF5F3] border border-[#0E6B5C]/20 text-[11px] flex justify-between text-[#1E7A46] font-semibold">
                       <span>{t('সম্পূর্ণ অগ্রিম পরিশোধিত:', 'Full Advance Paid:')}</span>
                       <span>৳ {finalTotal} {t('(বাকি: ৳০)', '(Due: ৳0)')}</span>
@@ -2740,7 +3217,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
 
                 {/* Place Order CTA */}
-                <div className="pt-2">
+                <div className="pt-2 space-y-3">
+                  {/* Rule 2: COD-only plain info line directly above the order-place button area */}
+                  {isCodOnlyMode && (
+                    <div
+                      data-testid="checkout-cod-only-info-line"
+                      className="flex items-start gap-2.5"
+                    >
+                      <Truck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                      <div>
+                        <p className="text-[15px] font-semibold text-slate-900 leading-snug">
+                          {t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery')}
+                        </p>
+                        <p className="text-[13px] text-[#6B7280] leading-snug">
+                          {t('প্রোডাক্ট হাতে পেয়ে মূল্য পরিশোধ করুন', 'Pay when you receive your product')}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   <TurnstileWidget
                     purpose="checkout"
                     onTokenChange={setTurnstileToken}
@@ -2760,16 +3255,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <button
                     type="button"
                     data-testid="checkout-place-order-btn"
-                    disabled={isSubmitting || cartItems.length === 0 || isCheckoutBlockedByMaintenance}
+                    disabled={isSubmitting || payverifySessionLoading || cartItems.length === 0 || isCheckoutBlockedByMaintenance}
                     onClick={handlePlaceOrder}
-                    className="w-full py-3.5 px-4 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full py-3.5 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isCheckoutBlockedByMaintenance ? (
                       <span>{t('অর্ডার সাময়িকভাবে বন্ধ', 'Ordering Paused')}</span>
-                    ) : isSubmitting ? (
+                    ) : isSubmitting || payverifySessionLoading ? (
                       <span className="flex items-center gap-2">
                         <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                        {t('অর্ডার প্রসেস হচ্ছে...', 'Processing Order...')}
+                        {isPayVerifyAdvanceMode
+                          ? t('পেমেন্ট সেশন তৈরি হচ্ছে...', 'Opening Payment Session...')
+                          : t('অর্ডার প্রসেস হচ্ছে...', 'Processing Order...')}
+                      </span>
+                    ) : isPayVerifyAdvanceMode ? (
+                      <span className="flex items-center gap-2">
+                        <span>{t('পেমেন্ট করুন', 'Pay Now')}</span>
+                        <ArrowRight className="w-4 h-4" />
                       </span>
                     ) : (
                       <span className="flex items-center gap-2">
@@ -2778,9 +3280,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       </span>
                     )}
                   </button>
-                  <p className="text-[11px] text-center text-[#5C5A57] mt-2 leading-relaxed">
-                    {t('পণ্য হাতে পেয়ে টাকা পরিশোধ করুন — কোনো অগ্রিম লাগবে না।', 'Pay cash when your parcel arrives — no advance needed.')}
-                  </p>
                 </div>
               </div>
             </div>
@@ -2797,17 +3296,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         <button
           type="button"
           data-testid="checkout-place-order-mobile-btn"
-          disabled={isSubmitting || cartItems.length === 0 || isCheckoutBlockedByMaintenance}
+          disabled={isSubmitting || payverifySessionLoading || cartItems.length === 0 || isCheckoutBlockedByMaintenance}
           onClick={handlePlaceOrder}
-          className="flex-1 py-3 px-4 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-bold text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          className="flex-1 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white font-bold text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isCheckoutBlockedByMaintenance ? (
             <span>{t('অর্ডার সাময়িকভাবে বন্ধ', 'Ordering Paused')}</span>
-          ) : isSubmitting ? (
+          ) : isSubmitting || payverifySessionLoading ? (
             <span className="flex items-center gap-1.5">
               <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              <span>{t('অর্ডার হচ্ছে...', 'Processing...')}</span>
+              <span>
+                {isPayVerifyAdvanceMode
+                  ? t('পেমেন্ট লোড হচ্ছে...', 'Opening Payment...')
+                  : t('অর্ডার হচ্ছে...', 'Processing...')}
+              </span>
             </span>
+          ) : isPayVerifyAdvanceMode ? (
+            <>
+              <span>{t('পেমেন্ট করুন', 'Pay Now')}</span>
+              <ArrowRight className="w-4 h-4" />
+            </>
           ) : (
             <>
               <span>{t('অর্ডার নিশ্চিত করুন', 'Place Order')}</span>
@@ -2855,6 +3363,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       <PayVerifyCheckoutModal
         isOpen={payverifyCheckoutOpen}
         session={payverifyCheckoutSession}
+        availableGateways={activeGateways}
+        onSwitchGateway={(gw) => handleOpenPayVerifyCheckout(gw)}
+        isSwitchingGateway={payverifySessionLoading}
         initialSenderMobile={senderMobile}
         initialTransactionId={transactionId}
         onClose={() => setPayverifyCheckoutOpen(false)}
@@ -2862,10 +3373,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           setPayverifyCheckoutOpen(false);
           setSenderMobile(res.senderMobile);
           setTransactionId(res.transactionId);
+          const syncedAt =
+            lockedPayverifySyncedAtRef.current || payverifyState?.lastSyncedAt || undefined;
           setPayverifyVerifiedResult({
             sessionId: res.sessionId,
             receivingNumber: res.receivingNumber,
-            syncedAt: lockedPayverifySyncedAtRef.current || payverifyState?.lastSyncedAt || undefined,
+            syncedAt,
             verified: res.verified,
             messageBn: res.messageBn,
           });
@@ -2874,6 +3387,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             delete next.senderMobile;
             delete next.transactionId;
             return next;
+          });
+          const matchedGw =
+            activeGateways.find(
+              (g) => (g.payverifyMethodKey || matchPayVerifyMethodKey(g)) === res.method
+            ) || currentGateway;
+          handlePlaceOrder({
+            skipWarningConfirmation: true,
+            forcedAdvance: {
+              paymentOptionType: resolvedPaymentOptionType === 'full' ? 'full' : 'delivery_only',
+              gatewayId: matchedGw?.id || selectedGatewayId,
+              gatewayName: matchedGw?.name || payverifyCheckoutSession?.methodName || 'bKash',
+              senderMobile: res.senderMobile,
+              transactionId: res.transactionId,
+              receivingNumber: res.receivingNumber,
+              payverifyPaymentId: res.sessionId,
+              payverifySyncedAt: syncedAt,
+              advancePaidVerified: res.verified,
+            },
           });
         }}
       />

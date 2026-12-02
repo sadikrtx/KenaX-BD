@@ -1,5 +1,5 @@
 import type { Product, WebsiteSettings } from '../types/index.ts';
-import { getUnifiedDeliverySettings } from './deliveryZoneHelper';
+import { getUnifiedDeliverySettings } from './deliveryZoneHelper.ts';
 
 export const DEFAULT_STORE_ADDRESS = 'Tangail, Bangladesh';
 export const DEFAULT_STORE_PHONE = '+880 1887-713212';

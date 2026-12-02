@@ -721,6 +721,8 @@ export function buildStorefrontUrl(
     lowerPath.startsWith('/admin') ||
     lowerPath.startsWith('/policy/') ||
     lowerPath === '/policies' ||
+    lowerPath === '/lp' ||
+    lowerPath.startsWith('/lp/') ||
     lowerPath === '/checkout' ||
     lowerPath === '/track' ||
     lowerPath === '/track-order' ||
@@ -740,8 +742,11 @@ export function buildStorefrontUrl(
     return `${basePath}${url.searchParams.toString() ? `?${url.searchParams.toString()}` : ''}`;
   }
   if (lowerView === 'landing-page' || lowerView === 'lp') {
-    if (opts?.lpSlug) url.searchParams.set('lp', opts.lpSlug);
-    return `${basePath}${url.searchParams.toString() ? `?${url.searchParams.toString()}` : ''}`;
+    const qs = url.searchParams.toString();
+    if (opts?.lpSlug) {
+      return `/lp/${encodeURIComponent(opts.lpSlug)}${qs ? `?${qs}` : ''}`;
+    }
+    return `${basePath}${qs ? `?${qs}` : ''}`;
   }
   if (lowerView.startsWith('tag:')) {
     const tagVal = opts?.tag || lowerView.replace(/^tag:/i, '').trim();

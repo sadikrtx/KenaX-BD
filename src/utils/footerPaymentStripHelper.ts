@@ -1,14 +1,10 @@
-import type { PaymentGatewayConfig, SiteSettings } from '../types/index.ts';
+import type {
+  SiteSettings,
+  FooterPaymentMethodId,
+  FooterPaymentLogosMap,
+} from '../types/index.ts';
 
-export type FooterPaymentTileId =
-  | 'visa'
-  | 'mastercard'
-  | 'amex'
-  | 'bkash'
-  | 'nagad'
-  | 'rocket'
-  | 'upay'
-  | 'cod';
+export type FooterPaymentTileId = FooterPaymentMethodId;
 
 export interface PublicOnlineGatewaysStatus {
   bkash?: boolean;
@@ -25,52 +21,92 @@ export interface FooterPaymentStripOverrides {
   enableRocket?: boolean;
   enableUpay?: boolean;
   enableCod?: boolean;
+  enablePayVerify?: boolean;
   sslcommerzConnected?: boolean;
+}
+
+export interface FooterPaymentBadgeDescriptor {
+  id: FooterPaymentMethodId;
+  labelBn: string;
+  titleEn: string;
+  selectedInFooter: boolean;
+  logoUrl: string;
+  hasUploadedLogo: boolean;
 }
 
 export interface ResolvedFooterPaymentStrip {
   tiles: FooterPaymentTileId[];
+  badges: FooterPaymentBadgeDescriptor[];
   showSslCommerzBadge: boolean;
   hasAnyContent: boolean;
 }
 
-function normalizeToken(value: unknown): string {
-  return String(value ?? '')
-    .trim()
-    .toLowerCase();
+export const FOOTER_PAYMENT_METHODS_ORDER: Array<{
+  id: FooterPaymentMethodId;
+  labelBn: string;
+  titleEn: string;
+}> = [
+  { id: 'bkash', labelBn: 'বিকাশ', titleEn: 'bKash' },
+  { id: 'nagad', labelBn: 'নগদ', titleEn: 'Nagad' },
+  { id: 'rocket', labelBn: 'রকেট', titleEn: 'Rocket' },
+  { id: 'upay', labelBn: 'Upay', titleEn: 'Upay' },
+  { id: 'cod', labelBn: 'ক্যাশ অন ডেলিভারি', titleEn: 'Cash on Delivery' },
+  { id: 'payverify', labelBn: 'Pay with PayVerify', titleEn: 'Pay with PayVerify' },
+];
+
+export function isMethodSelectedInPaymentBadges(
+  siteSettings: Partial<SiteSettings> | null | undefined,
+  methodId: FooterPaymentMethodId,
+  overrides?: FooterPaymentStripOverrides
+): boolean {
+  const s = siteSettings || {};
+  switch (methodId) {
+    case 'bkash':
+      return typeof overrides?.enableBkash === 'boolean'
+        ? overrides.enableBkash
+        : s.footerShowBkash !== false;
+    case 'nagad':
+      return typeof overrides?.enableNagad === 'boolean'
+        ? overrides.enableNagad
+        : s.footerShowNagad !== false;
+    case 'rocket':
+      return typeof overrides?.enableRocket === 'boolean'
+        ? overrides.enableRocket
+        : Boolean(s.footerShowRocket);
+    case 'upay':
+      return typeof overrides?.enableUpay === 'boolean'
+        ? overrides.enableUpay
+        : Boolean(s.footerShowUpay);
+    case 'cod':
+      return typeof overrides?.enableCod === 'boolean'
+        ? overrides.enableCod
+        : s.footerShowCod !== false;
+    case 'payverify':
+      return typeof overrides?.enablePayVerify === 'boolean'
+        ? overrides.enablePayVerify
+        : Boolean(s.footerShowPayVerify);
+    default:
+      return false;
+  }
 }
 
-function matchesGateway(
-  gateway: PaymentGatewayConfig,
-  tokens: string[]
-): boolean {
-  const id = normalizeToken(gateway.id);
-  const name = normalizeToken(gateway.name);
-  return tokens.some((tok) => id === tok || id.includes(tok) || name.includes(tok));
-}
-
-function isGatewayEnabledInList(
-  gateways: PaymentGatewayConfig[],
-  tokens: string[]
-): boolean {
-  return gateways.some(
-    (g) => g && g.isEnabled !== false && matchesGateway(g, tokens)
-  );
+export function getUploadedPaymentLogoUrl(
+  siteSettings: Partial<SiteSettings> | null | undefined,
+  methodId: FooterPaymentMethodId
+): string {
+  const logos: FooterPaymentLogosMap | undefined = siteSettings?.footerPaymentLogos;
+  if (!logos || typeof logos !== 'object') return '';
+  const raw = logos[methodId];
+  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 /**
- * Single-source-of-truth resolver for the storefront footer "Pay With" logo strip.
- *
- * Honesty Rules:
- * 1. A payment method tile ONLY appears if its gateway is genuinely enabled in
- *    `siteSettings.paymentGateways` (or connected in the online Integration Hub).
- *    Disabling/removing a gateway immediately hides its tile — even if a Store
- *    Profile toggle is ON.
- * 2. Store Profile footer toggles (`footerShowBkash`, `footerShowNagad`, `footerShowCod`)
- *    allow the owner to hide an enabled method from the footer without disabling it at Checkout.
- * 3. Card brand tiles (VISA, Mastercard, AMEX) and the "Verified by SSLCommerz" badge
- *    ONLY render when SSLCommerz (or an explicit card gateway for that card brand)
- *    is genuinely enabled/connected. Never fake SSLCommerz or card acceptance.
+ * Single-source-of-truth resolver for the storefront footer "Pay With" logo strip (§4):
+ * - Driven by ONE source: `Store Profile → পেমেন্ট ব্যাজ`.
+ * - The footer renders EXACTLY the payment methods selected in `পেমেন্ট ব্যাজ` that have
+ *   an owner-uploaded logo — no more, no less.
+ * - Never draws, generates, or imitates a substitute payment logo.
+ * - Until the owner uploads a method's logo, that method does NOT appear in the footer.
  */
 export function resolveFooterPaymentStrip(
   siteSettings?: Partial<SiteSettings> | null,
@@ -79,100 +115,39 @@ export function resolveFooterPaymentStrip(
     overrides?: FooterPaymentStripOverrides;
   }
 ): ResolvedFooterPaymentStrip {
-  const online = options?.onlineGateways ?? null;
   const overrides = options?.overrides;
-  const hasExplicitGatewayList = Array.isArray(siteSettings?.paymentGateways);
-  const configuredGateways: PaymentGatewayConfig[] = hasExplicitGatewayList
-    ? (siteSettings?.paymentGateways ?? [])
-    : [];
 
-  // 1. SSLCommerz connected/enabled state
-  const sslInSettings =
-    hasExplicitGatewayList &&
-    isGatewayEnabledInList(configuredGateways, ['sslcommerz', 'ssl commerz']);
-  const sslInHub = Boolean(online?.sslcommerz);
-  const sslExplicitFlag = Boolean((siteSettings as Record<string, unknown> | null | undefined)?.sslcommerzEnabled);
-  const showSslCommerzBadge =
-    typeof overrides?.sslcommerzConnected === 'boolean'
-      ? overrides.sslcommerzConnected
-      : Boolean(sslInSettings || sslInHub || sslExplicitFlag);
+  const allDescriptors: FooterPaymentBadgeDescriptor[] = FOOTER_PAYMENT_METHODS_ORDER.map(
+    (meta) => {
+      const selectedInFooter = isMethodSelectedInPaymentBadges(
+        siteSettings,
+        meta.id,
+        overrides
+      );
+      const logoUrl = getUploadedPaymentLogoUrl(siteSettings, meta.id);
+      const hasUploadedLogo = logoUrl.length > 0;
+      return {
+        id: meta.id,
+        labelBn: meta.labelBn,
+        titleEn: meta.titleEn,
+        selectedInFooter,
+        logoUrl,
+        hasUploadedLogo,
+      };
+    }
+  );
 
-  // 2. Card brands — ONLY when SSLCommerz is connected/enabled, or explicit card gateway enabled
-  const visaExplicit =
-    hasExplicitGatewayList &&
-    isGatewayEnabledInList(configuredGateways, ['visa']);
-  const mastercardExplicit =
-    hasExplicitGatewayList &&
-    isGatewayEnabledInList(configuredGateways, ['mastercard', 'master card']);
-  const amexExplicit =
-    hasExplicitGatewayList &&
-    isGatewayEnabledInList(configuredGateways, ['amex', 'american express']);
-
-  const showVisa = showSslCommerzBadge || visaExplicit;
-  const showMastercard = showSslCommerzBadge || mastercardExplicit;
-  const showAmex = showSslCommerzBadge || amexExplicit;
-
-  // 3. Mobile Financial Services (MFS)
-  const bkashGatewayActive = hasExplicitGatewayList
-    ? isGatewayEnabledInList(configuredGateways, ['bkash', 'বিকাশ']) || Boolean(online?.bkash)
-    : siteSettings?.enableBkash !== false || Boolean(online?.bkash);
-  const bkashProfileVisible = siteSettings?.footerShowBkash !== false;
-  const showBkash =
-    typeof overrides?.enableBkash === 'boolean'
-      ? overrides.enableBkash && (siteSettings ? bkashGatewayActive : true)
-      : bkashGatewayActive && bkashProfileVisible;
-
-  const nagadGatewayActive = hasExplicitGatewayList
-    ? isGatewayEnabledInList(configuredGateways, ['nagad', 'নগদ']) || Boolean(online?.nagad)
-    : siteSettings?.enableNagad !== false || Boolean(online?.nagad);
-  const nagadProfileVisible = siteSettings?.footerShowNagad !== false;
-  const showNagad =
-    typeof overrides?.enableNagad === 'boolean'
-      ? overrides.enableNagad && (siteSettings ? nagadGatewayActive : true)
-      : nagadGatewayActive && nagadProfileVisible;
-
-  const rocketGatewayActive = hasExplicitGatewayList
-    ? isGatewayEnabledInList(configuredGateways, ['rocket', 'রকেট', 'dbbl']) || Boolean(online?.rocket)
-    : Boolean(siteSettings?.enableRocket) || Boolean(online?.rocket);
-  const rocketProfileVisible =
-    (siteSettings as Record<string, unknown> | null | undefined)?.footerShowRocket !== false;
-  const showRocket =
-    typeof overrides?.enableRocket === 'boolean'
-      ? overrides.enableRocket && (siteSettings ? rocketGatewayActive : true)
-      : rocketGatewayActive && rocketProfileVisible;
-
-  const upayGatewayActive = hasExplicitGatewayList
-    ? isGatewayEnabledInList(configuredGateways, ['upay', 'উপায়', 'উপায়'])
-    : false;
-  const upayProfileVisible =
-    (siteSettings as Record<string, unknown> | null | undefined)?.footerShowUpay !== false;
-  const showUpay =
-    typeof overrides?.enableUpay === 'boolean'
-      ? overrides.enableUpay && (siteSettings ? upayGatewayActive : true)
-      : upayGatewayActive && upayProfileVisible;
-
-  // 4. Cash on Delivery (COD)
-  const codGatewayActive =
-    siteSettings?.enableCod !== false && siteSettings?.enableCOD !== false;
-  const codProfileVisible = siteSettings?.footerShowCod !== false;
-  const showCod =
-    typeof overrides?.enableCod === 'boolean'
-      ? overrides.enableCod && (siteSettings ? codGatewayActive : true)
-      : codGatewayActive && codProfileVisible;
-
-  const tiles: FooterPaymentTileId[] = [];
-  if (showVisa) tiles.push('visa');
-  if (showMastercard) tiles.push('mastercard');
-  if (showAmex) tiles.push('amex');
-  if (showBkash) tiles.push('bkash');
-  if (showNagad) tiles.push('nagad');
-  if (showRocket) tiles.push('rocket');
-  if (showUpay) tiles.push('upay');
-  if (showCod) tiles.push('cod');
+  // Only methods that are BOTH selected in পেমেন্ট ব্যাজ AND have an uploaded logo appear in the footer
+  const renderableBadges = allDescriptors.filter(
+    (b) => b.selectedInFooter && b.hasUploadedLogo
+  );
+  const tiles = renderableBadges.map((b) => b.id);
 
   return {
     tiles,
-    showSslCommerzBadge,
-    hasAnyContent: tiles.length > 0 || showSslCommerzBadge,
+    badges: renderableBadges,
+    showSslCommerzBadge: false,
+    hasAnyContent: renderableBadges.length > 0,
   };
 }
+

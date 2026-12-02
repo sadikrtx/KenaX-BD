@@ -238,8 +238,7 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
       const termsPol = ordered.find((p) => p.slug === 'terms' || p.id === 'pol-terms');
       const refundPol = ordered.find((p) => p.slug === 'refund' || p.id === 'pol-refund');
 
-      const nextSettings: SiteSettings = {
-        ...settings,
+      const policyPatch: Partial<SiteSettings> = {
         storePolicies: ordered,
         returnPolicy: returnPol ? returnPol.content : settings.returnPolicy,
         exchangePolicy: exchangePol ? exchangePol.content : settings.exchangePolicy,
@@ -249,7 +248,7 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
       };
 
       setPolicies(ordered);
-      await onUpdateSettings(nextSettings);
+      await onUpdateSettings(policyPatch as SiteSettings);
       onRecordAudit?.('Policies Updated', 'settings', 'store-policies', auditSummary);
     } finally {
       setIsSaving(false);

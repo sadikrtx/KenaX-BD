@@ -45,6 +45,7 @@ import {
   resolveLandingPagePaymentMethods,
   toBanglaDigits,
 } from '../lib/landingPageHelpers.ts';
+import { buildPhoneCustomerId } from '../utils/customerPhoneIdentity.ts';
 import {
   checkIpBlockedForCheckout,
   incrementLandingPageVisitInDB,
@@ -293,13 +294,17 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       ? Number(variantEval?.matchedVariant?.stock ?? product?.stock ?? 0)
       : 999;
 
+  const isPreOrder = Boolean(product?.isPreOrder);
+
   const isStoreOutOfStock =
     page.productSource === 'store' &&
+    !isPreOrder &&
     (storeStockCount <= 0 || product?.stockStatus === 'out_of_stock');
 
   const stockDisplayText = useMemo(() => {
     const manual = String(page.pricing?.stockMessageOverride || '').trim();
     if (page.productSource === 'store') {
+      if (isPreOrder) return 'প্রি অর্ডার চলছে';
       if (isStoreOutOfStock) return 'স্টক শেষ';
       if (manual) return manual;
       if (storeStockCount > 0 && storeStockCount <= 15) {
@@ -312,6 +317,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     page.productSource,
     page.pricing?.stockMessageOverride,
     page.standaloneProduct?.stockText,
+    isPreOrder,
     isStoreOutOfStock,
     storeStockCount,
   ]);
@@ -377,8 +383,15 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
   const { payverifyState } = usePayVerifyPublicNumbers();
   const lockedGatewayNumbersRef = useRef<Record<string, string>>({});
   const lockedPayverifySyncedAtRef = useRef<string | undefined>(undefined);
+  const lockedSettingsUpdatedAtRef = useRef<string | undefined>(undefined);
 
   const paymentConfig = useMemo(() => {
+    const currentSettingsUpdatedAt = siteSettings?.paymentGatewaysUpdatedAt;
+    if (lockedSettingsUpdatedAtRef.current !== currentSettingsUpdatedAt) {
+      lockedGatewayNumbersRef.current = {};
+      lockedSettingsUpdatedAtRef.current = currentSettingsUpdatedAt;
+    }
+
     const resolved = resolveLandingPagePaymentMethods(page, siteSettings, payverifyState);
     const snapshotted: EffectivePaymentGatewayConfig[] = resolved.gateways.map((gw) => {
       if (lockedGatewayNumbersRef.current[gw.id]) {
@@ -431,6 +444,25 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     (paymentConfig.deliveryOnlyEnabled ? 1 : 0) +
     (paymentConfig.fullEnabled ? 1 : 0);
 
+  const isLpCodOnlyMode =
+    allowedPaymentOptionsCount === 1 &&
+    paymentConfig.codEnabled &&
+    !paymentConfig.deliveryOnlyEnabled &&
+    !paymentConfig.fullEnabled;
+  const isLpSingleAdvanceOnlyMode =
+    allowedPaymentOptionsCount === 1 &&
+    !paymentConfig.codEnabled &&
+    (paymentConfig.deliveryOnlyEnabled || paymentConfig.fullEnabled);
+  const showLpPaymentPicker = allowedPaymentOptionsCount >= 2;
+
+  const resolvedLpPaymentOption: PaymentOptionType = isLpCodOnlyMode
+    ? 'cod'
+    : isLpSingleAdvanceOnlyMode
+    ? paymentConfig.deliveryOnlyEnabled
+      ? 'delivery_only'
+      : 'full'
+    : selectedPaymentOption;
+
   useEffect(() => {
     if (selectedPaymentOption === 'cod' && !paymentConfig.codEnabled) {
       if (paymentConfig.deliveryOnlyEnabled) setSelectedPaymentOption('delivery_only');
@@ -453,23 +485,23 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
   ]);
 
   const activeGateways: EffectivePaymentGatewayConfig[] = useMemo(() => {
-    if (selectedPaymentOption === 'cod') return [];
+    if (resolvedLpPaymentOption === 'cod') return [];
     const matching = paymentConfig.gateways.filter((g) => {
       if (!g.assignedTo || g.assignedTo === 'all') return true;
-      return g.assignedTo === selectedPaymentOption;
+      return g.assignedTo === resolvedLpPaymentOption;
     });
     return matching.length > 0 ? matching : paymentConfig.gateways;
-  }, [paymentConfig.gateways, selectedPaymentOption]);
+  }, [paymentConfig.gateways, resolvedLpPaymentOption]);
 
   useEffect(() => {
     if (
-      selectedPaymentOption !== 'cod' &&
+      resolvedLpPaymentOption !== 'cod' &&
       activeGateways.length > 0 &&
       !activeGateways.some((g) => g.id === selectedGatewayId)
     ) {
       setSelectedGatewayId(activeGateways[0].id);
     }
-  }, [selectedPaymentOption, activeGateways, selectedGatewayId]);
+  }, [resolvedLpPaymentOption, activeGateways, selectedGatewayId]);
 
   const selectedGateway: EffectivePaymentGatewayConfig | undefined = useMemo(
     () => activeGateways.find((g) => g.id === selectedGatewayId) || activeGateways[0],
@@ -477,36 +509,56 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
   );
 
   const advanceAmountPayable =
-    selectedPaymentOption === 'cod'
+    resolvedLpPaymentOption === 'cod'
       ? 0
-      : selectedPaymentOption === 'delivery_only'
+      : resolvedLpPaymentOption === 'delivery_only'
       ? deliveryFee
       : finalTotal;
 
   const dueOnDelivery =
-    selectedPaymentOption === 'cod'
+    resolvedLpPaymentOption === 'cod'
       ? finalTotal
-      : selectedPaymentOption === 'delivery_only'
+      : resolvedLpPaymentOption === 'delivery_only'
       ? Math.max(0, finalTotal - deliveryFee)
       : 0;
 
-  const handleOpenLandingPayVerify = async () => {
-    if (!selectedGateway || !selectedGateway.payverifyMethodKey) return;
+  const isPayVerifyConnected = Boolean(payverifyState?.connected);
+  const isPayVerifyAdvanceMode =
+    isPayVerifyConnected &&
+    !isLpCodOnlyMode &&
+    resolvedLpPaymentOption !== 'cod' &&
+    advanceAmountPayable > 0;
+
+  const handleOpenLandingPayVerify = async (gatewayOverride?: EffectivePaymentGatewayConfig) => {
+    const targetGw = gatewayOverride || selectedGateway;
+    const pvMethodKey =
+      targetGw?.payverifyMethodKey || (targetGw ? matchPayVerifyMethodKey(targetGw) : null);
+    if (!targetGw || !pvMethodKey || !targetGw.accountNumber) {
+      setFormError('PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি। অনুগ্রহ করে ক্যাশ অন ডেলিভারি বেছে নিন।');
+      return;
+    }
     setFormError('');
     setPvSessionLoading(true);
     try {
       const session = await createPayVerifyCheckoutSession({
-        method: selectedGateway.payverifyMethodKey,
-        methodName: selectedGateway.name,
+        method: pvMethodKey,
+        methodName: targetGw.name,
         amount: advanceAmountPayable,
-        accountType: selectedGateway.accountType,
-        txType: selectedGateway.txType,
-        snapshotReceivingNumber: selectedGateway.accountNumber,
+        accountType: targetGw.accountType,
+        txType: targetGw.txType,
+        customerPhone: cleanBDPhoneNumber(customerMobile.trim()),
+        snapshotReceivingNumber: targetGw.accountNumber,
       });
+      if (gatewayOverride) {
+        setSelectedGatewayId(gatewayOverride.id);
+      }
       setPvSession(session);
       setPvModalOpen(true);
     } catch (err: any) {
-      setFormError(err?.message || 'PayVerify পেমেন্ট পেজ চালু করা যায়নি।');
+      setFormError(
+        err?.message ||
+          'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।'
+      );
     } finally {
       setPvSessionLoading(false);
     }
@@ -723,11 +775,8 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
             </div>
             <div className="space-y-2">
               <h1 className="text-xl font-bold text-slate-900 font-bangla">
-                {unavailableState?.reasonBn || 'এই অফার পেজটি এখন চালু নেই'}
+                {unavailableState?.reasonBn || 'এই পেজটি এখন উপলব্ধ নয়'}
               </h1>
-              <p className="text-sm text-slate-600 font-bangla">
-                পেজটি সাময়িকভাবে বন্ধ রয়েছে অথবা মেয়াদ শেষ হয়েছে।
-              </p>
             </div>
             <div className="flex flex-col gap-2.5 pt-1">
               {unavailableState?.linkedStoreProduct && onSelectProduct && (
@@ -815,18 +864,24 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       setFormError('বর্তমানে কোনো পেমেন্ট অপশন চালু নেই। অনুগ্রহ করে পরে চেষ্টা করুন।');
       return;
     }
-    if (!forcedAdvance && selectedPaymentOption !== 'cod' && advanceAmountPayable > 0) {
+    if (!forcedAdvance && resolvedLpPaymentOption !== 'cod' && advanceAmountPayable > 0) {
       if (!selectedGateway || !selectedGateway.accountNumber) {
-        setFormError('বর্তমানে কোনো পেমেন্ট নম্বর সক্রিয় নেই — অন্য পেমেন্ট অপশন বেছে নিন।');
+        setFormError(
+          isPayVerifyConnected
+            ? 'PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি। অনুগ্রহ করে ক্যাশ অন ডেলিভারি বেছে নিন।'
+            : 'বর্তমানে কোনো পেমেন্ট নম্বর সক্রিয় নেই — অন্য পেমেন্ট অপশন বেছে নিন।'
+        );
         return;
       }
-      if (senderMobile.trim().length < 11) {
-        setFormError('অনুগ্রহ করে প্রেরকের ১১ ডিজিটের মোবাইল নম্বর দিন।');
-        return;
-      }
-      if (transactionId.trim().length < 4) {
-        setFormError('অনুগ্রহ করে সঠিক Transaction ID লিখুন।');
-        return;
+      if (!isPayVerifyAdvanceMode) {
+        if (senderMobile.trim().length < 11) {
+          setFormError('অনুগ্রহ করে প্রেরকের ১১ ডিজিটের মোবাইল নম্বর দিন।');
+          return;
+        }
+        if (transactionId.trim().length < 4) {
+          setFormError('অনুগ্রহ করে সঠিক Transaction ID লিখুন।');
+          return;
+        }
       }
     }
 
@@ -887,7 +942,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     // Server-backed Order Protection check
     const effectiveOptionType: PaymentOptionType = forcedAdvance
       ? forcedAdvance.paymentOptionType
-      : selectedPaymentOption;
+      : resolvedLpPaymentOption;
     const effectiveSender = forcedAdvance ? forcedAdvance.senderMobile : senderMobile.trim();
     const effectiveTrx = forcedAdvance ? forcedAdvance.transactionId : transactionId.trim();
 
@@ -911,7 +966,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
         if (opEval.action === 'advance_delivery' || opEval.action === 'advance_full') {
           const alreadyPaid =
             effectiveOptionType !== 'cod' &&
-            Boolean(effectiveTrx) &&
+            (Boolean(effectiveTrx) || isPayVerifyAdvanceMode) &&
             (opEval.action === 'advance_delivery' || effectiveOptionType === 'full');
           if (!alreadyPaid) {
             setIsSubmitting(false);
@@ -921,6 +976,44 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
         }
       }
     } catch {}
+
+    // PayVerify connected + advance selected: open PayVerify session for advanceAmountPayable;
+    // on failure show honest Bangla message and never silently place an unpaid order.
+    if (isPayVerifyAdvanceMode && !forcedAdvance) {
+      const pvMethodKey =
+        selectedGateway?.payverifyMethodKey ||
+        (selectedGateway ? matchPayVerifyMethodKey(selectedGateway) : null);
+      if (!selectedGateway || !pvMethodKey || !selectedGateway.accountNumber) {
+        setIsSubmitting(false);
+        setFormError('PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি। অনুগ্রহ করে ক্যাশ অন ডেলিভারি বেছে নিন।');
+        return;
+      }
+      setPvSessionLoading(true);
+      try {
+        const session = await createPayVerifyCheckoutSession({
+          method: pvMethodKey,
+          methodName: selectedGateway.name,
+          amount: advanceAmountPayable,
+          accountType: selectedGateway.accountType,
+          txType: selectedGateway.txType,
+          customerPhone: cleanPhone,
+          snapshotReceivingNumber: selectedGateway.accountNumber,
+        });
+        setPvSession(session);
+        setPvModalOpen(true);
+        setIsSubmitting(false);
+        setPvSessionLoading(false);
+        return;
+      } catch (err: any) {
+        setIsSubmitting(false);
+        setPvSessionLoading(false);
+        setFormError(
+          err?.message ||
+            'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।'
+        );
+        return;
+      }
+    }
 
     const variantAttributes: Record<string, string> = {};
     variantSchema.axes.forEach((ax) => {
@@ -950,6 +1043,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       quantity,
       price: baseUnitPrice,
       total: bundleResult.finalSubtotal,
+      ...(isPreOrder ? { isPreOrder: true } : {}),
     };
 
     const isCod = effectiveOptionType === 'cod';
@@ -987,7 +1081,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
 
     const orderPayload: Order = {
       id: 'KB-PENDING',
-      customerId: `cust-${Date.now()}`,
+      customerId: buildPhoneCustomerId(cleanPhone) || `cust-phone-${cleanPhone}`,
       customerName: cleanName,
       customerEmail: '',
       customerMobile: cleanPhone,
@@ -1003,6 +1097,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       deliveryZone: activeZone.id,
       deliveryZoneName: activeZone.name,
       items: [orderItem],
+      ...(isPreOrder ? { isPreOrder: true } : {}),
       subtotal: bundleResult.rawSubtotal,
       discount: bundleResult.discountAmount,
       ...(bundleResult.bundleSummaryBn ? { discountReason: bundleResult.bundleSummaryBn } : {}),
@@ -1019,7 +1114,11 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
         : 'Pending Verification',
       ...(!hasAdvanceCharge
         ? {}
-        : { senderMobileNumber: effectiveSender, transactionId: effectiveTrx }),
+        : {
+            senderMobileNumber: effectiveSender,
+            transactionId: effectiveTrx,
+            advanceSource: 'landing_page' as const,
+          }),
       ...(effectiveReceivingNumber ? { receivingNumber: effectiveReceivingNumber } : {}),
       ...(effectivePayVerifyPaymentId ? { payverifyPaymentId: effectivePayVerifyPaymentId } : {}),
       ...(effectivePayVerifySyncedAt ? { payverifySyncedAt: effectivePayVerifySyncedAt } : {}),
@@ -1156,6 +1255,15 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                 >
                   {copiedOrderId ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
                 </button>
+                {(placedOrder.isPreOrder ||
+                  (Array.isArray(placedOrder.items) && placedOrder.items.some((i) => i?.isPreOrder))) && (
+                  <span
+                    data-testid="lp-order-success-preorder-badge"
+                    className="inline-flex items-center px-2.5 py-0.5 rounded-md border border-[#0F766E] text-[#0F766E] bg-white text-xs font-bold font-bangla"
+                  >
+                    প্রি অর্ডার
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1389,7 +1497,9 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                     {stockDisplayText && (
                       <span
                         className={`px-2.5 py-1 rounded-lg text-xs font-bold font-bangla ${
-                          isStoreOutOfStock
+                          isPreOrder
+                            ? 'bg-[#F2A007] text-[#1B1B1B]'
+                            : isStoreOutOfStock
                             ? 'bg-red-100 text-red-700'
                             : isBold
                             ? 'bg-white text-slate-900'
@@ -1472,7 +1582,13 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                     style={!isStoreOutOfStock && !isBold ? { backgroundColor: themeHex } : undefined}
                   >
                     <ShoppingBag className="w-4 h-4" />
-                    <span>{isStoreOutOfStock ? 'স্টক শেষ' : 'এখনই অর্ডার করুন'}</span>
+                    <span>
+                      {isStoreOutOfStock
+                        ? 'স্টক শেষ'
+                        : isPreOrder
+                        ? 'প্রি অর্ডার করুন'
+                        : 'এখনই অর্ডার করুন'}
+                    </span>
                   </button>
 
                   {product.description && (
@@ -1878,103 +1994,148 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                     )}
                   </div>
 
-                  {/* Payment Options (follows unified Store Master Settings) */}
-                  <div className="space-y-2.5">
-                    <label className="block text-xs font-bold text-slate-700 font-bangla">
-                      পেমেন্ট মাধ্যম
-                    </label>
+                  {/* Payment Options (follows unified Store Master Settings, hidden when COD-only per Rule 2) */}
+                  {!isLpCodOnlyMode && (
+                  <div className="space-y-2.5" data-testid="lp-payment-section">
+                    {showLpPaymentPicker ? (
+                      <label
+                        data-testid="lp-payment-method-heading"
+                        className="block text-xs font-bold text-slate-700 font-bangla"
+                      >
+                        পেমেন্ট মাধ্যম
+                      </label>
+                    ) : isLpSingleAdvanceOnlyMode ? (
+                      <div
+                        data-testid="lp-single-advance-heading"
+                        className="flex items-center justify-between gap-2 font-bangla"
+                      >
+                        <span className="text-xs font-bold text-slate-800">
+                          {paymentConfig.deliveryOnlyEnabled
+                            ? 'শুধু ডেলিভারি চার্জ অগ্রিম'
+                            : 'সম্পূর্ণ অগ্রিম পেমেন্ট'}
+                        </span>
+                        <span className="text-xs font-extrabold" style={{ color: themeHex }}>
+                          {advanceAmountPayable === 0
+                            ? 'ফ্রি'
+                            : `৳${toBanglaDigits(advanceAmountPayable.toLocaleString())}`}
+                        </span>
+                      </div>
+                    ) : null}
+
                     {allowedPaymentOptionsCount === 0 ? (
                       <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 font-bangla">
                         বর্তমানে কোনো পেমেন্ট অপশন চালু নেই। অনুগ্রহ করে পরে চেষ্টা করুন।
                       </div>
-                    ) : (
-                      <div
-                        className={`grid gap-2 ${
-                          allowedPaymentOptionsCount === 1
-                            ? 'grid-cols-1'
-                            : allowedPaymentOptionsCount === 2
-                            ? 'grid-cols-1 sm:grid-cols-2'
-                            : 'grid-cols-1 sm:grid-cols-3'
-                        }`}
-                      >
-                        {paymentConfig.codEnabled && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPaymentOption('cod')}
-                            className={`p-3 rounded-xl border text-left text-xs font-bangla cursor-pointer transition-colors flex flex-col justify-between gap-1.5 ${
-                              selectedPaymentOption === 'cod'
-                                ? 'border-[#0F766E] bg-[#0F766E]/5 font-bold text-slate-900'
-                                : 'border-stone-300 bg-white text-slate-700 hover:border-stone-400'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <Banknote className="w-4 h-4 text-[#0F766E] shrink-0" />
-                              {selectedPaymentOption === 'cod' && (
-                                <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="font-bold leading-snug">ক্যাশ অন ডেলিভারি</div>
-                              <div className="text-[11px] font-extrabold mt-0.5" style={{ color: themeHex }}>
-                                ৳{toBanglaDigits(finalTotal.toLocaleString())}
+                    ) : showLpPaymentPicker ? (
+                      <>
+                        <div
+                          data-testid="lp-payment-picker"
+                          className={`grid gap-2 ${
+                            allowedPaymentOptionsCount === 2
+                              ? 'grid-cols-1 sm:grid-cols-2'
+                              : 'grid-cols-1 sm:grid-cols-3'
+                          }`}
+                        >
+                          {paymentConfig.codEnabled && (
+                            <button
+                              type="button"
+                              data-testid="lp-picker-option-cod"
+                              onClick={() => setSelectedPaymentOption('cod')}
+                              className={`p-3 rounded-xl border text-left text-xs font-bangla cursor-pointer transition-colors flex flex-col justify-between gap-1.5 ${
+                                resolvedLpPaymentOption === 'cod'
+                                  ? 'border-[#0F766E] bg-[#0F766E]/5 font-bold text-slate-900'
+                                  : 'border-stone-300 bg-white text-slate-700 hover:border-stone-400'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <Banknote className="w-4 h-4 text-[#0F766E] shrink-0" />
+                                {resolvedLpPaymentOption === 'cod' && (
+                                  <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
+                                )}
                               </div>
-                            </div>
-                          </button>
-                        )}
-
-                        {paymentConfig.deliveryOnlyEnabled && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPaymentOption('delivery_only')}
-                            className={`p-3 rounded-xl border text-left text-xs font-bangla cursor-pointer transition-colors flex flex-col justify-between gap-1.5 ${
-                              selectedPaymentOption === 'delivery_only'
-                                ? 'border-[#0F766E] bg-[#0F766E]/5 font-bold text-slate-900'
-                                : 'border-stone-300 bg-white text-slate-700 hover:border-stone-400'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <Truck className="w-4 h-4 text-[#0F766E] shrink-0" />
-                              {selectedPaymentOption === 'delivery_only' && (
-                                <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="font-bold leading-snug">শুধু ডেলিভারি চার্জ অগ্রিম</div>
-                              <div className="text-[11px] font-extrabold mt-0.5" style={{ color: themeHex }}>
-                                {deliveryFee === 0 ? 'ফ্রি' : `৳${toBanglaDigits(deliveryFee.toLocaleString())}`}
+                              <div>
+                                <div className="font-bold leading-snug">ক্যাশ অন ডেলিভারি</div>
+                                <div className="text-[11px] font-extrabold mt-0.5" style={{ color: themeHex }}>
+                                  ৳{toBanglaDigits(finalTotal.toLocaleString())}
+                                </div>
                               </div>
-                            </div>
-                          </button>
-                        )}
+                            </button>
+                          )}
 
-                        {paymentConfig.fullEnabled && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPaymentOption('full')}
-                            className={`p-3 rounded-xl border text-left text-xs font-bangla cursor-pointer transition-colors flex flex-col justify-between gap-1.5 ${
-                              selectedPaymentOption === 'full'
-                                ? 'border-[#0F766E] bg-[#0F766E]/5 font-bold text-slate-900'
-                                : 'border-stone-300 bg-white text-slate-700 hover:border-stone-400'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <Wallet className="w-4 h-4 text-[#0F766E] shrink-0" />
-                              {selectedPaymentOption === 'full' && (
-                                <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="font-bold leading-snug">সম্পূর্ণ অগ্রিম (১০০%)</div>
-                              <div className="text-[11px] font-extrabold mt-0.5" style={{ color: themeHex }}>
-                                ৳{toBanglaDigits(finalTotal.toLocaleString())}
+                          {paymentConfig.deliveryOnlyEnabled && (
+                            <button
+                              type="button"
+                              data-testid="lp-picker-option-delivery_only"
+                              onClick={() => setSelectedPaymentOption('delivery_only')}
+                              className={`p-3 rounded-xl border text-left text-xs font-bangla cursor-pointer transition-colors flex flex-col justify-between gap-1.5 ${
+                                resolvedLpPaymentOption === 'delivery_only'
+                                  ? 'border-[#0F766E] bg-[#0F766E]/5 font-bold text-slate-900'
+                                  : 'border-stone-300 bg-white text-slate-700 hover:border-stone-400'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <Truck className="w-4 h-4 text-[#0F766E] shrink-0" />
+                                {resolvedLpPaymentOption === 'delivery_only' && (
+                                  <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
+                                )}
                               </div>
-                            </div>
-                          </button>
-                        )}
-                      </div>
-                    )}
+                              <div>
+                                <div className="font-bold leading-snug">শুধু ডেলিভারি চার্জ অগ্রিম</div>
+                                <div className="text-[11px] font-extrabold mt-0.5" style={{ color: themeHex }}>
+                                  {deliveryFee === 0 ? 'ফ্রি' : `৳${toBanglaDigits(deliveryFee.toLocaleString())}`}
+                                </div>
+                              </div>
+                            </button>
+                          )}
 
-                    {allowedPaymentOptionsCount > 0 && selectedPaymentOption !== 'cod' && (
+                          {paymentConfig.fullEnabled && (
+                            <button
+                              type="button"
+                              data-testid="lp-picker-option-full"
+                              onClick={() => setSelectedPaymentOption('full')}
+                              className={`p-3 rounded-xl border text-left text-xs font-bangla cursor-pointer transition-colors flex flex-col justify-between gap-1.5 ${
+                                resolvedLpPaymentOption === 'full'
+                                  ? 'border-[#0F766E] bg-[#0F766E]/5 font-bold text-slate-900'
+                                  : 'border-stone-300 bg-white text-slate-700 hover:border-stone-400'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <Wallet className="w-4 h-4 text-[#0F766E] shrink-0" />
+                                {resolvedLpPaymentOption === 'full' && (
+                                  <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
+                                )}
+                              </div>
+                              <div>
+                                <div className="font-bold leading-snug">সম্পূর্ণ অগ্রিম পেমেন্ট</div>
+                                <div className="text-[11px] font-extrabold mt-0.5" style={{ color: themeHex }}>
+                                  ৳{toBanglaDigits(finalTotal.toLocaleString())}
+                                </div>
+                              </div>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Rule 4: When picker is visible and COD is selected, show the plain COD line under the picker */}
+                        {resolvedLpPaymentOption === 'cod' && (
+                          <div
+                            data-testid="lp-cod-info-line"
+                            className="flex items-start gap-2.5 pt-1 font-bangla"
+                          >
+                            <Truck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                            <div>
+                              <p className="text-[15px] font-semibold text-slate-900 leading-snug">
+                                ক্যাশ অন ডেলিভারি
+                              </p>
+                              <p className="text-[13px] text-[#6B7280] leading-snug">
+                                প্রোডাক্ট হাতে পেয়ে মূল্য পরিশোধ করুন
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : null}
+
+                    {!isPayVerifyConnected && allowedPaymentOptionsCount > 0 && resolvedLpPaymentOption !== 'cod' && (
                       advanceAmountPayable <= 0 ? (
                         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 font-bangla">
                           ফ্রি ডেলিভারি প্রযোজ্য — এখন কোনো অগ্রিম পাঠাতে হবে না; পণ্য হাতে পেয়ে ৳{toBanglaDigits(finalTotal.toLocaleString())} পরিশোধ করবেন।
@@ -2041,10 +2202,16 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                                 </span>
                               </div>
 
-                              {selectedPaymentOption === 'delivery_only' && dueOnDelivery > 0 && (
+                              {resolvedLpPaymentOption === 'delivery_only' && dueOnDelivery > 0 && (
                                 <p className="text-[11px] text-slate-700 bg-[#FFF9EC] p-2 rounded-lg border border-[#F2A007]/40">
                                   বাকি <strong>৳{toBanglaDigits(dueOnDelivery.toLocaleString())}</strong> পণ্য পাওয়ার পর ডেলিভারিম্যানকে পরিশোধ করবেন।
                                 </p>
+                              )}
+
+                              {selectedGateway.instructions && (
+                                <div className="text-[11px] text-slate-600 bg-white p-2.5 rounded-lg border border-stone-200 leading-relaxed">
+                                  {selectedGateway.instructions}
+                                </div>
                               )}
 
                               {selectedGateway.payverifySynced && selectedGateway.payverifyMethodKey && (
@@ -2052,7 +2219,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                                   <button
                                     type="button"
                                     disabled={pvSessionLoading}
-                                    onClick={handleOpenLandingPayVerify}
+                                    onClick={() => handleOpenLandingPayVerify()}
                                     className="w-full py-2 px-3 rounded-lg bg-[#ECF5F3] hover:bg-teal-100 border border-[#0F766E]/30 text-[#0F766E] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
                                   >
                                     {pvSessionLoading ? (
@@ -2098,6 +2265,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                       )
                     )}
                   </div>
+                  )}
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1 font-bangla">
@@ -2155,7 +2323,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                           type="button"
                           onClick={() =>
                             setQuantity((q) =>
-                              page.productSource === 'store'
+                              page.productSource === 'store' && !isPreOrder
                                 ? Math.min(Math.max(1, storeStockCount), q + 1)
                                 : q + 1
                             )
@@ -2193,6 +2361,24 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                       </div>
                     </div>
 
+                    {/* Rule 2: COD-only plain info line directly above the order-place button area */}
+                    {isLpCodOnlyMode && (
+                      <div
+                        data-testid="lp-cod-only-info-line"
+                        className="flex items-start gap-2.5 pt-1 font-bangla"
+                      >
+                        <Truck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                        <div>
+                          <p className="text-[15px] font-semibold text-slate-900 leading-snug">
+                            ক্যাশ অন ডেলিভারি
+                          </p>
+                          <p className="text-[13px] text-[#6B7280] leading-snug">
+                            প্রোডাক্ট হাতে পেয়ে মূল্য পরিশোধ করুন
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
                     {!isPreviewMode && (
                       <TurnstileWidget
                         purpose="checkout"
@@ -2210,14 +2396,21 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
 
                     <button
                       type="submit"
-                      disabled={isSubmitting}
+                      data-testid="lp-place-order-btn"
+                      disabled={isSubmitting || pvSessionLoading}
                       className="w-full h-12 rounded-xl text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer transition-opacity hover:opacity-95 disabled:opacity-60 font-bangla"
-                      style={{ backgroundColor: themeHex }}
+                      style={{ backgroundColor: isPayVerifyAdvanceMode ? '#0F766E' : themeHex }}
                     >
                       <Lock className="w-4 h-4" />
                       <span>
-                        {isSubmitting
-                          ? 'অর্ডার জমা হচ্ছে...'
+                        {isSubmitting || pvSessionLoading
+                          ? isPayVerifyAdvanceMode
+                            ? 'পেমেন্ট সেশন তৈরি হচ্ছে...'
+                            : 'অর্ডার জমা হচ্ছে...'
+                          : isPayVerifyAdvanceMode
+                          ? 'পেমেন্ট করুন'
+                          : isPreOrder
+                          ? `প্রি অর্ডার করুন — ৳${toBanglaDigits(finalTotal.toLocaleString())}`
                           : `অর্ডার কনফার্ম করুন — ৳${toBanglaDigits(finalTotal.toLocaleString())}`}
                       </span>
                     </button>
@@ -2318,7 +2511,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
             style={{ backgroundColor: themeHex }}
           >
             <ShoppingBag className="w-3.5 h-3.5" />
-            <span>অর্ডার করুন</span>
+            <span>{isPreOrder ? 'প্রি অর্ডার করুন' : 'অর্ডার করুন'}</span>
           </button>
         </div>
       )}
@@ -2381,6 +2574,9 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       <PayVerifyCheckoutModal
         isOpen={pvModalOpen}
         session={pvSession}
+        availableGateways={activeGateways}
+        onSwitchGateway={(gw) => handleOpenLandingPayVerify(gw)}
+        isSwitchingGateway={pvSessionLoading}
         initialSenderMobile={senderMobile}
         initialTransactionId={transactionId}
         onClose={() => setPvModalOpen(false)}
@@ -2388,11 +2584,30 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
           setPvModalOpen(false);
           setSenderMobile(res.senderMobile);
           setTransactionId(res.transactionId);
+          const syncedAt = lockedPayverifySyncedAtRef.current || payverifyState?.lastSyncedAt || undefined;
           setPvVerifiedResult({
             sessionId: res.sessionId,
             receivingNumber: res.receivingNumber,
-            syncedAt: lockedPayverifySyncedAtRef.current || payverifyState?.lastSyncedAt || undefined,
+            syncedAt,
             verified: res.verified,
+          });
+          const matchedGw =
+            activeGateways.find(
+              (g) => (g.payverifyMethodKey || matchPayVerifyMethodKey(g)) === res.method
+            ) || selectedGateway;
+          executeLandingOrder({
+            skipWarningConfirmation: true,
+            forcedAdvance: {
+              paymentOptionType: resolvedLpPaymentOption === 'full' ? 'full' : 'delivery_only',
+              gatewayId: matchedGw?.id || selectedGatewayId,
+              gatewayName: matchedGw?.name || pvSession?.methodName || 'bKash',
+              senderMobile: res.senderMobile,
+              transactionId: res.transactionId,
+              receivingNumber: res.receivingNumber,
+              payverifyPaymentId: res.sessionId,
+              payverifySyncedAt: syncedAt,
+              advancePaidVerified: res.verified,
+            },
           });
         }}
       />

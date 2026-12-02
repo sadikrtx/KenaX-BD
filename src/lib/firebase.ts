@@ -1,7 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getFirestore,
-  initializeFirestore,
   setLogLevel,
   doc,
   getDoc,
@@ -48,6 +47,18 @@ import firebaseConfig from '../../firebase-applet-config.json' with { type: 'jso
 import type { Product, Order, OrderStatus, Category, SubCategoryItem, WebsiteSettings, OrderItem, HeroBannerItem, Review, Supplier, SourcingLocation, CustomerStaffNote, BrandRecord, BlockedIpEntry, IpBlockingRule, LandingPageRecord, IncompleteOrderRecord, CourierInvoiceRecord } from '../types/index.ts';
 import { isIncompleteOrderExpired } from './landingPageRouteUtils.ts';
 import { normalizeBDPhoneNumber } from '../utils/phoneUtils.ts';
+import {
+  buildAddressFromOrder,
+  buildCustomerDeduplicationMigrationPlan,
+  buildPhoneCustomerId,
+  cleanCustomerEmail,
+  getOrderCanonicalPhone,
+  isPseudoStaffCustomerId,
+  isRegisteredCustomerAccount,
+  normalizePhoneKey,
+  upsertCustomerForOrder,
+  type CustomerMigrationPlan,
+} from '../utils/customerPhoneIdentity.ts';
 import {
   CHECKOUT_IP_BLOCKED_MESSAGE_BN,
   DEFAULT_IP_BLOCKING_RULES,
@@ -140,24 +151,9 @@ if (typeof window !== 'undefined') {
   };
 }
 
-// Initialize the (default) Cloud Firestore database with valid Firebase v11 auto-detect long polling
-// NOTE: `experimentalForceLongPolling` and `experimentalAutoDetectLongPolling` are mutually exclusive in Firebase v11;
-// passing both throws a validation error and silently drops the settings. Using `experimentalAutoDetectLongPolling: true`
-// alone enables automatic fallback for restrictive proxies/iFrames without forcing unnecessary long-polling overhead.
-// NOTE: `persistentLocalCache` is intentionally not enabled because the app coordinates caches,
-// an Express backend mirror, and a custom quota circuit breaker, avoiding multi-tab IndexedDB lock contention.
-function createFirestoreInstance() {
-  try {
-    const firestoreSettings = {
-      experimentalAutoDetectLongPolling: true,
-      useFetchStreams: false,
-    };
-    return initializeFirestore(app, firestoreSettings);
-  } catch {
-    return getFirestore(app);
-  }
-}
-export const db = createFirestoreInstance();
+// Initialize the configured Cloud Firestore database (`(default)`) with Firebase v11 defaults
+// (`experimentalAutoDetectLongPolling: true` and Fetch streams enabled by default)
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 // Lightweight 60s TTL tombstone caches to prevent nested `getDocs(deleted*)` scans on every onSnapshot emit
 const TOMBSTONE_CACHE_TTL_MS = 60_000;
@@ -436,11 +432,26 @@ export async function generateNextOrderId(prefix: 'KB' | 'INC' = 'KB'): Promise<
 let _connectionTestStarted = false;
 export async function testConnection() {
   if (_connectionTestStarted) return;
+  if (typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   _connectionTestStarted = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error: any) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      // Allow one brief retry in case WebChannel is finishing auto-detect long-polling negotiation
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        try {
+          await getDocFromServer(doc(db, 'test', 'connection'));
+          return;
+        } catch (retryErr: any) {
+          if (retryErr instanceof Error && retryErr.message.includes('the client is offline')) {
+            console.error('Please check your Firebase configuration.');
+          }
+          return;
+        }
+      }
       console.error('Please check your Firebase configuration.');
     } else if (String(error?.code || '').includes('permission-denied')) {
       console.warn('[KenaX BD] Firestore connection check permission notice:', error?.message);
@@ -553,80 +564,56 @@ export function mergeWishlist(local: Product[] = [], remote: Product[] = []): Pr
   return Array.from(map.values());
 }
 
-// Helper to merge and deduplicate customers lists safely without losing registered accounts
+// Helper to merge and deduplicate customers lists safely without dropping valid guests or merging distinct phones by email
 export function mergeCustomersLists(base: CustomerRecord[] = INITIAL_CUSTOMERS, incoming: CustomerRecord[] = []): CustomerRecord[] {
-  const map = new Map<string, CustomerRecord>();
+  const byId = new Map<string, CustomerRecord>();
 
-  const isLegacyCustomer = (cust: CustomerRecord) => {
-    if (!cust) return true;
-    if (cust.id && cust.id.startsWith('staff-cust-')) return true;
-    if (cust.email && (cust.email.trim().toLowerCase() === 'moderator@kenaxbd.com' || cust.email.trim().toLowerCase() === 'admin@kenaxbd.com')) return true;
-    if (!cust.isV2Account && (!cust.mobile && !cust.email)) return true;
+  const isExcludedPseudoCustomer = (cust: CustomerRecord) => {
+    if (!cust || !cust.id) return true;
+    if (isPseudoStaffCustomerId(cust.id)) return true;
     return false;
   };
 
-  // 1. Process base list
-  (base || []).forEach((c) => {
-    if (c && !isLegacyCustomer(c)) {
-      const primaryKey = c.id || `cust-${Date.now()}`;
-      map.set(primaryKey, c);
-      if (c.email) map.set(`email_${c.email.trim().toLowerCase()}`, c);
-      if (c.mobile) map.set(`mobile_${normalizePhoneNumber(c.mobile)}`, c);
+  const upsertOne = (c: CustomerRecord) => {
+    if (!c || isExcludedPseudoCustomer(c)) return;
+    const normPhone = normalizePhoneKey(c.mobile || c.phone || c.normalizedPhone);
+    const isReg = isRegisteredCustomerAccount(c);
+    const normalized: CustomerRecord = {
+      ...c,
+      mobile: normPhone || c.mobile || '',
+      phone: normPhone || c.phone || c.mobile || '',
+      normalizedPhone: normPhone || c.normalizedPhone || '',
+      customerType: isReg ? 'registered' : 'guest',
+      isGuest: !isReg,
+      isGuestAccount: !isReg,
+      isV2Account: true,
+    };
+
+    const existing = byId.get(normalized.id);
+    if (existing) {
+      const mergedReg = isRegisteredCustomerAccount(existing) || isReg;
+      byId.set(normalized.id, {
+        ...existing,
+        ...normalized,
+        customerType: mergedReg ? 'registered' : 'guest',
+        isGuest: !mergedReg,
+        isGuestAccount: !mergedReg,
+        orderIds: Array.from(new Set([...(existing.orderIds || []), ...(normalized.orderIds || [])])),
+      });
+    } else {
+      byId.set(normalized.id, normalized);
     }
-  });
+  };
 
-  // 2. Process incoming list (merges or appends)
-  (incoming || []).forEach((c) => {
-    if (c && !isLegacyCustomer(c)) {
-      const keyById = c.id ? c.id : null;
-      const keyByEmail = c.email ? `email_${c.email.trim().toLowerCase()}` : null;
-      const keyByMobile = c.mobile ? `mobile_${normalizePhoneNumber(c.mobile)}` : null;
+  (base || []).forEach(upsertOne);
+  (incoming || []).forEach(upsertOne);
 
-      const existing = (keyById && map.get(keyById)) || (keyByEmail && map.get(keyByEmail)) || (keyByMobile && map.get(keyByMobile));
-
-      if (existing) {
-        const merged: CustomerRecord = {
-          ...existing,
-          ...c,
-          name: c.name || existing.name,
-          email: c.email || existing.email,
-          mobile: c.mobile || existing.mobile,
-          password: c.password || existing.password,
-          totalOrders: Math.max(existing.totalOrders || 0, c.totalOrders || 0),
-          totalSpent: Math.max(existing.totalSpent || 0, c.totalSpent || 0),
-          orderIds: Array.from(new Set([...(existing.orderIds || []), ...(c.orderIds || [])])),
-          addresses: (c.addresses && c.addresses.length > 0) ? c.addresses : existing.addresses,
-          savedAddresses: (c.savedAddresses && c.savedAddresses.length > 0) ? c.savedAddresses : existing.savedAddresses,
-          cart: (c.cart && c.cart.length > 0) ? c.cart : existing.cart,
-          wishlist: (c.wishlist && c.wishlist.length > 0) ? c.wishlist : existing.wishlist,
-          isBlocked: c.isBlocked !== undefined ? c.isBlocked : existing.isBlocked,
-          registeredAt: existing.registeredAt || c.registeredAt || new Date().toISOString(),
-          isV2Account: true,
-        };
-
-        map.set(merged.id, merged);
-        if (merged.email) map.set(`email_${merged.email.trim().toLowerCase()}`, merged);
-        if (merged.mobile) map.set(`mobile_${normalizePhoneNumber(merged.mobile)}`, merged);
-      } else {
-        const newCust = { ...c, isV2Account: true };
-        if (!newCust.id) newCust.id = `cust-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-        map.set(newCust.id, newCust);
-        if (newCust.email) map.set(`email_${newCust.email.trim().toLowerCase()}`, newCust);
-        if (newCust.mobile) map.set(`mobile_${normalizePhoneNumber(newCust.mobile)}`, newCust);
-      }
-    }
-  });
-
-  // 3. Extract unique customer records by ID
-  const uniqueMap = new Map<string, CustomerRecord>();
-  for (const cust of map.values()) {
-    if (cust && cust.id && !isLegacyCustomer(cust)) {
-      uniqueMap.set(cust.id, cust);
-    }
-  }
-
-  const result = Array.from(uniqueMap.values());
-  result.sort((a, b) => new Date(b.registeredAt || 0).getTime() - new Date(a.registeredAt || 0).getTime());
+  const result = Array.from(byId.values());
+  result.sort(
+    (a, b) =>
+      new Date(b.updatedAt || b.registeredAt || b.createdAt || 0).getTime() -
+      new Date(a.updatedAt || a.registeredAt || a.createdAt || 0).getTime()
+  );
   return result;
 }
 
@@ -1575,9 +1562,140 @@ function buildCanonicalOrderDoc(order: Order, assignedOrderNumber: string, nowIs
 }
 
 /**
+ * ONE WRITE PATH helper:
+ * Resolves and upserts the real phone-keyed customer record BEFORE an order is written to Firestore.
+ * Guarantees NO order is ever written with a missing customerId, `cust-guest`, or `staff-cust-*`.
+ */
+async function ensureCustomerForOrderBeforeWrite(
+  orderInput: Order,
+  nowIso: string
+): Promise<string> {
+  const normalizedPhone = getOrderCanonicalPhone(orderInput);
+  if (!normalizedPhone) {
+    return orderInput.customerId && !isPseudoStaffCustomerId(orderInput.customerId)
+      ? orderInput.customerId
+      : 'cust-unknown';
+  }
+
+  const fallbackPhoneId = buildPhoneCustomerId(normalizedPhone);
+  const orderAddr = buildAddressFromOrder(orderInput);
+
+  // Path 1: Authenticated staff (can list & update Firestore customers directly)
+  if (auth.currentUser) {
+    try {
+      const custSnap = await getDocs(collection(db, 'customers'));
+      const existingCustomers: CustomerRecord[] = [];
+      custSnap.forEach((d) => {
+        const data = d.data() as CustomerRecord;
+        const id = data?.id || d.id;
+        if (id && !isPseudoStaffCustomerId(id)) {
+          existingCustomers.push({ ...data, id });
+        }
+      });
+
+      const upserted = upsertCustomerForOrder(existingCustomers, orderInput, {
+        nowIso,
+      });
+
+      if (upserted?.customer) {
+        const cleaned = cleanFirestoreData({
+          ...upserted.customer,
+          isV2Account: true,
+          updatedAt: nowIso,
+        });
+        await deleteDoc(doc(db, 'deletedCustomers', upserted.customer.id)).catch(() => {});
+        await setDoc(
+          doc(db, 'customers', upserted.customer.id),
+          {
+            ...cleaned,
+            ...(upserted.isNew ? { createdAtServer: serverTimestamp() } : {}),
+            updatedAtServer: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        // Clean up any merged duplicates if authorized
+        for (const dupId of upserted.mergedDuplicateIds) {
+          deleteDoc(doc(db, 'customers', dupId)).catch(() => {});
+        }
+        return upserted.customer.id;
+      }
+    } catch {
+      // Not staff or insufficient list permission -> fall through to public-safe path below
+    }
+  }
+
+  // Path 2: Storefront guest / non-staff customer
+  // 2a. Upsert via server endpoint (returns ONLY canonical customerId & type — zero PII leak)
+  let resolvedId = fallbackPhoneId;
+  try {
+    const res = await fetch('/api/customers/upsert-from-order', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getEnvApiHeaders(),
+      },
+      body: JSON.stringify({
+        mobile: normalizedPhone,
+        name: String(orderInput.customerName || orderInput.deliveryName || 'Guest Customer').trim(),
+        email: cleanCustomerEmail(orderInput.customerEmail),
+        address: orderAddr,
+        isTest: Boolean((orderInput as any).isTest),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok && data?.customerId && !isPseudoStaffCustomerId(data.customerId)) {
+      resolvedId = String(data.customerId);
+    }
+  } catch {}
+
+  // 2b. Ensure the customer doc exists in Cloud Firestore directly via `isValidPublicCustomerCreate`
+  // (succeeds if doc does not yet exist; silently ignored if doc already exists under zero-trust rules)
+  try {
+    const publicGuestDoc = cleanFirestoreData({
+      id: resolvedId,
+      name: String(orderInput.customerName || orderInput.deliveryName || 'Guest Customer').trim() || 'Guest Customer',
+      email: cleanCustomerEmail(orderInput.customerEmail),
+      mobile: normalizedPhone,
+      phone: normalizedPhone,
+      normalizedPhone,
+      customerType: 'guest',
+      isGuest: true,
+      isGuestAccount: true,
+      aliases: [],
+      previousNames: [],
+      orderIds: [],
+      totalOrders: 0,
+      ordersCount: 0,
+      totalSpent: 0,
+      addresses: orderAddr ? [orderAddr] : [],
+      savedAddresses: orderAddr ? [orderAddr] : [],
+      wishlist: [],
+      cart: [],
+      isBlocked: false,
+      status: 'active',
+      ...(Boolean((orderInput as any).isTest) ? { isTest: true } : {}),
+      registeredAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isV2Account: true,
+    });
+    await setDoc(doc(db, 'customers', resolvedId), {
+      ...publicGuestDoc,
+      createdAtServer: serverTimestamp(),
+      updatedAtServer: serverTimestamp(),
+    });
+  } catch {
+    // Existing customer doc in Firestore cannot be overwritten by unauthenticated client — expected & safe.
+  }
+
+  return resolvedId;
+}
+
+/**
  * Atomically increment `system/orderCounter` (or `incompleteOrderCounter`) AND write `orders/{KB-######}`
  * inside ONE single Cloud Firestore transaction in the `(default)` database.
- * Guarantees unique, strictly increasing order numbers and throws the real Firestore error on failure.
+ * Guarantees unique, strictly increasing order numbers and ensures the customer record exists FIRST.
  */
 export async function createOrderTransactionallyInDB(
   orderInput: Order,
@@ -1588,6 +1706,22 @@ export async function createOrderTransactionallyInDB(
   const baseStart = prefix === 'INC' ? 100000 : 404400;
   const nowIso = orderInput.createdAt || new Date().toISOString();
 
+  // ONE WRITE PATH: Upsert/resolve real phone-keyed customer record BEFORE writing the order
+  const normalizedPhone = getOrderCanonicalPhone(orderInput);
+  const resolvedCustomerId = await ensureCustomerForOrderBeforeWrite(orderInput, nowIso);
+  const preparedInput: Order = {
+    ...orderInput,
+    customerId: resolvedCustomerId,
+    ...(normalizedPhone
+      ? {
+          customerMobile: normalizedPhone,
+          deliveryMobile: orderInput.deliveryMobile
+            ? normalizePhoneKey(orderInput.deliveryMobile) || normalizedPhone
+            : normalizedPhone,
+        }
+      : {}),
+  };
+
   let assignedOrderNumber = '';
   try {
     assignedOrderNumber = await runTransaction(db, async (tx) => {
@@ -1597,7 +1731,7 @@ export async function createOrderTransactionallyInDB(
       const next = safeCurrent + 1;
       const orderNumber = `${prefix}-${String(next).padStart(6, '0')}`;
 
-      const orderDocPayload = buildCanonicalOrderDoc(orderInput, orderNumber, nowIso);
+      const orderDocPayload = buildCanonicalOrderDoc(preparedInput, orderNumber, nowIso);
 
       tx.set(
         counterRef,
@@ -1618,14 +1752,15 @@ export async function createOrderTransactionallyInDB(
   }
 
   const confirmedOrder: Order = {
-    ...orderInput,
+    ...preparedInput,
     id: assignedOrderNumber,
     orderNumber: assignedOrderNumber,
-    total: Number(orderInput.totalAmount ?? (orderInput as any).total ?? 0),
-    totalAmount: Number(orderInput.totalAmount ?? (orderInput as any).total ?? 0),
-    assignedTo: (orderInput as any).assignedTo ?? null,
-    courier: (orderInput as any).courier ?? orderInput.courierName ?? null,
-    trackingNumber: orderInput.trackingNumber ?? null,
+    customerId: resolvedCustomerId,
+    total: Number(preparedInput.totalAmount ?? (preparedInput as any).total ?? 0),
+    totalAmount: Number(preparedInput.totalAmount ?? (preparedInput as any).total ?? 0),
+    assignedTo: (preparedInput as any).assignedTo ?? null,
+    courier: (preparedInput as any).courier ?? preparedInput.courierName ?? null,
+    trackingNumber: preparedInput.trackingNumber ?? null,
     createdAt: nowIso,
     updatedAt: nowIso,
     isV2Order: true,
@@ -1638,7 +1773,7 @@ export async function createOrderTransactionallyInDB(
 }
 
 async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<void> {
-  // 2. Non-blocking mirror to Express backend if running
+  // 2. Non-blocking mirror to Express backend (also updates server customer orderIds & recomputed stats)
   try {
     fetch('/api/orders', {
       method: 'POST',
@@ -1647,38 +1782,35 @@ async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<vo
     }).catch(() => {});
   } catch {}
 
-  // 3. Link Order to Customer Document in Cloud Firestore (only when authenticated so guest checkout never queries private customers list)
-  if (auth.currentUser) {
+  // 3. Link finalized order ID onto the customer record in Cloud Firestore when authorized
+  if (auth.currentUser && order.customerId && !isPseudoStaffCustomerId(order.customerId)) {
     try {
-      const custEmail = (order.customerEmail || '').trim().toLowerCase();
-      const custPhone = normalizePhoneNumber(order.customerMobile || order.deliveryMobile);
-
-      const allCustomers = await getCustomersFromDB();
-      const targetCustomer = allCustomers.find((c) => {
-        if (order.customerId && order.customerId !== 'cust-guest' && c.id === order.customerId) return true;
-        if (custEmail && c.email && c.email.trim().toLowerCase() === custEmail) return true;
-        if (custPhone && c.mobile && normalizePhoneNumber(c.mobile) === custPhone) return true;
-        return false;
-      });
-
-      if (targetCustomer) {
-        const existingOrderIds = targetCustomer.orderIds || [];
-        const updatedOrderIds = existingOrderIds.includes(order.id)
-          ? existingOrderIds
-          : [order.id, ...existingOrderIds];
-
-        const updatedCustomer: CustomerRecord = {
-          ...targetCustomer,
-          orderIds: updatedOrderIds,
-          totalOrders: (targetCustomer.totalOrders || 0) + 1,
-          ordersCount: ((targetCustomer.ordersCount || targetCustomer.totalOrders) || 0) + 1,
-          totalSpent: (targetCustomer.totalSpent || 0) + (order.totalAmount || 0),
-          lastOrderDate: nowIso,
-        };
-        await saveCustomerToDB(updatedCustomer);
+      const custRef = doc(db, 'customers', order.customerId);
+      const custSnap = await getDoc(custRef);
+      if (custSnap.exists()) {
+        const existing = { ...(custSnap.data() as CustomerRecord), id: custSnap.id };
+        const upserted = upsertCustomerForOrder([existing], order, { nowIso });
+        if (upserted?.customer) {
+          const existingOrderIds = Array.isArray(existing.orderIds) ? existing.orderIds : [];
+          const nextOrderIds = existingOrderIds.includes(order.id)
+            ? existingOrderIds
+            : [order.id, ...existingOrderIds];
+          const cleaned = cleanFirestoreData({
+            ...upserted.customer,
+            orderIds: nextOrderIds,
+            lastOrderDate: nowIso,
+            updatedAt: nowIso,
+            isV2Account: true,
+          });
+          await setDoc(
+            custRef,
+            { ...cleaned, updatedAtServer: serverTimestamp() },
+            { merge: true }
+          );
+        }
       }
     } catch (err) {
-      console.warn('[KenaX BD] Linking order to customer record error:', err);
+      console.warn('[KenaX BD] Linking finalized orderId to customer record notice:', err);
     }
   }
 
@@ -1708,6 +1840,16 @@ async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<vo
 export async function saveOrderToDB(order: Order): Promise<void> {
   order.isV2Order = true;
   const nowIso = order.createdAt || new Date().toISOString();
+
+  // ONE WRITE PATH: Upsert/resolve real phone-keyed customer record BEFORE saving the order
+  const normalizedPhone = getOrderCanonicalPhone(order);
+  const resolvedCustomerId = await ensureCustomerForOrderBeforeWrite(order, nowIso);
+  order.customerId = resolvedCustomerId;
+  if (normalizedPhone) {
+    order.customerMobile = normalizedPhone;
+    if (!order.deliveryMobile) order.deliveryMobile = normalizedPhone;
+  }
+
   const payload = buildCanonicalOrderDoc(order, order.id, nowIso);
 
   // 1. Write authoritatively to Cloud Firestore `orders` collection with serverTimestamp()
@@ -1752,6 +1894,9 @@ export async function getOrdersFromDB(): Promise<Order[]> {
 
 // Subscribe to real-time order updates directly from Cloud Firestore (Single Source of Truth)
 export function subscribeToOrders(onOrdersChanged: (orders: Order[]) => void): Unsubscribe {
+  let hasServerSnapshot = false;
+  let lastDeliveredCount = 0;
+
   return subscribeWhenFirebaseAuthenticated(() => {
     try {
       const colRef = collection(db, 'orders');
@@ -1765,7 +1910,18 @@ export function subscribeToOrders(onOrdersChanged: (orders: Order[]) => void): U
               remoteOrders.push(normalizeOrderRecord(data, docSnap.id));
             }
           });
-          onOrdersChanged(mergeOrdersLists([], remoteOrders));
+          const merged = mergeOrdersLists([], remoteOrders);
+          const isFromCache = Boolean(snapshot.metadata?.fromCache);
+
+          // Never let a partial local cache snapshot shrink an already-loaded fuller order list
+          if (isFromCache && (hasServerSnapshot || merged.length < lastDeliveredCount)) {
+            return;
+          }
+          if (!isFromCache) {
+            hasServerSnapshot = true;
+          }
+          lastDeliveredCount = merged.length;
+          onOrdersChanged(merged);
         },
         (error) => {
           console.error('[KenaX BD] Orders real-time listener error:', error);
@@ -2052,7 +2208,29 @@ export async function registerCustomerViaServer(payload: {
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok && data?.customer) {
       if (data.token) setCustomerSessionToken(data.token);
-      return { ok: true, customer: data.customer as CustomerRecord, token: data.token };
+      // Mirror newly registered record to Firestore if permitted (new doc create or authenticated session)
+      const registeredCust = {
+        ...(data.customer as CustomerRecord),
+        customerType: 'registered' as const,
+        isGuest: false,
+        isGuestAccount: false,
+        isV2Account: true,
+      };
+      try {
+        const cleaned = cleanFirestoreData(registeredCust);
+        await setDoc(
+          doc(db, 'customers', registeredCust.id),
+          {
+            ...cleaned,
+            updatedAtServer: serverTimestamp(),
+            ...(data.attachedFromGuest ? {} : { createdAtServer: serverTimestamp() }),
+          },
+          auth.currentUser ? { merge: true } : undefined
+        );
+      } catch {
+        // Unauthenticated client cannot overwrite an existing guest doc in Firestore; server store & admin migration handle sync
+      }
+      return { ok: true, customer: registeredCust, token: data.token };
     }
     return {
       ok: false,
@@ -2123,7 +2301,24 @@ export async function claimGuestAccountViaServer(payload: {
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok && data?.customer) {
       if (data.token) setCustomerSessionToken(data.token);
-      return { ok: true, customer: data.customer as CustomerRecord, token: data.token };
+      const claimedCust = {
+        ...(data.customer as CustomerRecord),
+        customerType: 'registered' as const,
+        isGuest: false,
+        isGuestAccount: false,
+        isV2Account: true,
+      };
+      try {
+        const cleaned = cleanFirestoreData(claimedCust);
+        await setDoc(
+          doc(db, 'customers', claimedCust.id),
+          { ...cleaned, updatedAtServer: serverTimestamp() },
+          auth.currentUser ? { merge: true } : undefined
+        );
+      } catch {
+        // Expected if doc already exists and browser is not Firebase-authenticated
+      }
+      return { ok: true, customer: claimedCust, token: data.token };
     }
     return {
       ok: false,
@@ -3472,9 +3667,11 @@ export async function getCustomersFromDB(): Promise<CustomerRecord[]> {
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as CustomerRecord;
       const id = data?.id || docSnap.id;
-      if (deletedCustomerIds.has(docSnap.id) || (id && deletedCustomerIds.has(id))) {
+      if (isPseudoStaffCustomerId(docSnap.id) || isPseudoStaffCustomerId(id)) {
         deleteDoc(doc(db, 'customers', docSnap.id)).catch(() => {});
-      } else if (data && (id || data.email)) {
+      } else if (deletedCustomerIds.has(docSnap.id) || (id && deletedCustomerIds.has(id))) {
+        deleteDoc(doc(db, 'customers', docSnap.id)).catch(() => {});
+      } else if (data && (id || data.email || data.mobile)) {
         dbItems.push({ ...data, id });
       }
     });
@@ -3482,6 +3679,122 @@ export async function getCustomersFromDB(): Promise<CustomerRecord[]> {
   } catch (err) {
     console.error('[KenaX BD] Firestore getCustomersFromDB error:', err);
     return [];
+  }
+}
+
+/**
+ * Idempotent one-time Firestore migration for KenaX BD Phone-Identity V1:
+ * - Removes `staff-cust-*` pseudo-customers from `customers`
+ * - Merges duplicate `customers` docs sharing a normalized phone into ONE surviving record
+ * - Drops orphaned/non-existent order references and recomputes counters strictly from real orders
+ * - Creates missing guest customer records for any real orders without a customer doc
+ * - Repairs `order.customerId` on every real order so no order points to a missing/broken/pseudo doc
+ */
+export async function runCustomerPhoneIdentityMigrationInDB(options?: {
+  canDelete?: boolean;
+}): Promise<{
+  migrated: boolean;
+  summary: CustomerMigrationPlan['summary'] | null;
+  survivingCustomers?: CustomerRecord[];
+}> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return { migrated: false, summary: null };
+
+  try {
+    const [custSnap, orderSnap] = await Promise.all([
+      getDocs(collection(db, 'customers')),
+      getDocs(collection(db, 'orders')),
+    ]);
+
+    const rawCustomers: CustomerRecord[] = [];
+    custSnap.forEach((d) => {
+      const data = d.data() as CustomerRecord;
+      if (data) {
+        rawCustomers.push({ ...data, id: d.id });
+      }
+    });
+
+    const rawOrders: Order[] = [];
+    orderSnap.forEach((d) => {
+      const data = d.data();
+      if (data) {
+        rawOrders.push(normalizeOrderRecord(data, d.id));
+      }
+    });
+
+    const nowIso = new Date().toISOString();
+    const plan = buildCustomerDeduplicationMigrationPlan(rawCustomers, rawOrders, nowIso);
+
+    if (!plan.needsMigration) {
+      return {
+        migrated: false,
+        summary: plan.summary,
+        survivingCustomers: plan.survivingCustomers,
+      };
+    }
+
+    // 1. Upsert surviving / newly created customer docs (clean full overwrite so stale counters/refs disappear)
+    for (const cust of plan.customersToUpsert) {
+      const cleaned = cleanFirestoreData({
+        ...cust,
+        isV2Account: true,
+        updatedAt: nowIso,
+      });
+      await deleteDoc(doc(db, 'deletedCustomers', cust.id)).catch(() => {});
+      await setDoc(doc(db, 'customers', cust.id), {
+        ...cleaned,
+        updatedAtServer: serverTimestamp(),
+      });
+    }
+
+    // 2. Repair order.customerId on every real order pointing to missing/broken/pseudo/duplicate doc
+    for (const repair of plan.orderRepairs) {
+      await updateDoc(doc(db, 'orders', repair.orderId), {
+        customerId: repair.nextCustomerId,
+        updatedAt: nowIso,
+        updatedAtServer: serverTimestamp(),
+      }).catch((err) => {
+        console.warn(`[Customer Phone Migration] Order ${repair.orderId} relink notice:`, err);
+      });
+    }
+
+    // 3. Delete merged duplicate docs & staff-cust-* pseudo-customers (Admin / Super Admin)
+    if (options?.canDelete !== false) {
+      const idsToDelete = Array.from(
+        new Set([...plan.duplicateIdsToDelete, ...plan.staffPseudoIdsToDelete])
+      );
+      for (const dupId of idsToDelete) {
+        await deleteDoc(doc(db, 'customers', dupId)).catch((err) => {
+          console.warn(`[Customer Phone Migration] Delete duplicate ${dupId} notice:`, err);
+        });
+      }
+    }
+
+    // 4. Mirror migration trigger to local server store (non-blocking)
+    try {
+      const token = getStaffAuthBearerToken();
+      if (token) {
+        fetch('/api/customers/migrate-phone-identity', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            ...getEnvApiHeaders(),
+          },
+        }).catch(() => {});
+      }
+    } catch {}
+
+    deletedCustomersCache = null;
+
+    return {
+      migrated: true,
+      summary: plan.summary,
+      survivingCustomers: plan.survivingCustomers,
+    };
+  } catch (err) {
+    console.warn('[Customer Phone Migration] Firestore migration notice:', err);
+    return { migrated: false, summary: null };
   }
 }
 
@@ -4506,7 +4819,41 @@ export async function hydrateHeroVideosInSettings(settings: WebsiteSettings): Pr
 // ----------------------------------------------------
 // WEBSITE SETTINGS OPERATIONS (Cloud Firestore Single Source of Truth)
 // ----------------------------------------------------
+async function fetchServerSettingsFallback(): Promise<WebsiteSettings | null> {
+  if (typeof window === 'undefined' && typeof fetch === 'undefined') return null;
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...getEnvApiHeaders() },
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data && typeof data === 'object' && Object.keys(data).length > 0) {
+      return data as WebsiteSettings;
+    }
+  } catch {}
+  return null;
+}
+
+function getLatestSettingsTimestampMs(s?: Partial<WebsiteSettings> | null): number {
+  if (!s) return 0;
+  let maxMs = 0;
+  for (const raw of [
+    s.paymentGatewaysUpdatedAt,
+    (s as any).storeProfileUpdatedAt,
+    (s as any).updatedAt,
+  ]) {
+    if (typeof raw === 'string' && raw) {
+      const parsed = Date.parse(raw);
+      if (Number.isFinite(parsed) && parsed > maxMs) maxMs = parsed;
+    }
+  }
+  return maxMs;
+}
+
 export async function getSettingsFromDB(): Promise<WebsiteSettings> {
+  let firestoreData: WebsiteSettings | null = null;
+  let firestoreErr: unknown = null;
   try {
     const docRef = doc(db, 'websiteSettings', INITIAL_WEBSITE_SETTINGS.id);
     const snap = await getDoc(docRef);
@@ -4517,11 +4864,57 @@ export async function getSettingsFromDB(): Promise<WebsiteSettings> {
         updateDoc(docRef, { tagCollectionBanners: deleteField() }).catch(() => {});
       }
       data = await hydrateHeroVideosInSettings(data);
-      return data;
+      firestoreData = data;
     }
   } catch (err) {
-    console.error('[KenaX BD] Firestore getSettingsFromDB error:', err);
+    firestoreErr = err;
   }
+
+  const serverData = await fetchServerSettingsFallback();
+
+  if (firestoreErr) {
+    const errMsg = firestoreErr instanceof Error ? firestoreErr.message : String(firestoreErr);
+    const errCode = String((firestoreErr as any)?.code || '').toLowerCase();
+    const isOfflineErr = errCode === 'unavailable' || errMsg.includes('the client is offline');
+    if (isOfflineErr && serverData) {
+      console.warn('[KenaX BD] Firestore offline during settings load; using server fallback.');
+    } else {
+      console.error('[KenaX BD] Firestore getSettingsFromDB error:', firestoreErr);
+    }
+  }
+
+  if (firestoreData && serverData) {
+    const fsPgTs = Date.parse(String(firestoreData.paymentGatewaysUpdatedAt || '')) || 0;
+    const srvPgTs = Date.parse(String(serverData.paymentGatewaysUpdatedAt || '')) || 0;
+    // If server settings has a newer saved paymentGateways timestamp (e.g. saved when client lacked Firebase custom token), merge it cleanly
+    if (srvPgTs > fsPgTs && Array.isArray(serverData.paymentGateways) && serverData.paymentGateways.length > 0) {
+      return {
+        ...firestoreData,
+        paymentGateways: serverData.paymentGateways,
+        paymentGatewaysUpdatedAt: serverData.paymentGatewaysUpdatedAt,
+        bkashNumber: serverData.bkashNumber ?? firestoreData.bkashNumber,
+        bkashType: serverData.bkashType ?? firestoreData.bkashType,
+        nagadNumber: serverData.nagadNumber ?? firestoreData.nagadNumber,
+        nagadType: serverData.nagadType ?? firestoreData.nagadType,
+        rocketNumber: serverData.rocketNumber ?? firestoreData.rocketNumber,
+        paymentInstructionsNotice:
+          serverData.paymentInstructionsNotice ?? firestoreData.paymentInstructionsNotice,
+        enableCod: serverData.enableCod ?? firestoreData.enableCod,
+        enableFullPayment: serverData.enableFullPayment ?? firestoreData.enableFullPayment,
+        enableDeliveryOnlyPayment:
+          serverData.enableDeliveryOnlyPayment ?? firestoreData.enableDeliveryOnlyPayment,
+      };
+    }
+    const fsMax = getLatestSettingsTimestampMs(firestoreData);
+    const srvMax = getLatestSettingsTimestampMs(serverData);
+    if (srvMax > fsMax) {
+      return { ...firestoreData, ...serverData };
+    }
+    return firestoreData;
+  }
+
+  if (firestoreData) return firestoreData;
+  if (serverData) return { ...INITIAL_WEBSITE_SETTINGS, ...serverData };
   return INITIAL_WEBSITE_SETTINGS;
 }
 
@@ -4605,15 +4998,50 @@ function sanitizeSiteSettingsForFirestore(input: any): any {
 }
 
 export async function saveSettingsToDB(settings: any): Promise<void> {
-  let fullMergedSettings = settings;
-  try {
-    const currentSettings = await getSettingsFromDB().catch(() => INITIAL_WEBSITE_SETTINGS);
-    fullMergedSettings = sanitizeSiteSettingsForFirestore({
-      ...currentSettings,
-      ...settings,
-      id: settings.id || currentSettings.id || INITIAL_WEBSITE_SETTINGS.id,
-    });
+  const currentSettings = await getSettingsFromDB().catch(() => INITIAL_WEBSITE_SETTINGS);
+  const fullMergedSettings = sanitizeSiteSettingsForFirestore({
+    ...currentSettings,
+    ...settings,
+    id: settings?.id || currentSettings?.id || INITIAL_WEBSITE_SETTINGS.id,
+    updatedAt: new Date().toISOString(),
+  });
 
+  // Synchronize top-level bkashNumber / nagadNumber / rocketNumber with paymentGateways
+  if (Array.isArray(fullMergedSettings.paymentGateways) && fullMergedSettings.paymentGateways.length > 0) {
+    for (const gw of fullMergedSettings.paymentGateways) {
+      if (!gw || typeof gw !== 'object') continue;
+      const idLower = String(gw.id || '').trim().toLowerCase();
+      const nameLower = String(gw.name || '').trim().toLowerCase();
+      if (idLower === 'bkash' || nameLower.includes('bkash') || nameLower.includes('বিকাশ')) {
+        if (gw.accountNumber) fullMergedSettings.bkashNumber = String(gw.accountNumber).trim();
+        if (gw.accountType) fullMergedSettings.bkashType = gw.accountType;
+      } else if (idLower === 'nagad' || nameLower.includes('nagad') || nameLower.includes('নগদ')) {
+        if (gw.accountNumber) fullMergedSettings.nagadNumber = String(gw.accountNumber).trim();
+        if (gw.accountType) fullMergedSettings.nagadType = gw.accountType;
+      } else if (idLower === 'rocket' || nameLower.includes('rocket') || nameLower.includes('রকেট')) {
+        if (gw.accountNumber) fullMergedSettings.rocketNumber = String(gw.accountNumber).trim();
+      }
+    }
+  }
+
+  let firestoreSaved = false;
+  let firestoreErr: unknown = null;
+  let serverSaved = false;
+
+  // 1. Persist to server /api/settings immediately so both server store and fallback stay in sync
+  try {
+    const srvRes = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+      body: JSON.stringify(fullMergedSettings),
+    });
+    if (srvRes.ok) {
+      serverSaved = true;
+    }
+  } catch {}
+
+  // 2. Persist to Cloud Firestore `websiteSettings/site-settings-main`
+  try {
     const settingsToSave = JSON.parse(JSON.stringify(fullMergedSettings));
 
     if (settingsToSave.heroBanners && Array.isArray(settingsToSave.heroBanners)) {
@@ -4636,14 +5064,13 @@ export async function saveSettingsToDB(settings: any): Promise<void> {
       { ...cleaned, ...retiredFieldDeletes, updatedAtServer: serverTimestamp() },
       { merge: true }
     );
-
-    fetch('/api/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fullMergedSettings),
-    }).catch(() => {});
+    firestoreSaved = true;
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `websiteSettings/${INITIAL_WEBSITE_SETTINGS.id}`);
+    firestoreErr = err;
+  }
+
+  if (!firestoreSaved && !serverSaved && firestoreErr) {
+    handleFirestoreError(firestoreErr, OperationType.WRITE, `websiteSettings/${INITIAL_WEBSITE_SETTINGS.id}`);
   }
 
   if (typeof window !== 'undefined') {
@@ -4674,7 +5101,39 @@ export function subscribeToSettings(onSettingsChanged: (settings: WebsiteSetting
             updateDoc(docRef, { tagCollectionBanners: deleteField() }).catch(() => {});
           }
           data = await hydrateHeroVideosInSettings(data);
+          const serverData = await fetchServerSettingsFallback();
+          if (serverData) {
+            const fsPgTs = Date.parse(String(data.paymentGatewaysUpdatedAt || '')) || 0;
+            const srvPgTs = Date.parse(String(serverData.paymentGatewaysUpdatedAt || '')) || 0;
+            if (
+              srvPgTs > fsPgTs &&
+              Array.isArray(serverData.paymentGateways) &&
+              serverData.paymentGateways.length > 0
+            ) {
+              data = {
+                ...data,
+                paymentGateways: serverData.paymentGateways,
+                paymentGatewaysUpdatedAt: serverData.paymentGatewaysUpdatedAt,
+                bkashNumber: serverData.bkashNumber ?? data.bkashNumber,
+                bkashType: serverData.bkashType ?? data.bkashType,
+                nagadNumber: serverData.nagadNumber ?? data.nagadNumber,
+                nagadType: serverData.nagadType ?? data.nagadType,
+                rocketNumber: serverData.rocketNumber ?? data.rocketNumber,
+                paymentInstructionsNotice:
+                  serverData.paymentInstructionsNotice ?? data.paymentInstructionsNotice,
+                enableCod: serverData.enableCod ?? data.enableCod,
+                enableFullPayment: serverData.enableFullPayment ?? data.enableFullPayment,
+                enableDeliveryOnlyPayment:
+                  serverData.enableDeliveryOnlyPayment ?? data.enableDeliveryOnlyPayment,
+              };
+            }
+          }
           onSettingsChanged(data);
+        } else {
+          const serverData = await fetchServerSettingsFallback();
+          if (serverData) {
+            onSettingsChanged({ ...INITIAL_WEBSITE_SETTINGS, ...serverData });
+          }
         }
       },
       (error) => {

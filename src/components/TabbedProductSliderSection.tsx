@@ -1,11 +1,12 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import type { Product, UserRole, HomeSliderSectionConfig } from '../types';
+import type { Product, UserRole, HomeSliderSectionConfig, HomeProductTabSection } from '../types';
 import { ProductCard, type ProductReviewStats } from './ProductCard';
 import {
   type HomeCollectionTabDefinition,
   type HomeCollectionTabId,
   getProductsForHomeCollection,
+  getProductsForTabSection,
 } from '../utils/homeCollectionMatcher';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -55,12 +56,43 @@ export const TabbedProductSliderSection: React.FC<TabbedProductSliderSectionProp
     // Master section toggle (default ON)
     const isSectionEnabled = sectionConfig?.enabled !== false;
 
-    // Build visible tabs: respect admin hiddenTabs AND auto-hide any tab with 0 matching real products
+    // Build visible tabs: use `sectionConfig.tabSections` if present, otherwise default `tabs`
     const visibleTabs = useMemo(() => {
       if (!isSectionEnabled) return [];
       const hiddenSet = new Set(
         (sectionConfig?.hiddenTabs || []).map((id) => id.trim().toLowerCase())
       );
+
+      const configuredSections: HomeProductTabSection[] | undefined =
+        Array.isArray(sectionConfig?.tabSections) && sectionConfig.tabSections.length > 0
+          ? sectionConfig.tabSections
+          : undefined;
+
+      if (configuredSections) {
+        return configuredSections
+          .filter((sec) => sec && sec.enabled !== false && !hiddenSet.has(sec.id.toLowerCase()))
+          .map((sec) => {
+            const def = tabs.find((d) => d.id === sec.id);
+            const rawName = (sec.nameBn || '').trim();
+            const isDefaultUnchanged =
+              def &&
+              (!rawName ||
+                rawName.toLowerCase() === def.defaultLabel.toLowerCase() ||
+                rawName === def.defaultLabelBn);
+            const localizedDefault = def
+              ? language === 'bn'
+                ? def.defaultLabelBn
+                : def.defaultLabel
+              : rawName || sec.id;
+            const items = getProductsForTabSection(products, sec);
+            return {
+              id: sec.id as HomeCollectionTabId,
+              label: isDefaultUnchanged ? localizedDefault : rawName || localizedDefault,
+              items,
+            };
+          })
+          .filter((tab) => tab.items.length > 0);
+      }
 
       return tabs
         .filter((tab) => !hiddenSet.has(tab.id))

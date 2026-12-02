@@ -1,22 +1,19 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Header } from './components/Header';
-import { HeroBanner } from './components/HeroBanner';
 import { CategoryNav } from './components/CategoryNav';
-import { PromoGrid } from './components/PromoGrid';
 import {
   ProductReviewStatsContext,
+  ProductCardDesignContext,
   STOREFRONT_TOAST_EVENT,
   type ProductReviewStats,
 } from './components/ProductCard';
-import { TabbedProductSliderSection } from './components/TabbedProductSliderSection';
-import { RecentlyViewedHomeStrip } from './components/RecentlyViewedHomeStrip';
+import { StorefrontContentBlock } from './components/StorefrontContentBlock';
 import {
-  SECTION_1_TABS,
-  SECTION_2_TABS,
-  type HomeCollectionTabId,
-} from './utils/homeCollectionMatcher';
+  resolvePageBlocks,
+  resolveProductCardConfig,
+} from './utils/storePageBuilder';
+import { type HomeCollectionTabId } from './utils/homeCollectionMatcher';
 import { Footer } from './components/Footer';
-import { FlashSaleBanner } from './components/FlashSaleBanner';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import {
   ShopCatalogView,
@@ -132,7 +129,15 @@ import {
   LandingPageRecord,
   Review,
 } from './types';
-import { resolveLandingPageRoute } from './lib/landingPageRouteUtils';
+import {
+  LANDING_PAGE_UNAVAILABLE_MESSAGE_BN,
+  buildCanonicalLandingPagePath,
+  ensureUniqueLandingPageSlugs,
+  extractLandingPageRouteParam,
+  findActiveLandingPageForProduct,
+  resolveLandingPageEffectiveProduct,
+  resolveLandingPageRoute,
+} from './lib/landingPageRouteUtils';
 import { DEFAULT_VARIANT_TYPES, isColorAxis, isSizeAxis } from './utils/variantSystem';
 import {
   INITIAL_CATEGORIES,
@@ -181,6 +186,7 @@ import {
   subscribeToVariantTypes,
   subscribeToLandingPages,
   getLandingPagesFromDB,
+  saveLandingPageToDB,
   subscribeToReviews,
   clearCustomerSessionToken,
 } from './lib/firebase';
@@ -214,9 +220,8 @@ import {
 } from './utils/navigationHistory';
 import { preloadProductThumbnailBatch } from './utils/imageOptimizer';
 import {
-  resolveHomepageSections,
-  resolveMidPromoBannersList,
   resolveUnifiedTrustStripEnabled,
+  type HomepageSectionConfig,
 } from './utils/homepageSectionsEngine';
 import { ShieldCheck } from 'lucide-react';
 import {
@@ -317,6 +322,7 @@ export default function App() {
       if (pathname === '/about') return 'about';
       if (pathname === '/contact') return 'contact';
       if (pathname.startsWith('/policy/') || pathname === '/policies') return 'policy';
+      if (pathname.startsWith('/lp/')) return 'landing-page';
       if (params.has('policy') && !urlView) return 'policy';
 
       // 2. Admin dashboard route (hash or view param)
@@ -330,7 +336,7 @@ export default function App() {
         return 'admin-dashboard';
       }
 
-      // 3. Direct Landing Page route (?lp=slug or ?landing=slug or ?offer=slug)
+      // 3. Legacy Landing Page route (?lp=slug or ?landing=slug or ?offer=slug)
       if (params.has('lp') || params.has('landing') || params.has('offer')) {
         return 'landing-page';
       }
@@ -734,12 +740,24 @@ export default function App() {
   const [landingPagesLoaded, setLandingPagesLoaded] = useState<boolean>(false);
   const [activeLandingPageSlug, setActiveLandingPageSlug] = useState<string>(() => {
     try {
-      const p = new URLSearchParams(window.location.search);
-      return (p.get('lp') || p.get('landing') || p.get('offer') || '').trim();
+      return extractLandingPageRouteParam(window.location.pathname, window.location.search).slug;
     } catch {
       return '';
     }
   });
+  const migratedLandingPageSlugIdsRef = useRef<Set<string>>(new Set());
+  const applyNormalizedLandingPages = useCallback((rawPages: LandingPageRecord[]) => {
+    const normalized = ensureUniqueLandingPageSlugs(rawPages);
+    setLandingPages(normalized.pages);
+    if (normalized.changedPages.length > 0) {
+      for (const changed of normalized.changedPages) {
+        if (!migratedLandingPageSlugIdsRef.current.has(changed.id)) {
+          migratedLandingPageSlugIdsRef.current.add(changed.id);
+          saveLandingPageToDB(changed).catch(() => {});
+        }
+      }
+    }
+  }, []);
   const storefrontProducts = useMemo(
     () => stripPrivateProductSupplierFieldsList(products),
     [products]
@@ -831,9 +849,10 @@ export default function App() {
   siteSettingsRef.current = siteSettings;
   const settingsSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  const handleUpdateSettings = async (newSettings: SiteSettings) => {
-    const mergedRaw = {
-      ...siteSettingsRef.current,
+  const handleUpdateSettings = async (newSettings: Partial<SiteSettings> | SiteSettings) => {
+    const prev = siteSettingsRef.current;
+    const mergedRaw: SiteSettings = {
+      ...prev,
       ...newSettings,
     };
     if ('showHeaderTrustStrip' in (newSettings || {}) && !('showTrustBadgesStrip' in (newSettings || {}))) {
@@ -843,7 +862,7 @@ export default function App() {
     }
     const fullMerged: SiteSettings = sanitizeSiteSettings(
       mergedRaw,
-      siteSettingsRef.current.customLogo
+      prev.customLogo
     );
     siteSettingsRef.current = fullMerged;
     setSiteSettings(fullMerged);
@@ -1033,6 +1052,11 @@ export default function App() {
       if (timer) window.clearTimeout(timer);
     };
   }, []);
+
+  const productCardDesignConfig = useMemo(
+    () => resolveProductCardConfig(siteSettings),
+    [siteSettings]
+  );
 
   const reviewStatsByProductId = useMemo<Record<string, ProductReviewStats>>(() => {
     const productIdsByLowerName = new Map<string, string[]>();
@@ -1251,6 +1275,33 @@ export default function App() {
       subSubcategory: 'All',
       searchQuery: '',
     });
+  };
+
+  const handleOpenProductSliderViewAll = (sec: HomepageSectionConfig) => {
+    const cfg = sec.productSlider;
+    if (cfg?.sourceMode === 'categories' && cfg.categoryNames && cfg.categoryNames.length === 1) {
+      handleSelectCategory(cfg.categoryNames[0], 'All', 'All');
+      return;
+    }
+    if (cfg?.sourceMode === 'auto_rule') {
+      if (cfg.autoRule === 'popular') {
+        handleOpenHomeCollectionInShop('popular');
+        return;
+      }
+      if (cfg.autoRule === 'trending') {
+        handleOpenHomeCollectionInShop('trending');
+        return;
+      }
+      if (cfg.autoRule === 'best_sales') {
+        handleOpenHomeCollectionInShop('best-sales');
+        return;
+      }
+      if (cfg.autoRule === 'hot_deals') {
+        handleOpenHomeCollectionInShop('hot-deals');
+        return;
+      }
+    }
+    handleSelectCategory('All', 'All', 'All');
   };
 
   const handleSelectSubcategory = (subName: string) => {
@@ -1933,7 +1984,7 @@ export default function App() {
     });
   };
 
-  const handleOpenProductDetail = (product: Product, _forceStandardView = false) => {
+  const handleOpenProductDetail = (product: Product, forceStandardView = false) => {
     closeAllOverlays();
     const currentScrollY = window.scrollY;
 
@@ -1965,6 +2016,32 @@ export default function App() {
       saveProductNavHistory([...productNavHistory, pageEntry]);
     }
 
+    // DEFECT 1 FIX: If this store product has an ACTIVE landing page, open its landing page at /lp/<slug>
+    if (!forceStandardView) {
+      const activeLandingPage = findActiveLandingPageForProduct(product.id, landingPagesRef.current);
+      if (activeLandingPage) {
+        const effectiveProduct =
+          resolveLandingPageEffectiveProduct(activeLandingPage, productsRef.current) || product;
+        setActiveLandingPageSlug(activeLandingPage.slug);
+        activeLandingPageSlugRef.current = activeLandingPage.slug;
+        setSelectedProductForDetail(effectiveProduct);
+        const nextLpUrl = buildStorefrontUrl(window.location.href, 'landing-page', {
+          lpSlug: activeLandingPage.slug,
+        });
+        pushNavHistory(nextLpUrl, {
+          routeKey: 'landing-page',
+          snapshotBeforeLeave: captureLeavingSnapshot(),
+        });
+        currentViewRef.current = 'landing-page';
+        setCurrentView('landing-page');
+        safeSetLocalStorage('kenax_current_view', 'landing-page');
+        trackPixelViewContent(effectiveProduct, siteSettings);
+        return;
+      }
+    }
+
+    setActiveLandingPageSlug('');
+    activeLandingPageSlugRef.current = '';
     setSelectedProductForDetail(product);
     const nextUrl = buildStorefrontUrl(window.location.href, 'product', { productId: product.id });
     pushNavHistory(nextUrl, {
@@ -1996,11 +2073,23 @@ export default function App() {
           if (previous.type === 'product' && previous.productId) {
             const prevProduct = products.find((p) => p.id === previous.productId);
             if (prevProduct) {
-              setSelectedProductForDetail(prevProduct);
-              navigateStorefront('product', {
-                productId: prevProduct.id,
-                preserveScroll: true,
-              });
+              const prevActiveLp = findActiveLandingPageForProduct(prevProduct.id, landingPagesRef.current);
+              if (prevActiveLp) {
+                const eff = resolveLandingPageEffectiveProduct(prevActiveLp, productsRef.current) || prevProduct;
+                setActiveLandingPageSlug(prevActiveLp.slug);
+                activeLandingPageSlugRef.current = prevActiveLp.slug;
+                setSelectedProductForDetail(eff);
+                navigateStorefront('landing-page', {
+                  lpSlug: prevActiveLp.slug,
+                  preserveScroll: true,
+                });
+              } else {
+                setSelectedProductForDetail(prevProduct);
+                navigateStorefront('product', {
+                  productId: prevProduct.id,
+                  preserveScroll: true,
+                });
+              }
               restoreNavScroll(previous.scrollY || 0, 0);
               return;
             }
@@ -2033,46 +2122,69 @@ export default function App() {
     );
   };
 
-  // Sync URL query params with product details (e.g. ?product=prod_1 or ?lp=offer-slug for FB Ad campaigns / Landing pages)
+  // Sync URL pathname & query params with product details (/lp/<slug>, legacy ?lp=, or ?product=prod_1)
   useEffect(() => {
     const handleUrlProductCheck = () => {
       try {
         const urlParams = new URLSearchParams(window.location.search);
-        const lpSlug = urlParams.get('lp') || urlParams.get('landing') || urlParams.get('offer');
+        const { slug: lpSlug, isLegacyQuery } = extractLandingPageRouteParam(
+          window.location.pathname,
+          window.location.search
+        );
         const prodId = urlParams.get('product') || urlParams.get('p') || urlParams.get('id');
 
         const liveProducts = publishedProducts;
 
         if (lpSlug) {
           setActiveLandingPageSlug(lpSlug);
+          activeLandingPageSlugRef.current = lpSlug;
           if (!landingPagesLoaded) {
+            currentViewRef.current = 'landing-page';
             setCurrentView('landing-page');
             return;
           }
           const lpResolution = resolveLandingPageRoute(lpSlug, landingPages, storefrontProducts);
           if (lpResolution.kind === 'active') {
             setActiveLandingPageSlug(lpResolution.page.slug);
+            activeLandingPageSlugRef.current = lpResolution.page.slug;
             setSelectedProductForDetail(lpResolution.product);
+            currentViewRef.current = 'landing-page';
             setCurrentView('landing-page');
+            // Redirect legacy ?lp=<id|slug> (or non-canonical slug) cleanly to /lp/<slug>
+            try {
+              const canonicalPath = buildCanonicalLandingPagePath(
+                lpResolution.page.slug,
+                window.location.search
+              );
+              const currentPathWithSearch = `${window.location.pathname}${window.location.search}`;
+              if (isLegacyQuery || currentPathWithSearch !== canonicalPath) {
+                window.history.replaceState(window.history.state, '', canonicalPath);
+              }
+            } catch {}
             return;
           }
           if (lpResolution.kind === 'unavailable') {
             setActiveLandingPageSlug(lpResolution.page.slug);
+            activeLandingPageSlugRef.current = lpResolution.page.slug;
+            currentViewRef.current = 'landing-page';
             setCurrentView('landing-page');
             return;
           }
           if (lpResolution.kind === 'legacy_product_redirect') {
             setActiveLandingPageSlug('');
+            activeLandingPageSlugRef.current = '';
             setSelectedProductForDetail(lpResolution.product);
+            currentViewRef.current = 'product';
             setCurrentView('product');
             try {
               const redirectUrl = new URL(window.location.href);
+              redirectUrl.pathname = '/';
               redirectUrl.searchParams.delete('lp');
               redirectUrl.searchParams.delete('landing');
               redirectUrl.searchParams.delete('offer');
               redirectUrl.searchParams.set('product', lpResolution.product.id);
               window.history.replaceState(
-                null,
+                window.history.state,
                 '',
                 redirectUrl.pathname + '?' + redirectUrl.searchParams.toString()
               );
@@ -2081,6 +2193,7 @@ export default function App() {
           }
           // Wait for products too before concluding not_found (for legacy redirects)
           if (productsLoaded) {
+            currentViewRef.current = 'landing-page';
             setCurrentView('landing-page');
           }
           return;
@@ -2095,7 +2208,28 @@ export default function App() {
               (p.sku && p.sku.toLowerCase() === prodId.toLowerCase())
           );
           if (matchedProduct) {
+            if (landingPagesLoaded) {
+              const activeLp = findActiveLandingPageForProduct(matchedProduct.id, landingPages);
+              if (activeLp) {
+                const effectiveProduct =
+                  resolveLandingPageEffectiveProduct(activeLp, storefrontProducts) || matchedProduct;
+                setActiveLandingPageSlug(activeLp.slug);
+                activeLandingPageSlugRef.current = activeLp.slug;
+                setSelectedProductForDetail(effectiveProduct);
+                currentViewRef.current = 'landing-page';
+                setCurrentView('landing-page');
+                try {
+                  const canonicalPath = buildCanonicalLandingPagePath(
+                    activeLp.slug,
+                    window.location.search
+                  );
+                  window.history.replaceState(window.history.state, '', canonicalPath);
+                } catch {}
+                return;
+              }
+            }
             setSelectedProductForDetail(matchedProduct);
+            currentViewRef.current = 'product';
             setCurrentView('product');
           }
         }
@@ -2156,7 +2290,10 @@ export default function App() {
         const hash = (window.location.hash || '').toLowerCase();
         const urlParams = new URLSearchParams(window.location.search);
         const prodId = urlParams.get('product') || urlParams.get('p') || urlParams.get('id');
-        const lpSlug = urlParams.get('lp') || urlParams.get('landing') || urlParams.get('offer');
+        const { slug: lpSlug, isLegacyQuery } = extractLandingPageRouteParam(
+          window.location.pathname,
+          window.location.search
+        );
         const urlTag = urlParams.get('tag');
         const urlView = (urlParams.get('view') || '').trim();
 
@@ -2203,14 +2340,25 @@ export default function App() {
             const lpResolution = resolveLandingPageRoute(lpSlug, landingPagesRef.current, productsRef.current);
             if (lpResolution.kind === 'active') {
               setActiveLandingPageSlug(lpResolution.page.slug);
+              activeLandingPageSlugRef.current = lpResolution.page.slug;
               setSelectedProductForDetail(lpResolution.product);
               currentViewRef.current = 'landing-page';
               setCurrentView('landing-page');
+              if (isLegacyQuery) {
+                try {
+                  const canonicalPath = buildCanonicalLandingPagePath(
+                    lpResolution.page.slug,
+                    window.location.search
+                  );
+                  window.history.replaceState(window.history.state, '', canonicalPath);
+                } catch {}
+              }
               restoreNavScroll(snap?.scrollY ?? 0, snap?.mainScrollTop ?? 0);
               return;
             }
             if (lpResolution.kind === 'legacy_product_redirect') {
               setActiveLandingPageSlug('');
+              activeLandingPageSlugRef.current = '';
               setSelectedProductForDetail(lpResolution.product);
               currentViewRef.current = 'product';
               setCurrentView('product');
@@ -2234,6 +2382,26 @@ export default function App() {
               (p.sku && p.sku.toLowerCase() === prodId.toLowerCase())
           );
           if (matchedProduct) {
+            const activeLp = landingPagesLoadedRef.current
+              ? findActiveLandingPageForProduct(matchedProduct.id, landingPagesRef.current)
+              : null;
+            if (activeLp) {
+              const eff = resolveLandingPageEffectiveProduct(activeLp, productsRef.current) || matchedProduct;
+              setActiveLandingPageSlug(activeLp.slug);
+              activeLandingPageSlugRef.current = activeLp.slug;
+              setSelectedProductForDetail(eff);
+              currentViewRef.current = 'landing-page';
+              setCurrentView('landing-page');
+              try {
+                const canonicalPath = buildCanonicalLandingPagePath(
+                  activeLp.slug,
+                  window.location.search
+                );
+                window.history.replaceState(window.history.state, '', canonicalPath);
+              } catch {}
+              restoreNavScroll(snap?.scrollY ?? 0, snap?.mainScrollTop ?? 0);
+              return;
+            }
             setSelectedProductForDetail(matchedProduct);
           }
           currentViewRef.current = 'product';
@@ -2398,7 +2566,32 @@ export default function App() {
     let seedTimer: number | null = null;
 
     const applySettings = (incomingSettings: Partial<SiteSettings>) => {
-      setSiteSettings((prev) => sanitizeSiteSettings({ ...prev, ...incomingSettings }));
+      setSiteSettings((prev) => {
+        const prevPgTs = Date.parse(String(prev.paymentGatewaysUpdatedAt || '')) || 0;
+        const incPgTs = Date.parse(String(incomingSettings.paymentGatewaysUpdatedAt || '')) || 0;
+        const keepPrevGateways =
+          prevPgTs > 0 &&
+          (incPgTs === 0 || prevPgTs > incPgTs) &&
+          Array.isArray(prev.paymentGateways) &&
+          prev.paymentGateways.length > 0;
+
+        const merged = keepPrevGateways
+          ? {
+              ...prev,
+              ...incomingSettings,
+              paymentGateways: prev.paymentGateways,
+              paymentGatewaysUpdatedAt: prev.paymentGatewaysUpdatedAt,
+              bkashNumber: prev.bkashNumber,
+              bkashType: prev.bkashType,
+              nagadNumber: prev.nagadNumber,
+              nagadType: prev.nagadType,
+              rocketNumber: prev.rocketNumber,
+            }
+          : { ...prev, ...incomingSettings };
+        const clean = sanitizeSiteSettings(merged, prev.customLogo);
+        siteSettingsRef.current = clean;
+        return clean;
+      });
     };
 
     // Attach real-time Firestore listeners immediately (Single Source of Truth)
@@ -2413,7 +2606,7 @@ export default function App() {
     const unsubscribeLandingPages = subscribeToLandingPages((liveLandingPages) => {
       landingPagesReceived = true;
       if (isMounted && liveLandingPages) {
-        setLandingPages(liveLandingPages);
+        applyNormalizedLandingPages(liveLandingPages);
         setLandingPagesLoaded(true);
       }
     });
@@ -2461,7 +2654,7 @@ export default function App() {
           getLandingPagesFromDB()
             .then((dbPages) => {
               if (!isMounted) return;
-              if (dbPages) setLandingPages(dbPages);
+              if (dbPages) applyNormalizedLandingPages(dbPages);
               setLandingPagesLoaded(true);
             })
             .catch(() => {
@@ -2499,7 +2692,7 @@ export default function App() {
       if (tasks.length > 0) {
         await Promise.all(tasks);
       }
-    }, 1500);
+    }, 3000);
 
     // Network reconnect handler (replaces unnecessary 10-second full-collection polling)
     const handleSyncOnReconnect = async () => {
@@ -2517,7 +2710,7 @@ export default function App() {
           setProductsLoaded(true);
         }
         if (freshLandingPages) {
-          setLandingPages(freshLandingPages);
+          applyNormalizedLandingPages(freshLandingPages);
           setLandingPagesLoaded(true);
         }
         if (freshSettings) {
@@ -2955,6 +3148,7 @@ export default function App() {
       ...(variantMeta?.variantAttributes && Object.keys(variantMeta.variantAttributes).length > 0
         ? { variantAttributes: variantMeta.variantAttributes }
         : {}),
+      ...(product.isPreOrder ? { isPreOrder: true } : {}),
     };
 
     const clampCartItemStock = (items: OrderItem[]): OrderItem[] =>
@@ -3028,6 +3222,7 @@ export default function App() {
       ...(variantMeta?.variantAttributes && Object.keys(variantMeta.variantAttributes).length > 0
         ? { variantAttributes: variantMeta.variantAttributes }
         : {}),
+      ...(product.isPreOrder ? { isPreOrder: true } : {}),
     };
 
     const maxStock = resolveCartItemMaxStock(singleItem, products);
@@ -3423,7 +3618,14 @@ export default function App() {
         return addresses;
       });
 
-      if (currentCustomer) {
+      const isRealMatchingCustomer = Boolean(
+        currentCustomer &&
+          currentCustomer.id &&
+          !currentCustomer.id.startsWith('staff-cust-') &&
+          currentCustomer.id === newOrder.customerId
+      );
+
+      if (isRealMatchingCustomer && currentCustomer) {
         const currentAddrs = currentCustomer.addresses || currentCustomer.savedAddresses || [];
         const { addresses: updatedAddrs } = addAddressWithoutDuplicates(currentAddrs, orderDeliveryAddr);
         const currentOrderIds = currentCustomer.orderIds || [];
@@ -3433,9 +3635,6 @@ export default function App() {
           addresses: updatedAddrs,
           savedAddresses: updatedAddrs,
           orderIds: updatedOrderIds,
-          totalOrders: (currentCustomer.totalOrders || 0) + 1,
-          ordersCount: ((currentCustomer.ordersCount || currentCustomer.totalOrders) || 0) + 1,
-          totalSpent: (currentCustomer.totalSpent || 0) + newOrder.totalAmount,
           lastOrderDate: newOrder.createdAt,
         };
         setCurrentCustomer(updatedCust);
@@ -3443,15 +3642,17 @@ export default function App() {
         safeSetLocalStorage(getEnvStorageKey('kenax_current_customer'), JSON.stringify(updatedCust));
         saveCustomerToDB(updatedCust).catch((err) => console.warn('Sync customer order address:', err));
       }
-    } else if (currentCustomer) {
+    } else if (
+      currentCustomer &&
+      currentCustomer.id &&
+      !currentCustomer.id.startsWith('staff-cust-') &&
+      currentCustomer.id === newOrder.customerId
+    ) {
       const currentOrderIds = currentCustomer.orderIds || [];
       const updatedOrderIds = currentOrderIds.includes(newOrder.id) ? currentOrderIds : [newOrder.id, ...currentOrderIds];
       const updatedCust: CustomerRecord = {
         ...currentCustomer,
         orderIds: updatedOrderIds,
-        totalOrders: (currentCustomer.totalOrders || 0) + 1,
-        ordersCount: ((currentCustomer.ordersCount || currentCustomer.totalOrders) || 0) + 1,
-        totalSpent: (currentCustomer.totalSpent || 0) + newOrder.totalAmount,
         lastOrderDate: newOrder.createdAt,
       };
       setCurrentCustomer(updatedCust);
@@ -3781,8 +3982,18 @@ export default function App() {
           }
         }
 
+        const orderForTransition: Order = options?.extraUpdates
+          ? {
+              ...existing,
+              ...(options.extraUpdates.items ? { items: options.extraUpdates.items } : {}),
+              ...(options.extraUpdates.returnReason
+                ? { returnReason: options.extraUpdates.returnReason }
+                : {}),
+            }
+          : existing;
+
         const transition = evaluateOrderStockTransition({
-          existingOrder: existing,
+          existingOrder: orderForTransition,
           nextStatus: status,
           products,
           staffId: activeStaffId,
@@ -4296,6 +4507,7 @@ export default function App() {
 
   return (
     <ProductReviewStatsContext.Provider value={reviewStatsByProductId}>
+      <ProductCardDesignContext.Provider value={productCardDesignConfig}>
       <div className="storefront-root min-h-screen bg-[#FAF6F0] text-[#1B1B1B] flex flex-col sf-sans selection:bg-[#0E6B5C] selection:text-white">
       {/* Active Maintenance Mode Banner for Logged-in Staff */}
       {isMaintenanceActive && isStaffUser && (
@@ -4419,334 +4631,75 @@ export default function App() {
                 </div>
               }
             >
-            {/* VIEW: Home */}
+            {/* VIEW: Home — strictly driven by Store Design → হোমপেজ */}
         {currentView === 'home' && (() => {
-          const orderedSections = resolveHomepageSections(siteSettings);
-          const activeSections = orderedSections.filter((s) => !s.removed && s.enabled !== false);
-          const hasExplicitCategoryGrid = orderedSections.some((s) => s.kind === 'category_grid' && !s.removed);
-          const midBanners = resolveMidPromoBannersList(siteSettings).filter((b) => b.enabled !== false);
+          const homeBlocks = resolvePageBlocks('home', siteSettings).filter(
+            (b) => b.enabled !== false
+          );
           const unifiedTrustOn = resolveUnifiedTrustStripEnabled(siteSettings);
+          const firstHeroIdx = homeBlocks.findIndex((b) => b.type === 'hero_slider');
 
           return (
             <div className="space-y-6 md:space-y-12 pb-12">
-              {activeSections.map((sec, secIdx) => {
-                if (sec.kind === 'hero') {
-                  return (
-                    <React.Fragment key={sec.id}>
-                      <HeroBanner
-                        categories={categories}
-                        products={publishedProducts}
-                        onSelectCategory={(cat) => {
-                          handleSelectCategory(cat);
-                          handleNavigate('shop');
-                        }}
-                        onNavigate={handleNavigate}
-                        onOpenProductDetail={handleOpenProductDetail}
-                        heroBanners={siteSettings.heroBanners}
-                        heroTransition={siteSettings.heroTransition}
-                        heroRotationSeconds={siteSettings.heroRotationSeconds}
-                        heroFeatures={siteSettings.heroFeatures}
-                        heroSideBanner={siteSettings.heroSideBanner}
-                        codBannerImage={siteSettings.codBannerImage}
-                        siteName={siteSettings.siteName}
-                        showTrustBadgesStrip={false}
-                        onRecordSlideMetric={handleRecordHeroSlideMetric}
-                      />
-                      {!hasExplicitCategoryGrid && secIdx === 0 && (
-                        <CategoryNav
-                          categories={categories}
-                          products={publishedProducts}
-                          selectedCategory={selectedCategory}
-                          displayStyle={siteSettings.categoryDisplayStyle || 'box'}
-                          onSelectCategory={(cat) => {
-                            handleSelectCategory(cat);
-                            handleNavigate('shop');
-                          }}
-                          onNavigate={handleNavigate}
-                        />
-                      )}
-                    </React.Fragment>
-                  );
-                }
+              {firstHeroIdx === -1 && (
+                <CategoryNav
+                  categories={categories}
+                  products={publishedProducts}
+                  selectedCategory={selectedCategory}
+                  displayStyle={siteSettings.categoryDisplayStyle || 'box'}
+                  onSelectCategory={(cat) => {
+                    handleSelectCategory(cat);
+                    handleNavigate('shop');
+                  }}
+                  onNavigate={handleNavigate}
+                />
+              )}
 
-                if (sec.kind === 'top_offer_bar') {
-                  // Top offer bar is rendered at the top of Header when at the top; if reordered into the body (secIdx > 1), render an inline offer strip here too
-                  if (secIdx <= 1 || !siteSettings.announcementBarText?.trim()) return null;
-                  return (
-                    <div
-                      key={sec.id}
-                      className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"
-                    >
-                      <div
-                        className="rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold text-white text-center"
-                        style={{ backgroundColor: siteSettings.announcementBarBgColor || '#0E6B5C' }}
-                      >
-                        {siteSettings.announcementBarText}
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (sec.kind === 'promo_grid') {
-                  return (
-                    <PromoGrid
-                      key={sec.id}
-                      promoGridSettings={siteSettings.promoGrid}
-                      promoBanners={siteSettings.promoBanners}
-                      products={publishedProducts}
-                      onSelectCategory={(cat) => {
-                        handleSelectCategory(cat);
-                        handleNavigate('shop');
-                      }}
-                      onNavigate={handleNavigate}
-                      onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
-                    />
-                  );
-                }
-
-                if (sec.kind === 'slider_1') {
-                  return (
-                    <TabbedProductSliderSection
-                      key={sec.id}
-                      sectionKey="section1"
-                      tabs={SECTION_1_TABS}
-                      sectionConfig={siteSettings.homeSliderSections?.section1}
-                      products={publishedProducts}
-                      wishlist={wishlist}
-                      reviewStatsByProductId={reviewStatsByProductId}
-                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
-                      currentRole={currentRole}
-                      isLoggedIn={Boolean(currentCustomer)}
-                      onAddToCart={handleAddToCart}
-                      onBuyNow={handleBuyNow}
-                      onQuickView={handleOpenProductDetail}
-                      onToggleWishlist={handleToggleWishlist}
-                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-                      onViewAllCollection={handleOpenHomeCollectionInShop}
-                    />
-                  );
-                }
-
-                if (sec.kind === 'mid_promo') {
-                  if (sec.customBanner) {
-                    return (
-                      <FlashSaleBanner
-                        key={sec.id}
-                        settings={sec.customBanner}
-                        products={publishedProducts}
-                        onNavigateToShop={() => handleSelectCategory('All', 'All', 'All')}
-                        onNavigate={handleNavigate}
-                        onSelectCategory={(cat) => handleSelectCategory(cat)}
-                        onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
-                        onCopyCoupon={(code) => handleApplyCoupon(code, true)}
-                      />
-                    );
-                  }
-                  return (
-                    <React.Fragment key={sec.id}>
-                      {midBanners.map((bannerItem) => (
-                        <FlashSaleBanner
-                          key={bannerItem.id}
-                          settings={bannerItem}
-                          products={publishedProducts}
-                          onNavigateToShop={() => handleSelectCategory('All', 'All', 'All')}
-                          onNavigate={handleNavigate}
-                          onSelectCategory={(cat) => handleSelectCategory(cat)}
-                          onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
-                          onCopyCoupon={(code) => handleApplyCoupon(code, true)}
-                        />
-                      ))}
-                    </React.Fragment>
-                  );
-                }
-
-                if (sec.kind === 'slider_2') {
-                  return (
-                    <TabbedProductSliderSection
-                      key={sec.id}
-                      sectionKey="section2"
-                      tabs={SECTION_2_TABS}
-                      sectionConfig={siteSettings.homeSliderSections?.section2}
-                      products={publishedProducts}
-                      wishlist={wishlist}
-                      reviewStatsByProductId={reviewStatsByProductId}
-                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
-                      currentRole={currentRole}
-                      isLoggedIn={Boolean(currentCustomer)}
-                      onAddToCart={handleAddToCart}
-                      onBuyNow={handleBuyNow}
-                      onQuickView={handleOpenProductDetail}
-                      onToggleWishlist={handleToggleWishlist}
-                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-                      onViewAllCollection={handleOpenHomeCollectionInShop}
-                    />
-                  );
-                }
-
-                if (sec.kind === 'trust_strip') {
-                  if (!unifiedTrustOn) return null;
-                  return (
-                    <section key={sec.id} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-                      <div
-                        data-testid="homepage-trust-badges-strip"
-                        className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
-                      >
-                        {[
-                          { id: 'cod', text: 'সারাদেশে ক্যাশ অন ডেলিভারি' },
-                          { id: 'return', text: '৭ দিনে সহজ রিটার্ন' },
-                          { id: 'genuine', text: '১০০% আসল পণ্য' },
-                          { id: 'safe', text: 'নিরাপদ পেমেন্ট' },
-                        ].map((item) => (
-                          <div
-                            key={item.id}
-                            className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white border border-[#EDE7DD]"
-                          >
-                            <span className="w-2 h-2 rounded-full bg-[#0E6B5C] shrink-0" />
-                            <span className="text-xs sm:text-[13px] font-medium text-[#1B1B1B] leading-snug">
-                              {item.text}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  );
-                }
-
-                if (sec.kind === 'recently_viewed') {
-                  return (
-                    <RecentlyViewedHomeStrip
-                      key={sec.id}
-                      enabled={siteSettings.homeSliderSections?.showRecentlyViewedOnHome !== false}
-                      products={publishedProducts}
-                      wishlist={wishlist}
-                      reviewStatsByProductId={reviewStatsByProductId}
-                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
-                      currentRole={currentRole}
-                      isLoggedIn={Boolean(currentCustomer)}
-                      onAddToCart={handleAddToCart}
-                      onBuyNow={handleBuyNow}
-                      onQuickView={handleOpenProductDetail}
-                      onToggleWishlist={handleToggleWishlist}
-                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-                    />
-                  );
-                }
-
-                if (sec.kind === 'category_grid') {
-                  return (
+              {homeBlocks.map((block, idx) => (
+                <React.Fragment key={block.id}>
+                  <StorefrontContentBlock
+                    block={block}
+                    siteSettings={siteSettings}
+                    products={publishedProducts}
+                    categories={categories}
+                    orders={orders}
+                    coupons={INITIAL_COUPONS}
+                    wishlist={wishlist}
+                    reviewStatsByProductId={reviewStatsByProductId}
+                    currentRole={currentRole}
+                    isLoggedIn={Boolean(currentCustomer)}
+                    onSelectCategory={(cat) => {
+                      handleSelectCategory(cat);
+                      handleNavigate('shop');
+                    }}
+                    onNavigate={(view) => handleNavigate(view as any)}
+                    onOpenProductDetail={handleOpenProductDetail}
+                    onAddToCart={handleAddToCart}
+                    onBuyNow={handleBuyNow}
+                    onToggleWishlist={handleToggleWishlist}
+                    onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                    onViewAllCollection={handleOpenHomeCollectionInShop}
+                    onViewAllSliderSection={handleOpenProductSliderViewAll}
+                    onCopyCoupon={(code) => handleApplyCoupon(code, true)}
+                    onRecordSlideMetric={handleRecordHeroSlideMetric}
+                    suppressNativeTopOfferBar={idx <= 1}
+                    showTrustBadgesOnHero={unifiedTrustOn && idx === firstHeroIdx}
+                  />
+                  {idx === firstHeroIdx && (
                     <CategoryNav
-                      key={sec.id}
                       categories={categories}
                       products={publishedProducts}
                       selectedCategory={selectedCategory}
-                      displayStyle={sec.customCategoryGrid?.displayStyle || siteSettings.categoryDisplayStyle || 'box'}
+                      displayStyle={siteSettings.categoryDisplayStyle || 'box'}
                       onSelectCategory={(cat) => {
                         handleSelectCategory(cat);
                         handleNavigate('shop');
                       }}
                       onNavigate={handleNavigate}
                     />
-                  );
-                }
-
-                if (sec.kind === 'custom_banner' && sec.customBanner) {
-                  return (
-                    <FlashSaleBanner
-                      key={sec.id}
-                      settings={sec.customBanner}
-                      products={publishedProducts}
-                      onNavigateToShop={() => handleSelectCategory('All', 'All', 'All')}
-                      onNavigate={handleNavigate}
-                      onSelectCategory={(cat) => handleSelectCategory(cat)}
-                      onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
-                      onCopyCoupon={(code) => handleApplyCoupon(code, true)}
-                    />
-                  );
-                }
-
-                if (sec.kind === 'custom_slider') {
-                  const cfg = sec.customSlider;
-                  return (
-                    <TabbedProductSliderSection
-                      key={sec.id}
-                      sectionKey="section1"
-                      tabs={SECTION_1_TABS}
-                      sectionConfig={{
-                        enabled: true,
-                        titleBn: cfg?.title || sec.nameBn || 'পণ্য স্লাইডার',
-                        titleEn: cfg?.title || sec.nameBn || 'Product Slider',
-                      }}
-                      products={
-                        cfg?.categoryFilter && cfg.categoryFilter !== 'All'
-                          ? publishedProducts.filter((p) => p.category === cfg.categoryFilter)
-                          : publishedProducts
-                      }
-                      wishlist={wishlist}
-                      reviewStatsByProductId={reviewStatsByProductId}
-                      lowStockThreshold={siteSettings.lowStockThreshold ?? 5}
-                      currentRole={currentRole}
-                      isLoggedIn={Boolean(currentCustomer)}
-                      onAddToCart={handleAddToCart}
-                      onBuyNow={handleBuyNow}
-                      onQuickView={handleOpenProductDetail}
-                      onToggleWishlist={handleToggleWishlist}
-                      onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
-                      onViewAllCollection={handleOpenHomeCollectionInShop}
-                    />
-                  );
-                }
-
-                if (sec.kind === 'image_text') {
-                  const it = sec.customImageText || {
-                    title: sec.nameBn || 'কালেকশন হাইলাইট',
-                    body: '',
-                    image: '',
-                    imageSide: 'left' as const,
-                    buttonText: 'শপ দেখুন',
-                    buttonLink: 'shop',
-                  };
-                  return (
-                    <section key={sec.id} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-                      <div className="bg-white rounded-2xl border border-[#EDE7DD] overflow-hidden grid grid-cols-1 md:grid-cols-12 items-center">
-                        <div className={`md:col-span-6 ${it.imageSide === 'right' ? 'md:order-2' : ''}`}>
-                          {it.image ? (
-                            <img
-                              src={it.image}
-                              alt={it.title}
-                              className="w-full h-64 md:h-80 object-cover"
-                            />
-                          ) : (
-                            <div className="w-full h-64 md:h-80 bg-[#FFF9EC] flex items-center justify-center text-[#0F766E] font-bold">
-                              {it.title}
-                            </div>
-                          )}
-                        </div>
-                        <div className={`md:col-span-6 p-6 sm:p-8 space-y-4 ${it.imageSide === 'right' ? 'md:order-1' : ''}`}>
-                          <h2 className="sf-serif text-xl sm:text-2xl font-bold text-[#1B1B1B]">
-                            {it.title}
-                          </h2>
-                          {it.body && (
-                            <p className="text-sm text-[#5C5A57] leading-relaxed">
-                              {it.body}
-                            </p>
-                          )}
-                          {it.buttonText && (
-                            <button
-                              type="button"
-                              onClick={() => handleNavigate('shop')}
-                              className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-bold cursor-pointer"
-                            >
-                              {it.buttonText}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </section>
-                  );
-                }
-
-                return null;
-              })}
+                  )}
+                </React.Fragment>
+              ))}
 
             {/* Why Shop at KenaX BD — 3 Real-Photo Editorial Cards */}
             <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -4897,12 +4850,15 @@ export default function App() {
           />
         )}
 
-        {/* VIEW: Dedicated Landing Page for Facebook Ads / Direct Campaigns (?lp=slug) */}
+        {/* VIEW: Dedicated Landing Page (/lp/<slug> & legacy ?lp=<id|slug>) */}
         {(currentView === 'landing-page' || currentView === 'lp') && (() => {
           const urlSlug = (() => {
             try {
-              const p = new URLSearchParams(window.location.search);
-              return (p.get('lp') || p.get('landing') || p.get('offer') || activeLandingPageSlug || '').trim();
+              const extracted = extractLandingPageRouteParam(
+                window.location.pathname,
+                window.location.search
+              ).slug;
+              return (extracted || activeLandingPageSlug || '').trim();
             } catch {
               return activeLandingPageSlug;
             }
@@ -4921,7 +4877,7 @@ export default function App() {
                 fallback={
                   <div className="min-h-[60vh] flex items-center justify-center p-6">
                     <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-sm">
-                      <h2 className="text-xl font-bold text-slate-900 mb-2">এই পেজটি এখন পাওয়া যাচ্ছে না</h2>
+                      <h2 className="text-xl font-bold text-slate-900 mb-2">{LANDING_PAGE_UNAVAILABLE_MESSAGE_BN}</h2>
                       <p className="text-sm text-slate-600 mb-6">
                         দুঃখিত, এই অফার পেজটি লোড করা যায়নি। আমাদের হোম পেজ থেকে সব পণ্য দেখতে পারেন।
                       </p>
@@ -4961,14 +4917,11 @@ export default function App() {
               fallback={
                 <div className="min-h-[60vh] flex items-center justify-center p-6">
                   <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-sm">
-                    <h2 className="text-xl font-bold text-slate-900 mb-2">এই পেজটি এখন পাওয়া যাচ্ছে না</h2>
-                    <p className="text-sm text-slate-600 mb-6">
-                      দুঃখিত, এই অফার পেজটি বর্তমানে চালু নেই বা খুঁজে পাওয়া যায়নি।
-                    </p>
+                    <h2 className="text-xl font-bold text-slate-900 mb-2">{LANDING_PAGE_UNAVAILABLE_MESSAGE_BN}</h2>
                     <button
                       type="button"
                       onClick={() => handleNavigate('home')}
-                      className="px-6 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm cursor-pointer"
+                      className="mt-4 px-6 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm cursor-pointer"
                     >
                       হোম পেজে ফিরুন
                     </button>
@@ -4985,13 +4938,13 @@ export default function App() {
                   reasonBn:
                     lpResolution.kind === 'unavailable'
                       ? lpResolution.reasonBn
-                      : 'দুঃখিত, এই অফার পেজটি বর্তমানে চালু নেই বা খুঁজে পাওয়া যায়নি।',
+                      : LANDING_PAGE_UNAVAILABLE_MESSAGE_BN,
                   linkedStoreProduct:
                     lpResolution.kind === 'unavailable'
                       ? lpResolution.linkedStoreProduct
                       : null,
                 }}
-                onSelectProduct={(p) => handleOpenProductDetail(p)}
+                onSelectProduct={(p) => handleOpenProductDetail(p, true)}
                 onBackToStore={() => handleNavigate('home')}
                 onOpenPolicy={(slug) => handleOpenPolicy(slug)}
               />
@@ -5025,11 +4978,45 @@ export default function App() {
             resolvedProduct = selectedProductForDetail;
           }
 
+          if (resolvedProduct && !landingPagesLoaded) {
+            return (
+              <div className="min-h-[60vh] flex items-center justify-center py-12">
+                <div className="w-8 h-8 border-4 border-[#0F766E] border-t-transparent rounded-full animate-spin" />
+              </div>
+            );
+          }
+
           if (resolvedProduct) {
+            const boundActiveLp = findActiveLandingPageForProduct(resolvedProduct.id, landingPages);
+            if (boundActiveLp) {
+              const effectiveLpProduct =
+                resolveLandingPageEffectiveProduct(boundActiveLp, storefrontProducts) || resolvedProduct;
+              return (
+                <ProductLandingPageView
+                  landingPage={boundActiveLp}
+                  product={effectiveLpProduct}
+                  allProducts={publishedProducts}
+                  variantTypes={variantTypes}
+                  siteSettings={siteSettings}
+                  onSelectProduct={(p) => handleOpenProductDetail(p)}
+                  onAddToCart={(p, qty, variant, customImg, variantMeta) =>
+                    handleAddToCart(p, qty, variant, customImg, variantMeta)
+                  }
+                  onBuyNow={(p, qty, variant, customImg, variantMeta) =>
+                    handleBuyNow(p, qty, variant, customImg, 'landing_page', variantMeta)
+                  }
+                  onOrderPlaced={handleOrderPlaced}
+                  onBackToStore={() => handleNavigate('home')}
+                  onOpenPolicy={(slug) => handleOpenPolicy(slug)}
+                />
+              );
+            }
             return (
               <ProductPageView
                 product={resolvedProduct}
                 allProducts={publishedProducts}
+                categories={categories}
+                coupons={INITIAL_COUPONS}
                 variantTypes={variantTypes}
                 onSelectProduct={(p) => handleOpenProductDetail(p)}
                 onAddToCart={(p, qty, variant, customImg, variantMeta) => handleAddToCart(p, qty, variant, customImg, variantMeta)}
@@ -5044,6 +5031,7 @@ export default function App() {
                 onSelectCategory={(cat, subcat) => {
                   handleSelectCategory(cat, subcat || 'All');
                 }}
+                onCopyCoupon={(code) => handleApplyCoupon(code, true)}
                 insideDhakaFee={siteSettings.insideDhakaDeliveryFee}
                 outsideDhakaFee={siteSettings.outsideDhakaDeliveryFee}
                 orders={orders}
@@ -5098,6 +5086,18 @@ export default function App() {
             initialOrder={selectedTrackOrder}
             currentCustomer={currentCustomer}
             siteSettings={siteSettings}
+            products={publishedProducts}
+            categories={categories}
+            wishlist={wishlist}
+            onNavigate={(view) => handleNavigate(view as any)}
+            onSelectCategory={(cat) => {
+              handleSelectCategory(cat, 'All', 'All');
+              handleNavigate('shop');
+            }}
+            onOpenProductDetail={handleOpenProductDetail}
+            onAddToCart={handleAddToCart}
+            onBuyNow={(prod, qty, variant, img) => handleBuyNow(prod, qty || 1, variant, img)}
+            onToggleWishlist={handleToggleWishlist}
             onNavigateShop={() => handleNavigate('shop')}
             onNavigateHome={() => handleNavigate('home')}
             onSelectTrackOrder={(order) => setSelectedTrackOrder(order)}
@@ -5173,17 +5173,38 @@ export default function App() {
         {/* VIEW: About Us */}
         {currentView === 'about' && (
           <AboutView
-            onNavigate={(view) => handleNavigate(view)}
+            onNavigate={(view) => handleNavigate(view as any)}
             onSelectCategory={(cat) => handleSelectCategory(cat, 'All', 'All')}
             onOpenPolicy={handleOpenPolicy}
+            onOpenProductDetail={handleOpenProductDetail}
+            onAddToCart={handleAddToCart}
+            onBuyNow={(prod, qty, variant, img) => handleBuyNow(prod, qty || 1, variant, img)}
+            onToggleWishlist={handleToggleWishlist}
             products={publishedProducts}
             categories={categories}
+            wishlist={wishlist}
             siteSettings={siteSettings}
           />
         )}
 
         {/* VIEW: Contact */}
-        {currentView === 'contact' && <ContactView siteSettings={siteSettings} />}
+        {currentView === 'contact' && (
+          <ContactView
+            siteSettings={siteSettings}
+            products={publishedProducts}
+            categories={categories}
+            wishlist={wishlist}
+            onNavigate={(view) => handleNavigate(view as any)}
+            onSelectCategory={(cat) => {
+              handleSelectCategory(cat, 'All', 'All');
+              handleNavigate('shop');
+            }}
+            onOpenProductDetail={handleOpenProductDetail}
+            onAddToCart={handleAddToCart}
+            onBuyNow={(prod, qty, variant, img) => handleBuyNow(prod, qty || 1, variant, img)}
+            onToggleWishlist={handleToggleWishlist}
+          />
+        )}
 
         {/* VIEW: Help Center & Policies (Privacy Policy, Terms of Service, Refund Policy, FAQ & Help) */}
         {(currentView === 'policy' ||
@@ -5300,6 +5321,19 @@ export default function App() {
           <OrderSuccessPageView
             order={justPlacedOrder}
             currentCustomer={currentCustomer}
+            siteSettings={siteSettings}
+            products={publishedProducts}
+            categories={categories}
+            wishlist={wishlist}
+            onNavigate={(view) => handleNavigate(view as any)}
+            onSelectCategory={(cat) => {
+              handleSelectCategory(cat, 'All', 'All');
+              handleNavigate('shop');
+            }}
+            onOpenProductDetail={handleOpenProductDetail}
+            onAddToCart={handleAddToCart}
+            onBuyNow={(prod, qty, variant, img) => handleBuyNow(prod, qty || 1, variant, img)}
+            onToggleWishlist={handleToggleWishlist}
             onCustomerClaimed={(claimedCustomer) => {
               setCurrentCustomer(claimedCustomer);
               try {
@@ -5563,11 +5597,14 @@ export default function App() {
         <MobileBottomNav
           currentView={currentView}
           cartCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
+          wishlistCount={wishlist.length}
           currentCustomer={currentCustomer}
           currentStaff={currentStaff}
           isCartOpen={isCartOpen}
+          siteSettings={siteSettings}
           onNavigate={handleNavigate}
           onOpenCart={() => setIsCartOpen(true)}
+          onOpenWishlist={() => handleNavigate('customer-dashboard', 'wishlist')}
           onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
           searchQuery={searchQuery}
           setSearchQuery={setSearchQuery}
@@ -5661,6 +5698,7 @@ export default function App() {
         </div>
       )}
     </div>
+      </ProductCardDesignContext.Provider>
     </ProductReviewStatsContext.Provider>
   );
 }

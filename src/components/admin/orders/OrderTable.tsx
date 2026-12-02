@@ -368,7 +368,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
       case 'courier':
         return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Courier</th>;
       case 'tracking_number':
-        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Tracking ID</th>;
+        return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Courier Tracking ID</th>;
       case 'products':
         return <th key={colId} className="py-2.5 px-2 whitespace-nowrap">Product</th>;
       case 'payment_method':
@@ -432,7 +432,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
           </span>
         </div>
       )}
-      <table className="w-full text-left border-collapse">
+      <table className="w-full min-w-max text-left border-collapse">
         <thead>
           <tr className="bg-slate-50/80 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[11.5px] font-medium text-slate-600 dark:text-slate-400">
             <th className="w-9 py-2.5 pl-3.5 pr-1.5">
@@ -602,6 +602,17 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                             {isTestOrd && (
                               <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-[#F2A007]/20 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 border border-[#F2A007]/40 text-[9.5px] font-bold shrink-0">
                                 টেস্ট
+                              </span>
+                            )}
+                            {Boolean(
+                              order.isPreOrder ||
+                                (Array.isArray(order.items) && order.items.some((i) => i?.isPreOrder))
+                            ) && (
+                              <span
+                                data-testid="admin-order-list-preorder-badge"
+                                className="inline-flex items-center px-1.5 py-0.2 rounded border border-[#0F766E] text-[#0F766E] bg-white dark:bg-slate-900 text-[9.5px] font-bold shrink-0"
+                              >
+                                প্রি অর্ডার
                               </span>
                             )}
                             {riskInfo.isNotable && (
@@ -784,14 +795,14 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                 case 'courier':
                   return (
                     <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap text-xs text-slate-700 dark:text-slate-300">
-                      {order.courierName || '—'}
+                      {order.courierName || (order as any).courier || '—'}
                     </td>
                   );
 
                 case 'tracking_number':
                   return (
                     <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap text-xs font-mono text-slate-700 dark:text-slate-300">
-                      {order.trackingNumber || '—'}
+                      {order.trackingNumber || order.courierTrackingCode || order.courierConsignmentId || order.courierOrderId || '—'}
                     </td>
                   );
 

@@ -69,6 +69,7 @@ import {
   toBanglaDigits,
   validateLandingPageSlug,
 } from '../../lib/landingPageHelpers';
+import { findActiveLandingPageForProduct } from '../../lib/landingPageRouteUtils';
 import { compressImage } from '../../lib/firebase';
 import { fetchGatedTabs, type GatedTabsSnapshot } from '../../lib/integrationsApiClient';
 import { hasPermission } from '../../lib/permissions';
@@ -330,7 +331,15 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
   const [draft, setDraft] = useState<LandingPageRecord | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [designSlugError, setDesignSlugError] = useState<string | null>(null);
+  const [isSlugUnlocked, setIsSlugUnlocked] = useState(false);
   const designSlugInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeConflictModal, setActiveConflictModal] = useState<{
+    targetPage: LandingPageRecord;
+    existingActivePage: LandingPageRecord;
+    productName: string;
+    mode: 'activate' | 'save' | 'create';
+  } | null>(null);
+  const [isResolvingConflict, setIsResolvingConflict] = useState(false);
   const [similarProductSearch, setSimilarProductSearch] = useState('');
   const [gatedTabs, setGatedTabs] = useState<GatedTabsSnapshot['gatedTabs'] | null>(null);
 
@@ -456,6 +465,7 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
   // Sync draft when switching selected page or tab
   useEffect(() => {
     setDesignSlugError(null);
+    setIsSlugUnlocked(false);
     if (selectedPage) {
       setDraft(JSON.parse(JSON.stringify(selectedPage)));
     } else {
@@ -606,43 +616,62 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
       }
     }
 
+    const resolveProductDisplayName = (prodId?: string) => {
+      const p = products.find((item) => item.id === prodId);
+      return p?.banglaName || p?.name || 'এই পণ্য';
+    };
+
+    const draftPage = getDefaultLandingPageDraft({
+      name: trimmedName,
+      slug: slugCheck.normalizedSlug,
+      productSource: newProductSource,
+      storeProduct: storeProd || null,
+      standaloneProduct:
+        newProductSource === 'standalone'
+          ? {
+              name: standaloneName.trim(),
+              banglaName: standaloneName.trim(),
+              description: standaloneDescription.trim(),
+              photos: standalonePhotos,
+              price: Math.max(0, Number(standalonePrice) || 0),
+              oldPrice:
+                Number(standaloneOldPrice) > Number(standalonePrice)
+                  ? Number(standaloneOldPrice)
+                  : undefined,
+              variants: standaloneVariants,
+              stockText: standaloneStockText.trim() || undefined,
+            }
+          : undefined,
+    });
+
+    if (newProductSource === 'store' && storeProd) {
+      const existingActive = findActiveLandingPageForProduct(storeProd.id, landingPages);
+      if (existingActive) {
+        setActiveConflictModal({
+          targetPage: draftPage,
+          existingActivePage: existingActive,
+          productName: resolveProductDisplayName(storeProd.id),
+          mode: 'create',
+        });
+        return;
+      }
+    }
+
     setIsCreating(true);
     try {
-      const draftPage = getDefaultLandingPageDraft({
-        name: trimmedName,
-        slug: slugCheck.normalizedSlug,
-        productSource: newProductSource,
-        storeProduct: storeProd || null,
-        standaloneProduct:
-          newProductSource === 'standalone'
-            ? {
-                name: standaloneName.trim(),
-                banglaName: standaloneName.trim(),
-                description: standaloneDescription.trim(),
-                photos: standalonePhotos,
-                price: Math.max(0, Number(standalonePrice) || 0),
-                oldPrice:
-                  Number(standaloneOldPrice) > Number(standalonePrice)
-                    ? Number(standaloneOldPrice)
-                    : undefined,
-                variants: standaloneVariants,
-                stockText: standaloneStockText.trim() || undefined,
-              }
-            : undefined,
-      });
-
       const saved = await Promise.resolve(onSaveLandingPage(draftPage));
       const finalRecord = (saved && typeof saved === 'object' ? saved : draftPage) as LandingPageRecord;
       onRecordAudit?.(
         'Landing Page Created',
         'landing_pages',
         finalRecord.id,
-        `Created landing page "${finalRecord.name}" (?lp=${finalRecord.slug})`
+        `Created landing page "${finalRecord.name}" (/lp/${finalRecord.slug})`
       );
       setIsCreateModalOpen(false);
       resetCreateForm();
       openLandingPageEditor(finalRecord.id, 'design');
       setDraft(JSON.parse(JSON.stringify(finalRecord)));
+      setIsSlugUnlocked(false);
       showToast('নতুন ল্যান্ডিং পেজ তৈরি হয়েছে');
     } catch (err: any) {
       setCreateError(err?.message || 'পেজ তৈরি করা যায়নি — আবার চেষ্টা করুন।');
@@ -653,6 +682,19 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
 
   const handleToggleStatus = async (lp: LandingPageRecord) => {
     const nextStatus: LandingPageStatus = lp.status === 'active' ? 'closed' : 'active';
+    if (nextStatus === 'active' && lp.productSource === 'store' && lp.productId) {
+      const existingActive = findActiveLandingPageForProduct(lp.productId, landingPages, lp.id);
+      if (existingActive) {
+        const linkedProd = products.find((p) => p.id === lp.productId);
+        setActiveConflictModal({
+          targetPage: { ...lp, status: 'active' },
+          existingActivePage: existingActive,
+          productName: linkedProd?.banglaName || linkedProd?.name || 'এই পণ্য',
+          mode: 'activate',
+        });
+        return;
+      }
+    }
     const updated: LandingPageRecord = {
       ...lp,
       status: nextStatus,
@@ -667,6 +709,95 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
       `Set landing page "${lp.name}" to ${nextStatus}`
     );
     showToast(nextStatus === 'active' ? 'পেজ এখন লাইভ' : 'পেজ বন্ধ করা হয়েছে');
+  };
+
+  const handleResolveActiveConflict = async (choice: 'keep_existing' | 'activate_target') => {
+    if (!activeConflictModal) return;
+    const { targetPage, existingActivePage, mode } = activeConflictModal;
+    setIsResolvingConflict(true);
+    try {
+      const nowIso = new Date().toISOString();
+      if (choice === 'keep_existing') {
+        if (mode === 'create') {
+          const draftRecord: LandingPageRecord = {
+            ...targetPage,
+            status: 'draft',
+            updatedAt: nowIso,
+          };
+          const saved = await Promise.resolve(onSaveLandingPage(draftRecord));
+          const finalRecord = (saved && typeof saved === 'object' ? saved : draftRecord) as LandingPageRecord;
+          onRecordAudit?.(
+            'Landing Page Created',
+            'landing_pages',
+            finalRecord.id,
+            `Created draft landing page "${finalRecord.name}" (/lp/${finalRecord.slug}); kept "${existingActivePage.name}" active`
+          );
+          setIsCreateModalOpen(false);
+          resetCreateForm();
+          openLandingPageEditor(finalRecord.id, 'design');
+          setDraft(JSON.parse(JSON.stringify(finalRecord)));
+          setIsSlugUnlocked(false);
+          showToast('নতুন পেজ ড্রাফট হিসেবে তৈরি হয়েছে — আগের পেজ চালু আছে');
+        } else if (mode === 'save') {
+          const pausedTarget: LandingPageRecord = {
+            ...targetPage,
+            status: 'closed',
+            updatedAt: nowIso,
+          };
+          await Promise.resolve(onSaveLandingPage(pausedTarget));
+          if (draft?.id === pausedTarget.id) {
+            setDraft(JSON.parse(JSON.stringify(pausedTarget)));
+            setIsSlugUnlocked(false);
+          }
+          showToast('আগের পেজ চালু রাখা হয়েছে');
+        }
+        setActiveConflictModal(null);
+        return;
+      }
+
+      // choice === 'activate_target': deactivate existing active page first so two active pages are impossible
+      const closedExisting: LandingPageRecord = {
+        ...existingActivePage,
+        status: 'closed',
+        updatedAt: nowIso,
+      };
+      await Promise.resolve(onSaveLandingPage(closedExisting));
+
+      const activatedTarget: LandingPageRecord = {
+        ...targetPage,
+        status: 'active',
+        updatedAt: nowIso,
+      };
+      const savedTarget = await Promise.resolve(onSaveLandingPage(activatedTarget));
+      const finalRecord = (
+        savedTarget && typeof savedTarget === 'object' ? savedTarget : activatedTarget
+      ) as LandingPageRecord;
+
+      onRecordAudit?.(
+        'Landing Page Activated (Replaced Previous)',
+        'landing_pages',
+        finalRecord.id,
+        `Activated "${finalRecord.name}" (/lp/${finalRecord.slug}) and paused "${existingActivePage.name}"`
+      );
+
+      if (mode === 'create') {
+        setIsCreateModalOpen(false);
+        resetCreateForm();
+        openLandingPageEditor(finalRecord.id, 'design');
+        setDraft(JSON.parse(JSON.stringify(finalRecord)));
+        setIsSlugUnlocked(false);
+      } else if (draft?.id === finalRecord.id) {
+        setDraft(JSON.parse(JSON.stringify(finalRecord)));
+        setIsSlugUnlocked(false);
+      }
+
+      setActiveConflictModal(null);
+      showToast(`"${finalRecord.name}" চালু হয়েছে এবং আগের পেজ বন্ধ করা হয়েছে`);
+    } catch (err: any) {
+      showToast(err?.message || 'পরিবর্তন সংরক্ষণ করা যায়নি', 'error');
+    } finally {
+      setIsResolvingConflict(false);
+    }
   };
 
   const handleDuplicatePage = async (lp: LandingPageRecord) => {
@@ -828,28 +959,53 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
     if (!draft) return;
     const slugCheck = validateLandingPageSlug(draft.slug, landingPages, draft.id);
     if (!slugCheck.valid) {
-      const msg = slugCheck.errorBn || 'পাবলিক লিংক (?lp=) সঠিক নয়।';
+      const msg = slugCheck.errorBn || 'স্লাগ (/lp/) সঠিক নয়।';
       setDesignSlugError(msg);
       showToast(msg, 'error');
-      designSlugInputRef.current?.focus();
-      designSlugInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setIsSlugUnlocked(true);
+      window.setTimeout(() => {
+        designSlugInputRef.current?.focus();
+        designSlugInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 0);
       return;
     }
     setDesignSlugError(null);
+    const normalizedDraft: LandingPageRecord = {
+      ...draft,
+      slug: slugCheck.normalizedSlug,
+      updatedAt: new Date().toISOString(),
+    };
+    if (
+      normalizedDraft.status === 'active' &&
+      normalizedDraft.productSource === 'store' &&
+      normalizedDraft.productId
+    ) {
+      const existingActive = findActiveLandingPageForProduct(
+        normalizedDraft.productId,
+        landingPages,
+        normalizedDraft.id
+      );
+      if (existingActive) {
+        const linkedProd = products.find((p) => p.id === normalizedDraft.productId);
+        setActiveConflictModal({
+          targetPage: normalizedDraft,
+          existingActivePage: existingActive,
+          productName: linkedProd?.banglaName || linkedProd?.name || 'এই পণ্য',
+          mode: 'save',
+        });
+        return;
+      }
+    }
     setIsSavingDraft(true);
     try {
-      const normalizedDraft: LandingPageRecord = {
-        ...draft,
-        slug: slugCheck.normalizedSlug,
-        updatedAt: new Date().toISOString(),
-      };
       await Promise.resolve(onSaveLandingPage(normalizedDraft));
       setDraft(JSON.parse(JSON.stringify(normalizedDraft)));
+      setIsSlugUnlocked(false);
       onRecordAudit?.(
         'Landing Page Design Saved',
         'landing_pages',
         normalizedDraft.id,
-        `Updated landing page "${normalizedDraft.name}"`
+        `Updated landing page "${normalizedDraft.name}" (/lp/${normalizedDraft.slug})`
       );
       showToast('ডিজাইন সংরক্ষণ হয়েছে');
     } catch (err: any) {
@@ -884,6 +1040,56 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
       </div>
     );
   }
+
+  const activeConflictModalNode = activeConflictModal ? (
+    <div className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 border border-slate-200 shadow-2xl">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+            <AlertCircle className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <h2 className="text-base font-extrabold text-slate-900">
+              একই পণ্যে দুটি চালু ল্যান্ডিং পেজ রাখা যাবে না
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              "{activeConflictModal.productName}" পণ্যের জন্য "{activeConflictModal.existingActivePage.name}" পেজটি ইতিমধ্যে চালু আছে। কোন পেজটি চালু রাখতে চান?
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-col gap-2 pt-1">
+          <button
+            type="button"
+            disabled={isResolvingConflict}
+            onClick={() => handleResolveActiveConflict('activate_target')}
+            className="w-full h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+          >
+            {isResolvingConflict
+              ? 'পরিবর্তন হচ্ছে...'
+              : `"${activeConflictModal.targetPage.name}" চালু করুন (আগেরটি বন্ধ হবে)`}
+          </button>
+          <button
+            type="button"
+            disabled={isResolvingConflict}
+            onClick={() => handleResolveActiveConflict('keep_existing')}
+            className="w-full h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-60"
+          >
+            {activeConflictModal.mode === 'create'
+              ? `"${activeConflictModal.existingActivePage.name}" চালু রাখুন (নতুনটি ড্রাফট থাকবে)`
+              : `"${activeConflictModal.existingActivePage.name}" চালু রাখুন`}
+          </button>
+          <button
+            type="button"
+            disabled={isResolvingConflict}
+            onClick={() => setActiveConflictModal(null)}
+            className="w-full h-9 px-4 rounded-xl text-slate-500 hover:text-slate-700 text-xs font-semibold cursor-pointer"
+          >
+            বাতিল
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   // ============================================================================
   // DETAIL WORKSPACE VIEW (4 TABS: সারাংশ · ডিজাইন · হিসাব · Incomplete)
@@ -1045,11 +1251,13 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 min-w-0">
               <Link2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
-              <span className="text-xs font-mono text-slate-700 truncate">{publicUrl}</span>
+              <span className="text-[13px] font-mono text-slate-700 truncate" title={publicUrl}>
+                {publicUrl}
+              </span>
               <button
                 type="button"
                 onClick={() => handleCopySlugUrl(draft)}
-                className="ml-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                className="ml-1 px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer shrink-0"
               >
                 {copiedPageId === draft.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                 <span>{copiedPageId === draft.id ? 'কপি হয়েছে' : 'কপি'}</span>
@@ -1254,30 +1462,69 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-semibold text-slate-700 block mb-1">পাবলিক লিংক (?lp=) *</label>
-                      <input
-                        ref={designSlugInputRef}
-                        type="text"
-                        value={draft.slug}
-                        onChange={(e) => {
-                          setDesignSlugError(null);
-                          setDraft({ ...draft, slug: sanitizeLandingPageSlugTyping(e.target.value) });
-                        }}
-                        onBlur={(e) => {
-                          const trimmed = e.target.value.trim();
-                          if (trimmed) {
-                            setDraft((prev) =>
-                              prev ? { ...prev, slug: generateLandingPageSlug(trimmed) } : prev
-                            );
-                          }
-                        }}
-                        aria-invalid={Boolean(activeSlugError)}
-                        className={`w-full h-10 px-3 rounded-xl border text-xs font-mono outline-none ${
-                          activeSlugError
-                            ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
-                            : 'border-slate-200 focus:border-[#0F766E]'
-                        }`}
-                      />
+                      <label className="text-xs font-semibold text-slate-700 block mb-1">স্লাগ (/lp/) *</label>
+                      <div className="flex items-center gap-1.5">
+                        <div
+                          className={`flex-1 flex items-center h-10 rounded-xl border overflow-hidden ${
+                            activeSlugError
+                              ? 'border-rose-400 bg-rose-50/40'
+                              : isSlugUnlocked
+                                ? 'border-[#0F766E] bg-white'
+                                : 'border-slate-200 bg-slate-50'
+                          }`}
+                        >
+                          <span className="pl-3 pr-1 text-xs font-mono text-slate-500 select-none shrink-0">
+                            /lp/
+                          </span>
+                          <input
+                            ref={designSlugInputRef}
+                            type="text"
+                            value={draft.slug}
+                            disabled={!isSlugUnlocked}
+                            onChange={(e) => {
+                              setDesignSlugError(null);
+                              setDraft({ ...draft, slug: sanitizeLandingPageSlugTyping(e.target.value) });
+                            }}
+                            onBlur={(e) => {
+                              const trimmed = e.target.value.trim();
+                              if (trimmed) {
+                                setDraft((prev) =>
+                                  prev ? { ...prev, slug: generateLandingPageSlug(trimmed) } : prev
+                                );
+                              }
+                            }}
+                            aria-invalid={Boolean(activeSlugError)}
+                            className="w-full h-full pr-2.5 bg-transparent text-xs font-mono text-slate-800 outline-none disabled:text-slate-600 disabled:cursor-not-allowed"
+                          />
+                        </div>
+                        {!isSlugUnlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsSlugUnlocked(true);
+                              window.setTimeout(() => designSlugInputRef.current?.focus(), 0);
+                            }}
+                            className="h-10 px-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>সম্পাদনা</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDesignSlugError(null);
+                              setDraft((prev) =>
+                                prev && selectedPage ? { ...prev, slug: selectedPage.slug } : prev
+                              );
+                              setIsSlugUnlocked(false);
+                            }}
+                            className="h-10 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer shrink-0"
+                          >
+                            বাতিল
+                          </button>
+                        )}
+                      </div>
                       {activeSlugError && (
                         <p className="mt-1.5 text-[11px] font-bold text-rose-600 flex items-start gap-1">
                           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -2793,6 +3040,7 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
             </div>
           </div>
         )}
+        {activeConflictModalNode}
       </div>
     );
   }
@@ -3038,28 +3286,34 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                           </td>
 
                           {/* পাবলিক লিংক */}
-                          <td className="py-2 px-2.5 align-middle max-w-[210px]">
-                            <div className="inline-flex items-center gap-1.5 max-w-full">
-                              <span
-                                className="font-mono text-xs text-slate-700 truncate max-w-[165px]"
-                                title={`?lp=${lp.slug}`}
-                              >
-                                ?lp={lp.slug}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopySlugUrl(lp)}
-                                title="লিংক কপি করুন"
-                                aria-label="লিংক কপি করুন"
-                                className="w-6 h-6 rounded-md border border-slate-200 bg-white text-[#0F766E] hover:bg-teal-50 inline-flex items-center justify-center shrink-0 cursor-pointer"
-                              >
-                                {copiedPageId === lp.id ? (
-                                  <Check className="w-3 h-3" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                              </button>
-                            </div>
+                          <td className="py-2 px-2.5 align-middle max-w-[300px]">
+                            {(() => {
+                              const fullPublicUrl = buildLandingPagePublicUrl(lp.slug);
+                              return (
+                                <div className="inline-flex items-center gap-1.5 max-w-full">
+                                  <span
+                                    className="font-mono text-[13px] text-slate-700 truncate max-w-[225px]"
+                                    title={fullPublicUrl}
+                                  >
+                                    {fullPublicUrl}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopySlugUrl(lp)}
+                                    title="লিংক কপি করুন"
+                                    aria-label="লিংক কপি করুন"
+                                    className="h-7 px-2 rounded-md border border-slate-300 bg-white text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                  >
+                                    {copiedPageId === lp.id ? (
+                                      <Check className="w-3 h-3" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                    <span>{copiedPageId === lp.id ? 'কপি হয়েছে' : 'কপি'}</span>
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           {/* পণ্য */}
@@ -3230,16 +3484,18 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                         </div>
                       </div>
 
-                      {/* Copyable ?lp= link */}
+                      {/* Copyable clean /lp/<slug> link */}
                       <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
-                        <span className="text-[11px] font-mono text-slate-700 truncate">{url}</span>
+                        <span className="text-[13px] font-mono text-slate-700 truncate" title={url}>
+                          {url}
+                        </span>
                         <button
                           type="button"
                           onClick={() => handleCopySlugUrl(lp)}
-                          className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[10.5px] font-bold text-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          className="px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer shrink-0"
                         >
                           {copiedPageId === lp.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          <span>কপি</span>
+                          <span>{copiedPageId === lp.id ? 'কপি হয়েছে' : 'কপি'}</span>
                         </button>
                       </div>
 
@@ -3458,6 +3714,7 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                   ) : (
                     storeProductsFiltered.map((p) => {
                       const picked = pickedStoreProductId === p.id;
+                      const existingActiveLp = findActiveLandingPageForProduct(p.id, landingPages);
                       return (
                         <button
                           key={p.id}
@@ -3481,12 +3738,29 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                               ৳{p.price} · স্টক: {p.stock}
                             </p>
                           </div>
+                          {existingActiveLp && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800 shrink-0">
+                              চালু পেজ আছে
+                            </span>
+                          )}
                           {picked && <Check className="w-4 h-4 text-[#0F766E] shrink-0" />}
                         </button>
                       );
                     })
                   )}
                 </div>
+                {pickedStoreProductId && (() => {
+                  const conflictPage = findActiveLandingPageForProduct(pickedStoreProductId, landingPages);
+                  if (!conflictPage) return null;
+                  return (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <span>
+                        এই পণ্যের জন্য "{conflictPage.name}" ল্যান্ডিং পেজটি ইতিমধ্যে চালু আছে। তৈরি করার সময় কোনটি চালু থাকবে তা বেছে নিতে পারবেন।
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               <div className="space-y-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
@@ -3848,6 +4122,7 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
           </div>
         </div>
       )}
+      {activeConflictModalNode}
     </div>
   );
 };

@@ -298,31 +298,23 @@ export function isOrderCountedInCustomerTotals(order: Order): boolean {
 }
 
 /**
- * Primary order count & money total MUST cover the EXACT SAME set of orders
+ * Primary order count & money total MUST be computed STRICTLY from real existing orders
  * (active + delivered orders, excluding cancelled/returned/failed).
+ * Never fall back to stale stored `primaryAccount.totalOrders` / `totalSpent` / `lastOrderDate`.
  */
 export function getIdentityOrdersCount(idn: ResolvedCustomerIdentity): number {
-  if (idn.orders.length > 0) {
-    return idn.orders.filter(isOrderCountedInCustomerTotals).length;
-  }
-  return Math.max(0, Number(idn.primaryAccount?.totalOrders) || 0);
+  return idn.orders.filter(isOrderCountedInCustomerTotals).length;
 }
 
 export function getIdentityExcludedOrdersCount(idn: ResolvedCustomerIdentity): number {
-  if (idn.orders.length > 0) {
-    return idn.orders.filter((o) => !isOrderCountedInCustomerTotals(o)).length;
-  }
-  return 0;
+  return idn.orders.filter((o) => !isOrderCountedInCustomerTotals(o)).length;
 }
 
 export function getIdentityNetSpend(idn: ResolvedCustomerIdentity): number {
-  if (idn.orders.length > 0) {
-    return idn.orders.reduce((sum, o) => {
-      if (!isOrderCountedInCustomerTotals(o)) return sum;
-      return sum + Math.max(0, Number(o.totalAmount) || 0);
-    }, 0);
-  }
-  return Math.max(0, Number(idn.primaryAccount?.totalSpent) || 0);
+  return idn.orders.reduce((sum, o) => {
+    if (!isOrderCountedInCustomerTotals(o)) return sum;
+    return sum + Math.max(0, Number(o.totalAmount) || 0);
+  }, 0);
 }
 
 export function getIdentityWishlistCount(idn: ResolvedCustomerIdentity): number {
@@ -342,11 +334,7 @@ export function getIdentityRegisteredDateIso(idn: ResolvedCustomerIdentity): str
 }
 
 export function getIdentityLastOrderIso(idn: ResolvedCustomerIdentity): string | null {
-  if (idn.lastOrderDate) return idn.lastOrderDate;
-  if (getIdentityOrdersCount(idn) > 0 && idn.primaryAccount?.lastOrderDate) {
-    return idn.primaryAccount.lastOrderDate;
-  }
-  return null;
+  return idn.lastOrderDate || null;
 }
 
 export function isIdentityCompleteContact(idn: ResolvedCustomerIdentity): boolean {

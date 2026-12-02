@@ -608,7 +608,7 @@ function getFirestoreInstance() {
     if (!fs.existsSync(configPath)) return null;
     const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     const app = !getApps().length ? initializeApp(config) : getApp();
-    firestoreDb = getFirestore(app);
+    firestoreDb = getFirestore(app, config.firestoreDatabaseId || '(default)');
     return firestoreDb;
   } catch {
     return null;

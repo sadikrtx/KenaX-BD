@@ -822,8 +822,35 @@ export function resolveNavItemTarget(item: NavItem): string {
   return (item.targetView || item.link || 'shop').trim();
 }
 
+const DEFAULT_ENGLISH_TO_BANGLA_NAV_LABELS: Record<string, string> = {
+  home: 'হোম',
+  shop: 'শপ',
+  'all products': 'সব পণ্য',
+  'flash sale': 'ফ্ল্যাশ সেল',
+  trending: 'ট্রেন্ডিং',
+  'new arrivals': 'নতুন কালেকশন',
+  deals: 'হট ডিল',
+  'hot deals': 'হট ডিল',
+  'best sellers': 'বেস্ট সেলার',
+  bestsellers: 'বেস্ট সেলার',
+};
+
+export function normalizeNavItemBanglaLabel(item: NavItem): { label: string; banglaLabel: string } {
+  const rawMain = (item.banglaLabel || item.label || '').trim();
+  const mapped = DEFAULT_ENGLISH_TO_BANGLA_NAV_LABELS[rawMain.toLowerCase()];
+  if (mapped) {
+    return { label: mapped, banglaLabel: mapped };
+  }
+  const fallback = rawMain || 'মেনু';
+  return {
+    label: item.label?.trim() ? (DEFAULT_ENGLISH_TO_BANGLA_NAV_LABELS[item.label.trim().toLowerCase()] || item.label.trim()) : fallback,
+    banglaLabel: item.banglaLabel?.trim() ? (DEFAULT_ENGLISH_TO_BANGLA_NAV_LABELS[item.banglaLabel.trim().toLowerCase()] || item.banglaLabel.trim()) : fallback,
+  };
+}
+
 /**
- * Enforces that at most ONE navigation item has "হট" (isHot / badgeType === 'hot') active at a time.
+ * Enforces that at most ONE navigation item has "হট" (isHot / badgeType === 'hot') active at a time,
+ * and ensures untouched default English menu labels ("Deals", etc.) follow the store's one-language rule (§6).
  */
 export function enforceSingleHotNavItems(items: NavItem[] | undefined | null): NavItem[] {
   const list = Array.isArray(items) ? items : [];
@@ -832,10 +859,13 @@ export function enforceSingleHotNavItems(items: NavItem[] | undefined | null): N
     const rawBadge = getNavItemBadgeType(item);
     const wantsHot = Boolean(item.isHot || rawBadge === 'hot');
     const targetView = resolveNavItemTarget(item);
+    const localized = normalizeNavItemBanglaLabel(item);
     if (wantsHot && !foundHot) {
       foundHot = true;
       return {
         ...item,
+        label: localized.label,
+        banglaLabel: localized.banglaLabel,
         targetView,
         link: item.link || targetView,
         priority: typeof item.priority === 'number' ? item.priority : idx + 1,
@@ -848,6 +878,8 @@ export function enforceSingleHotNavItems(items: NavItem[] | undefined | null): N
     const nonHotBadge: 'none' | 'new' = rawBadge === 'new' ? 'new' : 'none';
     return {
       ...item,
+      label: localized.label,
+      banglaLabel: localized.banglaLabel,
       targetView,
       link: item.link || targetView,
       priority: typeof item.priority === 'number' ? item.priority : idx + 1,

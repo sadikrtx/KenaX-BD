@@ -47,6 +47,15 @@ import {
   getOrderPrimaryPhone,
   normalizeCustomerEmail,
 } from '../components/admin/customers/customerIdentityEngine.ts';
+import {
+  UNRECORDED_RETURN_REASON,
+  buildTestOrderIdSet,
+  computeUnifiedReturnAndDamageStats,
+  isStockLogExcludedAsTestOrder,
+  isTestOrderUnified,
+  type ProductReturnSummary,
+  type ReturnReasonBreakdownRow,
+} from './returnAnalytics.ts';
 
 export type ReportDatePreset = DashboardDateRangePreset;
 export type DeadStockWindowDays = 30 | 60 | 90;
@@ -387,6 +396,11 @@ export interface ReportAnalyticsDataset {
     returnedOrders: ReportReturnedOrderRow[];
     cancelledOrders: ReportCancelledOrderRow[];
     mostReturnedProducts: ReportMostReturnedProductRow[];
+    allProductReturnRanking: ProductReturnSummary[];
+    allProductDamageRanking: ProductReturnSummary[];
+    reasonBreakdown: ReturnReasonBreakdownRow[];
+    topReturnedProduct: ProductReturnSummary | null;
+    totalReturnedUnits: number;
     returnRatePct: number;
     cancelledRatePct: number;
     totalReturnedAmount: number;
@@ -837,11 +851,11 @@ export function buildReportAnalyticsDataset(params: {
   } = params;
 
   const allUniqueOrders = deduplicateOrdersById(orders);
-  const detectedTestOrdersTotal = allUniqueOrders.filter((o) => isRealTestOrder(o)).length;
+  const detectedTestOrdersTotal = allUniqueOrders.filter((o) => isTestOrderUnified(o)).length;
 
   // Test-filter base
   const testScopedOrders = filters.excludeTestOrders
-    ? allUniqueOrders.filter((o) => !isRealTestOrder(o))
+    ? allUniqueOrders.filter((o) => !isTestOrderUnified(o))
     : allUniqueOrders;
 
   // Available filter options from real products & orders
@@ -909,7 +923,7 @@ export function buildReportAnalyticsDataset(params: {
   );
   const filteredOrders = dateFilteredOrders.filter(orderMatchesNonDateFilters);
 
-  const includedTestOrdersCount = filteredOrders.filter((o) => isRealTestOrder(o)).length;
+  const includedTestOrdersCount = filteredOrders.filter((o) => isTestOrderUnified(o)).length;
   const hasTestOrdersIncluded = !filters.excludeTestOrders && includedTestOrdersCount > 0;
 
   // Date-filtered expenses & other profits
@@ -1765,6 +1779,48 @@ export function buildReportAnalyticsDataset(params: {
   // ============================================================================
   // SECTION 7: RETURNS & DAMAGE REPORT (Cancelled vs Returned strictly separate!)
   // ============================================================================
+  const testOrderIds = buildTestOrderIdSet(allUniqueOrders);
+  const extractReturnedOrderReasonBn = (order: Order): string => {
+    const itemReasons = Array.from(
+      new Set(
+        (Array.isArray(order.items) ? order.items : [])
+          .map((it) => String(it?.returnReason || '').trim())
+          .filter(Boolean)
+      )
+    );
+    if (itemReasons.length > 0) return itemReasons.join(', ');
+    const direct = String(order.returnReason || '').trim();
+    if (direct) return direct;
+    return UNRECORDED_RETURN_REASON;
+  };
+
+  const productMatchesCategoryFilter = (p: Product): boolean => {
+    if (filters.category === 'all') return true;
+    const cat = resolveProductCategoryName(p, undefined, categories);
+    if (filters.category === UNCATEGORIZED_KEY || filters.category === UNCATEGORIZED_LABEL_BN) {
+      return cat === UNCATEGORIZED_LABEL_BN;
+    }
+    return cat === filters.category;
+  };
+
+  const isAllTimeUnfilteredForDamagedBaseline =
+    filters.dateRange.preset === 'all' &&
+    filters.category === 'all' &&
+    filters.courier === 'all' &&
+    filters.paymentMethod === 'all' &&
+    filters.orderStatus === 'all';
+
+  const unifiedReturnStats = computeUnifiedReturnAndDamageStats({
+    products,
+    orders: allUniqueOrders,
+    stockLogs,
+    excludeTestOrders: filters.excludeTestOrders,
+    isWithinDateFn: (iso) => isWithinDashboardDateRange(iso, filters.dateRange, referenceNow),
+    productFilterFn: productMatchesCategoryFilter,
+    orderFilterFn: orderMatchesNonDateFilters,
+    useProductStoredDamagedBaseline: isAllTimeUnfilteredForDamagedBaseline,
+  });
+
   const returnedProductMap = new Map<
     string,
     { productId: string; name: string; returnedUnits: number; orderIds: Set<string>; returnedAmount: number }
@@ -1801,10 +1857,7 @@ export function buildReportAnalyticsDataset(params: {
       orderId: o.siteOrderNumber || o.id,
       customerName: o.customerName || 'গ্রাহক',
       itemsSummary: summarizeOrderItemsBn(o),
-      reason: extractOrderIssueReasonBn(
-        o,
-        bucket === 'failed_delivery' ? 'ডেলিভারি ব্যর্থ' : 'কাস্টমার ফেরত'
-      ),
+      reason: extractReturnedOrderReasonBn(o),
       amount: total,
       deliveryFeeLoss: delLoss,
       date: o.createdAt || '',
@@ -1840,19 +1893,23 @@ export function buildReportAnalyticsDataset(params: {
     }))
     .sort((a, b) => b.returnedUnits - a.returnedUnits || b.returnedAmount - a.returnedAmount);
 
-  // Damage & Lost Stock from StockLogs within active date range
+  // Damage & Lost Stock from StockLogs within active date range (excluding test orders)
   const damageLogs: ReportDamageLogRow[] = [];
   for (const log of stockLogs || []) {
     if (!log) continue;
+    if (filters.excludeTestOrders && isStockLogExcludedAsTestOrder(log, testOrderIds)) continue;
     if (!isWithinDashboardDateRange(log.timestamp, filters.dateRange, referenceNow)) continue;
     const mType = inferLogMovementType(log);
     if (mType !== 'damage' && mType !== 'lost') continue;
+    const matchedProd = products.find(
+      (p) => p.id === log.productId || (log.sku && p.sku === log.sku)
+    );
+    if (filters.category !== 'all' && matchedProd && !productMatchesCategoryFilter(matchedProd)) {
+      continue;
+    }
     const qty = Math.max(
       1,
       Math.abs(Number(log.damagedQty ?? log.quantityChanged) || 0)
-    );
-    const matchedProd = products.find(
-      (p) => p.id === log.productId || (log.sku && p.sku === log.sku)
     );
     const unitCost =
       matchedProd?.costPrice && Number(matchedProd.costPrice) > 0
@@ -1872,13 +1929,10 @@ export function buildReportAnalyticsDataset(params: {
     });
   }
   damageLogs.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  const totalDamageQty = damageLogs.reduce((s, d) => s + d.qty, 0);
+  const totalDamageQty = unifiedReturnStats.totalDamagedUnits;
   const totalDamageValue = damageLogs.reduce((s, d) => s + d.lossValue, 0);
 
-  const returnRatePct =
-    filteredOrders.length > 0
-      ? Math.round((returnedOrdersRaw.length / filteredOrders.length) * 1000) / 10
-      : 0;
+  const returnRatePct = unifiedReturnStats.overallReturnRatePct;
   const cancelledRatePct =
     filteredOrders.length > 0
       ? Math.round((cancelledOrdersRaw.length / filteredOrders.length) * 1000) / 10
@@ -2141,6 +2195,11 @@ export function buildReportAnalyticsDataset(params: {
       returnedOrders: returnedOrdersList,
       cancelledOrders: cancelledOrdersList,
       mostReturnedProducts,
+      allProductReturnRanking: unifiedReturnStats.rankingByReturns,
+      allProductDamageRanking: unifiedReturnStats.rankingByDamage,
+      reasonBreakdown: unifiedReturnStats.reasonBreakdown,
+      topReturnedProduct: unifiedReturnStats.topReturnedProduct,
+      totalReturnedUnits: unifiedReturnStats.totalReturnedUnits,
       returnRatePct,
       cancelledRatePct,
       totalReturnedAmount: returnedAmount,

@@ -1,6 +1,15 @@
 import type { Order, UserRole } from '../types/index.ts';
 import { hasPermission } from '../lib/permissions.ts';
 import type { AdminTab } from '../components/admin/AdminSidebar.tsx';
+import {
+  computeOrderCodLedger,
+  isCodOrderForCollection,
+  isTestOrderRecord,
+} from './codCollectionEngine.ts';
+import {
+  buildNormalizedAdvanceRecords,
+  computeAdvanceSummaryMetrics,
+} from './advancePaymentEngine.ts';
 
 export const MERGED_PAYMENTS_ADVANCE_TAB_ID: AdminTab = 'payments-advance';
 
@@ -79,13 +88,14 @@ export function resolvePaymentsAdvanceSubTabFromRoute(
 
 export interface PaymentsAdvancePermissionMatrix {
   canViewCodPayments: boolean;
+  canCollectCodPayments: boolean;
   canViewAdvancePayments: boolean;
   canViewMergedTab: boolean;
 }
 
 /**
  * Preserves each sub-tab's exact existing permission gate:
- * - Sub-tab 1 ("পেমেন্ট (COD আদায়)"): gated by `payments.view`
+ * - Sub-tab 1 ("পেমেন্ট (COD আদায়)"): gated by `payments.view`; collect/reverse actions gated by `payments.collect`
  * - Sub-tab 2 ("অগ্রিম পেমেন্ট"): gated by `payments.verify`
  * - Sidebar entry ("পেমেন্ট ও অগ্রিম"): visible if the staff member has EITHER `payments.view` OR `payments.verify`
  */
@@ -94,10 +104,12 @@ export function resolvePaymentsAdvancePermissions(
   staffPermissions?: string[]
 ): PaymentsAdvancePermissionMatrix {
   const canViewCodPayments = hasPermission(currentRole, staffPermissions, 'payments.view');
+  const canCollectCodPayments = hasPermission(currentRole, staffPermissions, 'payments.collect');
   const canViewAdvancePayments = hasPermission(currentRole, staffPermissions, 'payments.verify');
 
   return {
     canViewCodPayments,
+    canCollectCodPayments,
     canViewAdvancePayments,
     canViewMergedTab: canViewCodPayments || canViewAdvancePayments,
   };
@@ -254,26 +266,32 @@ export interface CombinedPaymentsAdvanceSummary {
   /** মোট আদায় হয়েছে (COD collectedTotal) */
   collectedTotal: number;
   collectedCount: number;
-  /** অগ্রিম গৃহীত (Advance combinedVerifiedTotal) */
+  /** অগ্রিম গৃহীত (Advance verified + adjusted total, excluding refunded/cancelled) */
   advanceVerifiedTotal: number;
   advanceVerifiedCount: number;
+  /** অগ্রিম যাচাই বাকি */
+  advancePendingTotal: number;
+  advancePendingCount: number;
+  /** সমন্বিত অগ্রিম (ডেলিভার্ড অর্ডার) */
+  advanceAdjustedTotal: number;
+  advanceAdjustedCount: number;
   /** আদায় বাকি (COD pendingTotal) */
   pendingTotal: number;
   pendingCount: number;
 }
 
 /**
- * Computes the three summary numbers that already exist in the two tabs:
- * 1. মোট আদায় হয়েছে (`collectedTotal` from AdminPayments COD ledger)
- * 2. অগ্রিম গৃহীত (`combinedVerifiedTotal` from AdminDeliveryAdvance ledger)
- * 3. আদায় বাকি (`pendingTotal` from AdminPayments COD ledger)
+ * Computes the summary numbers for the Payments & Advance Hub strip:
+ * - COD strip values from `codCollectionEngine`
+ * - Advance strip values from `advancePaymentEngine`
  */
 export function computeCombinedPaymentsAdvanceSummary(
   orders: Order[]
 ): CombinedPaymentsAdvanceSummary {
-  const safeOrders = Array.isArray(orders) ? orders : [];
-  const codOrders = safeOrders.filter(isPaymentsLedgerCODOrder);
-  const advanceOrders = safeOrders.filter(isAdvanceLedgerAnyAdvanceOrder);
+  const safeOrders = (Array.isArray(orders) ? orders : []).filter(
+    (o) => !isTestOrderRecord(o)
+  );
+  const codOrders = safeOrders.filter(isCodOrderForCollection);
 
   let collectedTotal = 0;
   let collectedCount = 0;
@@ -281,44 +299,34 @@ export function computeCombinedPaymentsAdvanceSummary(
   let pendingCount = 0;
 
   for (const o of codOrders) {
-    const fin = getPaymentsLedgerOrderFinancials(o);
-    if (isPaymentsLedgerOrderCollected(o)) {
-      collectedTotal += fin.total;
-      collectedCount += 1;
-    } else if (!isPaymentsLedgerOrderCancelledOrReturned(o)) {
-      pendingTotal += fin.codDue;
+    const ledger = computeOrderCodLedger(o);
+    if (ledger.delivery.stage === 'returned') continue;
+    if (ledger.collectedAmount > 0) {
+      collectedTotal += ledger.collectedAmount;
+      if (ledger.paymentState === 'collected') {
+        collectedCount += 1;
+      }
+    }
+    if (ledger.remainingAmount > 0) {
+      pendingTotal += ledger.remainingAmount;
       pendingCount += 1;
     }
   }
 
-  const deliveryAdvanceOrders = advanceOrders.filter(
-    isAdvanceLedgerDeliveryAdvanceOrder
-  );
-  const fullAdvanceOrders = advanceOrders.filter(isAdvanceLedgerFullAdvanceOrder);
-
-  const verifiedDeliveryOrders = deliveryAdvanceOrders.filter(
-    isAdvanceLedgerVerified
-  );
-  const verifiedFullOrders = fullAdvanceOrders.filter(isAdvanceLedgerVerified);
-
-  const verifiedDeliveryTotal = verifiedDeliveryOrders.reduce(
-    (sum, o) => sum + getAdvanceLedgerAmount(o),
-    0
-  );
-  const verifiedFullTotal = verifiedFullOrders.reduce(
-    (sum, o) => sum + getAdvanceLedgerAmount(o),
-    0
-  );
-  const advanceVerifiedTotal = verifiedDeliveryTotal + verifiedFullTotal;
-  const advanceVerifiedCount = advanceOrders.filter(isAdvanceLedgerVerified).length;
+  const advanceRecords = buildNormalizedAdvanceRecords(safeOrders);
+  const advanceMetrics = computeAdvanceSummaryMetrics(advanceRecords);
 
   return {
     codRecordCount: codOrders.length,
-    advanceRecordCount: advanceOrders.length,
+    advanceRecordCount: advanceRecords.length,
     collectedTotal,
     collectedCount,
-    advanceVerifiedTotal,
-    advanceVerifiedCount,
+    advanceVerifiedTotal: advanceMetrics.verifiedTotal,
+    advanceVerifiedCount: advanceMetrics.verifiedCount,
+    advancePendingTotal: advanceMetrics.pendingTotal,
+    advancePendingCount: advanceMetrics.pendingCount,
+    advanceAdjustedTotal: advanceMetrics.adjustedTotal,
+    advanceAdjustedCount: advanceMetrics.adjustedCount,
     pendingTotal,
     pendingCount,
   };

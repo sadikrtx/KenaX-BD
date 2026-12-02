@@ -39,7 +39,7 @@ export const OrderStatusTabs: React.FC<OrderStatusTabsProps> = ({
                   : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
-              <span>{isBn ? tab.labelBn : tab.label}</span>
+              <span>{tab.label}</span>
               <span
                 className={`text-[11px] font-semibold tabular-nums ${
                   isActive

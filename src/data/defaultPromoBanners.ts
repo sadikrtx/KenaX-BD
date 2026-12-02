@@ -118,7 +118,22 @@ export const DEFAULT_PROMO_GRID_SETTINGS: PromoGridSettings = {
 export function getCleanPromoGridSettings(
   raw?: Partial<PromoGridSettings> | PromoBannerItem[]
 ): PromoGridSettings {
-  const normalized = normalizePromoGridSettings(raw, DEFAULT_PROMO_BANNERS);
+  let effectiveRaw = raw;
+  if (raw && !Array.isArray(raw) && typeof raw === 'object') {
+    const rawBanners = Array.isArray(raw.banners) ? raw.banners : [];
+    const legacyCards = Array.isArray((raw as any).cards) ? (raw as any).cards : [];
+    const recoveredBanners =
+      rawBanners.length > 0
+        ? rawBanners
+        : legacyCards.length > 0
+        ? legacyCards
+        : DEFAULT_PROMO_BANNERS;
+    effectiveRaw = {
+      ...raw,
+      banners: recoveredBanners,
+    };
+  }
+  const normalized = normalizePromoGridSettings(effectiveRaw, DEFAULT_PROMO_BANNERS);
   const rawPlacements =
     raw && !Array.isArray(raw) && raw.placements ? raw.placements : undefined;
 

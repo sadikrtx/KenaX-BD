@@ -206,6 +206,7 @@ const SENSITIVE_PERMISSION_IDS: ReadonlySet<string> = new Set([
   'orders.manage',
   'reviews.delete',
   'coupons.delete',
+  'payments.collect',
   'payments.verify',
   'payments.gateways',
   'staff.create',

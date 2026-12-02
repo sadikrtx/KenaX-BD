@@ -41,6 +41,12 @@ import {
   type EffectivePaymentGatewayConfig,
 } from '../utils/payverifySyncHelper';
 import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
+import { registerCustomerViaServer } from '../lib/firebase';
+import {
+  buildPhoneCustomerId,
+  isPseudoStaffCustomerId,
+  normalizePhoneKey,
+} from '../utils/customerPhoneIdentity';
 
 interface CustomerFloatingChatProps {
   currentCustomer: CustomerRecord | null;
@@ -627,6 +633,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
   const lockedChatGatewayNumbersRef = useRef<Record<string, string>>({});
   const lockedChatSyncedAtRef = useRef<string | undefined>(undefined);
+  const lockedChatSettingsUpdatedAtRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (!isOrderModalOpen) {
@@ -636,6 +643,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   }, [isOrderModalOpen]);
 
   const chatEffectiveGateways = useMemo<EffectivePaymentGatewayConfig[]>(() => {
+    const currentSettingsUpdatedAt = siteSettings?.paymentGatewaysUpdatedAt;
+    if (lockedChatSettingsUpdatedAtRef.current !== currentSettingsUpdatedAt) {
+      lockedChatGatewayNumbersRef.current = {};
+      lockedChatSettingsUpdatedAtRef.current = currentSettingsUpdatedAt;
+    }
+
     const manualBase =
       siteSettings?.paymentGateways && siteSettings.paymentGateways.length > 0
         ? siteSettings.paymentGateways
@@ -645,7 +658,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             {
               id: 'bkash',
               name: 'bKash',
-              accountNumber: siteSettings?.bkashNumber || '01719143897',
+              accountNumber: siteSettings?.bkashNumber || '01887713212',
               accountType: (siteSettings?.bkashType as any) || 'Personal',
               txType: 'Send Money',
               instructions: '',
@@ -1958,12 +1971,21 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
       const firstProd = activeCart[0]?.product;
 
+      const normalizedChatPhone = normalizePhoneKey(cleanPhone) || cleanPhone;
+      const canUseCurrentChatCustomer = Boolean(
+        currentCustomer?.id &&
+          !isPseudoStaffCustomerId(currentCustomer.id) &&
+          normalizePhoneKey(currentCustomer.mobile || currentCustomer.phone) === normalizedChatPhone
+      );
+
       const newOrder: Order = {
         id: 'KB-PENDING',
-        customerId: currentCustomer?.id || `guest-${Date.now()}`,
+        customerId: canUseCurrentChatCustomer
+          ? currentCustomer!.id
+          : buildPhoneCustomerId(normalizedChatPhone) || `cust-phone-${normalizedChatPhone}`,
         customerName: orderCustomerName.trim(),
-        customerEmail: orderCustomerEmail.trim() || currentCustomer?.email || 'guest@kenaxbd.com',
-        customerMobile: cleanPhone,
+        customerEmail: orderCustomerEmail.trim() || currentCustomer?.email || '',
+        customerMobile: normalizedChatPhone,
         deliveryName: orderCustomerName.trim(),
         deliveryMobile: cleanPhone,
         deliveryAddress: fullComputedAddress,
@@ -2031,24 +2053,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           body: JSON.stringify(newOrder),
         });
 
-        if (orderCreateAccount) {
-          const newCustData = {
-            id: `cust-${Date.now()}`,
+        if (orderCreateAccount && orderPassword.trim().length >= 6 && orderCustomerEmail.trim()) {
+          await registerCustomerViaServer({
             name: orderCustomerName.trim(),
             email: orderCustomerEmail.trim(),
-            phone: cleanPhone,
+            mobile: normalizedChatPhone,
             password: orderPassword.trim(),
-            address: fullComputedAddress,
-            createdAt: new Date().toISOString(),
-            accountType: 'customer',
-            source: 'ai_bot',
-            notes: 'Account registered via KenaX AI Chat during checkout',
-          };
-
-          await fetch('/api/customers', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newCustData),
           });
 
           await fetch('/api/notifications', {

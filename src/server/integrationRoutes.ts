@@ -4283,9 +4283,21 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
           if (wJson?.sessionId || wJson?.paymentId) {
             sessionId = String(wJson.sessionId || wJson.paymentId);
           }
+        } else if (wResp.status >= 500 || wResp.status === 401 || wResp.status === 403) {
+          return res.status(503).json({
+            ok: false,
+            unreachable: true,
+            error:
+              'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।',
+          });
         }
       } catch {
-        // Fallback to KenaX PayVerify session backed by the exact synced number
+        return res.status(503).json({
+          ok: false,
+          unreachable: true,
+          error:
+            'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।',
+        });
       }
     }
 

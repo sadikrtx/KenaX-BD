@@ -117,6 +117,7 @@ export const ALL_PERMISSIONS: PermissionDefinition[] = [
 
   // --- PAYMENTS & FINANCIALS ---
   { id: 'payments.view', name: 'View Payment Transactions', nameBn: 'পেমেন্ট লেনদেন দেখা', description: 'Inspect cash-on-delivery, bKash, Nagad & Rocket transaction history', module: 'Payments' },
+  { id: 'payments.collect', name: 'Collect & Reverse COD Payments', nameBn: 'COD টাকা আদায় ও বাতিল', description: 'Record single or bulk COD cash collection for Delivered orders and reverse mistaken entries with a reason', module: 'Payments' },
   { id: 'payments.verify', name: 'Verify Advance Payments', nameBn: 'অগ্রিম পেমেন্ট ও TrxID যাচাই', description: 'Approve or reject manual bKash/Nagad/Rocket TrxIDs & advance fees', module: 'Payments' },
   { id: 'payments.gateways', name: 'Manage Payment Gateways', nameBn: 'পেমেন্ট গেটওয়ে ও মার্চেন্ট সেটিংস', description: 'Configure merchant gateway numbers, QR codes & payment modes', module: 'Payments' },
   { id: 'costs.view', name: 'View Accounting Spend & Income', nameBn: 'খরচ ও আয়ের হিসাব দেখা (হিসাবখাতা)', description: 'View Spend and manual Income records, category budgets, and statements inside Accounting (হিসাবখাতা)', module: 'Financials' },
@@ -347,6 +348,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<'super_admin' | 'admin' | 'manager
     'delivery.update',
     'delivery.manage',
     'payments.view',
+    'payments.collect',
     'payments.verify',
     'costs.view',
     'costs.manage',

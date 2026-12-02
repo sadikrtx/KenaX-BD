@@ -1,4 +1,4 @@
-import { CustomCourierConfig, DeliveryZoneItem, Order, SiteSettings } from '../types';
+import type { CustomCourierConfig, DeliveryZoneItem, Order, SiteSettings } from '../types/index.ts';
 
 export interface CourierRegistryEntry {
   id: string;
@@ -2742,10 +2742,12 @@ export function resolveCartItemMaxStock(
     selectedColor?: string;
     selectedSize?: string;
     variantAttributes?: Record<string, string>;
+    isPreOrder?: boolean;
   },
   products: Array<{
     id: string;
     stock?: number;
+    isPreOrder?: boolean;
     hasVariants?: boolean;
     variants?: Array<{
       id?: string;
@@ -2759,6 +2761,7 @@ export function resolveCartItemMaxStock(
   if (!item?.productId) return null;
   const prod = products.find((p) => p && p.id === item.productId);
   if (!prod) return null;
+  if (prod.isPreOrder) return null;
 
   const variants = Array.isArray(prod.variants) ? prod.variants : [];
   if (variants.length > 0) {

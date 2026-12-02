@@ -10,21 +10,29 @@ import {
   ChevronRight,
   ChevronDown,
   ArrowRight,
+  Heart,
+  Truck,
+  Phone,
+  ListTree,
 } from 'lucide-react';
-import { Category, Product, CustomerRecord, StaffUser } from '../types';
+import { Category, Product, CustomerRecord, StaffUser, SiteSettings } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { SmartSearchBar } from './SmartSearchBar';
 import { countProductsForCategory } from '../utils/storefrontHelpers';
 import { useHistoryModal } from '../utils/navigationHistory';
+import { resolvePageBlocks } from '../utils/storePageBuilder';
 
 interface MobileBottomNavProps {
   currentView: string;
   cartCount: number;
+  wishlistCount?: number;
   currentCustomer?: CustomerRecord | null;
   currentStaff?: StaffUser | null;
   isCartOpen?: boolean;
+  siteSettings?: SiteSettings;
   onNavigate: (view: string) => void;
   onOpenCart: () => void;
+  onOpenWishlist?: () => void;
   onOpenCustomerAuth: () => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
@@ -39,10 +47,13 @@ interface MobileBottomNavProps {
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   currentView,
   cartCount,
+  wishlistCount = 0,
   currentCustomer,
   isCartOpen = false,
+  siteSettings,
   onNavigate,
   onOpenCart,
+  onOpenWishlist,
   onOpenCustomerAuth,
   searchQuery,
   setSearchQuery,
@@ -56,6 +67,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const { t } = useLanguage();
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
+  const navButtons = React.useMemo(
+    () => resolvePageBlocks('mobileNav', siteSettings).filter((b) => b.enabled !== false),
+    [siteSettings]
+  );
 
   useHistoryModal(isSearchOpen, () => setIsSearchOpen(false), 'mobile-bottom-search');
   useHistoryModal(isCategoriesOpen, () => setIsCategoriesOpen(false), 'mobile-bottom-categories');
@@ -121,135 +136,134 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   return (
     <>
-      <nav
-        aria-label="Mobile Navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 md:hidden bg-white/95 backdrop-blur-md border-t border-[#EDE7DD] shadow-[0_-4px_20px_-4px_rgba(27,27,27,0.08)] select-none pb-[env(safe-area-inset-bottom,0px)]"
-      >
-        <div className="flex items-center justify-around h-15 px-1.5">
-          {/* 1. Shop */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsSearchOpen(false);
-              setIsCategoriesOpen(false);
-              onNavigate('all-products');
-              window.scrollTo({ top: 0, behavior: 'instant' });
-            }}
-            className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
-              isShopActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen
-                ? 'text-[#0E6B5C] font-bold'
-                : 'text-[#5C5A57]'
-            }`}
-          >
-            {isShopActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen && (
-              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
-            )}
-            <LayoutGrid className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight leading-none">{t('শপ', 'Shop')}</span>
-          </button>
+      {navButtons.length > 0 && (
+        <nav
+          aria-label="Mobile Navigation"
+          className="fixed bottom-0 left-0 right-0 z-40 md:hidden bg-white/95 backdrop-blur-md border-t border-[#EDE7DD] shadow-[0_-4px_20px_-4px_rgba(27,27,27,0.08)] select-none pb-[env(safe-area-inset-bottom,0px)]"
+        >
+          <div className="flex items-center justify-around h-15 px-1.5">
+            {navButtons.map((btn) => {
+              const action = btn.mobileNavAction || 'shop';
+              const customLabel = (btn.nameBn || '').trim();
 
-          {/* 2. Search */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsCategoriesOpen(false);
-              setIsSearchOpen((prev) => !prev);
-            }}
-            className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
-              isSearchOpen ? 'text-[#0E6B5C] font-bold' : 'text-[#5C5A57]'
-            }`}
-          >
-            {isSearchOpen && (
-              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
-            )}
-            <Search className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight leading-none">{t('সার্চ', 'Search')}</span>
-          </button>
+              const isActive =
+                (action === 'shop' && isShopActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen) ||
+                (action === 'search' && isSearchOpen) ||
+                (action === 'categories' && isCategoriesOpen) ||
+                (action === 'home' && isHomeActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen) ||
+                (action === 'cart' && isCartOpen && !isSearchOpen && !isCategoriesOpen) ||
+                (action === 'account' && isAccountActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen) ||
+                (action === 'track' && currentView === 'track-order') ||
+                (action === 'contact' && currentView === 'contact');
 
-          {/* 3. Home */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsSearchOpen(false);
-              setIsCategoriesOpen(false);
-              onNavigate('home');
-              window.scrollTo({ top: 0, behavior: 'instant' });
-            }}
-            className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
-              isHomeActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen
-                ? 'text-[#0E6B5C] font-bold'
-                : 'text-[#5C5A57]'
-            }`}
-          >
-            {isHomeActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen && (
-              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
-            )}
-            <Home className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight leading-none">{t('হোম', 'Home')}</span>
-          </button>
+              const handlePress = () => {
+                if (action === 'search') {
+                  setIsCategoriesOpen(false);
+                  setIsSearchOpen((prev) => !prev);
+                  return;
+                }
+                if (action === 'categories') {
+                  setIsSearchOpen(false);
+                  setIsCategoriesOpen((prev) => !prev);
+                  return;
+                }
+                setIsSearchOpen(false);
+                setIsCategoriesOpen(false);
+                if (action === 'shop') {
+                  onNavigate('all-products');
+                  window.scrollTo({ top: 0, behavior: 'instant' });
+                } else if (action === 'home') {
+                  onNavigate('home');
+                  window.scrollTo({ top: 0, behavior: 'instant' });
+                } else if (action === 'cart') {
+                  onOpenCart();
+                } else if (action === 'account') {
+                  if (currentCustomer) onNavigate('customer-dashboard');
+                  else onOpenCustomerAuth();
+                } else if (action === 'track') {
+                  onNavigate('track-order');
+                  window.scrollTo({ top: 0, behavior: 'instant' });
+                } else if (action === 'contact') {
+                  onNavigate('contact');
+                  window.scrollTo({ top: 0, behavior: 'instant' });
+                } else if (action === 'wishlist') {
+                  if (onOpenWishlist) onOpenWishlist();
+                  else onNavigate('wishlist');
+                }
+              };
 
-          {/* 4. Cart */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsSearchOpen(false);
-              setIsCategoriesOpen(false);
-              onOpenCart();
-            }}
-            className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
-              isCartOpen && !isSearchOpen && !isCategoriesOpen
-                ? 'text-[#0E6B5C] font-bold'
-                : 'text-[#5C5A57]'
-            }`}
-          >
-            {isCartOpen && !isSearchOpen && !isCategoriesOpen && (
-              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
-            )}
-            <div className="relative">
-              <ShoppingCart className="w-5 h-5 mb-0.5" />
-              {cartCount > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
-                  {cartCount > 99 ? '99+' : cartCount}
-                </span>
-              )}
-            </div>
-            <span className="text-[10px] tracking-tight leading-none">{t('কার্ট', 'Cart')}</span>
-          </button>
+              const labelText =
+                action === 'account'
+                  ? currentCustomer
+                    ? customLabel && customLabel !== 'প্রোফাইল / লগইন'
+                      ? customLabel
+                      : t('প্রোফাইল', 'Account')
+                    : customLabel && customLabel !== 'প্রোফাইল / লগইন'
+                    ? customLabel
+                    : t('লগইন', 'Login')
+                  : customLabel || action;
 
-          {/* 5. Account */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsSearchOpen(false);
-              setIsCategoriesOpen(false);
-              if (currentCustomer) {
-                onNavigate('customer-dashboard');
-              } else {
-                onOpenCustomerAuth();
-              }
-            }}
-            className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer ${
-              isAccountActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen
-                ? 'text-[#0E6B5C] font-bold'
-                : 'text-[#5C5A57]'
-            }`}
-          >
-            {isAccountActive && !isSearchOpen && !isCategoriesOpen && !isCartOpen && (
-              <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
-            )}
-            {currentCustomer ? (
-              <div className="w-5 h-5 rounded-full bg-[#0E6B5C] text-white flex items-center justify-center mb-0.5 text-[10px] font-bold">
-                {currentCustomer.name ? currentCustomer.name.charAt(0).toUpperCase() : <User className="w-3.5 h-3.5" />}
-              </div>
-            ) : (
-              <LogIn className="w-5 h-5 mb-0.5" />
-            )}
-            <span className="text-[10px] tracking-tight leading-none truncate max-w-[60px]">
-              {currentCustomer ? t('প্রোফাইল', 'Account') : t('লগইন', 'Login')}
-            </span>
-          </button>
-        </div>
-      </nav>
+              return (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={handlePress}
+                  className={`flex-1 flex flex-col items-center justify-center py-1 relative transition-colors cursor-pointer min-w-0 ${
+                    isActive ? 'text-[#0E6B5C] font-bold' : 'text-[#5C5A57]'
+                  }`}
+                >
+                  {isActive && (
+                    <span className="absolute top-0 w-8 h-0.5 bg-[#0E6B5C] rounded-full" />
+                  )}
+
+                  {action === 'shop' && <LayoutGrid className="w-5 h-5 mb-0.5" />}
+                  {action === 'search' && <Search className="w-5 h-5 mb-0.5" />}
+                  {action === 'home' && <Home className="w-5 h-5 mb-0.5" />}
+                  {action === 'categories' && <ListTree className="w-5 h-5 mb-0.5" />}
+                  {action === 'track' && <Truck className="w-5 h-5 mb-0.5" />}
+                  {action === 'contact' && <Phone className="w-5 h-5 mb-0.5" />}
+                  {action === 'cart' && (
+                    <div className="relative">
+                      <ShoppingCart className="w-5 h-5 mb-0.5" />
+                      {cartCount > 0 && (
+                        <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
+                          {cartCount > 99 ? '99+' : cartCount}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {action === 'wishlist' && (
+                    <div className="relative">
+                      <Heart className="w-5 h-5 mb-0.5" />
+                      {wishlistCount > 0 && (
+                        <span className="absolute -top-1.5 -right-2.5 bg-[#0E6B5C] text-white text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
+                          {wishlistCount > 99 ? '99+' : wishlistCount}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {action === 'account' &&
+                    (currentCustomer ? (
+                      <div className="w-5 h-5 rounded-full bg-[#0E6B5C] text-white flex items-center justify-center mb-0.5 text-[10px] font-bold">
+                        {currentCustomer.name ? (
+                          currentCustomer.name.charAt(0).toUpperCase()
+                        ) : (
+                          <User className="w-3.5 h-3.5" />
+                        )}
+                      </div>
+                    ) : (
+                      <LogIn className="w-5 h-5 mb-0.5" />
+                    ))}
+
+                  <span className="text-[10px] tracking-tight leading-none truncate max-w-[64px]">
+                    {labelText}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {/* Mobile Search Sheet */}
       {isSearchOpen && (

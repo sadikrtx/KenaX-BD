@@ -363,26 +363,19 @@ export const CustomerPerformancePage: React.FC<CustomerPerformancePageProps> = (
                     {identity.displayName}
                   </h1>
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold border ${
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
                       identity.isAccount
-                        ? 'bg-teal-50 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 border-teal-200 dark:border-teal-800'
-                        : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-[#F2A007] text-[#1E293B]'
                     }`}
                   >
-                    {identity.isAccount ? (
-                      <UserCheck className="w-3 h-3" />
-                    ) : (
-                      <UserRound className="w-3 h-3" />
-                    )}
-                    <span>
-                      {identity.isAccount
-                        ? isBn
-                          ? 'অ্যাকাউন্ট'
-                          : 'Account'
-                        : isBn
-                        ? 'গেস্ট'
-                        : 'Guest'}
-                    </span>
+                    {identity.isAccount
+                      ? isBn
+                        ? 'রেজিস্টার্ড'
+                        : 'Registered'
+                      : isBn
+                      ? 'গেস্ট'
+                      : 'Guest'}
                   </span>
                   {identity.isBlocked && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
@@ -393,14 +386,9 @@ export const CustomerPerformancePage: React.FC<CustomerPerformancePageProps> = (
 
                 {/* Names Used / Aliases (when multiple names exist on this phone/identity) */}
                 {identity.namesUsed.length > 1 && (
-                  <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-500 dark:text-slate-400 font-semibold">
-                      {isBn ? 'আরও নাম:' : 'Also known as:'}
-                    </span>
-                    <span className="font-medium">
-                      {identity.namesUsed.slice(1).join(' · ')}
-                    </span>
-                  </div>
+                  <p className="text-[12px] text-[#6B7280] leading-snug break-words">
+                    {isBn ? 'আগের নাম:' : 'Previous names:'} {identity.namesUsed.slice(1).join(', ')}
+                  </p>
                 )}
 
                 {/* Contact, Email, District, First Order Date */}
