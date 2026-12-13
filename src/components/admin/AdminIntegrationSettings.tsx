@@ -13,6 +13,8 @@ import {
   MoreVertical,
   Plug,
   X,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
@@ -33,8 +35,11 @@ import {
   INTEGRATIONS_UPDATED_EVENT,
   deleteCustomIntegration,
   deleteManualCourier,
-  testIntegration,
 } from '../../lib/integrationsApiClient.ts';
+import {
+  runClientIntegrationTest,
+  type IntegrationTestOutcome,
+} from '../../lib/integrationHealthTester.ts';
 import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
 import { IntegrationSetupModal } from './integrations/IntegrationSetupModal.tsx';
 import { CustomCourierModal } from './integrations/CustomCourierModal.tsx';
@@ -119,6 +124,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [testingId, setTestingId] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testOutcome, setTestOutcome] = useState<IntegrationTestOutcome | null>(null);
+  const [copiedWorkerUrl, setCopiedWorkerUrl] = useState<boolean>(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   // Modals
@@ -444,17 +451,11 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     if (testingId) return;
     setTestingId(item.id);
     setActionBanner(null);
+    setTestOutcome(null);
+    setCopiedWorkerUrl(false);
     try {
-      const res = await testIntegration(item.id);
-      const ok = Boolean(res.ok && res.result?.ok);
-      setActionBanner({
-        ok,
-        text:
-          res.result?.messageBn ||
-          res.error ||
-          (ok ? `${item.name} পরীক্ষা সফল হয়েছে।` : `${item.name} পরীক্ষা ব্যর্থ হয়েছে।`),
-      });
-      await loadHub();
+      const outcome = await runClientIntegrationTest(item, settings);
+      setTestOutcome(outcome);
     } catch (err: any) {
       setActionBanner({
         ok: false,
@@ -807,6 +808,151 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
             </button>
           </div>
         </div>
+
+        {/* Structured Integration Test Result Card */}
+        {testOutcome && (
+          <div
+            role="status"
+            data-testid="integration-test-result"
+            className={`rounded-2xl border px-4 py-3.5 shadow-2xs space-y-2.5 ${
+              testOutcome.ok
+                ? 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
+                : testOutcome.status === 'not_configured'
+                ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                : 'bg-rose-50/90 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-950 dark:text-rose-100'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                {testOutcome.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-[#0F766E] dark:text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      testOutcome.status === 'not_configured'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  />
+                )}
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs sm:text-sm font-extrabold">
+                      {testOutcome.integrationName}
+                    </span>
+                    <span
+                      data-testid="integration-test-env-badge"
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none ${
+                        testOutcome.envBadgeLabel === 'LIVE'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#F2A007] text-slate-950'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          testOutcome.envBadgeLabel === 'LIVE' ? 'bg-emerald-200' : 'bg-slate-950'
+                        }`}
+                      />
+                      {testOutcome.envBadgeLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-bold leading-snug">
+                    {testOutcome.messageBn}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setTestOutcome(null)}
+                aria-label={t('বন্ধ করুন', 'Close')}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {(testOutcome.workerBaseUrl ||
+              typeof testOutcome.permissionsTotalCount === 'number' ||
+              testOutcome.lastUpdatedAt ||
+              testOutcome.detailBn ||
+              testOutcome.openMusePermissionsCta) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-black/10 dark:border-white/10 text-[11px] sm:text-xs font-semibold">
+                {testOutcome.workerBaseUrl && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/85 dark:bg-slate-900/70 border border-[#EAE0C8] dark:border-slate-700 max-w-full">
+                    <span className="text-slate-600 dark:text-slate-400 shrink-0">Worker URL:</span>
+                    <code
+                      data-testid="integration-test-worker-url"
+                      className="font-mono font-bold text-[#0F766E] dark:text-teal-300 truncate"
+                    >
+                      {testOutcome.workerBaseUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(testOutcome.workerBaseUrl || '').catch(() => {});
+                        setCopiedWorkerUrl(true);
+                        setTimeout(() => setCopiedWorkerUrl(false), 1600);
+                      }}
+                      aria-label="Worker URL কপি করুন"
+                      className="p-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
+                    >
+                      {copiedWorkerUrl ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {typeof testOutcome.permissionsTotalCount === 'number' && (
+                  <span
+                    data-testid="integration-test-permissions-count"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/85 dark:bg-slate-900/70 border border-[#EAE0C8] dark:border-slate-700 text-slate-800 dark:text-slate-100 tabular-nums"
+                  >
+                    <span>পারমিশন:</span>
+                    <span className="font-extrabold text-[#0F766E] dark:text-teal-300">
+                      চালু {testOutcome.permissionsOnCount ?? 0}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-extrabold text-slate-600 dark:text-slate-300">
+                      বন্ধ {testOutcome.permissionsOffCount ?? 0}
+                    </span>
+                  </span>
+                )}
+
+                {testOutcome.lastUpdatedAt && (
+                  <span
+                    data-testid="integration-test-last-updated"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/85 dark:bg-slate-900/70 border border-[#EAE0C8] dark:border-slate-700 text-slate-700 dark:text-slate-200 tabular-nums"
+                  >
+                    <span>সর্বশেষ আপডেট:</span>
+                    <span className="font-bold">
+                      {formatIntegrationCallTime(testOutcome.lastUpdatedAt, true)}
+                    </span>
+                  </span>
+                )}
+
+                {testOutcome.detailBn && (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-white/85 dark:bg-slate-900/70 border border-[#EAE0C8] dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                    {testOutcome.detailBn}
+                  </span>
+                )}
+
+                {testOutcome.openMusePermissionsCta && onNavigateToPermissions && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateToPermissions('muse')}
+                    className="px-3 py-1 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Muse Permissions খুলুন
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Inline Feedback */}
         {actionBanner && (

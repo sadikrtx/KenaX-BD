@@ -933,9 +933,10 @@ export const INITIAL_PRODUCTS: Product[] = [
   }
 ];
 
-export const PRODUCTION_PRODUCTS: Product[] = INITIAL_PRODUCTS;
+export const PRODUCTION_PRODUCTS: Product[] = [];
 
-export function getBaselineProducts(_isEnvPreview?: boolean): Product[] {
-  return INITIAL_PRODUCTS;
+export function getBaselineProducts(isEnvPreview?: boolean): Product[] {
+  return isEnvPreview ? INITIAL_PRODUCTS : [];
 }
+
 

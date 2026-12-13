@@ -1,5 +1,6 @@
 import type { Order, WhatsAppSettings, WhatsAppTemplate, WhatsAppEventType, WhatsAppMessageRecord, WhatsAppConversation, Product, WebhookRetentionConfig } from '../types/index.ts';
 import { INITIAL_PRODUCTS } from '../data/initialProducts.ts';
+import { IS_PRODUCTION_ENV } from './appEnv.ts';
 import { db, auth, isQuotaExceededError, markQuotaExceeded, isQuotaExceededFlag } from './firebase.ts';
 import { getStaffAuthBearerToken } from './passwordHash.ts';
 import { doc, getDoc, setDoc, onSnapshot, collection, query, orderBy, limit } from 'firebase/firestore';
@@ -601,7 +602,7 @@ export function subscribeToWhatsAppSettings(callback: (settings: WhatsAppSetting
 
 // Helper to look up product data for cost prices, suppliers and product links
 export function findProductDetails(productId?: string): Partial<Product> | undefined {
-  if (!productId) return undefined;
+  if (!productId || IS_PRODUCTION_ENV) return undefined;
   return INITIAL_PRODUCTS.find((p) => p.id === productId);
 }
 

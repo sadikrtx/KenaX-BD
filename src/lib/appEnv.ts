@@ -259,7 +259,18 @@ export function isCourierSandboxUrl(rawUrl?: string | null): boolean {
 }
 
 /**
+ * External Cloudflare Worker origin for Muse & XADIK Store Connect.
+ * Production uses `/production`; test/preview/localhost uses `/test`.
+ */
+export const MUSE_CLOUDFLARE_WORKER_ORIGIN = 'https://kenax-bd.sadikrtx3060.workers.dev';
+
+export function getMuseWorkerBaseUrl(env: AppEnv = APP_ENV): string {
+  return `${MUSE_CLOUDFLARE_WORKER_ORIGIN}/${env === 'production' ? 'production' : 'test'}`;
+}
+
+/**
  * Environment display metadata for badges and banners.
  */
 export const TEST_BANNER_TEXT_BN = 'টেস্ট মোড — আসল অর্ডার নয়';
 export const ENV_BADGE_LABEL: 'TEST' | 'LIVE' = IS_PRODUCTION_ENV ? 'LIVE' : 'TEST';
+

@@ -251,11 +251,6 @@ import { recordAdminTabVisit } from '../utils/adminGlobalSearch';
 import { resolveAdminTabDataNeeds } from '../utils/adminListenerPermissions';
 
 import {
-  INITIAL_COUPONS,
-  INITIAL_CATEGORIES,
-} from '../data/initialSettings';
-
-import {
   getStaffFromDB,
   saveStaffToDB,
   deleteStaffFromDB,
@@ -1409,23 +1404,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         // fallback to defaults
       }
     }
-    return INITIAL_COUPONS.map((c) => ({
-      id: c.id,
-      code: c.code,
-      discountType: c.discountType,
-      discountValue: c.discountValue,
-      discountPercent: c.discountType === 'percentage' ? c.discountValue : undefined,
-      discountAmount: c.discountType === 'fixed' ? c.discountValue : undefined,
-      minSpend: c.minSpend,
-      minPurchase: c.minSpend,
-      maxDiscount: c.maxDiscount,
-      expiryDate: c.expiryDate,
-      validUntil: c.expiryDate,
-      usageLimit: c.usageLimit,
-      isActive: c.isActive,
-      usageCount: c.usedCount,
-      usedCount: c.usedCount,
-    }));
+    return [];
   });
 
   useEffect(() => {
@@ -1437,9 +1416,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   }, [coupons]);
 
-  const [internalCategories, setInternalCategories] = useState<Category[]>(INITIAL_CATEGORIES);
+  const [internalCategories, setInternalCategories] = useState<Category[]>([]);
 
-  const categories = passedCategories && passedCategories.length > 0 ? passedCategories : internalCategories;
+  const categories = Array.isArray(passedCategories) ? passedCategories : internalCategories;
 
   const handlePersistCategories = (updatedCats: Category[]) => {
     setInternalCategories(updatedCats);

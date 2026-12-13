@@ -14,11 +14,13 @@
 
 import type { Category, LandingPageRecord, Order, Product, SiteSettings } from '../types';
 import { getEnvStorageKey } from '../utils/envHelper';
+import { APP_ENV, type AppEnv } from './appEnv.ts';
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 
 interface CachedEnvelope<T> {
   v: string;
+  env: AppEnv;
   ts: number;
   data: T;
 }
@@ -64,11 +66,24 @@ function compactOrderForCache(o: Order): Order {
 function readEnvelope<T>(key: string, maxAgeMs: number): T | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(safeKey(key));
+    const fullKey = safeKey(key);
+    const raw = window.localStorage.getItem(fullKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedEnvelope<T>;
-    if (!parsed || parsed.v !== CACHE_VERSION || typeof parsed.ts !== 'number') return null;
-    if (Date.now() - parsed.ts > maxAgeMs) return null;
+    if (
+      !parsed ||
+      parsed.v !== CACHE_VERSION ||
+      parsed.env !== APP_ENV ||
+      typeof parsed.ts !== 'number'
+    ) {
+      // Drop stale or cross-environment cache entry immediately
+      window.localStorage.removeItem(fullKey);
+      return null;
+    }
+    if (Date.now() - parsed.ts > maxAgeMs) {
+      window.localStorage.removeItem(fullKey);
+      return null;
+    }
     return parsed.data ?? null;
   } catch {
     return null;
@@ -80,6 +95,7 @@ function writeEnvelope<T>(key: string, data: T): void {
   try {
     const payload: CachedEnvelope<T> = {
       v: CACHE_VERSION,
+      env: APP_ENV,
       ts: Date.now(),
       data,
     };
@@ -92,6 +108,13 @@ function writeEnvelope<T>(key: string, data: T): void {
   }
 }
 
+function removeEnvelope(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(safeKey(key));
+  } catch {}
+}
+
 // 24h max age for SWR bootstrap (Firestore live snapshot refreshes immediately in background)
 const STOREFRONT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const STAFF_ORDERS_MAX_AGE_MS = 4 * 60 * 60 * 1000;
@@ -102,7 +125,10 @@ export function readCachedProducts(): Product[] | null {
 }
 
 export function writeCachedProducts(products: Product[]): void {
-  if (!Array.isArray(products) || products.length === 0) return;
+  if (!Array.isArray(products) || products.length === 0) {
+    removeEnvelope('products');
+    return;
+  }
   writeEnvelope('products', products.map(compactProductForCache));
 }
 
@@ -112,7 +138,10 @@ export function readCachedCategories(): Category[] | null {
 }
 
 export function writeCachedCategories(categories: Category[]): void {
-  if (!Array.isArray(categories) || categories.length === 0) return;
+  if (!Array.isArray(categories) || categories.length === 0) {
+    removeEnvelope('categories');
+    return;
+  }
   writeEnvelope('categories', categories);
 }
 

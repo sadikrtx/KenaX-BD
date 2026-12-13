@@ -3,23 +3,22 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Eye,
-  EyeOff,
-  KeyRound,
   MoreVertical,
   RefreshCw,
   Sliders,
 } from 'lucide-react';
 import type { IntegrationPublicState } from '../../../lib/integrationCatalogue.ts';
+import { updateXadikWidgetConfig } from '../../../lib/integrationsApiClient.ts';
 import {
-  issueXadikIntegrationKey,
-  revealXadikIntegrationKey,
-  updateXadikWidgetConfig,
-} from '../../../lib/integrationsApiClient.ts';
+  APP_ENV,
+  ENV_BADGE_LABEL,
+  IS_PRODUCTION_ENV,
+  getMuseWorkerBaseUrl,
+} from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 import { useLanguage } from '../../../context/LanguageContext.tsx';
 
-export const XADIK_STORE_BASE_URL = 'https://kenax-bd.sadikrtx3060.workers.dev';
+export const XADIK_STORE_BASE_URL = getMuseWorkerBaseUrl(APP_ENV);
 export const XADIK_DASHBOARD_URL = 'https://xadik-ai.web.app';
 
 interface XadikAiCardProps {
@@ -41,9 +40,7 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
 }) => {
   const { t } = useLanguage();
   const extra = item.extraMetrics || {};
-  const storeBaseUrl = String(extra.storeBaseUrl || XADIK_STORE_BASE_URL);
-  const keyMeta: { configured: boolean; last4: string; revealable: boolean } =
-    extra.integrationKeyMeta || { configured: false, last4: '', revealable: false };
+  const storeBaseUrl = getMuseWorkerBaseUrl(APP_ENV);
 
   const savedWidgetId = String(extra.widgetId ?? item.publicConfig?.widgetId ?? '').trim();
   const savedWidgetEnabled = Boolean(
@@ -52,10 +49,7 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
 
   const [widgetIdInput, setWidgetIdInput] = useState<string>(savedWidgetId);
   const [savingWidget, setSavingWidget] = useState<boolean>(false);
-  const [revealedKey, setRevealedKey] = useState<string | null>(null);
-  const [loadingReveal, setLoadingReveal] = useState<boolean>(false);
-  const [issuingKey, setIssuingKey] = useState<boolean>(false);
-  const [copiedField, setCopiedField] = useState<'url' | 'key' | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -81,101 +75,11 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
     };
   }, [menuOpen]);
 
-  const copyText = (value: string, target: 'url' | 'key') => {
+  const copyStoreUrl = (value: string) => {
     if (!value) return;
     navigator.clipboard.writeText(value).catch(() => {});
-    setCopiedField(target);
-    setTimeout(() => setCopiedField((prev) => (prev === target ? null : prev)), 1600);
-  };
-
-  const handleToggleReveal = async () => {
-    if (revealedKey) {
-      setRevealedKey(null);
-      return;
-    }
-    if (loadingReveal) return;
-    setLoadingReveal(true);
-    try {
-      const res = await revealXadikIntegrationKey();
-      if (res.ok && res.apiKey) {
-        setRevealedKey(res.apiKey);
-      } else {
-        onFeedback({
-          ok: false,
-          text:
-            res.messageBn ||
-            t(
-              'Integration API Key দেখাতে ব্যর্থ হয়েছে — নতুন Key তৈরি করুন।',
-              'Could not reveal Integration API Key — generate a new key.'
-            ),
-        });
-      }
-    } catch (err: any) {
-      onFeedback({
-        ok: false,
-        text: err?.message || t('Integration Key দেখানো যায়নি।', 'Failed to reveal key.'),
-      });
-    } finally {
-      setLoadingReveal(false);
-    }
-  };
-
-  const handleCopyKey = async () => {
-    if (revealedKey) {
-      copyText(revealedKey, 'key');
-      return;
-    }
-    if (loadingReveal) return;
-    setLoadingReveal(true);
-    try {
-      const res = await revealXadikIntegrationKey();
-      if (res.ok && res.apiKey) {
-        copyText(res.apiKey, 'key');
-      } else {
-        onFeedback({
-          ok: false,
-          text:
-            res.messageBn ||
-            t(
-              'কপি করতে আগে নতুন Integration Key তৈরি করুন।',
-              'Generate a new Integration Key before copying.'
-            ),
-        });
-      }
-    } catch (err: any) {
-      onFeedback({
-        ok: false,
-        text: err?.message || t('Key কপি করা যায়নি।', 'Failed to copy key.'),
-      });
-    } finally {
-      setLoadingReveal(false);
-    }
-  };
-
-  const handleIssueKey = async () => {
-    if (issuingKey) return;
-    setIssuingKey(true);
-    try {
-      const res = await issueXadikIntegrationKey();
-      if (res.ok && res.apiKey) {
-        setRevealedKey(res.apiKey);
-        await onRefreshHub();
-        onFeedback({
-          ok: true,
-          text: t(
-            `নতুন Integration API Key তৈরি হয়েছে (set ••••${res.apiKey.slice(-4)})।`,
-            `New Integration API Key generated (set ••••${res.apiKey.slice(-4)}).`
-          ),
-        });
-      }
-    } catch (err: any) {
-      onFeedback({
-        ok: false,
-        text: err?.message || t('নতুন Key তৈরি করা যায়নি।', 'Could not generate key.'),
-      });
-    } finally {
-      setIssuingKey(false);
-    }
+    setCopiedUrl(true);
+    setTimeout(() => setCopiedUrl(false), 1600);
   };
 
   const handleSaveWidgetId = async (e: React.FormEvent) => {
@@ -266,16 +170,12 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
     }
   };
 
-  const maskedKeyDisplay = keyMeta.configured
-    ? `set ••••${keyMeta.last4 || '****'}`
-    : t('সেট করা নেই', 'Not set');
-
   return (
     <div
       data-testid="integration-card-xadik_ai"
       className="sm:col-span-2 lg:col-span-3 rounded-2xl bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-4"
     >
-      {/* Top Row: Official XADIK AI Logo + Name + Honest Status Badges + 3-dot Menu */}
+      {/* Top Row: Official XADIK AI Logo + Name + Environment Badge + 3-dot Menu */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-3 min-w-0">
           <IntegrationLogo id="xadik_ai" size="md" />
@@ -285,14 +185,13 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
                 XADIK AI
               </span>
               <span
-                data-testid="xadik-info-status"
-                className={`px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold whitespace-nowrap ${
-                  keyMeta.configured
-                    ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-[#0F766E] dark:text-teal-300'
-                    : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none ${
+                  IS_PRODUCTION_ENV
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[#F2A007] text-slate-950'
                 }`}
               >
-                {keyMeta.configured ? t('তথ্য প্রস্তুত', 'Info Ready') : t('Key প্রয়োজন', 'Key Needed')}
+                {ENV_BADGE_LABEL}
               </span>
               {savedWidgetId && (
                 <span
@@ -307,12 +206,6 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              {t(
-                'লাইভ সংযোগ XADIK AI ড্যাশবোর্ডে (Store Connect) সম্পন্ন করতে হবে।',
-                'Complete live Store Connect linking inside the XADIK AI dashboard.'
-              )}
-            </p>
           </div>
         </div>
 
@@ -353,7 +246,7 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
                 className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 ${isBusyTesting ? 'animate-spin' : ''}`} />
-                <span>{t('দোকানের /health পরীক্ষা', 'Test Store /health')}</span>
+                <span>{t('পরীক্ষা করুন', 'Test Connection')}</span>
               </button>
 
               {onNavigateToPermissions && (
@@ -377,109 +270,39 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
 
       {/* Main 2-Column Responsive Panel */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        {/* Left: Store Connect Credentials */}
+        {/* Left: Environment-Scoped Worker Base URL (zero API keys exposed in browser) */}
         <div className="rounded-xl bg-[#FFF9EC]/70 dark:bg-[#162033] border border-[#EAE0C8] dark:border-slate-700/80 p-3.5 space-y-3 min-w-0">
-          {/* Store Base URL */}
           <div className="space-y-1">
             <label className="block text-[11px] font-extrabold text-slate-700 dark:text-slate-300">
-              Store Base URL
+              Worker Base URL
             </label>
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 readOnly
                 value={storeBaseUrl}
-                aria-label="Store Base URL"
+                aria-label="Worker Base URL"
                 className="flex-1 min-w-0 min-h-[38px] px-3 text-xs font-mono rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-slate-800 dark:text-slate-100"
               />
               <button
                 type="button"
-                onClick={() => copyText(storeBaseUrl, 'url')}
-                aria-label={t('Store Base URL কপি করুন', 'Copy Store Base URL')}
+                onClick={() => copyStoreUrl(storeBaseUrl)}
+                aria-label={t('Worker Base URL কপি করুন', 'Copy Worker Base URL')}
                 className="min-h-[38px] px-3 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
               >
-                {copiedField === 'url' ? (
+                {copiedUrl ? (
                   <Check className="w-3.5 h-3.5 text-emerald-600" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
-                <span>{copiedField === 'url' ? t('কপি হয়েছে', 'Copied') : t('কপি', 'Copy')}</span>
+                <span>{copiedUrl ? t('কপি হয়েছে', 'Copied') : t('কপি', 'Copy')}</span>
               </button>
             </div>
           </div>
-
-          {/* Integration API Key */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300">
-                Integration API Key
-              </label>
-              <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-300">
-                {maskedKeyDisplay}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
-              <input
-                type="text"
-                readOnly
-                value={revealedKey || (keyMeta.configured ? `••••••••••••••••${keyMeta.last4}` : '')}
-                placeholder={t('Integration Key তৈরি নেই', 'No key generated')}
-                aria-label="Integration API Key"
-                className="flex-1 min-w-[140px] min-h-[38px] px-3 text-xs font-mono rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-slate-800 dark:text-slate-100"
-              />
-
-              {keyMeta.revealable && (
-                <>
-                  <button
-                    type="button"
-                    disabled={loadingReveal}
-                    onClick={handleToggleReveal}
-                    aria-label={revealedKey ? t('Key লুকান', 'Hide Key') : t('Key দেখুন', 'Reveal Key')}
-                    className="min-h-[38px] px-2.5 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {revealedKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    <span>{revealedKey ? t('লুকান', 'Hide') : t('দেখুন', 'Show')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={loadingReveal}
-                    onClick={handleCopyKey}
-                    aria-label={t('Integration API Key কপি করুন', 'Copy Integration API Key')}
-                    className="min-h-[38px] px-2.5 rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {copiedField === 'key' ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                    <span>{copiedField === 'key' ? t('কপি', 'Copied') : t('কপি', 'Copy')}</span>
-                  </button>
-                </>
-              )}
-            </div>
-
-            {(!keyMeta.configured || !keyMeta.revealable) && (
-              <button
-                type="button"
-                disabled={issuingKey}
-                onClick={handleIssueKey}
-                className="min-h-[34px] px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/70 hover:bg-amber-100 dark:hover:bg-amber-950/70 text-amber-950 dark:text-amber-200 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                {issuingKey ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <KeyRound className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {issuingKey
-                    ? t('তৈরি হচ্ছে...', 'Generating...')
-                    : keyMeta.configured
-                    ? t('দেখার জন্য নতুন Key তৈরি করুন', 'Generate Revealable Key')
-                    : t('Integration Key তৈরি করুন', 'Generate Integration Key')}
-                </span>
-              </button>
+          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            {t(
+              'নিরাপত্তার জন্য Integration API Key ব্রাউজারে দেখানো হয় না।',
+              'For security, Integration API Keys are never shown in the browser.'
             )}
           </div>
         </div>

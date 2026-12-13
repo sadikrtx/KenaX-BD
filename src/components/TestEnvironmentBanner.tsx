@@ -48,7 +48,7 @@ interface EnvironmentBadgeProps {
  * Compact environment pill badge shown in Admin Header (and Sidebar brand) on both
  * mobile and desktop in identical position and size:
  * - test: amber pill "TEST"
- * - production: deep-teal (#0F766E) pill "LIVE"
+ * - production: green pill "LIVE"
  */
 export const EnvironmentBadge: React.FC<EnvironmentBadgeProps> = ({
   className = '',
@@ -63,12 +63,18 @@ export const EnvironmentBadge: React.FC<EnvironmentBadgeProps> = ({
           ? 'Production Environment (kenaxbd.web.app)'
           : 'Test Environment (gen-lang-client-0077501500)'
       }
-      className={`inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[10px] font-extrabold tracking-wider uppercase leading-none whitespace-nowrap shrink-0 select-none ${
+      className={`inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold tracking-wider uppercase leading-none whitespace-nowrap shrink-0 select-none ${
         IS_PRODUCTION_ENV
-          ? 'bg-[#0F766E] text-white border border-[#0F766E]'
+          ? 'bg-emerald-600 text-white border border-emerald-700'
           : 'bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40'
       } ${className}`}
     >
+      <span
+        aria-hidden="true"
+        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+          IS_PRODUCTION_ENV ? 'bg-emerald-200' : 'bg-amber-500'
+        }`}
+      />
       {ENV_BADGE_LABEL}
     </span>
   );

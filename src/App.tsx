@@ -151,6 +151,7 @@ import {
   OrderItem,
   OrderTimelineEvent,
   Category,
+  Coupon,
   UserRole,
   DeliveryAddress,
   SiteSettings,
@@ -174,12 +175,10 @@ import {
 } from './lib/landingPageRouteUtils';
 import { DEFAULT_VARIANT_TYPES, isColorAxis, isSizeAxis } from './utils/variantSystem';
 import {
-  INITIAL_CATEGORIES,
   INITIAL_WEBSITE_SETTINGS,
-  INITIAL_COUPONS,
 } from './data/initialSettings';
 import {
-  seedAllDataToFirestore,
+  ensureInitialStaffSeeded,
   getProductsFromDB,
   getOrdersFromDB,
   saveOrderToDB,
@@ -861,7 +860,7 @@ export default function App() {
     () => initialCachedOrdersRef.current !== null
   );
   const [categories, setCategories] = useState<Category[]>(
-    () => readCachedCategories() || INITIAL_CATEGORIES
+    () => readCachedCategories() || []
   );
   const [variantTypes, setVariantTypes] = useState<VariantLibraryType[]>(DEFAULT_VARIANT_TYPES);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
@@ -2739,7 +2738,7 @@ export default function App() {
 
     const unsubscribeCategories = subscribeToCategories((liveCategories) => {
       categoriesReceived = true;
-      if (isMounted && liveCategories && liveCategories.length > 0) {
+      if (isMounted && Array.isArray(liveCategories)) {
         setCategories(liveCategories);
         writeCachedCategories(liveCategories);
       }
@@ -2761,7 +2760,11 @@ export default function App() {
           getProductsFromDB()
             .then((dbProducts) => {
               if (!isMounted) return;
-              if (dbProducts && dbProducts.length > 0) setProducts(dbProducts.map(normalizeCatalogProduct));
+              if (Array.isArray(dbProducts)) {
+                const normalized = dbProducts.map(normalizeCatalogProduct);
+                setProducts(normalized);
+                writeCachedProducts(normalized);
+              }
               setProductsLoaded(true);
             })
             .catch(() => {
@@ -2825,8 +2828,10 @@ export default function App() {
           getVariantTypesFromDB().catch(() => null),
         ]);
         if (!isMounted) return;
-        if (freshProducts && freshProducts.length > 0) {
-          setProducts(freshProducts.map(normalizeCatalogProduct));
+        if (Array.isArray(freshProducts)) {
+          const normalized = freshProducts.map(normalizeCatalogProduct);
+          setProducts(normalized);
+          writeCachedProducts(normalized);
           setProductsLoaded(true);
         }
         if (freshLandingPages) {
@@ -2836,8 +2841,9 @@ export default function App() {
         if (freshSettings) {
           applySettings(freshSettings);
         }
-        if (freshCategories && freshCategories.length > 0) {
+        if (Array.isArray(freshCategories)) {
           setCategories(freshCategories);
+          writeCachedCategories(freshCategories);
         }
         if (freshVariantTypes && freshVariantTypes.length > 0) {
           setVariantTypes(freshVariantTypes);
@@ -3487,7 +3493,7 @@ export default function App() {
       };
     }
 
-    let couponList = INITIAL_COUPONS;
+    let couponList: Coupon[] = [];
     try {
       const savedCoupons = localStorage.getItem('kenax_coupons');
       if (savedCoupons) {
@@ -3567,7 +3573,7 @@ export default function App() {
       })();
     if (!codeToTry) return;
 
-    let couponList = INITIAL_COUPONS;
+    let couponList: Coupon[] = [];
     try {
       const savedCoupons = localStorage.getItem('kenax_coupons');
       if (savedCoupons) {
@@ -3901,7 +3907,8 @@ export default function App() {
     navigateStorefront('home', { replace: true });
   };
 
-  // Trigger one-time localStorage -> Firestore migration ONLY when an active Super Admin is signed in to Firebase Auth
+  // Ensure ONLY the verified owner Super Admin staff auth doc exists when signed in.
+  // NEVER auto-seed products/categories/coupons or auto-migrate localStorage into production Firestore.
   useEffect(() => {
     const isActiveSuperAdmin =
       Boolean(isAdminPortalAuthenticated) &&
@@ -3911,10 +3918,7 @@ export default function App() {
       !currentStaff.isRemoved;
 
     if (!isActiveSuperAdmin || !firebaseAuthReady || !firebaseAuthUser) return;
-    import('./lib/firestoreMigration')
-      .then(({ runOneTimeLocalStorageMigration }) => runOneTimeLocalStorageMigration())
-      .then(() => seedAllDataToFirestore().catch(() => {}))
-      .catch(() => {});
+    ensureInitialStaffSeeded().catch(() => {});
   }, [isAdminPortalAuthenticated, currentStaff, firebaseAuthReady, firebaseAuthUser]);
 
   // One-time safe idempotent single-source stock repair when an authorized Admin/Manager loads live products
@@ -4979,7 +4983,7 @@ export default function App() {
                   products={publishedProducts}
                   categories={categories}
                   orders={orders}
-                  coupons={INITIAL_COUPONS}
+                  coupons={[]}
                   wishlist={wishlist}
                   reviewStatsByProductId={reviewStatsByProductId}
                   currentRole={currentRole}
@@ -5285,7 +5289,7 @@ export default function App() {
                 product={resolvedProduct}
                 allProducts={publishedProducts}
                 categories={categories}
-                coupons={INITIAL_COUPONS}
+                coupons={[]}
                 variantTypes={variantTypes}
                 onSelectProduct={(p) => handleOpenProductDetail(p)}
                 onAddToCart={(p, qty, variant, customImg, variantMeta) => handleAddToCart(p, qty, variant, customImg, variantMeta)}

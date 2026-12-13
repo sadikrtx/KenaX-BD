@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  APP_ENV,
   PRODUCTION_HOSTS,
   TEST_FIREBASE_CONFIG,
   PRODUCTION_FIREBASE_CONFIG,
@@ -14,10 +15,23 @@ import {
   prefixTitleForEnv,
   prefixAlertMessageForEnv,
   getPayVerifyRecordKeyForEnv,
+  getMuseWorkerBaseUrl,
   isCourierSandboxUrl,
   TEST_BANNER_TEXT_BN,
 } from '../src/lib/appEnv.ts';
 import { IntegrationsStore } from '../src/db/integrationsStore.ts';
+import { PRODUCTION_PRODUCTS, getBaselineProducts, INITIAL_PRODUCTS } from '../src/data/initialProducts.ts';
+import {
+  purgeCrossEnvironmentCaches,
+  isLegacyUnscopedCacheKey,
+  type StorageLike,
+} from '../src/lib/envStorageBootstrap.ts';
+import { adminDataCache } from '../src/lib/adminCache.ts';
+import {
+  countMusePermissions,
+  extractTimestampIso,
+  normalizeExternalEndpointUrl,
+} from '../src/lib/integrationHealthTester.ts';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -296,6 +310,225 @@ test('isCourierSandboxUrl allows explicit sandbox URLs and blocks live courier U
   assert.equal(isCourierSandboxUrl('https://api-hermes.pathao.com'), false);
   assert.equal(isCourierSandboxUrl('https://openapi.redx.com.bd/v1.0.0-beta'), false);
   assert.equal(isCourierSandboxUrl(''), false);
+});
+
+// 9. Production-Empty State & Zero Seed Leakage Guards
+function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & { dump(): Record<string, string> } {
+  const map = new Map<string, string>(Object.entries(initial));
+  return {
+    get length() {
+      return map.size;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    getItem(k: string) {
+      return map.has(k) ? map.get(k)! : null;
+    },
+    setItem(k: string, v: string) {
+      map.set(k, String(v));
+    },
+    removeItem(k: string) {
+      map.delete(k);
+    },
+    dump() {
+      return Object.fromEntries(map.entries());
+    },
+  };
+}
+
+test('PRODUCTION_PRODUCTS and getBaselineProducts(false) are strictly empty (no bundled seed products in production)', () => {
+  assert.equal(INITIAL_PRODUCTS.length, 13);
+  assert.deepEqual(PRODUCTION_PRODUCTS, []);
+  assert.deepEqual(getBaselineProducts(false), []);
+  assert.equal(getBaselineProducts(true).length, 13);
+});
+
+test('purgeCrossEnvironmentCaches clears legacy unscoped keys and test:* keys in production while preserving firebase:* and production:* keys', () => {
+  const storage = createMemoryStorage({
+    kenax_last_active_env: 'test',
+    kenax_products: '[{"id":"prod-test-1"}]',
+    kenax_swr_v1_products: '[{"id":"prod-test-2"}]',
+    kenax_categories: '[{"id":"cat-1"}]',
+    kenax_coupons: '[{"code":"TEST"}]',
+    preview_kenax_orders_cache: '[{"id":"ord-1"}]',
+    'test:kenax_swr_v2_products': '{"env":"test","data":[{"id":"prod-test-3"}]}',
+    'test:kenax_cart': '[{"id":"prod-test-4"}]',
+    'production:kenax_swr_v2_products': '{"env":"production","data":[{"id":"stale"}]}',
+    'production:kenax_theme_pref': 'light',
+    'firebase:authUser:key:[DEFAULT]': '{"uid":"abc"}',
+  });
+
+  assert.equal(isLegacyUnscopedCacheKey('kenax_products'), true);
+  assert.equal(isLegacyUnscopedCacheKey('kenax_swr_v1_products'), true);
+  assert.equal(isLegacyUnscopedCacheKey('preview_kenax_orders_cache'), true);
+  assert.equal(isLegacyUnscopedCacheKey('production:kenax_products'), false);
+  assert.equal(isLegacyUnscopedCacheKey('firebase:authUser:x'), false);
+
+  const removed = purgeCrossEnvironmentCaches(storage, 'production');
+  const remaining = storage.dump();
+
+  assert.equal(remaining.kenax_last_active_env, 'production');
+  assert.equal(remaining['firebase:authUser:key:[DEFAULT]'], '{"uid":"abc"}');
+  assert.equal(remaining['production:kenax_theme_pref'], 'light');
+
+  // Legacy unscoped, test:*, and stale production SWR (on env switch) must all be purged
+  assert.equal('kenax_products' in remaining, false);
+  assert.equal('kenax_swr_v1_products' in remaining, false);
+  assert.equal('kenax_categories' in remaining, false);
+  assert.equal('kenax_coupons' in remaining, false);
+  assert.equal('preview_kenax_orders_cache' in remaining, false);
+  assert.equal('test:kenax_swr_v2_products' in remaining, false);
+  assert.equal('test:kenax_cart' in remaining, false);
+  assert.equal('production:kenax_swr_v2_products' in remaining, false);
+  assert.ok(removed.length >= 8);
+});
+
+test('adminDataCache.makeScope prefixes cache scopes with APP_ENV so test/prod admin caches never collide', () => {
+  const scope = adminDataCache.makeScope('staff-1', 'super_admin');
+  assert.ok(
+    scope.startsWith(`${APP_ENV}:`),
+    `Expected admin cache scope "${scope}" to start with "${APP_ENV}:"`
+  );
+});
+
+test('Static audit: App.tsx never auto-seeds on login, db/products.ts never auto-seeds INITIAL_PRODUCTS, and AdminProducts gates TEST seed UI strictly on IS_TEST_ENV', () => {
+  const root = process.cwd();
+  const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+  const dbProductsSrc = fs.readFileSync(path.join(root, 'src/db/products.ts'), 'utf8');
+  const firebaseSrc = fs.readFileSync(path.join(root, 'src/lib/firebase.ts'), 'utf8');
+  const adminProductsSrc = fs.readFileSync(path.join(root, 'src/components/admin/AdminProducts.tsx'), 'utf8');
+  const badgeSrc = fs.readFileSync(path.join(root, 'src/components/TestEnvironmentBanner.tsx'), 'utf8');
+
+  // App.tsx must NOT auto-call seedAllDataToFirestore on login or mount
+  assert.equal(
+    /\bseedAllDataToFirestore\s*\(/.test(appSrc),
+    false,
+    'App.tsx must never auto-call seedAllDataToFirestore'
+  );
+
+  // src/db/products.ts must NOT import or write INITIAL_PRODUCTS
+  assert.equal(
+    /import[^;]*INITIAL_PRODUCTS/.test(dbProductsSrc),
+    false,
+    'src/db/products.ts must not import INITIAL_PRODUCTS'
+  );
+
+  // seedAllDataToFirestore must require explicit force=true AND block production
+  assert.ok(
+    firebaseSrc.includes('export async function seedAllDataToFirestore(force = false)') &&
+      firebaseSrc.includes('if (IS_PRODUCTION_ENV || !IS_TEST_ENV || !isPreviewEnvironment())') &&
+      firebaseSrc.includes('if (!force)'),
+    'seedAllDataToFirestore must block production and require explicit force=true'
+  );
+
+  // AdminProducts must render Bangla empty state "কোনো পণ্য নেই" and gate TEST seed button on IS_TEST_ENV
+  assert.ok(
+    adminProductsSrc.includes('কোনো পণ্য নেই'),
+    'AdminProducts must display honest Bangla empty state "কোনো পণ্য নেই"'
+  );
+  assert.ok(
+    adminProductsSrc.includes('IS_TEST_ENV && isSuperAdmin') &&
+      adminProductsSrc.includes('seedAllDataToFirestore(true)'),
+    'AdminProducts explicit TEST seed action must be gated on IS_TEST_ENV && isSuperAdmin'
+  );
+
+  // Admin header badge: green LIVE on production, amber TEST on test
+  assert.ok(
+    badgeSrc.includes('bg-emerald-600') && badgeSrc.includes('LIVE') && badgeSrc.includes('TEST'),
+    'EnvironmentBadge must show green LIVE on production and amber TEST on test'
+  );
+});
+
+// 10. Integration Tab Test Button (Muse + All Cards) & Zero Same-Origin /api/.../test Calls
+test('getMuseWorkerBaseUrl returns environment-prefixed Cloudflare Worker URLs', () => {
+  assert.equal(
+    getMuseWorkerBaseUrl('production'),
+    'https://kenax-bd.sadikrtx3060.workers.dev/production'
+  );
+  assert.equal(
+    getMuseWorkerBaseUrl('test'),
+    'https://kenax-bd.sadikrtx3060.workers.dev/test'
+  );
+});
+
+test('countMusePermissions counts ON/OFF booleans accurately and ignores metadata keys', () => {
+  const counts = countMusePermissions({
+    viewOrders: true,
+    viewProducts: true,
+    manageProducts: false,
+    updateStock: true,
+    updatedAt: '2026-12-13T10:00:00.000Z',
+    updatedBy: 'sadikrtx3060@gmail.com',
+    sectionNames: { Orders: 'Orders' },
+  });
+  assert.deepEqual(counts, { onCount: 3, offCount: 1, totalCount: 4 });
+  assert.equal(
+    extractTimestampIso({ toDate: () => new Date('2026-12-13T10:00:00.000Z') }),
+    '2026-12-13T10:00:00.000Z'
+  );
+});
+
+test('normalizeExternalEndpointUrl accepts external HTTPS endpoints and rejects same-origin /api paths', () => {
+  assert.equal(
+    normalizeExternalEndpointUrl('https://payverify.example.workers.dev/'),
+    'https://payverify.example.workers.dev'
+  );
+  assert.equal(normalizeExternalEndpointUrl('/api/admin/integrations/muse/test'), null);
+  assert.equal(normalizeExternalEndpointUrl(''), null);
+});
+
+test('Static audit: ZERO same-origin /api/.../test calls remain in client integration/chatbot/alert code and no key reveal in XadikAiCard', () => {
+  const root = process.cwd();
+  const filesToCheck = [
+    'src/lib/integrationsApiClient.ts',
+    'src/lib/integrationHealthTester.ts',
+    'src/lib/chatBotApiClient.ts',
+    'src/components/admin/AdminIntegrationSettings.tsx',
+    'src/components/admin/integrations/XadikAiCard.tsx',
+    'src/components/admin/AdminWhatsAppAutomation.tsx',
+  ];
+
+  for (const rel of filesToCheck) {
+    const content = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.equal(
+      /\/api\/admin\/integrations?\/[^'"]*\/test/.test(content),
+      false,
+      `Found forbidden same-origin /api/admin/integration.../test call in ${rel}`
+    );
+    assert.equal(
+      /\/api\/admin\/alert-channels\/[^'"]*\/test/.test(content),
+      false,
+      `Found forbidden same-origin /api/admin/alert-channels/.../test call in ${rel}`
+    );
+    assert.equal(
+      /\/api\/admin\/ai-brains\/[^'"]*\/test/.test(content),
+      false,
+      `Found forbidden same-origin /api/admin/ai-brains/.../test call in ${rel}`
+    );
+  }
+
+  const xadikSrc = fs.readFileSync(
+    path.join(root, 'src/components/admin/integrations/XadikAiCard.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    /revealXadikIntegrationKey/.test(xadikSrc),
+    false,
+    'XadikAiCard must never reveal or display raw Integration API keys in the browser'
+  );
+
+  const integrationUiSrc = fs.readFileSync(
+    path.join(root, 'src/components/admin/AdminIntegrationSettings.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    integrationUiSrc.includes('integration-test-result') &&
+      integrationUiSrc.includes('integration-test-env-badge') &&
+      integrationUiSrc.includes('integration-test-worker-url') &&
+      integrationUiSrc.includes('integration-test-permissions-count'),
+    'AdminIntegrationSettings must display structured test result with env badge, Worker URL, and permission counts'
+  );
 });
 
 console.log(`\nAll ${passed} dual-environment split tests passed!`);

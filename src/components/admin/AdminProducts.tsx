@@ -58,7 +58,9 @@ import {
 import {
   getSynchronouslyResolvedMedia,
   resolveOriginalImageMedia,
+  seedAllDataToFirestore,
 } from '../../lib/firebase';
+import { IS_TEST_ENV } from '../../lib/appEnv.ts';
 import { FormattedText } from '../FormattedText';
 import {
   getOptimizedImageUrl,
@@ -435,6 +437,23 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
   const canDelete = hasPermission(currentRole, staffPermissions, 'products.delete');
   const canViewSupplier = canViewProductSupplierInfo(currentRole, staffPermissions);
   const isSuperAdmin = currentRole === 'super_admin';
+
+  const [isSeedingTestCatalog, setIsSeedingTestCatalog] = useState(false);
+  const [testSeedNotice, setTestSeedNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleTriggerTestSeedCatalog = async () => {
+    if (!IS_TEST_ENV || !isSuperAdmin || isSeedingTestCatalog) return;
+    setIsSeedingTestCatalog(true);
+    setTestSeedNotice(null);
+    try {
+      const res = await seedAllDataToFirestore(true);
+      setTestSeedNotice({ ok: res.success, text: res.message });
+    } catch (err: any) {
+      setTestSeedNotice({ ok: false, text: err?.message || 'টেস্ট ডেটা লোড করতে ব্যর্থ হয়েছে।' });
+    } finally {
+      setIsSeedingTestCatalog(false);
+    }
+  };
 
   const initialProductsSnap = useMemo(() => {
     const navSnap = loadNavViewSnapshot(getCurrentNavId())?.productsState;
@@ -1658,8 +1677,21 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                   <td colSpan={visibleColCount} className="py-12 text-center text-slate-500 dark:text-slate-400">
                     <Package className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
                     <p className="font-bold text-sm text-slate-700 dark:text-slate-200">
-                      {isBn ? 'কোনো পণ্য পাওয়া যায়নি' : 'No products found'}
+                      {products.length === 0 && !hasActiveFilters
+                        ? isBn
+                          ? 'কোনো পণ্য নেই'
+                          : 'No products yet'
+                        : isBn
+                        ? 'কোনো পণ্য পাওয়া যায়নি'
+                        : 'No products found'}
                     </p>
+                    {products.length === 0 && !hasActiveFilters && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {isBn
+                          ? 'নতুন পণ্য যোগ করতে উপরের "নতুন পণ্য" বাটনে ক্লিক করুন।'
+                          : 'Click "Add Product" above to add your first product.'}
+                      </p>
+                    )}
                     {hasActiveFilters && (
                       <button
                         type="button"
@@ -1668,6 +1700,34 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                       >
                         {isBn ? 'সব ফিল্টার মুছুন' : 'Reset Filters'}
                       </button>
+                    )}
+                    {IS_TEST_ENV && isSuperAdmin && products.length === 0 && !hasActiveFilters && (
+                      <div className="mt-4 flex flex-col items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="test-only-seed-products-btn"
+                          disabled={isSeedingTestCatalog}
+                          onClick={handleTriggerTestSeedCatalog}
+                          className="px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          {isSeedingTestCatalog
+                            ? isBn
+                              ? 'টেস্ট ডেটা লোড হচ্ছে...'
+                              : 'Loading test data...'
+                            : isBn
+                            ? 'টেস্ট ডেটা লোড করুন (শুধুমাত্র TEST মোড)'
+                            : 'Load Test Seed Data (TEST mode only)'}
+                        </button>
+                        {testSeedNotice && (
+                          <p
+                            className={`text-xs font-semibold ${
+                              testSeedNotice.ok ? 'text-emerald-700' : 'text-rose-600'
+                            }`}
+                          >
+                            {testSeedNotice.text}
+                          </p>
+                        )}
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -2113,8 +2173,21 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
             <div className="py-12 px-4 text-center text-slate-500 dark:text-slate-400 text-xs">
               <Package className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
               <p className="font-bold text-sm text-slate-700 dark:text-slate-200">
-                {isBn ? 'কোনো পণ্য পাওয়া যায়নি' : 'No products found'}
+                {products.length === 0 && !hasActiveFilters
+                  ? isBn
+                    ? 'কোনো পণ্য নেই'
+                    : 'No products yet'
+                  : isBn
+                  ? 'কোনো পণ্য পাওয়া যায়নি'
+                  : 'No products found'}
               </p>
+              {products.length === 0 && !hasActiveFilters && (
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {isBn
+                    ? 'নতুন পণ্য যোগ করতে উপরের "নতুন পণ্য" বাটনে ক্লিক করুন।'
+                    : 'Click "Add Product" above to add your first product.'}
+                </p>
+              )}
               {hasActiveFilters && (
                 <button
                   type="button"
@@ -2123,6 +2196,34 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                 >
                   {isBn ? 'সব ফিল্টার মুছুন' : 'Reset Filters'}
                 </button>
+              )}
+              {IS_TEST_ENV && isSuperAdmin && products.length === 0 && !hasActiveFilters && (
+                <div className="mt-4 flex flex-col items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="test-only-seed-products-btn-mobile"
+                    disabled={isSeedingTestCatalog}
+                    onClick={handleTriggerTestSeedCatalog}
+                    className="px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {isSeedingTestCatalog
+                      ? isBn
+                        ? 'টেস্ট ডেটা লোড হচ্ছে...'
+                        : 'Loading test data...'
+                      : isBn
+                      ? 'টেস্ট ডেটা লোড করুন (শুধুমাত্র TEST মোড)'
+                      : 'Load Test Seed Data (TEST mode only)'}
+                  </button>
+                  {testSeedNotice && (
+                    <p
+                      className={`text-xs font-semibold ${
+                        testSeedNotice.ok ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {testSeedNotice.text}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           ) : (

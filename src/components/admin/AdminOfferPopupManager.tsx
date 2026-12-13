@@ -63,7 +63,7 @@ import {
   toBanglaDigits,
 } from '../../utils/offerPopupHelpers';
 import { compressMidPromoImageFile } from '../../utils/midPromoBannerEngine';
-import { INITIAL_COUPONS } from '../../data/initialSettings';
+
 import { CouponFormModal } from './coupons/CouponFormModal';
 import { useHistoryModal } from '../../utils/navigationHistory';
 
@@ -175,7 +175,7 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
   onUpdateSettings,
   categories = [],
   products = [],
-  coupons = INITIAL_COUPONS,
+  coupons = [],
   onAddCoupon,
   canCreateCoupon = true,
   embeddedInHub = false,

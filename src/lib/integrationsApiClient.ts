@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { buildStaffAuthHeaders } from './firebase.ts';
 import { APP_ENV } from './appEnv.ts';
+import {
+  runClientAlertChannelTest,
+  runClientIntegrationTest,
+} from './integrationHealthTester.ts';
 import type { PayVerifyMethodKey, PayVerifyPublicSyncState } from '../utils/payverifySyncHelper.ts';
 import type {
   AlertChannelId,
@@ -156,17 +160,31 @@ export async function connectIntegration(
 
 export async function testIntegration(
   id: string,
-  override?: { publicConfig?: Record<string, any>; secrets?: Record<string, string> }
+  _override?: { publicConfig?: Record<string, any>; secrets?: Record<string, string> }
 ): Promise<ConnectorActionResponse> {
-  const res = await apiRequest<ConnectorActionResponse>(
-    `/api/admin/integrations/${encodeURIComponent(id)}/test`,
-    {
-      method: 'POST',
-      body: JSON.stringify(override || {}),
-    }
-  );
+  const outcome = await runClientIntegrationTest(id);
   dispatchIntegrationsUpdated();
-  return res;
+  return {
+    ok: outcome.ok,
+    tested: true,
+    error: outcome.ok ? undefined : outcome.messageBn,
+    result: {
+      ok: outcome.ok,
+      status: outcome.status,
+      messageBn: outcome.messageBn,
+      extraMetrics: {
+        env: outcome.env,
+        envBadgeLabel: outcome.envBadgeLabel,
+        workerBaseUrl: outcome.workerBaseUrl,
+        permissionsOnCount: outcome.permissionsOnCount,
+        permissionsOffCount: outcome.permissionsOffCount,
+        permissionsTotalCount: outcome.permissionsTotalCount,
+        lastUpdatedAt: outcome.lastUpdatedAt,
+        endpointChecked: outcome.endpointChecked,
+        detailBn: outcome.detailBn,
+      },
+    },
+  };
 }
 
 export async function disconnectIntegration(id: string): Promise<ConnectorActionResponse> {
@@ -541,7 +559,7 @@ export async function toggleAlertChannel(
 
 export async function testAlertChannel(
   channel: AlertChannelId,
-  recipient?: string
+  _recipient?: string
 ): Promise<{
   ok: boolean;
   tested?: boolean;
@@ -550,10 +568,17 @@ export async function testAlertChannel(
   warnings?: AlertWarningEntry[];
   error?: string;
 }> {
-  return apiRequest(`/api/admin/alert-channels/${encodeURIComponent(channel)}/test`, {
-    method: 'POST',
-    body: JSON.stringify({ recipient }),
-  });
+  const outcome = await runClientAlertChannelTest(channel);
+  return {
+    ok: outcome.ok,
+    tested: true,
+    error: outcome.ok ? undefined : outcome.messageBn,
+    result: {
+      ok: outcome.ok,
+      messageBn: outcome.messageBn,
+      detail: outcome.detailBn,
+    },
+  };
 }
 
 export async function dispatchAlertRule(payload: {

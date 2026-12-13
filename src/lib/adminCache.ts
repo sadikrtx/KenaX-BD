@@ -14,6 +14,8 @@
  *   changing roles, or logging out immediately purges prior account/role data.
  */
 
+import { APP_ENV } from './appEnv.ts';
+
 export interface AdminCacheEntry<T> {
   data: T;
   fetchedAt: number;
@@ -80,7 +82,7 @@ export class AdminDataCache {
    * Build a deterministic cache scope for the currently authenticated staff member + role.
    */
   public makeScope(staffId?: string | null, role?: string | null): string {
-    return `${staffId || 'anonymous'}:${role || 'guest'}`;
+    return `${APP_ENV}:${staffId || 'anonymous'}:${role || 'guest'}`;
   }
 
   /**

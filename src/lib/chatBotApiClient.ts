@@ -1,5 +1,6 @@
 import { buildStaffAuthHeaders } from './firebase';
 import { getEnvApiHeaders } from '../utils/envHelper';
+import { runClientIntegrationTest } from './integrationHealthTester';
 import {
   clearUnifiedBotConversations,
   deleteUnifiedBotConversation,
@@ -93,20 +94,17 @@ export async function saveAdminAiBrain(payload: {
 
 export async function testAdminAiBrain(
   brainId: string,
-  connectOnSuccess = true
+  _connectOnSuccess = true
 ): Promise<{ ok: boolean; message: string; latencyMs?: number; brain?: AiBrainConfig; unavailable?: boolean }> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await fetch(`/api/admin/ai-brains/${encodeURIComponent(brainId)}/test`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ connectOnSuccess }),
-  });
-  if (!isJsonContentResponse(res)) {
-    return { ok: false, message: 'সার্ভার টেস্ট এন্ডপয়েন্ট পাওয়া যায়নি', unavailable: true };
-  }
-  const data = await res.json().catch(() => ({ ok: false, message: 'টেস্ট ব্যর্থ হয়েছে' }));
+  const startedAt = Date.now();
+  const outcome = await runClientIntegrationTest(brainId);
   notifyAiBrainsUpdated();
-  return data;
+  return {
+    ok: outcome.ok,
+    message: outcome.messageBn,
+    latencyMs: Math.max(1, Date.now() - startedAt),
+    unavailable: outcome.status === 'not_configured',
+  };
 }
 
 export async function toggleAdminAiBrain(

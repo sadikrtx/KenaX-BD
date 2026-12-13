@@ -1,4 +1,5 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { IS_PRODUCTION_ENV } from './appEnv.ts';
 import {
   db,
   getEmailLogsFromDB,
@@ -503,18 +504,20 @@ async function buildIntegrationsFromFirestoreAndSnapshot(
 }
 
 export async function resolveCanonicalIntegrationsHub(): Promise<IntegrationsHubSnapshot> {
-  try {
-    const res = await fetchIntegrationsHub();
-    if (res?.ok && Array.isArray(res.integrations)) {
-      savePublicSnapshotToFirestore({
-        integrations: res.integrations,
-        gatedTabs: res.gatedTabs,
-        manualCouriers: res.manualCouriers,
-      }).catch(() => {});
-      return res;
+  if (!IS_PRODUCTION_ENV) {
+    try {
+      const res = await fetchIntegrationsHub();
+      if (res?.ok && Array.isArray(res.integrations)) {
+        savePublicSnapshotToFirestore({
+          integrations: res.integrations,
+          gatedTabs: res.gatedTabs,
+          manualCouriers: res.manualCouriers,
+        }).catch(() => {});
+        return res;
+      }
+    } catch {
+      // Express API unavailable — derive from Firestore + public snapshot
     }
-  } catch {
-    // Express API unavailable on Firebase Hosting — derive from Firestore + public snapshot
   }
 
   const snapshot = await readPublicSnapshotFromStore();
@@ -526,16 +529,18 @@ export async function resolveCanonicalAlertChannels(): Promise<{
   channels: AlertChannelPublicState[];
   whatsappWorkerSnippet?: string;
 }> {
-  try {
-    const res = await fetchAlertChannels();
-    if (res?.ok && Array.isArray(res.channels)) {
-      savePublicSnapshotToFirestore({
-        channels: res.channels,
-      }).catch(() => {});
-      return res;
+  if (!IS_PRODUCTION_ENV) {
+    try {
+      const res = await fetchAlertChannels();
+      if (res?.ok && Array.isArray(res.channels)) {
+        savePublicSnapshotToFirestore({
+          channels: res.channels,
+        }).catch(() => {});
+        return res;
+      }
+    } catch {
+      // Express API unavailable — derive canonical channels from Firestore + public snapshot
     }
-  } catch {
-    // Express API unavailable on Firebase Hosting — derive canonical channels from Firestore + public snapshot
   }
 
   const [snapshot, hub, rawGmail, gmailActive, emailLogs, tgSettings, waSettings, smsSettings] =
@@ -814,17 +819,19 @@ export async function resolveCanonicalAlertChannels(): Promise<{
 }
 
 export async function resolveCanonicalGatedTabs(): Promise<GatedTabsSnapshot> {
-  try {
-    const res = await fetchGatedTabs();
-    if (res?.ok && res.gatedTabs) {
-      savePublicSnapshotToFirestore({
-        gatedTabs: res.gatedTabs,
-        manualCouriers: res.manualCouriers,
-      }).catch(() => {});
-      return res;
+  if (!IS_PRODUCTION_ENV) {
+    try {
+      const res = await fetchGatedTabs();
+      if (res?.ok && res.gatedTabs) {
+        savePublicSnapshotToFirestore({
+          gatedTabs: res.gatedTabs,
+          manualCouriers: res.manualCouriers,
+        }).catch(() => {});
+        return res;
+      }
+    } catch {
+      // Hosting fallback: derive from canonical Hub + Firestore
     }
-  } catch {
-    // Hosting fallback: derive from canonical Hub + Firestore
   }
 
   const hub = await resolveCanonicalIntegrationsHub();

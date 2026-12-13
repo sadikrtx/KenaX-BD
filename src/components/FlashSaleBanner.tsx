@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react';
 import type { Coupon, FlashSaleBannerSettings, Product } from '../types';
-import { INITIAL_COUPONS } from '../data/initialSettings';
 import { useLanguage } from '../context/LanguageContext';
 import { MidPromoBannerView } from './MidPromoBannerView';
 
@@ -32,7 +31,7 @@ function readLiveStoreCoupons(propCoupons?: Coupon[]): Coupon[] {
       // Ignore storage parse error
     }
   }
-  return INITIAL_COUPONS;
+  return [];
 }
 
 export const FlashSaleBanner: React.FC<FlashSaleBannerProps> = React.memo(({

@@ -70,14 +70,12 @@ import {
   normalizeClientIp,
 } from '../utils/ipBlockSystem.ts';
 import { INITIAL_PRODUCTS, isDemoProductId } from '../data/initialProducts.ts';
-import { INITIAL_SUPPLIERS } from '../data/initialSuppliers.ts';
-import { INITIAL_SOURCING_LOCATIONS } from '../data/initialSourcingLocations.ts';
+import { IS_PRODUCTION_ENV, IS_TEST_ENV } from './appEnv.ts';
 import {
   INITIAL_CATEGORIES,
   INITIAL_WEBSITE_SETTINGS,
   INITIAL_DELIVERY_ZONES,
   INITIAL_COUPONS,
-  INITIAL_CUSTOMERS,
 } from '../data/initialSettings.ts';
 import type {
   StaffUser,
@@ -614,7 +612,7 @@ export function mergeWishlist(local: Product[] = [], remote: Product[] = []): Pr
 }
 
 // Helper to merge and deduplicate customers lists safely without dropping valid guests or merging distinct phones by email
-export function mergeCustomersLists(base: CustomerRecord[] = INITIAL_CUSTOMERS, incoming: CustomerRecord[] = []): CustomerRecord[] {
+export function mergeCustomersLists(base: CustomerRecord[] = [], incoming: CustomerRecord[] = []): CustomerRecord[] {
   const byId = new Map<string, CustomerRecord>();
 
   const isExcludedPseudoCustomer = (cust: CustomerRecord) => {
@@ -668,15 +666,15 @@ export function mergeCustomersLists(base: CustomerRecord[] = INITIAL_CUSTOMERS, 
 
 // Helper to merge and deduplicate categories safely so all store categories always show
 export function mergeCategoriesLists(
-  baseList: Category[] = INITIAL_CATEGORIES,
+  baseList: Category[] = [],
   incomingList: Category[] = [],
   explicitDeletedSet?: Set<string>
 ): Category[] {
   const map = new Map<string, Category>();
   const deletedIds = new Set<string>(explicitDeletedSet ? Array.from(explicitDeletedSet) : []);
 
-  // 1. Add base categories (INITIAL_CATEGORIES) if not explicitly deleted
-  (baseList || INITIAL_CATEGORIES || []).forEach((c) => {
+  // 1. Add base categories ONLY when explicitly passed (never inject hardcoded seed categories)
+  (baseList || []).forEach((c) => {
     if (c && c.id && !deletedIds.has(c.id)) {
       map.set(c.id, { ...c });
     }
@@ -791,12 +789,11 @@ export function mergeProductsLists(
   incomingList: Product[] = [],
   explicitDeletedSet?: Set<string>
 ): Product[] {
-  const defaultBase = INITIAL_PRODUCTS;
-  const effectiveBase = baseList !== undefined ? baseList : defaultBase;
+  const effectiveBase = baseList !== undefined ? baseList : [];
   const map = new Map<string, Product>();
   const deletedIds = new Set<string>(explicitDeletedSet ? Array.from(explicitDeletedSet) : []);
 
-  const isProduction = !isPreviewEnvironment();
+  const isProduction = IS_PRODUCTION_ENV || !isPreviewEnvironment();
 
   // 1. Add base products if not explicitly deleted
   (effectiveBase || []).forEach((p) => {
@@ -864,36 +861,34 @@ export function purgeDemoProducts() {
 }
 purgeDemoProducts();
 
-// Push initial baseline catalog data to Cloud Firestore ONLY when collections are empty
+// Explicit owner-triggered TEST-ONLY catalog seeding.
+// HARD GUARD: NEVER runs in production and NEVER auto-seeds unless explicitly triggered (force === true) in TEST mode.
 export async function seedAllDataToFirestore(force = false): Promise<{ success: boolean; message: string }> {
+  if (IS_PRODUCTION_ENV || !IS_TEST_ENV || !isPreviewEnvironment()) {
+    return {
+      success: false,
+      message: 'Production এনভায়রনমেন্টে টেস্ট/সিড ডেটা লোড করা নিষিদ্ধ।',
+    };
+  }
+  if (!force) {
+    return {
+      success: false,
+      message: 'অটো-সিড নিষ্ক্রিয় করা হয়েছে। শুধুমাত্র TEST মোডে ম্যানুয়াল বাটন থেকে সিড করা যাবে।',
+    };
+  }
   try {
     const fbUser = await waitForFirebaseAuthUser();
     if (!fbUser) {
       return { success: false, message: 'Firebase Auth session not active; skipped Firestore seeding.' };
     }
-    if (!force) {
-      const seedDoc = await getDoc(doc(db, 'system', 'seedInfo'));
-      if (seedDoc.exists() && seedDoc.data()?.seeded) {
-        await ensureInitialStaffSeeded().catch(() => {});
-        return { success: true, message: 'Database already seeded.' };
-      }
-      const settingsSnap = await getDoc(doc(db, 'websiteSettings', INITIAL_WEBSITE_SETTINGS.id));
-      if (settingsSnap.exists()) {
-        await setDoc(doc(db, 'system', 'seedInfo'), { seeded: true, seededAt: new Date().toISOString() }, { merge: true }).catch(() => {});
-        await ensureInitialStaffSeeded().catch(() => {});
-        return { success: true, message: 'Database already seeded.' };
-      }
-    }
 
-    // 1. Seed Products ONLY if Firestore products collection is empty
+    // 1. Seed TEST Products ONLY when Firestore products collection is empty
     const existingSnap = await getDocs(query(collection(db, 'products'), limit(1)));
     let seededProductsCount = 0;
     if (existingSnap.empty) {
       const deletedSet = new Set<string>(await getCachedDeletedProductIds());
-      const isProd = !isPreviewEnvironment();
       for (const product of INITIAL_PRODUCTS) {
         if (deletedSet.has(product.id)) continue;
-        if (isProd && isDemoProductId(product.id)) continue;
         await setDoc(doc(db, 'products', product.id), {
           ...cleanFirestoreData(product),
           updatedAtServer: serverTimestamp(),
@@ -902,7 +897,7 @@ export async function seedAllDataToFirestore(force = false): Promise<{ success: 
       }
     }
 
-    // 2. Seed Categories ONLY if empty
+    // 2. Seed TEST Categories ONLY if empty
     const catSnap = await getDocs(query(collection(db, 'categories'), limit(1)));
     if (catSnap.empty) {
       for (const cat of INITIAL_CATEGORIES) {
@@ -917,7 +912,7 @@ export async function seedAllDataToFirestore(force = false): Promise<{ success: 
       await setDoc(settingsRef, cleanFirestoreData(INITIAL_WEBSITE_SETTINGS), { merge: true });
     }
 
-    // 4. Seed Delivery Zones & Coupons ONLY if empty
+    // 4. Seed TEST Delivery Zones & Coupons ONLY if empty
     const zonesSnap = await getDocs(query(collection(db, 'deliveryZones'), limit(1)));
     if (zonesSnap.empty) {
       for (const zone of INITIAL_DELIVERY_ZONES) {
@@ -932,20 +927,20 @@ export async function seedAllDataToFirestore(force = false): Promise<{ success: 
       }
     }
 
-    // 5. Ensure baseline staff exist with SHA-256 hashed passwords
+    // 5. Ensure owner Super Admin doc exists
     await ensureInitialStaffSeeded();
 
-    await setDoc(doc(db, 'system', 'seedInfo'), { seeded: true, seededAt: new Date().toISOString() }, { merge: true });
+    await setDoc(doc(db, 'system', 'seedInfo'), { seeded: true, seededAt: new Date().toISOString(), env: 'test' }, { merge: true });
 
     return {
       success: true,
-      message: `Cloud Firestore initialized (${seededProductsCount} baseline products checked).`,
+      message: `TEST ডেটাবেসে ${seededProductsCount}টি টেস্ট পণ্য লোড হয়েছে।`,
     };
   } catch (error: any) {
-    console.error('[KenaX BD] Cloud Firestore seeding error:', error);
+    console.error('[KenaX BD] Cloud Firestore TEST seeding error:', error);
     return {
       success: false,
-      message: error?.message || 'Cloud Firestore seeding encountered an error.',
+      message: error?.message || 'TEST ডেটা লোড করতে সমস্যা হয়েছে।',
     };
   }
 }
@@ -1381,18 +1376,10 @@ export async function getProductsFromDB(): Promise<Product[]> {
     throw err;
   }
 
-  // If Firestore products collection is completely empty and has no deletion tombstones, return baseline products
-  // (only write seed docs to Firestore when signed in as staff so visitors never trigger denied catalog writes)
-  if (firestoreItems.length === 0 && deletedSet.size === 0) {
-    const baseline = INITIAL_PRODUCTS.filter((p) => p && p.id && (!isDemoProductId(p.id) || isPreviewEnvironment()));
-    if (auth.currentUser) {
-      await Promise.allSettled(
-        baseline.map((p) =>
-          setDoc(doc(db, 'products', p.id), cleanFirestoreData({ ...p, updatedAtServer: serverTimestamp() }), { merge: true })
-        )
-      );
-    }
-    return baseline.map(applySyncCachedProductImages);
+  // Honest empty state: empty Firestore products collection MUST return [] in BOTH production and test.
+  // Never auto-seed or inject bundled INITIAL_PRODUCTS on read.
+  if (firestoreItems.length === 0) {
+    return [];
   }
 
   const resolved = await Promise.all(firestoreItems.map((p) => resolveProductPrimaryThumbnail(p)));
@@ -5428,17 +5415,7 @@ export async function getCategoriesFromDB(): Promise<Category[]> {
     console.error('[KenaX BD] Firestore getCategoriesFromDB error:', err);
   }
 
-  if (firestoreItems.length === 0 && deletedSet.size === 0) {
-    if (auth.currentUser) {
-      await Promise.allSettled(
-        INITIAL_CATEGORIES.map((cat) =>
-          setDoc(doc(db, 'categories', cat.id), cleanFirestoreData(cat), { merge: true })
-        )
-      );
-    }
-    return INITIAL_CATEGORIES;
-  }
-
+  // Honest empty state: never auto-seed or return hardcoded INITIAL_CATEGORIES when Firestore is empty.
   return firestoreItems.sort((a, b) => ((a as any).order ?? (a as any).sortOrder ?? 999) - ((b as any).order ?? (b as any).sortOrder ?? 999));
 }
 
@@ -5485,10 +5462,8 @@ export function subscribeToCategories(onCategoriesChanged: (categories: Category
           }
         });
 
-        if (firestoreItems.length > 0) {
-          firestoreItems.sort((a, b) => ((a as any).order ?? (a as any).sortOrder ?? 999) - ((b as any).order ?? (b as any).sortOrder ?? 999));
-          onCategoriesChanged(firestoreItems);
-        }
+        firestoreItems.sort((a, b) => ((a as any).order ?? (a as any).sortOrder ?? 999) - ((b as any).order ?? (b as any).sortOrder ?? 999));
+        onCategoriesChanged(firestoreItems);
       },
       (error) => {
         console.error('[KenaX BD] Categories real-time listener error:', error);
@@ -5506,6 +5481,7 @@ export function subscribeToCategories(onCategoriesChanged: (categories: Category
 let variantDefaultsSeedPromise: Promise<void> | null = null;
 
 export async function ensureDefaultVariantTypesSeeded(): Promise<void> {
+  if (IS_PRODUCTION_ENV) return;
   if (variantDefaultsSeedPromise) return variantDefaultsSeedPromise;
   variantDefaultsSeedPromise = (async () => {
     try {
@@ -6483,27 +6459,16 @@ async function getDeletedSupplierIdsFromFirestore(): Promise<Set<string>> {
 export async function getSuppliersFromDB(): Promise<Supplier[]> {
   const hasManagerClaims = await hasFirebaseStaffAccess('manager');
   if (!hasManagerClaims) {
-    const localRole = String(loadStaffSession()?.role || '').trim().toLowerCase();
-    return localRole === 'super_admin' || localRole === 'admin' || localRole === 'manager'
-      ? INITIAL_SUPPLIERS
-      : [];
+    return [];
   }
   try {
     const [snap, deletedIds] = await Promise.all([
       getDocs(collection(db, 'suppliers')),
       getDeletedSupplierIdsFromFirestore(),
     ]);
-    const fetched = snap.docs
+    return snap.docs
       .map((d) => ({ ...d.data(), id: d.id } as Supplier))
       .filter((s) => !deletedIds.has(s.id));
-
-    const existingIds = new Set(fetched.map((s) => s.id));
-    INITIAL_SUPPLIERS.forEach((initS) => {
-      if (!existingIds.has(initS.id) && !deletedIds.has(initS.id)) {
-        fetched.push(initS);
-      }
-    });
-    return fetched;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'suppliers');
   }
@@ -6546,13 +6511,6 @@ export function subscribeToSuppliers(callback: (suppliers: Supplier[]) => void):
           const fetched = snap.docs
             .map((d) => ({ ...d.data(), id: d.id } as Supplier))
             .filter((s) => !deletedIds.has(s.id));
-
-          const existingIds = new Set(fetched.map((s) => s.id));
-          INITIAL_SUPPLIERS.forEach((initS) => {
-            if (!existingIds.has(initS.id) && !deletedIds.has(initS.id)) {
-              fetched.push(initS);
-            }
-          });
           callback(fetched);
         },
         (err) => {
@@ -6581,27 +6539,16 @@ async function getDeletedSourcingLocationIdsFromFirestore(): Promise<Set<string>
 export async function getSourcingLocationsFromDB(): Promise<SourcingLocation[]> {
   const hasManagerClaims = await hasFirebaseStaffAccess('manager');
   if (!hasManagerClaims) {
-    const localRole = String(loadStaffSession()?.role || '').trim().toLowerCase();
-    return localRole === 'super_admin' || localRole === 'admin' || localRole === 'manager'
-      ? INITIAL_SOURCING_LOCATIONS
-      : [];
+    return [];
   }
   try {
     const [snap, deletedIds] = await Promise.all([
       getDocs(collection(db, 'sourcingLocations')),
       getDeletedSourcingLocationIdsFromFirestore(),
     ]);
-    const fetched = snap.docs
+    return snap.docs
       .map((d) => ({ ...d.data(), id: d.id } as SourcingLocation))
       .filter((s) => !deletedIds.has(s.id));
-
-    const existingIds = new Set(fetched.map((s) => s.id));
-    INITIAL_SOURCING_LOCATIONS.forEach((initLoc) => {
-      if (!existingIds.has(initLoc.id) && !deletedIds.has(initLoc.id)) {
-        fetched.push(initLoc);
-      }
-    });
-    return fetched;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'sourcingLocations');
   }
@@ -6644,13 +6591,6 @@ export function subscribeToSourcingLocations(callback: (locations: SourcingLocat
           const fetched = snap.docs
             .map((d) => ({ ...d.data(), id: d.id } as SourcingLocation))
             .filter((s) => !deletedIds.has(s.id));
-
-          const existingIds = new Set(fetched.map((s) => s.id));
-          INITIAL_SOURCING_LOCATIONS.forEach((initLoc) => {
-            if (!existingIds.has(initLoc.id) && !deletedIds.has(initLoc.id)) {
-              fetched.push(initLoc);
-            }
-          });
           callback(fetched);
         },
         (err) => {

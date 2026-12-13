@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import type { Product } from '../types/index.ts';
 import fs from 'fs';
 import path from 'path';
-import { INITIAL_PRODUCTS, isDemoProductId } from '../data/initialProducts.ts';
+import { isDemoProductId } from '../data/initialProducts.ts';
 import { reconcileProductStockFields } from '../utils/stockUtils.ts';
 
 const SERVER_STORE_DIR = path.join(process.cwd(), 'data');
@@ -17,73 +17,57 @@ function getDeletedProductsFilePath(isEnvPreview?: boolean): string {
   return path.join(SERVER_STORE_DIR, isEnvPreview ? 'preview_deleted_products.json' : 'deleted_products.json');
 }
 
-export function getDeletedProductIdsFromStore(_isEnvPreview?: boolean): string[] {
+export function getDeletedProductIdsFromStore(isEnvPreview?: boolean): string[] {
   try {
-    const set = new Set<string>();
-    const files = [
-      getDeletedProductsFilePath(false),
-      getDeletedProductsFilePath(true),
-    ];
-    for (const delFile of files) {
-      if (fs.existsSync(delFile)) {
-        const content = fs.readFileSync(delFile, 'utf-8');
-        const parsed = JSON.parse(content);
-        if (Array.isArray(parsed)) {
-          parsed.forEach((id) => {
-            if (id && typeof id === 'string') set.add(id);
-          });
-        }
+    const delFile = getDeletedProductsFilePath(isEnvPreview);
+    if (fs.existsSync(delFile)) {
+      const content = fs.readFileSync(delFile, 'utf-8');
+      const parsed = JSON.parse(content);
+      if (Array.isArray(parsed)) {
+        return Array.from(new Set(parsed.filter((id) => id && typeof id === 'string')));
       }
     }
-    return Array.from(set);
   } catch {}
   return [];
 }
 
-export function recordDeletedProductIdInStore(id: string, _isEnvPreview?: boolean) {
+export function recordDeletedProductIdInStore(id: string, isEnvPreview?: boolean) {
   if (!id) return;
   try {
-    const files = [
-      getDeletedProductsFilePath(false),
-      getDeletedProductsFilePath(true),
-    ];
-    for (const delFile of files) {
-      let list: string[] = [];
-      if (fs.existsSync(delFile)) {
-        try {
-          const content = fs.readFileSync(delFile, 'utf-8');
-          const parsed = JSON.parse(content);
-          if (Array.isArray(parsed)) list = parsed;
-        } catch {}
-      }
-      if (!list.includes(id)) {
-        list.push(id);
-        fs.writeFileSync(delFile, JSON.stringify(list, null, 2), 'utf-8');
-      }
+    if (!fs.existsSync(SERVER_STORE_DIR)) {
+      fs.mkdirSync(SERVER_STORE_DIR, { recursive: true });
+    }
+    const delFile = getDeletedProductsFilePath(isEnvPreview);
+    let list: string[] = [];
+    if (fs.existsSync(delFile)) {
+      try {
+        const content = fs.readFileSync(delFile, 'utf-8');
+        const parsed = JSON.parse(content);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {}
+    }
+    if (!list.includes(id)) {
+      list.push(id);
+      fs.writeFileSync(delFile, JSON.stringify(list, null, 2), 'utf-8');
     }
   } catch {}
 }
 
-export function removeDeletedProductIdFromStore(id: string, _isEnvPreview?: boolean) {
+export function removeDeletedProductIdFromStore(id: string, isEnvPreview?: boolean) {
   if (!id) return;
   try {
-    const files = [
-      getDeletedProductsFilePath(false),
-      getDeletedProductsFilePath(true),
-    ];
-    for (const delFile of files) {
-      if (fs.existsSync(delFile)) {
-        try {
-          const content = fs.readFileSync(delFile, 'utf-8');
-          const parsed = JSON.parse(content);
-          if (Array.isArray(parsed)) {
-            const filtered = parsed.filter((item) => item !== id);
-            if (filtered.length !== parsed.length) {
-              fs.writeFileSync(delFile, JSON.stringify(filtered, null, 2), 'utf-8');
-            }
+    const delFile = getDeletedProductsFilePath(isEnvPreview);
+    if (fs.existsSync(delFile)) {
+      try {
+        const content = fs.readFileSync(delFile, 'utf-8');
+        const parsed = JSON.parse(content);
+        if (Array.isArray(parsed)) {
+          const filtered = parsed.filter((item) => item !== id);
+          if (filtered.length !== parsed.length) {
+            fs.writeFileSync(delFile, JSON.stringify(filtered, null, 2), 'utf-8');
           }
-        } catch {}
-      }
+        }
+      } catch {}
     }
   } catch {}
 }
@@ -145,26 +129,12 @@ function ensureStoreFile(isEnvPreview?: boolean): Product[] {
       }
     }
 
-    if (prodMap.size === 0) {
-      // Seed with appropriate baseline for environment
-      const baseline = INITIAL_PRODUCTS;
-      baseline.filter(p => !deletedSet.has(p.id) && (isEnvPreview || !isDemoProductId(p.id))).forEach(p => {
-        prodMap.set(p.id, sanitizeProduct(p));
-      });
-      const seeded = Array.from(prodMap.values());
-      try {
-        fs.writeFileSync(targetFile, JSON.stringify(seeded, null, 2), 'utf-8');
-      } catch {}
-      return seeded;
-    }
-
+    // Honest empty state: NEVER auto-seed INITIAL_PRODUCTS when the server product store is empty.
     return Array.from(prodMap.values());
   } catch (err) {
     console.warn('[Server Store] Error in ensureStoreFile:', err);
   }
-  const deletedSet = new Set(getDeletedProductIdsFromStore(isEnvPreview));
-  const fallback = INITIAL_PRODUCTS;
-  return fallback.filter(p => !deletedSet.has(p.id) && (isEnvPreview || !isDemoProductId(p.id))).map(sanitizeProduct);
+  return [];
 }
 
 function saveToStoreFile(productsList: Product[], isEnvPreview?: boolean) {
@@ -260,8 +230,8 @@ export async function saveProductToSQL(product: Product, isEnvPreview?: boolean,
     return product;
   }
 
-  // If this product was deleted, NEVER resurrect it unless it is an explicit manual admin action
-  const deletedIds = getDeletedProductIdsFromStore();
+  // If this product was deleted in this environment, NEVER resurrect it unless it is an explicit manual admin action
+  const deletedIds = getDeletedProductIdsFromStore(isEnvPreview);
   if (deletedIds.includes(product.id)) {
     if (isManualAdminAction) {
       removeDeletedProductIdFromStore(product.id, isEnvPreview);
@@ -349,39 +319,30 @@ export async function saveProductToSQL(product: Product, isEnvPreview?: boolean,
   return reconciledProduct;
 }
 
-export async function deleteProductFromSQL(productId: string, _isEnvPreview?: boolean): Promise<boolean> {
+export async function deleteProductFromSQL(productId: string, isEnvPreview?: boolean): Promise<boolean> {
   if (!productId) return true;
 
-  // 1. Record deletion tombstone in both environments
-  recordDeletedProductIdInStore(productId);
+  // 1. Record deletion tombstone strictly for the active environment
+  recordDeletedProductIdInStore(productId, isEnvPreview);
 
-  // 2. Remove from both server JSON stores (production and preview)
+  // 2. Remove strictly from the active environment's server JSON store
   try {
-    const prodFile = getProductsFilePath(false);
-    if (fs.existsSync(prodFile)) {
-      const current = JSON.parse(fs.readFileSync(prodFile, 'utf-8'));
+    const targetFile = getProductsFilePath(isEnvPreview);
+    if (fs.existsSync(targetFile)) {
+      const current = JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
       if (Array.isArray(current)) {
         const filtered = current.filter((p) => p && p.id !== productId);
-        fs.writeFileSync(prodFile, JSON.stringify(filtered, null, 2), 'utf-8');
+        fs.writeFileSync(targetFile, JSON.stringify(filtered, null, 2), 'utf-8');
       }
     }
   } catch (e) {}
 
-  try {
-    const prevFile = getProductsFilePath(true);
-    if (fs.existsSync(prevFile)) {
-      const current = JSON.parse(fs.readFileSync(prevFile, 'utf-8'));
-      if (Array.isArray(current)) {
-        const filtered = current.filter((p) => p && p.id !== productId);
-        fs.writeFileSync(prevFile, JSON.stringify(filtered, null, 2), 'utf-8');
-      }
-    }
-  } catch (e) {}
-
-  // 3. Permanent hard delete from PostgreSQL database
-  try {
-    await db.delete(products).where(eq(products.id, productId));
-  } catch (error) {}
+  // 3. Permanent hard delete from PostgreSQL database (production only)
+  if (!isEnvPreview) {
+    try {
+      await db.delete(products).where(eq(products.id, productId));
+    } catch (error) {}
+  }
 
   return true;
 }

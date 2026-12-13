@@ -34,6 +34,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { db, cleanFirestoreData, saveStaffToDB } from './firebase';
+import { IS_PRODUCTION_ENV } from './appEnv.ts';
 import type { Order, Product, StaffUser } from '../types';
 
 export type MigrationStatus =
@@ -566,11 +567,11 @@ export function runOneTimeLocalStorageMigration(): Promise<MigrationSummary> {
     return migrationSingletonPromise;
   }
 
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || IS_PRODUCTION_ENV) {
     return Promise.resolve({
       status: 'already_completed',
       migrated: false,
-      alreadyCompleted: false,
+      alreadyCompleted: true,
       counts: { orders: 0, products: 0, staff: 0 },
       verifiedCounts: { orders: 0, products: 0, staff: 0 },
       clearedKeyGroups: [],
