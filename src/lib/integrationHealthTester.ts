@@ -40,7 +40,7 @@ export interface IntegrationTestOutcome {
   integrationId: string;
   integrationName: string;
   env: AppEnv;
-  envBadgeLabel: 'LIVE' | 'TEST';
+  envBadgeLabel: 'TEST' | null;
   status: 'connected' | 'not_configured' | 'error';
   messageBn: string;
   workerBaseUrl?: string;
@@ -269,7 +269,7 @@ export async function runClientIntegrationTest(
   envOverride?: AppEnv
 ): Promise<IntegrationTestOutcome> {
   const env: AppEnv = envOverride || APP_ENV;
-  const envBadgeLabel: 'LIVE' | 'TEST' = env === 'production' ? 'LIVE' : 'TEST';
+  const envBadgeLabel: 'TEST' | null = env === 'test' ? 'TEST' : null;
   const id = typeof itemOrId === 'string' ? itemOrId : itemOrId.id;
   const item: IntegrationPublicState | null = typeof itemOrId === 'string' ? null : itemOrId;
   const cat = CATALOGUE_BY_ID[id];
@@ -326,7 +326,7 @@ export async function runClientIntegrationTest(
       lastUpdatedAt: check.lastUpdatedAt,
       messageBn:
         env === 'production'
-          ? 'সংযোগ ঠিক আছে — LIVE মোডে Muse এই store পড়তে পারছে।'
+          ? 'সংযোগ ঠিক আছে — Muse এই store পড়তে পারছে।'
           : 'সংযোগ ঠিক আছে — TEST মোড।',
     };
   }
@@ -371,7 +371,7 @@ export async function runClientIntegrationTest(
       detailBn: widgetId ? `Widget ID: ${widgetId}` : 'Widget ID কনফিগার করা হয়নি (ঐচ্ছিক)',
       messageBn:
         env === 'production'
-          ? 'সংযোগ ঠিক আছে — LIVE মোডে XADIK AI Worker ও স্টোর পারমিশন প্রস্তুত।'
+          ? 'সংযোগ ঠিক আছে — XADIK AI Worker ও স্টোর পারমিশন প্রস্তুত।'
           : 'সংযোগ ঠিক আছে — TEST মোডে XADIK AI Worker ও স্টোর পারমিশন প্রস্তুত।',
     };
   }
@@ -426,7 +426,7 @@ export async function runClientIntegrationTest(
         : `HTTP ${probe.httpStatus || 200} সচল`,
       messageBn:
         env === 'production'
-          ? 'সংযোগ ঠিক আছে — LIVE মোডে PayVerify Worker সচল আছে।'
+          ? 'সংযোগ ঠিক আছে — PayVerify Worker সচল আছে।'
           : 'সংযোগ ঠিক আছে — TEST মোডে PayVerify Worker সচল আছে।',
     };
   }
@@ -482,7 +482,7 @@ export async function runClientIntegrationTest(
         detailBn: modelName ? `মডেল: ${modelName}` : undefined,
         messageBn:
           env === 'production'
-            ? `সংযোগ ঠিক আছে — LIVE মোডে ${integrationName} চ্যাটবট কনফিগার করা আছে।`
+            ? `সংযোগ ঠিক আছে — ${integrationName} চ্যাটবট কনফিগার করা আছে।`
             : `সংযোগ ঠিক আছে — TEST মোডে ${integrationName} চ্যাটবট কনফিগার করা আছে।`,
       };
     } catch {
@@ -549,7 +549,7 @@ export async function runClientIntegrationTest(
           .join(' · '),
         messageBn:
           env === 'production'
-            ? 'সংযোগ ঠিক আছে — LIVE মোডে SMS গেটওয়ে কনফিগার করা আছে।'
+            ? 'সংযোগ ঠিক আছে — SMS গেটওয়ে কনফিগার করা আছে।'
             : 'সংযোগ ঠিক আছে — TEST মোডে SMS গেটওয়ে কনফিগার করা আছে।',
       };
     } catch {
@@ -628,7 +628,7 @@ export async function runClientIntegrationTest(
         detailBn: [methodLabel, senderEmail].filter(Boolean).join(' · '),
         messageBn:
           env === 'production'
-            ? 'সংযোগ ঠিক আছে — LIVE মোডে Gmail ইমেইল কনফিগার করা আছে।'
+            ? 'সংযোগ ঠিক আছে — Gmail ইমেইল কনফিগার করা আছে।'
             : 'সংযোগ ঠিক আছে — TEST মোডে Gmail ইমেইল কনফিগার করা আছে।',
       };
     } catch {
@@ -681,7 +681,7 @@ export async function runClientIntegrationTest(
       detailBn: `Alert Email: ${alertEmail}`,
       messageBn:
         env === 'production'
-          ? 'সংযোগ ঠিক আছে — LIVE মোডে Resend ইমেইল কনফিগার করা আছে।'
+          ? 'সংযোগ ঠিক আছে — Resend ইমেইল কনফিগার করা আছে।'
           : 'সংযোগ ঠিক আছে — TEST মোডে Resend ইমেইল কনফিগার করা আছে।',
     };
   }
@@ -711,7 +711,7 @@ export async function runClientIntegrationTest(
       detailBn: `Audience ID: ${audienceId}`,
       messageBn:
         env === 'production'
-          ? 'সংযোগ ঠিক আছে — LIVE মোডে Mailchimp কনফিগার করা আছে।'
+          ? 'সংযোগ ঠিক আছে — Mailchimp কনফিগার করা আছে।'
           : 'সংযোগ ঠিক আছে — TEST মোডে Mailchimp কনফিগার করা আছে।',
     };
   }
@@ -753,7 +753,7 @@ export async function runClientIntegrationTest(
         detailBn: `Phone Number ID: ${phoneNumberId}`,
         messageBn:
           env === 'production'
-            ? 'সংযোগ ঠিক আছে — LIVE মোডে Meta WhatsApp Cloud API কনফিগার করা আছে।'
+            ? 'সংযোগ ঠিক আছে — Meta WhatsApp Cloud API কনফিগার করা আছে।'
             : 'সংযোগ ঠিক আছে — TEST মোডে Meta WhatsApp Cloud API কনফিগার করা আছে।',
       };
     } catch {
@@ -804,7 +804,7 @@ export async function runClientIntegrationTest(
         detailBn: botUsername ? `Bot: @${botUsername.replace(/^@/, '')}` : `Chat ID: ${chatId}`,
         messageBn:
           env === 'production'
-            ? 'সংযোগ ঠিক আছে — LIVE মোডে Telegram Bot কনফিগার করা আছে।'
+            ? 'সংযোগ ঠিক আছে — Telegram Bot কনফিগার করা আছে।'
             : 'সংযোগ ঠিক আছে — TEST মোডে Telegram Bot কনফিগার করা আছে।',
       };
     } catch {
@@ -845,7 +845,7 @@ export async function runClientIntegrationTest(
       detailBn: `Page ID: ${pageId}`,
       messageBn:
         env === 'production'
-          ? 'সংযোগ ঠিক আছে — LIVE মোডে Facebook Messenger কনফিগার করা আছে।'
+          ? 'সংযোগ ঠিক আছে — Facebook Messenger কনফিগার করা আছে।'
           : 'সংযোগ ঠিক আছে — TEST মোডে Facebook Messenger কনফিগার করা আছে।',
     };
   }
@@ -891,7 +891,7 @@ export async function runClientIntegrationTest(
       lastUpdatedAt: item?.lastTestedAt || null,
       messageBn:
         env === 'production'
-          ? 'সংযোগ ঠিক আছে — LIVE মোডে Push Notification কনফিগার করা আছে।'
+          ? 'সংযোগ ঠিক আছে — Push Notification কনফিগার করা আছে।'
           : 'সংযোগ ঠিক আছে — TEST মোডে Push Notification কনফিগার করা আছে।',
     };
   }
@@ -945,7 +945,7 @@ export async function runClientIntegrationTest(
       detailBn: sandboxNotice || (baseUrl ? `Endpoint: ${baseUrl}` : undefined),
       messageBn:
         env === 'production'
-          ? `সংযোগ ঠিক আছে — LIVE মোডে ${integrationName} কুরিয়ার কনফিগার করা আছে।`
+          ? `সংযোগ ঠিক আছে — ${integrationName} কুরিয়ার কনফিগার করা আছে।`
           : `সংযোগ ঠিক আছে — TEST মোডে ${integrationName} কুরিয়ার কনফিগার করা আছে।`,
     };
   }
@@ -980,7 +980,7 @@ export async function runClientIntegrationTest(
         detailBn: `Pixel ID: ${pixelId}`,
         messageBn:
           env === 'production'
-            ? 'সংযোগ ঠিক আছে — LIVE মোডে Facebook Pixel কনফিগার করা আছে।'
+            ? 'সংযোগ ঠিক আছে — Facebook Pixel কনফিগার করা আছে।'
             : 'সংযোগ ঠিক আছে — TEST মোডে Facebook Pixel কনফিগার করা আছে।',
       };
     }
@@ -1008,7 +1008,7 @@ export async function runClientIntegrationTest(
         detailBn: `Pixel ID: ${pixelId}`,
         messageBn:
           env === 'production'
-            ? 'সংযোগ ঠিক আছে — LIVE মোডে TikTok Pixel কনফিগার করা আছে।'
+            ? 'সংযোগ ঠিক আছে — TikTok Pixel কনফিগার করা আছে।'
             : 'সংযোগ ঠিক আছে — TEST মোডে TikTok Pixel কনফিগার করা আছে।',
       };
     }
@@ -1039,7 +1039,7 @@ export async function runClientIntegrationTest(
         detailBn: [ga4 ? `GA4: ${ga4}` : '', convId ? `Ads: ${convId}` : ''].filter(Boolean).join(' · '),
         messageBn:
           env === 'production'
-            ? 'সংযোগ ঠিক আছে — LIVE মোডে Google ট্র্যাকিং কনফিগার করা আছে।'
+            ? 'সংযোগ ঠিক আছে — Google ট্র্যাকিং কনফিগার করা আছে।'
             : 'সংযোগ ঠিক আছে — TEST মোডে Google ট্র্যাকিং কনফিগার করা আছে।',
       };
     }
@@ -1102,7 +1102,7 @@ export async function runClientIntegrationTest(
       detailBn: modeLabel,
       messageBn:
         env === 'production'
-          ? `সংযোগ ঠিক আছে — LIVE মোডে ${integrationName} কনফিগার করা আছে।`
+          ? `সংযোগ ঠিক আছে — ${integrationName} কনফিগার করা আছে।`
           : `সংযোগ ঠিক আছে — TEST মোডে ${integrationName} কনফিগার করা আছে।`,
     };
   }
@@ -1173,7 +1173,7 @@ export async function runClientIntegrationTest(
     lastUpdatedAt: item?.lastTestedAt || null,
     messageBn:
       env === 'production'
-        ? `সংযোগ ঠিক আছে — LIVE মোডে ${integrationName} কনফিগার করা আছে।`
+        ? `সংযোগ ঠিক আছে — ${integrationName} কনফিগার করা আছে।`
         : `সংযোগ ঠিক আছে — TEST মোডে ${integrationName} কনফিগার করা আছে।`,
   };
 }

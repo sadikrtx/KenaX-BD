@@ -433,10 +433,13 @@ test('Static audit: App.tsx never auto-seeds on login, db/products.ts never auto
     'AdminProducts explicit TEST seed action must be gated on IS_TEST_ENV && isSuperAdmin'
   );
 
-  // Admin header badge: green LIVE on production, amber TEST on test
+  // Admin header badge: TEST only on test, returns null on production (NO LIVE badge anywhere)
   assert.ok(
-    badgeSrc.includes('bg-emerald-600') && badgeSrc.includes('LIVE') && badgeSrc.includes('TEST'),
-    'EnvironmentBadge must show green LIVE on production and amber TEST on test'
+    badgeSrc.includes('if (!IS_TEST_ENV) return null;') &&
+      badgeSrc.includes('TEST') &&
+      !badgeSrc.includes("'LIVE'") &&
+      !badgeSrc.includes('"LIVE"'),
+    'EnvironmentBadge must render amber TEST on test and return null (no LIVE badge) on production'
   );
 });
 
@@ -522,12 +525,41 @@ test('Static audit: ZERO same-origin /api/.../test calls remain in client integr
     path.join(root, 'src/components/admin/AdminIntegrationSettings.tsx'),
     'utf8'
   );
+  const setupModalSrc = fs.readFileSync(
+    path.join(root, 'src/components/admin/integrations/IntegrationSetupModal.tsx'),
+    'utf8'
+  );
+  const testerSrc = fs.readFileSync(
+    path.join(root, 'src/lib/integrationHealthTester.ts'),
+    'utf8'
+  );
+
   assert.ok(
     integrationUiSrc.includes('integration-test-result') &&
       integrationUiSrc.includes('integration-test-env-badge') &&
       integrationUiSrc.includes('integration-test-worker-url') &&
       integrationUiSrc.includes('integration-test-permissions-count'),
-    'AdminIntegrationSettings must display structured test result with env badge, Worker URL, and permission counts'
+    'AdminIntegrationSettings must display structured test result with TEST badge, Worker URL, and permission counts'
+  );
+
+  // Production must NEVER render any LIVE badge or "LIVE মোডে" text anywhere
+  for (const [label, src] of [
+    ['AdminIntegrationSettings.tsx', integrationUiSrc],
+    ['XadikAiCard.tsx', xadikSrc],
+    ['IntegrationSetupModal.tsx', setupModalSrc],
+    ['integrationHealthTester.ts', testerSrc],
+  ] as const) {
+    assert.equal(
+      /['"]LIVE['"]|LIVE মোডে|\[LIVE\]/.test(src),
+      false,
+      `Found forbidden LIVE badge/label in ${label}`
+    );
+  }
+
+  // Exact Bangla production message for Muse without LIVE word/badge
+  assert.ok(
+    testerSrc.includes('সংযোগ ঠিক আছে — Muse এই store পড়তে পারছে।'),
+    'Muse production test message must read cleanly in Bangla without LIVE wording'
   );
 });
 

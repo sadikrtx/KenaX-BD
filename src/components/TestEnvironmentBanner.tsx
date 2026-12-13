@@ -1,8 +1,6 @@
 import React from 'react';
 import {
   APP_ENV,
-  ENV_BADGE_LABEL,
-  IS_PRODUCTION_ENV,
   IS_TEST_ENV,
   TEST_BANNER_TEXT_BN,
 } from '../lib/appEnv.ts';
@@ -45,37 +43,28 @@ interface EnvironmentBadgeProps {
 }
 
 /**
- * Compact environment pill badge shown in Admin Header (and Sidebar brand) on both
- * mobile and desktop in identical position and size:
- * - test: amber pill "TEST"
- * - production: green pill "LIVE"
+ * Compact TEST pill badge shown in Admin Header (and Sidebar brand) in TEST mode ONLY.
+ * Returns null in production so the live site looks like a clean normal store with no LIVE badge.
  */
 export const EnvironmentBadge: React.FC<EnvironmentBadgeProps> = ({
   className = '',
   testId = 'admin-env-badge',
 }) => {
+  if (!IS_TEST_ENV) return null;
+
   return (
     <span
       data-testid={testId}
       data-app-env={APP_ENV}
-      title={
-        IS_PRODUCTION_ENV
-          ? 'Production Environment (kenaxbd.web.app)'
-          : 'Test Environment (gen-lang-client-0077501500)'
-      }
-      className={`inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold tracking-wider uppercase leading-none whitespace-nowrap shrink-0 select-none ${
-        IS_PRODUCTION_ENV
-          ? 'bg-emerald-600 text-white border border-emerald-700'
-          : 'bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40'
-      } ${className}`}
+      title="Test Environment (gen-lang-client-0077501500)"
+      className={`inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold tracking-wider uppercase leading-none whitespace-nowrap shrink-0 select-none bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40 ${className}`}
     >
       <span
         aria-hidden="true"
-        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-          IS_PRODUCTION_ENV ? 'bg-emerald-200' : 'bg-amber-500'
-        }`}
+        className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-500"
       />
-      {ENV_BADGE_LABEL}
+      TEST
     </span>
   );
 };
+

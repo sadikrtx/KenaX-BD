@@ -558,15 +558,11 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                 <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-300">
                   সেট করা আছে ••••{payverifyKeyLast4}
                 </span>
-                <span
-                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider leading-none ${
-                    item.extraMetrics?.environment === 'production'
-                      ? 'bg-[#0F766E] text-white'
-                      : 'bg-amber-100 text-amber-900 border border-amber-300'
-                  }`}
-                >
-                  {item.extraMetrics?.environment === 'production' ? 'LIVE' : 'TEST'}
-                </span>
+                {item.extraMetrics?.environment !== 'production' && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider leading-none bg-amber-100 text-amber-900 border border-amber-300">
+                    TEST
+                  </span>
+                )}
               </span>
             )}
             {(isConnected || isPartial) && (
@@ -840,21 +836,15 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                     <span className="text-xs sm:text-sm font-extrabold">
                       {testOutcome.integrationName}
                     </span>
-                    <span
-                      data-testid="integration-test-env-badge"
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none ${
-                        testOutcome.envBadgeLabel === 'LIVE'
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-[#F2A007] text-slate-950'
-                      }`}
-                    >
+                    {testOutcome.envBadgeLabel === 'TEST' && (
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          testOutcome.envBadgeLabel === 'LIVE' ? 'bg-emerald-200' : 'bg-slate-950'
-                        }`}
-                      />
-                      {testOutcome.envBadgeLabel}
-                    </span>
+                        data-testid="integration-test-env-badge"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none bg-[#F2A007] text-slate-950"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-slate-950" />
+                        TEST
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs sm:text-sm font-bold leading-snug">
                     {testOutcome.messageBn}

@@ -11,8 +11,7 @@ import type { IntegrationPublicState } from '../../../lib/integrationCatalogue.t
 import { updateXadikWidgetConfig } from '../../../lib/integrationsApiClient.ts';
 import {
   APP_ENV,
-  ENV_BADGE_LABEL,
-  IS_PRODUCTION_ENV,
+  IS_TEST_ENV,
   getMuseWorkerBaseUrl,
 } from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
@@ -184,15 +183,11 @@ export const XadikAiCard: React.FC<XadikAiCardProps> = ({
               <span className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
                 XADIK AI
               </span>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none ${
-                  IS_PRODUCTION_ENV
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-[#F2A007] text-slate-950'
-                }`}
-              >
-                {ENV_BADGE_LABEL}
-              </span>
+              {IS_TEST_ENV && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none bg-[#F2A007] text-slate-950">
+                  TEST
+                </span>
+              )}
               {savedWidgetId && (
                 <span
                   data-testid="xadik-widget-status"

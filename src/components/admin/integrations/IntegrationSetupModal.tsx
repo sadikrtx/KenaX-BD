@@ -19,7 +19,7 @@ import {
 } from '../../../lib/integrationCatalogue.ts';
 import { connectIntegration } from '../../../lib/integrationsApiClient.ts';
 import { signInWithGoogleDrive } from '../../../lib/googleDriveService.ts';
-import { APP_ENV, ENV_BADGE_LABEL, IS_PRODUCTION_ENV } from '../../../lib/appEnv.ts';
+import { APP_ENV, IS_PRODUCTION_ENV } from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 
 interface IntegrationSetupModalProps {
@@ -117,13 +117,9 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
   if (!item) return null;
 
   const isLockedView = isAlreadySaved && !isEditingSaved;
-  const credEnvLabel =
-    currentState?.extraMetrics?.environment === 'production'
-      ? 'LIVE'
-      : currentState?.extraMetrics?.environment === 'test'
-        ? 'TEST'
-        : ENV_BADGE_LABEL;
-  const isLiveCredEnv = credEnvLabel === 'LIVE';
+  const isTestCredEnv =
+    currentState?.extraMetrics?.environment === 'test' ||
+    (currentState?.extraMetrics?.environment !== 'production' && !IS_PRODUCTION_ENV);
 
   const origin =
     typeof window !== 'undefined' && window.location?.origin
@@ -258,16 +254,14 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
               {item.name}
             </h3>
-            <span
-              data-testid="integration-modal-env-badge"
-              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none shrink-0 ${
-                isLiveCredEnv
-                  ? 'bg-[#0F766E] text-white'
-                  : 'bg-amber-100 text-amber-900 border border-amber-300'
-              }`}
-            >
-              {credEnvLabel}
-            </span>
+            {isTestCredEnv && (
+              <span
+                data-testid="integration-modal-env-badge"
+                className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none shrink-0 bg-amber-100 text-amber-900 border border-amber-300"
+              >
+                TEST
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -298,15 +292,11 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                     <span className="text-xs font-extrabold text-[#0F766E]">
                       সেট করা আছে
                     </span>
-                    <span
-                      className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider leading-none ${
-                        isLiveCredEnv
-                          ? 'bg-[#0F766E] text-white'
-                          : 'bg-amber-100 text-amber-900 border border-amber-300'
-                      }`}
-                    >
-                      {credEnvLabel}
-                    </span>
+                    {isTestCredEnv && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider leading-none bg-amber-100 text-amber-900 border border-amber-300">
+                        TEST
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-600 leading-tight mt-0.5">
                     {isLockedView
