@@ -24,7 +24,7 @@ jobs:
       - name: Authenticate with production service account
         uses: google-github-actions/auth@v2
         with:
-          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_CANX_BD_PRODUCTION }}
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_KENAXBD_PRODUCTION }}
 
       - name: Deploy to production Firebase project kenaxbd
         run: |
