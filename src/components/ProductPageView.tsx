@@ -83,6 +83,7 @@ import {
   resolveInitialProductGalleryState,
   resolveSlideChangeGalleryState,
 } from '../utils/productGallerySync';
+import { getLocalizedColorLabel } from '../utils/colorBilingual';
 import {
   computeMobileAccordionScrollAdjustment,
   measureStickyHeaderOffset,
@@ -2465,16 +2466,32 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 {/* Unified Variation Axes + Quantity Row */}
                 {axes.map((ax) => {
                   const isColor = isColorAxis(ax);
+                  const activeLang: 'bn' | 'en' = language === 'en' ? 'en' : 'bn';
                   const activeVal = selectedAxes[ax.typeName] || '';
+                  const activeAxisValueObj = activeVal
+                    ? ax.values.find(
+                        (v) => formatVariantValueDisplay(v, ax.unit, ax.kind) === activeVal
+                      )
+                    : undefined;
+                  const localizedAxisHeading = isColor
+                    ? t('রং', 'Color')
+                    : isSizeAxis(ax)
+                    ? t('সাইজ', 'Size')
+                    : ax.typeName;
+                  const localizedActiveVal = activeVal
+                    ? isColor
+                      ? getLocalizedColorLabel(activeAxisValueObj || activeVal, activeLang)
+                      : activeVal
+                    : '';
                   return (
                     <div key={ax.typeId || ax.typeName}>
                       <div className="flex items-center justify-between gap-2 mb-2">
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-bold uppercase tracking-wider text-[#5C5A57]">
-                            {ax.typeName}:
+                            {localizedAxisHeading}:
                           </span>
                           <span className="text-xs font-bold text-[#0E6B5C]">
-                            {activeVal || t('সিলেক্ট করুন', 'Select')}
+                            {localizedActiveVal || t('সিলেক্ট করুন', 'Select')}
                           </span>
                         </div>
                       </div>
@@ -2501,6 +2518,9 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                           <option value="">{t('সিলেক্ট করুন', 'Select')}</option>
                           {ax.values.map((val) => {
                             const displayVal = formatVariantValueDisplay(val, ax.unit, ax.kind);
+                            const visibleLabel = isColor
+                              ? getLocalizedColorLabel(val, activeLang)
+                              : displayVal;
                             const outOfStock = isVariantChoiceOutOfStock(
                               product,
                               ax.typeName,
@@ -2514,7 +2534,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 value={displayVal}
                                 disabled={outOfStock && activeVal !== displayVal}
                               >
-                                {displayVal}
+                                {visibleLabel}
                                 {outOfStock ? ` (${t('স্টকে নেই', 'Out')})` : ''}
                               </option>
                             );
@@ -2528,6 +2548,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         >
                           {ax.values.map((val) => {
                             const displayVal = formatVariantValueDisplay(val, ax.unit, ax.kind);
+                            const visibleColorName = getLocalizedColorLabel(val, activeLang);
                             const isSelected = activeVal === displayVal;
                             const outOfStock = isVariantChoiceOutOfStock(
                               product,
@@ -2537,6 +2558,10 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                               variantTypes
                             );
                             const swatchHex = resolveVariantColorHex(val.label, val.colorHex);
+                            const resolvedSwatchImg =
+                              val.imageUrl?.trim() ||
+                              galleryMapping.colorToImageMap.get(displayVal) ||
+                              '';
 
                             return (
                               <button
@@ -2544,12 +2569,17 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 type="button"
                                 disabled={outOfStock && !isSelected}
                                 onClick={() =>
-                                  handleSelectAxisOption(ax.typeName, displayVal, true, val.imageUrl)
+                                  handleSelectAxisOption(
+                                    ax.typeName,
+                                    displayVal,
+                                    true,
+                                    resolvedSwatchImg || undefined
+                                  )
                                 }
                                 className={`flex flex-col items-center gap-1.5 group focus:outline-hidden ${
                                   outOfStock && !isSelected ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
                                 }`}
-                                title={displayVal}
+                                title={visibleColorName}
                               >
                                 <span
                                   className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-all ${
@@ -2558,15 +2588,15 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                       : 'border border-[#EDE7DD] group-hover:border-[#0E6B5C]'
                                   }`}
                                   style={
-                                    val.imageUrl && val.imageUrl.trim() !== ''
+                                    resolvedSwatchImg
                                       ? undefined
                                       : { backgroundColor: swatchHex }
                                   }
                                 >
-                                  {val.imageUrl && val.imageUrl.trim() !== '' ? (
+                                  {resolvedSwatchImg ? (
                                     <img
-                                      src={val.imageUrl}
-                                      alt={displayVal}
+                                      src={resolvedSwatchImg}
+                                      alt={visibleColorName}
                                       className="w-full h-full rounded-full object-cover"
                                     />
                                   ) : null}
@@ -2585,7 +2615,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                       : 'font-medium text-[#5C5A57]'
                                   }`}
                                 >
-                                  {displayVal}
+                                  {visibleColorName}
                                 </span>
                                 {outOfStock && (
                                   <span className="text-[9px] font-bold text-[#B91C1C]">

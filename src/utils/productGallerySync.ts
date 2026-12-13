@@ -118,11 +118,18 @@ export function buildGalleryAndColorMap(
       // 1. Direct axis value imageUrl
       registerColorImage(displayVal, val.imageUrl);
 
-      // 2. Legacy product.colors match
+      // 2. Legacy product.colors match (supports canonical, Bangla, and English names)
       if (Array.isArray(product.colors)) {
+        const valTokens = new Set(
+          [displayVal, val.label, val.labelBn, val.labelEn]
+            .map((s) => String(s || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
         for (const c of product.colors) {
-          const cName = String(c?.name || c?.colorName || '').trim().toLowerCase();
-          if (cName && (cName === displayLower || cName === rawLabelLower)) {
+          const cTokens = [c?.name, c?.colorName, c?.nameBn, c?.nameEn]
+            .map((s) => String(s || '').trim().toLowerCase())
+            .filter(Boolean);
+          if (cTokens.some((tok) => valTokens.has(tok))) {
             registerColorImage(displayVal, c.imageUrl);
           }
         }
@@ -373,7 +380,7 @@ export function resolveColorSwatchGalleryTarget(params: {
 
   if (!resolvedUrl) {
     return {
-      nextImageIndex: currentImageIndex,
+      nextImageIndex: 0,
       nextActiveColorImage: null,
     };
   }

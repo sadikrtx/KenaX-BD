@@ -4360,6 +4360,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               suppliers={suppliers}
               sourcingLocations={sourcingLocations}
               onOpenSupplier={openSupplierInTab}
+              onAddSupplier={handleAddSupplier}
               editingProduct={
                 editingProductId
                   ? products.find((p) => p.id === editingProductId) || null

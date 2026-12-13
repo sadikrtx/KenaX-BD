@@ -105,11 +105,21 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const [isColorOpen, setIsColorOpen] = useState(false);
   const [customColor, setCustomColor] = useState('#0f766e');
 
-  // Insert Table popover state
+  // Insert Table popover state (visual grid + numeric fallback)
   const [isTableOpen, setIsTableOpen] = useState(false);
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(2);
+  const [tableHoverRows, setTableHoverRows] = useState(0);
+  const [tableHoverCols, setTableHoverCols] = useState(0);
   const [tableHasHeader, setTableHasHeader] = useState(true);
+
+  // Active in-table cell state for tap-friendly table controls
+  const activeTableCellRef = useRef<HTMLTableCellElement | null>(null);
+  const [activeTableMeta, setActiveTableMeta] = useState<{
+    rows: number;
+    cols: number;
+    hasHeader: boolean;
+  } | null>(null);
 
   // Insert Link popover state
   const [isLinkOpen, setIsLinkOpen] = useState(false);
@@ -270,6 +280,37 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     } catch {
       // Ignore queryCommandValue errors in unsupported browsers
     }
+
+    // Detect if cursor / tap is inside an existing <table> cell
+    try {
+      const sel = window.getSelection();
+      const anchorNode = sel && sel.rangeCount > 0 ? sel.anchorNode : null;
+      const anchorEl =
+        anchorNode?.nodeType === 1
+          ? (anchorNode as HTMLElement)
+          : anchorNode?.parentElement || null;
+      const cell = anchorEl?.closest('td, th') as HTMLTableCellElement | null;
+      const table = cell?.closest('table') as HTMLTableElement | null;
+      if (cell && table && editorRef.current?.contains(table)) {
+        activeTableCellRef.current = cell;
+        const allRows = Array.from(table.querySelectorAll('tr'));
+        const firstRowCells = allRows[0]?.querySelectorAll('th, td').length || 0;
+        const hasHeader = Boolean(
+          table.querySelector('thead') || allRows[0]?.querySelector('th')
+        );
+        setActiveTableMeta({
+          rows: allRows.length,
+          cols: firstRowCells,
+          hasHeader,
+        });
+      } else {
+        activeTableCellRef.current = null;
+        setActiveTableMeta(null);
+      }
+    } catch {
+      activeTableCellRef.current = null;
+      setActiveTableMeta(null);
+    }
   };
 
   const execCmd = (command: string, val?: string) => {
@@ -353,9 +394,29 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     emitSanitized();
   };
 
-  const handleInsertTable = () => {
-    const rows = Math.max(1, Math.min(10, tableRows));
-    const cols = Math.max(1, Math.min(6, tableCols));
+  const syncActiveTableMeta = (cell: HTMLTableCellElement | null) => {
+    const table = cell?.closest('table') as HTMLTableElement | null;
+    if (cell && table && editorRef.current?.contains(table)) {
+      activeTableCellRef.current = cell;
+      const allRows = Array.from(table.querySelectorAll('tr'));
+      const firstRowCells = allRows[0]?.querySelectorAll('th, td').length || 0;
+      const hasHeader = Boolean(
+        table.querySelector('thead') || allRows[0]?.querySelector('th')
+      );
+      setActiveTableMeta({
+        rows: allRows.length,
+        cols: firstRowCells,
+        hasHeader,
+      });
+    } else {
+      activeTableCellRef.current = null;
+      setActiveTableMeta(null);
+    }
+  };
+
+  const handleInsertTable = (overrideRows?: number, overrideCols?: number) => {
+    const rows = Math.max(1, Math.min(12, overrideRows ?? tableRows));
+    const cols = Math.max(1, Math.min(8, overrideCols ?? tableCols));
 
     const headerCells = Array.from({ length: cols }, (_, c) =>
       `<th>${isBn ? `শিরোনাম ${c + 1}` : `Header ${c + 1}`}</th>`
@@ -372,7 +433,167 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     }<tbody>${bodyRows}</tbody></table><p><br /></p>`;
 
     insertHtmlAtCursor(tableHtml);
+    setTableRows(rows);
+    setTableCols(cols);
+    setTableHoverRows(0);
+    setTableHoverCols(0);
     setIsTableOpen(false);
+  };
+
+  const handleTableAction = (
+    action:
+      | 'addRowAbove'
+      | 'addRowBelow'
+      | 'addColLeft'
+      | 'addColRight'
+      | 'deleteRow'
+      | 'deleteCol'
+      | 'toggleHeader'
+      | 'deleteTable'
+  ) => {
+    const cell = activeTableCellRef.current;
+    const table = cell?.closest('table') as HTMLTableElement | null;
+    if (!cell || !table || !editorRef.current?.contains(table)) {
+      syncActiveTableMeta(null);
+      return;
+    }
+
+    const row = cell.closest('tr') as HTMLTableRowElement | null;
+    if (!row) return;
+
+    if (action === 'deleteTable') {
+      table.remove();
+      syncActiveTableMeta(null);
+      emitSanitized();
+      return;
+    }
+
+    const allRows = Array.from(table.querySelectorAll('tr'));
+    const colIndex = Array.from(row.children).indexOf(cell);
+    const colCount = Math.max(1, row.children.length);
+
+    if (action === 'addRowAbove' || action === 'addRowBelow') {
+      const newTr = document.createElement('tr');
+      const inThead = Boolean(row.closest('thead'));
+      const cellTag = inThead && action === 'addRowAbove' ? 'th' : 'td';
+      for (let i = 0; i < colCount; i++) {
+        const c = document.createElement(cellTag);
+        c.innerHTML = '&nbsp;';
+        newTr.appendChild(c);
+      }
+      if (inThead && action === 'addRowBelow') {
+        let tbody = table.querySelector('tbody');
+        if (!tbody) {
+          tbody = document.createElement('tbody');
+          table.appendChild(tbody);
+        }
+        tbody.insertBefore(newTr, tbody.firstChild);
+      } else if (action === 'addRowAbove') {
+        row.parentNode?.insertBefore(newTr, row);
+      } else {
+        row.parentNode?.insertBefore(newTr, row.nextSibling);
+      }
+      syncActiveTableMeta(newTr.firstElementChild as HTMLTableCellElement | null);
+      emitSanitized();
+      return;
+    }
+
+    if (action === 'addColLeft' || action === 'addColRight') {
+      const insertAt = action === 'addColLeft' ? Math.max(0, colIndex) : colIndex + 1;
+      allRows.forEach((tr) => {
+        const isHeaderRow = Boolean(tr.closest('thead') || tr.querySelector('th'));
+        const newCell = document.createElement(isHeaderRow ? 'th' : 'td');
+        newCell.innerHTML = isHeaderRow ? (isBn ? 'শিরোনাম' : 'Header') : '&nbsp;';
+        const refChild = tr.children[insertAt] || null;
+        tr.insertBefore(newCell, refChild);
+      });
+      syncActiveTableMeta(cell);
+      emitSanitized();
+      return;
+    }
+
+    if (action === 'deleteRow') {
+      if (allRows.length <= 1) {
+        table.remove();
+        syncActiveTableMeta(null);
+      } else {
+        const parentSection = row.parentElement;
+        const rowIdx = allRows.indexOf(row);
+        row.remove();
+        if (parentSection && parentSection.children.length === 0) {
+          parentSection.remove();
+        }
+        const remainingRows = Array.from(table.querySelectorAll('tr'));
+        const nextRow = remainingRows[Math.min(rowIdx, remainingRows.length - 1)] || null;
+        syncActiveTableMeta((nextRow?.children[0] as HTMLTableCellElement | null) || null);
+      }
+      emitSanitized();
+      return;
+    }
+
+    if (action === 'deleteCol') {
+      if (colCount <= 1) {
+        table.remove();
+        syncActiveTableMeta(null);
+      } else {
+        allRows.forEach((tr) => {
+          const target = tr.children[colIndex];
+          if (target) target.remove();
+        });
+        const nextCell =
+          (row.children[Math.min(colIndex, row.children.length - 1)] as HTMLTableCellElement | null) ||
+          null;
+        syncActiveTableMeta(nextCell);
+      }
+      emitSanitized();
+      return;
+    }
+
+    if (action === 'toggleHeader') {
+      const firstRow = allRows[0];
+      if (!firstRow) return;
+      const currentlyHasHeader = Boolean(
+        table.querySelector('thead') || firstRow.querySelector('th')
+      );
+
+      let tbody = table.querySelector('tbody');
+      if (!tbody) {
+        tbody = document.createElement('tbody');
+        table.appendChild(tbody);
+      }
+
+      if (currentlyHasHeader) {
+        // Convert first row cells from th -> td and move into top of tbody
+        const convertedRow = document.createElement('tr');
+        Array.from(firstRow.children).forEach((oldCell) => {
+          const td = document.createElement('td');
+          td.innerHTML = oldCell.innerHTML || '&nbsp;';
+          convertedRow.appendChild(td);
+        });
+        const thead = table.querySelector('thead');
+        firstRow.remove();
+        if (thead && thead.children.length === 0) thead.remove();
+        tbody.insertBefore(convertedRow, tbody.firstChild);
+        syncActiveTableMeta(convertedRow.firstElementChild as HTMLTableCellElement | null);
+      } else {
+        // Move first row into thead with th cells
+        let thead = table.querySelector('thead');
+        if (!thead) {
+          thead = document.createElement('thead');
+          table.insertBefore(thead, table.firstChild);
+        }
+        const headerRow = document.createElement('tr');
+        Array.from(firstRow.children).forEach((oldCell) => {
+          const th = document.createElement('th');
+          th.innerHTML = oldCell.innerHTML || '&nbsp;';
+          headerRow.appendChild(th);
+        });
+        firstRow.remove();
+        thead.appendChild(headerRow);
+        syncActiveTableMeta(headerRow.firstElementChild as HTMLTableCellElement | null);
+      }
+      emitSanitized();
+    }
   };
 
   const handleInsertLink = () => {
@@ -760,20 +981,86 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
               <span className="hidden sm:inline">{isBn ? 'টেবিল' : 'Table'}</span>
             </button>
             {isTableOpen && (
-              <div className="absolute left-0 sm:right-0 sm:left-auto top-10 z-30 w-64 p-3.5 rounded-xl bg-white border border-slate-200 shadow-lg space-y-3">
+              <div className="absolute left-0 sm:right-0 sm:left-auto top-10 z-30 w-64 max-w-[calc(100vw-2rem)] p-3.5 rounded-xl bg-white border border-slate-200 shadow-xl space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800">
-                    {isBn ? 'টেবিল যোগ করুন' : 'Insert Table'}
+                    {isBn ? 'টেবিলের মাপ বাছুন' : 'Pick Table Size'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setIsTableOpen(false)}
-                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-extrabold text-[#0F766E] tabular-nums">
+                      {tableHoverRows > 0 && tableHoverCols > 0
+                        ? `${tableHoverRows} × ${tableHoverCols}`
+                        : `${tableRows} × ${tableCols}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsTableOpen(false)}
+                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5">
+
+                {/* Visual Interactive 8x6 Grid Picker (Desktop Hover + Mobile Touch Drag/Tap) */}
+                <div
+                  className="grid grid-cols-6 gap-1 p-1.5 rounded-lg bg-[#FFF9EC] border border-slate-200 select-none touch-none"
+                  onMouseLeave={() => {
+                    setTableHoverRows(0);
+                    setTableHoverCols(0);
+                  }}
+                  onTouchMove={(e) => {
+                    const touch = e.touches[0];
+                    if (!touch) return;
+                    const el = document.elementFromPoint(touch.clientX, touch.clientY) as HTMLElement | null;
+                    const r = Number(el?.dataset?.gridRow || 0);
+                    const c = Number(el?.dataset?.gridCol || 0);
+                    if (r > 0 && c > 0) {
+                      setTableHoverRows(r);
+                      setTableHoverCols(c);
+                      setTableRows(r);
+                      setTableCols(c);
+                    }
+                  }}
+                >
+                  {Array.from({ length: 8 }, (_, rIdx) =>
+                    Array.from({ length: 6 }, (_, cIdx) => {
+                      const r = rIdx + 1;
+                      const c = cIdx + 1;
+                      const activeR = tableHoverRows > 0 ? tableHoverRows : tableRows;
+                      const activeC = tableHoverCols > 0 ? tableHoverCols : tableCols;
+                      const isHighlighted = r <= activeR && c <= activeC;
+                      return (
+                        <button
+                          key={`${r}-${c}`}
+                          type="button"
+                          data-grid-row={r}
+                          data-grid-col={c}
+                          onMouseEnter={() => {
+                            setTableHoverRows(r);
+                            setTableHoverCols(c);
+                          }}
+                          onTouchStart={() => {
+                            setTableHoverRows(r);
+                            setTableHoverCols(c);
+                            setTableRows(r);
+                            setTableCols(c);
+                          }}
+                          onClick={() => handleInsertTable(r, c)}
+                          aria-label={`${r} × ${c}`}
+                          className={`h-6 rounded-[5px] border transition-colors cursor-pointer ${
+                            isHighlighted
+                              ? 'bg-[#0F766E] border-[#0F766E]'
+                              : 'bg-white border-slate-200 hover:border-[#0F766E]/60'
+                          }`}
+                        />
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Numeric Fallback Inputs */}
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       {isBn ? 'সারি' : 'Rows'}
@@ -781,10 +1068,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                     <input
                       type="number"
                       min={1}
-                      max={10}
+                      max={12}
                       value={tableRows}
-                      onChange={(e) => setTableRows(Math.max(1, Math.min(10, Number(e.target.value) || 2)))}
-                      className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                      onChange={(e) => setTableRows(Math.max(1, Math.min(12, Number(e.target.value) || 2)))}
+                      className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800 tabular-nums"
                     />
                   </div>
                   <div>
@@ -794,10 +1081,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                     <input
                       type="number"
                       min={1}
-                      max={6}
+                      max={8}
                       value={tableCols}
-                      onChange={(e) => setTableCols(Math.max(1, Math.min(6, Number(e.target.value) || 2)))}
-                      className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                      onChange={(e) => setTableCols(Math.max(1, Math.min(8, Number(e.target.value) || 2)))}
+                      className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800 tabular-nums"
                     />
                   </div>
                 </div>
@@ -812,11 +1099,11 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 </label>
                 <button
                   type="button"
-                  onClick={handleInsertTable}
+                  onClick={() => handleInsertTable()}
                   className="w-full h-8 rounded-lg bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  {isBn ? 'টেবিল বসান' : 'Insert Table'}
+                  {isBn ? `টেবিল বসান (${tableRows}×${tableCols})` : `Insert ${tableRows}×${tableCols} Table`}
                 </button>
               </div>
             )}
@@ -1097,6 +1384,85 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           </button>
         </div>
 
+        {/* Tap-Friendly In-Table Controls Bar (appears whenever cursor/tap is inside a table) */}
+        {activeTableMeta && (
+          <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 bg-[#FFF9EC] border-b border-[#F2A007]/30 text-[11px]">
+            <span className="font-extrabold text-[#0F766E] mr-1 tabular-nums">
+              {isBn
+                ? `টেবিল (${activeTableMeta.rows}×${activeTableMeta.cols}):`
+                : `Table (${activeTableMeta.rows}×${activeTableMeta.cols}):`}
+            </span>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('addRowAbove')}
+              className="h-7 px-2 rounded-md bg-white border border-slate-200 text-slate-800 hover:border-[#0F766E] hover:text-[#0F766E] font-bold cursor-pointer"
+            >
+              {isBn ? '+ উপরে সারি' : '+ Row Above'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('addRowBelow')}
+              className="h-7 px-2 rounded-md bg-white border border-slate-200 text-slate-800 hover:border-[#0F766E] hover:text-[#0F766E] font-bold cursor-pointer"
+            >
+              {isBn ? '+ নিচে সারি' : '+ Row Below'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('addColLeft')}
+              className="h-7 px-2 rounded-md bg-white border border-slate-200 text-slate-800 hover:border-[#0F766E] hover:text-[#0F766E] font-bold cursor-pointer"
+            >
+              {isBn ? '+ বামে কলাম' : '+ Col Left'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('addColRight')}
+              className="h-7 px-2 rounded-md bg-white border border-slate-200 text-slate-800 hover:border-[#0F766E] hover:text-[#0F766E] font-bold cursor-pointer"
+            >
+              {isBn ? '+ ডানে কলাম' : '+ Col Right'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('toggleHeader')}
+              className={`h-7 px-2 rounded-md border font-bold cursor-pointer ${
+                activeTableMeta.hasHeader
+                  ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                  : 'bg-white border-slate-200 text-slate-800 hover:border-[#0F766E]'
+              }`}
+            >
+              {isBn ? 'শিরোনাম সারি' : 'Header Row'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('deleteRow')}
+              className="h-7 px-2 rounded-md bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold cursor-pointer"
+            >
+              {isBn ? 'সারি মুছুন' : 'Del Row'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('deleteCol')}
+              className="h-7 px-2 rounded-md bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold cursor-pointer"
+            >
+              {isBn ? 'কলাম মুছুন' : 'Del Col'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleTableAction('deleteTable')}
+              className="h-7 px-2 rounded-md bg-rose-600 text-white hover:bg-rose-700 font-bold cursor-pointer"
+            >
+              {isBn ? 'টেবিল মুছুন' : 'Del Table'}
+            </button>
+          </div>
+        )}
+
         {/* Editable WYSIWYG Surface */}
         <div className="relative">
           {!value && placeholder && (
@@ -1111,6 +1477,8 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             suppressContentEditableWarning
             onInput={emitSanitized}
             onBlur={emitSanitized}
+            onClick={updateToolbarState}
+            onTouchEnd={updateToolbarState}
             onKeyUp={updateToolbarState}
             onMouseUp={updateToolbarState}
             onPaste={handlePaste}

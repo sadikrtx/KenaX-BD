@@ -630,6 +630,21 @@ export function buildProductPayload(options: {
 
   // Build unified variants & axes
   const activeAxes = form.variationAxes.filter((ax) => ax.values.length > 0);
+  const colorAxisRef = activeAxes.find((ax) => isColorAxis(ax));
+  const colorValueLookup = new Map<string, { labelBn?: string; labelEn?: string; imageUrl?: string }>();
+  if (colorAxisRef) {
+    for (const cv of colorAxisRef.values) {
+      const disp = formatVariantValueDisplay(cv, colorAxisRef.unit, colorAxisRef.kind).trim().toLowerCase();
+      if (disp) {
+        colorValueLookup.set(disp, {
+          labelBn: cv.labelBn,
+          labelEn: cv.labelEn,
+          imageUrl: cv.imageUrl,
+        });
+      }
+    }
+  }
+
   const mappedVariants: ProductVariant[] = form.variants
     .filter((v) => v.label.trim().length > 0)
     .map((v, idx) => {
@@ -641,8 +656,10 @@ export function buildProductPayload(options: {
         if (isSizeAxis(k) && val) sizeVal = val;
       }
 
+      const colorMeta = colorVal ? colorValueLookup.get(colorVal.trim().toLowerCase()) : undefined;
       const overrideNum = v.priceOverride.trim() ? Number(v.priceOverride) : NaN;
       const hasOverride = Number.isFinite(overrideNum) && overrideNum > 0;
+      const resolvedVarImage = v.image?.trim() || colorMeta?.imageUrl?.trim() || undefined;
 
       return {
         id: v.id || `var-${Date.now()}-${idx + 1}`,
@@ -650,12 +667,14 @@ export function buildProductPayload(options: {
         attributes: attrs,
         ...(sizeVal ? { size: sizeVal } : {}),
         ...(colorVal ? { color: colorVal } : {}),
+        ...(colorMeta?.labelBn ? { colorBn: colorMeta.labelBn } : {}),
+        ...(colorMeta?.labelEn ? { colorEn: colorMeta.labelEn } : {}),
         ...(hasOverride
           ? { priceOverride: overrideNum, priceModifier: overrideNum - priceNum }
           : {}),
         stock: Math.max(0, Math.round(Number(v.stock) || 0)),
         sku: v.sku?.trim() || `${resolvedSku}-V${idx + 1}`,
-        ...(v.image ? { image: v.image } : {}),
+        ...(resolvedVarImage ? { image: resolvedVarImage } : {}),
       };
     });
 
@@ -781,8 +800,10 @@ export function buildProductPayload(options: {
         );
         return {
           name: v.label,
+          ...(v.labelBn ? { nameBn: v.labelBn } : {}),
+          ...(v.labelEn ? { nameEn: v.labelEn } : {}),
           hexCode: v.colorHex || match?.hexCode || resolveVariantColorHex(v.label),
-          ...(v.imageUrl || match?.imageUrl ? { imageUrl: v.imageUrl || match?.imageUrl } : {}),
+          ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
         };
       });
     } else {

@@ -406,6 +406,8 @@ export function resolveProductVariantSchema(
               : undefined;
           return {
             ...v,
+            ...(v.labelBn || colorMatch?.nameBn ? { labelBn: v.labelBn || colorMatch?.nameBn } : {}),
+            ...(v.labelEn || colorMatch?.nameEn ? { labelEn: v.labelEn || colorMatch?.nameEn } : {}),
             unit: v.unit || unit,
             colorHex:
               kind === 'color'
@@ -527,6 +529,8 @@ export function resolveProductVariantSchema(
     } else {
       if (normalizedVal.colorHex && !existing.colorHex) existing.colorHex = normalizedVal.colorHex;
       if (normalizedVal.imageUrl && !existing.imageUrl) existing.imageUrl = normalizedVal.imageUrl;
+      if (normalizedVal.labelBn && !existing.labelBn) existing.labelBn = normalizedVal.labelBn;
+      if (normalizedVal.labelEn && !existing.labelEn) existing.labelEn = normalizedVal.labelEn;
     }
   };
 
@@ -538,6 +542,8 @@ export function resolveProductVariantSchema(
       if (!label || isInvalidNumericColorName(label)) return;
       addAxisValue(colorAxis, {
         label,
+        ...(c.nameBn ? { labelBn: c.nameBn } : {}),
+        ...(c.nameEn ? { labelEn: c.nameEn } : {}),
         colorHex: resolveVariantColorHex(label, c.hexCode || c.colorCode),
         imageUrl: c.imageUrl,
       });

@@ -37,6 +37,8 @@ export type ProductType = 'own' | 'dropshipping' | 'aliexpress' | 'alibaba';
 export interface ColorVariation {
   colorName?: string; // e.g. "Green", "Red", "Black"
   name: string; // e.g. "Green", "Red", "Black"
+  nameBn?: string; // e.g. "কালো"
+  nameEn?: string; // e.g. "Black"
   colorCode?: string; // hex code like "#10B981" or "#EF4444"
   hexCode?: string; // hex code like "#10B981" or "#EF4444"
   imageUrl?: string; // specific product image linked to this color!
@@ -97,6 +99,8 @@ export interface BrandRecord {
 export interface ProductVariantAxisValue {
   id?: string;
   label: string;
+  labelBn?: string;
+  labelEn?: string;
   unit?: string;
   colorHex?: string;
   imageUrl?: string;
@@ -116,6 +120,8 @@ export interface ProductVariant {
   attributes?: Record<string, string>; // e.g. { "সাইজ": "XL", "রং": "লাল", "ওজন": "1 কেজি" }
   size?: string;
   color?: string;
+  colorBn?: string;
+  colorEn?: string;
   priceOverride?: number;
   priceModifier?: number;
   stock: number;

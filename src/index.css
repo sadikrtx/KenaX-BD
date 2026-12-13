@@ -1608,17 +1608,20 @@ html[data-theme="dark"] .storefront-root .sf-btn-secondary:hover {
 }
 
 .kenax-rt-table-wrap {
+  display: block;
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   margin: 0.75rem 0;
-  border-radius: 0.5rem;
-  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  border: 1px solid #cbd5e1;
+  background-color: #ffffff;
 }
 
 .kenax-richtext table {
   width: 100%;
-  min-width: 320px;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: 0.875rem;
   background-color: #ffffff;
@@ -1627,19 +1630,21 @@ html[data-theme="dark"] .storefront-root .sf-btn-secondary:hover {
 .kenax-richtext th,
 .kenax-richtext td {
   border: 1px solid #e2e8f0;
-  padding: 0.5rem 0.75rem;
+  padding: 0.55rem 0.75rem;
   text-align: left;
   vertical-align: top;
+  word-break: break-word;
 }
 
 .kenax-richtext th {
-  background-color: #f8fafc;
+  background-color: #0f766e;
+  border-color: #0d645d;
   font-weight: 700;
-  color: #0f172a;
+  color: #fff9ec;
 }
 
 .kenax-richtext tbody tr:nth-child(even) td {
-  background-color: #fcfcfc;
+  background-color: #fffdf7;
 }
 
 .kenax-richtext figure.kenax-rt-figure {
