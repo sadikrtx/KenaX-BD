@@ -38,6 +38,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { db, auth, logActivityToDB, OperationType } from '../../lib/firebase';
+import { IS_TEST_ENV } from '../../lib/appEnv';
 import { useLanguage } from '../../context/LanguageContext';
 import { StaffUser, UserRole, SiteSettings } from '../../types';
 import type {
@@ -257,6 +258,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
 
   // Email fields
   const [recipientEmail, setRecipientEmail] = useState(String(pub.recipientEmail || defaultEmail || ''));
+  const [testRecipientEmail, setTestRecipientEmail] = useState(String(pub.testRecipientEmail || ''));
   const [fromEmail, setFromEmail] = useState(String(pub.fromEmail || 'alerts@kenaxbd.com'));
   const [resendApiKey, setResendApiKey] = useState('');
 
@@ -266,10 +268,12 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
   const [templateName, setTemplateName] = useState(String(pub.templateName || 'kenax_alert_notice'));
   const [templateLanguage, setTemplateLanguage] = useState(String(pub.templateLanguage || 'en_US'));
   const [waRecipientPhone, setWaRecipientPhone] = useState(String(pub.recipientPhone || defaultPhone || ''));
+  const [waTestRecipientPhone, setWaTestRecipientPhone] = useState(String(pub.testRecipientPhone || ''));
 
   // Telegram fields
   const [tgBotToken, setTgBotToken] = useState('');
   const [tgChatId, setTgChatId] = useState(String(pub.chatId || ''));
+  const [tgTestChatId, setTgTestChatId] = useState(String(pub.testChatId || ''));
 
   // SMS fields
   const [smsProvider, setSmsProvider] = useState(String(pub.provider || 'bulksmsbd'));
@@ -277,6 +281,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
   const [smsSenderId, setSmsSenderId] = useState(String(pub.senderId || ''));
   const [smsCustomEndpoint, setSmsCustomEndpoint] = useState(String(pub.customEndpoint || ''));
   const [smsRecipientPhone, setSmsRecipientPhone] = useState(String(pub.recipientPhone || defaultPhone || ''));
+  const [smsTestRecipientPhone, setSmsTestRecipientPhone] = useState(String(pub.testRecipientPhone || ''));
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -294,6 +299,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
       if (ch === 'Email') {
         publicConfig = {
           recipientEmail: recipientEmail.trim(),
+          testRecipientEmail: testRecipientEmail.trim(),
           fromEmail: fromEmail.trim() || 'alerts@kenaxbd.com',
         };
         if (resendApiKey.trim()) secrets.resendApiKey = resendApiKey.trim();
@@ -313,6 +319,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
           templateName: templateName.trim() || 'kenax_alert_notice',
           templateLanguage: templateLanguage.trim() || 'en_US',
           recipientPhone: waRecipientPhone.trim(),
+          testRecipientPhone: waTestRecipientPhone.trim(),
         };
         if (waAccessToken.trim()) secrets.accessToken = waAccessToken.trim();
       } else if (ch === 'Telegram') {
@@ -326,7 +333,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
           setSaving(false);
           return;
         }
-        publicConfig = { chatId: tgChatId.trim() };
+        publicConfig = { chatId: tgChatId.trim(), testChatId: tgTestChatId.trim() };
         if (tgBotToken.trim()) secrets.botToken = tgBotToken.trim();
       } else if (ch === 'SMS') {
         if (!smsApiKey.trim() && !meta.apiKey?.configured) {
@@ -339,6 +346,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
           senderId: smsSenderId.trim(),
           customEndpoint: smsCustomEndpoint.trim(),
           recipientPhone: smsRecipientPhone.trim(),
+          testRecipientPhone: smsTestRecipientPhone.trim(),
         };
         if (smsApiKey.trim()) secrets.apiKey = smsApiKey.trim();
       }
@@ -398,7 +406,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
               <>
                 <div>
                   <label className="block text-xs font-extrabold text-slate-800 mb-1">
-                    মালিকের অ্যালার্ট ইমেইল
+                    মালিকের অ্যালার্ট ইমেইল (LIVE)
                   </label>
                   <input
                     type="email"
@@ -406,6 +414,18 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
                     onChange={(e) => setRecipientEmail(e.target.value)}
                     placeholder="owner@kenaxbd.com"
                     className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-amber-900 mb-1">
+                    টেস্ট অ্যালার্ট ইমেইল (TEST মোডের জন্য)
+                  </label>
+                  <input
+                    type="email"
+                    value={testRecipientEmail}
+                    onChange={(e) => setTestRecipientEmail(e.target.value)}
+                    placeholder="test-alerts@example.com"
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-amber-200 bg-amber-50/40 focus:bg-white focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
                 <div>
@@ -518,7 +538,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
 
                 <div>
                   <label className="block text-xs font-extrabold text-slate-800 mb-1">
-                    মালিকের WhatsApp নম্বর
+                    মালিকের WhatsApp নম্বর (LIVE)
                   </label>
                   <input
                     type="text"
@@ -526,6 +546,18 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
                     onChange={(e) => setWaRecipientPhone(e.target.value)}
                     placeholder="017XXXXXXXX বা 88017XXXXXXXX"
                     className="w-full px-3 py-2.5 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-amber-900 mb-1">
+                    টেস্ট WhatsApp নম্বর (TEST মোডের জন্য)
+                  </label>
+                  <input
+                    type="text"
+                    value={waTestRecipientPhone}
+                    onChange={(e) => setWaTestRecipientPhone(e.target.value)}
+                    placeholder="শুধুমাত্র TEST অর্ডার অ্যালার্টের নম্বর"
+                    className="w-full px-3 py-2.5 text-sm font-mono rounded-xl border border-amber-200 bg-amber-50/40 focus:bg-white focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
 
@@ -581,7 +613,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-extrabold text-slate-800 mb-1">
-                    মালিকের Chat ID <span className="text-rose-600">*</span>
+                    মালিকের Chat ID (LIVE) <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="text"
@@ -590,6 +622,18 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
                     onChange={(e) => setTgChatId(e.target.value)}
                     placeholder="যেমন: 123456789"
                     className="w-full px-3 py-2.5 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-amber-900 mb-1">
+                    টেস্ট Telegram Chat ID (TEST মোডের জন্য)
+                  </label>
+                  <input
+                    type="text"
+                    value={tgTestChatId}
+                    onChange={(e) => setTgTestChatId(e.target.value)}
+                    placeholder="শুধুমাত্র TEST অ্যালার্টের Chat ID"
+                    className="w-full px-3 py-2.5 text-sm font-mono rounded-xl border border-amber-200 bg-amber-50/40 focus:bg-white focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
               </>
@@ -646,7 +690,7 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-extrabold text-slate-800 mb-1">
-                      মালিকের ফোন নম্বর
+                      মালিকের ফোন নম্বর (LIVE)
                     </label>
                     <input
                       type="text"
@@ -656,6 +700,18 @@ const ChannelConfigModal: React.FC<ChannelConfigModalProps> = ({
                       className="w-full px-3 py-2.5 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
                     />
                   </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-amber-900 mb-1">
+                    টেস্ট SMS নম্বর (TEST মোডের জন্য)
+                  </label>
+                  <input
+                    type="text"
+                    value={smsTestRecipientPhone}
+                    onChange={(e) => setSmsTestRecipientPhone(e.target.value)}
+                    placeholder="শুধুমাত্র TEST অ্যালার্টের নম্বর"
+                    className="w-full px-3 py-2.5 text-sm font-mono rounded-xl border border-amber-200 bg-amber-50/40 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                  />
                 </div>
                 {smsProvider === 'custom' && (
                   <div>
@@ -1067,12 +1123,17 @@ export const AdminAlertCenter: React.FC<AdminAlertCenterProps> = ({
   const handleTestChannel = async (chState: AlertChannelPublicState) => {
     if (testingChannel) return;
     setTestingChannel(chState.channel);
-    const recipient =
-      chState.channel === 'Email'
-        ? chState.publicConfig?.recipientEmail || ownerDefaultEmail
+    const recipient = IS_TEST_ENV
+      ? chState.channel === 'Email'
+        ? chState.publicConfig?.testRecipientEmail || ''
         : chState.channel === 'WhatsApp' || chState.channel === 'SMS'
-        ? chState.publicConfig?.recipientPhone || ownerDefaultPhone
-        : chState.publicConfig?.chatId || '';
+        ? chState.publicConfig?.testRecipientPhone || ''
+        : chState.publicConfig?.testChatId || ''
+      : chState.channel === 'Email'
+      ? chState.publicConfig?.recipientEmail || ownerDefaultEmail
+      : chState.channel === 'WhatsApp' || chState.channel === 'SMS'
+      ? chState.publicConfig?.recipientPhone || ownerDefaultPhone
+      : chState.publicConfig?.chatId || '';
 
     try {
       const res = await testAlertChannel(chState.channel, recipient);

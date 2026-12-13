@@ -390,6 +390,7 @@ export const AdminPaymentsAdvanceHub: React.FC<AdminPaymentsAdvanceHubProps> = (
         <Suspense fallback={<CodPaymentsSkeleton />}>
           <AdminDeliveryAdvance
             orders={orders}
+            products={products}
             onVerifyPayment={onVerifyPayment}
             onUpdateOrderStatus={onUpdateOrderStatus}
             onUpdateOrder={onUpdateOrder}

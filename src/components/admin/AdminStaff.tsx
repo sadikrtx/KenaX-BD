@@ -52,6 +52,11 @@ import {
 } from './staff/StaffModals';
 import { StaffRowActions } from './staff/StaffRowActions';
 import { useHistoryModal } from '../../utils/navigationHistory';
+import {
+  formatBanglaRelativeTime,
+  isStaffPresenceOnline,
+  type LiveTeamMemberStatus,
+} from '../../lib/staffPresenceService';
 
 interface AdminStaffProps {
   staffList: StaffUser[];
@@ -65,6 +70,8 @@ interface AdminStaffProps {
   activityLogs?: ActivityLog[];
   currentRole: UserRole;
   currentStaff?: StaffUser | null;
+  liveTeamPresence?: LiveTeamMemberStatus[];
+  presenceNowTick?: number;
 }
 
 const PAGE_SIZE = 10;
@@ -81,7 +88,17 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
   activityLogs,
   currentRole,
   currentStaff,
+  liveTeamPresence = [],
+  presenceNowTick = Date.now(),
 }) => {
+  const presenceByStaffId = useMemo(() => {
+    const map = new Map<string, LiveTeamMemberStatus>();
+    for (const m of liveTeamPresence) {
+      map.set(m.staffId, m);
+    }
+    return map;
+  }, [liveTeamPresence]);
+
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const isSuperAdmin = currentRole === 'super_admin';
@@ -583,7 +600,13 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                   {paginatedStaff.map((staff) => {
                     const roleMeta = getRoleMeta(staff.role);
                     const perm = getStaffPermissionSummary(staff);
-                    const onlineNow = isStaffOnlineNow(staff, currentStaff, staffList);
+                    const liveRec = presenceByStaffId.get(staff.id);
+                    const onlineNow =
+                      liveRec?.isOnline ??
+                      (isStaffOnlineNow(staff, currentStaff, staffList) ||
+                        isStaffPresenceOnline(staff.lastSeenAt, staff.isOnline, presenceNowTick));
+                    const effectiveLastSeen = liveRec?.lastSeenAt || staff.lastSeenAt || staff.lastLogin;
+                    const activeLockedOrderId = liveRec?.activeLockedOrderId || null;
                     const inactive30d = isStaffInactive30Days(staff, currentStaff, staffList);
                     const active = isStaffActiveStatus(staff);
                     const suspended = isStaffSuspendedStatus(staff);
@@ -612,12 +635,12 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                                   {getStaffInitials(staff.name)}
                                 </div>
                               )}
-                              {onlineNow && (
-                                <span
-                                  className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-600 ring-2 ring-white"
-                                  title={isBn ? 'এখন সক্রিয়' : 'Active now'}
-                                />
-                              )}
+                              <span
+                                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-white ${
+                                  onlineNow ? 'bg-emerald-500' : 'bg-slate-400'
+                                }`}
+                                title={onlineNow ? 'অনলাইন' : 'অফলাইন'}
+                              />
                             </div>
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -686,21 +709,32 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                           {formatStaffDateOnly(staff.createdAt, isBn)}
                         </td>
 
-                        {/* Last Login */}
+                        {/* Live Presence & Active Order */}
                         <td className="py-3.5 px-3 text-xs whitespace-nowrap tabular-nums">
                           {onlineNow ? (
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
-                              <span className="w-2 h-2 rounded-full bg-emerald-600" />
-                              {isBn ? 'এখন সক্রিয়' : 'Active now'}
-                            </span>
-                          ) : staff.lastLogin ? (
-                            <span className="text-slate-600">
-                              {formatStaffDateTime(staff.lastLogin, isBn)}
-                            </span>
+                            <div className="flex flex-col gap-0.5">
+                              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                                অনলাইন
+                              </span>
+                              {activeLockedOrderId && (
+                                <span className="text-[11px] font-semibold text-[#0F766E]">
+                                  এখন দেখছেন: #{activeLockedOrderId}
+                                </span>
+                              )}
+                            </div>
                           ) : (
-                            <span className="text-slate-400">
-                              {isBn ? 'কখনো লগইন করেননি' : 'Never logged in'}
-                            </span>
+                            <div className="flex flex-col gap-0.5">
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-500">
+                                <span className="w-2 h-2 rounded-full bg-slate-400" />
+                                অফলাইন
+                              </span>
+                              {effectiveLastSeen && (
+                                <span className="text-[11px] text-slate-500">
+                                  শেষ সক্রিয়: {formatBanglaRelativeTime(effectiveLastSeen, presenceNowTick)}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </td>
 
@@ -754,7 +788,13 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
               {paginatedStaff.map((staff) => {
                 const roleMeta = getRoleMeta(staff.role);
                 const perm = getStaffPermissionSummary(staff);
-                const onlineNow = isStaffOnlineNow(staff, currentStaff, staffList);
+                const liveRec = presenceByStaffId.get(staff.id);
+                const onlineNow =
+                  liveRec?.isOnline ??
+                  (isStaffOnlineNow(staff, currentStaff, staffList) ||
+                    isStaffPresenceOnline(staff.lastSeenAt, staff.isOnline, presenceNowTick));
+                const effectiveLastSeen = liveRec?.lastSeenAt || staff.lastSeenAt || staff.lastLogin;
+                const activeLockedOrderId = liveRec?.activeLockedOrderId || null;
                 const inactive30d = isStaffInactive30Days(staff, currentStaff, staffList);
                 const active = isStaffActiveStatus(staff);
                 const suspended = isStaffSuspendedStatus(staff);
@@ -783,9 +823,11 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                               {getStaffInitials(staff.name)}
                             </div>
                           )}
-                          {onlineNow && (
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-600 ring-2 ring-white" />
-                          )}
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-white ${
+                              onlineNow ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -888,22 +930,28 @@ export const AdminStaff: React.FC<AdminStaffProps> = ({
                           {formatStaffDateOnly(staff.createdAt, isBn)}
                         </span>
                       </div>
-                      <div className="col-span-2 pt-1.5 border-t border-amber-200/40 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-500">
-                          {isBn ? 'সর্বশেষ লগইন' : 'Last Login'}
-                        </span>
-                        {onlineNow ? (
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
-                            <span className="w-2 h-2 rounded-full bg-emerald-600" />
-                            {isBn ? 'এখন সক্রিয়' : 'Active now'}
-                          </span>
-                        ) : staff.lastLogin ? (
-                          <span className="font-semibold text-slate-700 tabular-nums">
-                            {formatStaffDateTime(staff.lastLogin, isBn)}
-                          </span>
-                        ) : (
-                          <span className="font-semibold text-slate-400">
-                            {isBn ? 'কখনো লগইন করেননি' : 'Never logged in'}
+                      <div className="col-span-2 pt-1.5 border-t border-amber-200/40 flex flex-col gap-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {onlineNow ? (
+                            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                              অনলাইন
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-500">
+                              <span className="w-2 h-2 rounded-full bg-slate-400" />
+                              অফলাইন
+                            </span>
+                          )}
+                          {!onlineNow && effectiveLastSeen && (
+                            <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                              শেষ সক্রিয়: {formatBanglaRelativeTime(effectiveLastSeen, presenceNowTick)}
+                            </span>
+                          )}
+                        </div>
+                        {onlineNow && activeLockedOrderId && (
+                          <span className="text-[11px] font-semibold text-[#0F766E]">
+                            এখন দেখছেন: #{activeLockedOrderId}
                           </span>
                         )}
                       </div>

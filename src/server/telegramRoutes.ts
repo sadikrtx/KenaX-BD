@@ -12,6 +12,7 @@ import type {
 import { integrationsStore } from '../db/integrationsStore.ts';
 import { appendActivityLogToStore } from '../db/activityLogs.ts';
 import { getAllOrdersFromStore, updateOrderInStore } from '../db/orders.ts';
+import { getProductTotalStock } from '../utils/stockUtils.ts';
 import {
   appendServerTelegramLog,
   clearAllTelegramLogs,
@@ -527,11 +528,11 @@ export async function processTelegramWebhookUpdate(
       return { handled: true, actionType: 'low_stock_denied', replyText };
     }
     const lowStock = deps.products.filter((p) => {
-      const stock = Number((p as any).stock ?? (p as any).quantity ?? 0);
+      const stock = getProductTotalStock(p);
       return Number.isFinite(stock) && stock <= 5;
     });
     const lines = lowStock.slice(0, 12).map((p) => {
-      const stock = Number((p as any).stock ?? (p as any).quantity ?? 0);
+      const stock = getProductTotalStock(p);
       return `• ${escapeTelegramHtmlText(p.name)} — <b>${toBanglaDigits(stock)} পিস</b>`;
     });
     const replyText =

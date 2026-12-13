@@ -152,7 +152,32 @@ function persistSnapshotsToStorage(): void {
   } catch {}
 }
 
-export function saveNavViewSnapshot(navId: string | undefined | null, partial: Partial<NavViewSnapshot>): void {
+let storageFlushHandle: number | null = null;
+let storageFlushScheduled = false;
+
+function scheduleDeferredSnapshotPersist(): void {
+  if (!hasWindow() || storageFlushScheduled) return;
+  storageFlushScheduled = true;
+  const run = () => {
+    storageFlushScheduled = false;
+    storageFlushHandle = null;
+    persistSnapshotsToStorage();
+  };
+  const w = window as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  };
+  if (typeof w.requestIdleCallback === 'function') {
+    storageFlushHandle = w.requestIdleCallback(run, { timeout: 1500 });
+  } else {
+    storageFlushHandle = window.setTimeout(run, 300);
+  }
+}
+
+export function saveNavViewSnapshot(
+  navId: string | undefined | null,
+  partial: Partial<NavViewSnapshot>,
+  options?: { deferStorage?: boolean }
+): void {
   const id = navId || activeNavId;
   if (!id) return;
   hydrateSnapshotsFromStorage();
@@ -163,7 +188,11 @@ export function saveNavViewSnapshot(navId: string | undefined | null, partial: P
     updatedAt: Date.now(),
   };
   snapshotMemoryCache.set(id, next);
-  persistSnapshotsToStorage();
+  if (options?.deferStorage) {
+    scheduleDeferredSnapshotPersist();
+  } else {
+    persistSnapshotsToStorage();
+  }
 }
 
 export function loadNavViewSnapshot(navId?: string | null): NavViewSnapshot | null {
@@ -527,8 +556,20 @@ function handleCapturePopState(event: PopStateEvent): void {
   }
 }
 
-function handlePassiveScrollCapture(): void {
+function handlePassiveScrollCapture(event?: Event): void {
   if (!hasWindow() || isPopStateRestoreActive()) return;
+  // Ignore horizontal sliders, dropdowns, and inner scrollable strips so they never trigger scroll snapshot timers
+  const target = event?.target;
+  if (
+    target &&
+    target !== window &&
+    target !== document &&
+    target !== document.documentElement &&
+    target !== document.body &&
+    !(target instanceof HTMLElement && target.hasAttribute('data-admin-main-scroll'))
+  ) {
+    return;
+  }
   const currentId = getCurrentNavId();
   if (!currentId) return;
   if (scrollSaveTimer !== null) {
@@ -538,8 +579,26 @@ function handlePassiveScrollCapture(): void {
     scrollSaveTimer = null;
     if (isPopStateRestoreActive()) return;
     const { scrollY, mainScrollTop } = captureCurrentScrollPositions();
-    saveNavViewSnapshot(currentId, { scrollY, mainScrollTop });
-  }, 120);
+    saveNavViewSnapshot(currentId, { scrollY, mainScrollTop }, { deferStorage: true });
+  }, 400);
+}
+
+function handlePageHideFlush(): void {
+  if (storageFlushScheduled) {
+    storageFlushScheduled = false;
+    if (storageFlushHandle !== null) {
+      const w = window as unknown as { cancelIdleCallback?: (id: number) => void };
+      if (typeof w.cancelIdleCallback === 'function') {
+        try {
+          w.cancelIdleCallback(storageFlushHandle);
+        } catch {}
+      } else {
+        window.clearTimeout(storageFlushHandle);
+      }
+      storageFlushHandle = null;
+    }
+    persistSnapshotsToStorage();
+  }
 }
 
 export function installGlobalHistoryListeners(): void {
@@ -547,6 +606,7 @@ export function installGlobalHistoryListeners(): void {
   listenersInstalled = true;
   window.addEventListener('popstate', handleCapturePopState, true);
   window.addEventListener('scroll', handlePassiveScrollCapture, { passive: true, capture: true });
+  window.addEventListener('pagehide', handlePageHideFlush, { passive: true });
 }
 
 export function mountHistoryModalToken(

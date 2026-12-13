@@ -510,7 +510,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
           className="inline-flex items-center gap-1 rounded-md border border-[#F2A007]/60 bg-[#FEF7E6] hover:bg-[#F2A007] px-2.5 py-1 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer whitespace-nowrap"
         >
           <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-          <span>{isBn ? 'স্টক যাচাই' : 'Verify Stock'}</span>
+          <span>স্টক যাচাই প্রয়োজন</span>
         </button>
       );
     }
@@ -518,7 +518,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
     if (row.status === 'healthy') {
       return (
         <span className="inline-flex items-center rounded-md border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
-          {isBn ? 'স্বাভাবিক' : 'Healthy'}
+          {isBn ? 'ইন স্টক' : 'In Stock'}
         </span>
       );
     }
@@ -533,7 +533,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
 
     return (
       <span className="inline-flex items-center rounded-md border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 text-[11px] font-semibold text-rose-800 dark:text-rose-300 whitespace-nowrap">
-        {isBn ? 'স্টক শেষ' : 'Out of Stock'}
+        {isBn ? 'স্টকে নেই' : 'Out of Stock'}
       </span>
     );
   };

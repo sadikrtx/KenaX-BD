@@ -1,5 +1,6 @@
 import type { SEOSettings, Product } from '../types/index.ts';
 import { DEFAULT_SEO_SETTINGS } from '../data/initialSettings.ts';
+import { prefixTitleForEnv } from '../lib/appEnv.ts';
 
 export interface KeywordFieldCheck {
   keyword: string;
@@ -213,7 +214,7 @@ export function applySEOMetaTags(seo?: SEOSettings) {
 
   // 1. Title
   if (effectiveTitle) {
-    document.title = effectiveTitle;
+    document.title = prefixTitleForEnv(effectiveTitle);
   }
 
   // Helper to set or create meta tag
@@ -301,7 +302,7 @@ export function applyCategorySEOMetaTags(
   const effectiveImage = (baseSeo.ogImage || DEFAULT_SEO_SETTINGS.ogImage).trim();
   const robotsContent = formatRobotsDirective(baseSeo.robotsIndex, baseSeo.robotsFollow);
 
-  document.title = categoryTitle;
+  document.title = prefixTitleForEnv(categoryTitle);
 
   const setMeta = (attrName: string, attrValue: string, contentValue: string) => {
     let element = document.querySelector(`meta[${attrName}="${attrValue}"]`);
@@ -397,7 +398,7 @@ export function applyProductOpenGraphMeta(
   const robotsContent = formatRobotsDirective(baseSeo.robotsIndex, baseSeo.robotsFollow);
 
   // 1. Update Document Title
-  document.title = metaTitle;
+  document.title = prefixTitleForEnv(metaTitle);
 
   // Helper function to set or create meta tag
   const setMeta = (attrName: string, attrValue: string, contentValue: string) => {

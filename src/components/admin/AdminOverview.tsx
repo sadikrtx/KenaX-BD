@@ -53,6 +53,7 @@ import {
   isNonRevenueOrder,
 } from '../../utils/salesAnalytics';
 import { computeCourierKhataSummary } from '../../utils/deliveryZoneHelper';
+import { printPremiumReportDocument } from '../../utils/premiumPdfTemplate';
 import {
   OVERVIEW_DONUT_COLORS,
   OVERVIEW_PALETTE,
@@ -1772,14 +1773,23 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="hidden md:flex flex-wrap items-center gap-2">
             {perms.canViewFinancials && (
-              <>
+              <div className="inline-flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsReceiptModalOpen(true)}
+                  className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isBn ? 'রসিদ দেখুন' : 'View Receipt'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={handleDownloadOverviewReceipt}
                   disabled={isGeneratingReceipt}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <Download className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
                   <span>
                     {isGeneratingReceipt
                       ? isBn
@@ -1790,16 +1800,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                       : 'Download Receipt'}
                   </span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsReceiptModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3EBD8]/60 dark:hover:bg-slate-800 text-[#0F766E] dark:text-teal-400 border border-[#EAE0C8] dark:border-slate-700 text-xs font-bold transition-colors cursor-pointer"
-                >
-                  <Receipt className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isBn ? 'রসিদ দেখুন' : 'View Receipt'}</span>
-                </button>
-              </>
+              </div>
             )}
 
             {perms.canManageCosts && (
@@ -2800,7 +2801,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                           return (
                             <tr
                               key={order.id}
-                              className="hover:bg-[#FFF9EC]/70 dark:hover:bg-slate-800/50 transition-colors"
+                              onClick={() => onViewOrder(order)}
+                              className="group kx-order-row cursor-pointer"
                             >
                               <td className="py-3 pr-2 whitespace-nowrap">
                                 <div className="flex items-center gap-1.5">
@@ -2844,7 +2846,10 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                                   {formatDashboardOrderStatusLabel(order.orderStatus, isBn)}
                                 </span>
                               </td>
-                              <td className="py-3 pl-2 text-right whitespace-nowrap">
+                              <td
+                                className="py-3 pl-2 text-right whitespace-nowrap"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <div className="flex items-center justify-end gap-1">
                                   <button
                                     type="button"
@@ -3173,6 +3178,51 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  onClick={() => {
+                    void printPremiumReportDocument({
+                      settings,
+                      language: isBn ? 'bn' : 'en',
+                      documentTitle: isBn ? 'আর্থিক বিবরণী রসিদ' : 'Financial Statement Receipt',
+                      documentNumber: `KENAX-FIN-${dateRange.preset.toUpperCase()}`,
+                      statusPill: { label: periodLabel, tone: 'paid' },
+                      kpiCards: [
+                        { label: isBn ? 'প্রাপ্ত নগদ টাকা' : 'Cash Received', value: formatDashboardTaka(totalMoneyReceived, isBn), tone: 'teal' },
+                        { label: isBn ? 'পণ্যের ক্রয়মূল্য' : 'Product Cost', value: formatDashboardTaka(totalDeliveredCost, isBn) },
+                        { label: isBn ? 'পরিচালনা খরচ' : 'Operating Expenses', value: formatDashboardTaka(totalAllExpenses, isBn) },
+                        { label: isBn ? 'প্রকৃত নিট লাভ' : 'Actual Net Profit', value: formatDashboardTaka(totalNetRevenue, isBn), tone: 'teal' },
+                      ],
+                      tables: [
+                        {
+                          title: isBn ? 'আর্থিক সারসংক্ষেপ' : 'Financial Summary',
+                          columns: [
+                            { label: isBn ? 'খাত' : 'Metric', align: 'left' },
+                            { label: isBn ? 'বিবরণ' : 'Details', align: 'left' },
+                            { label: isBn ? 'পরিমাণ' : 'Amount', align: 'right' },
+                          ],
+                          rows: [
+                            { cells: [{ text: isBn ? 'প্রাপ্ত নগদ টাকা' : 'Cash Received', tone: 'bold' }, { text: `${formatDashboardNumber(deliveredOrders.length, isBn)} ${isBn ? 'টি ডেলিভার্ড অর্ডার' : 'Delivered Orders'}` }, { text: formatDashboardTaka(totalMoneyReceived, isBn), tone: 'teal' }] },
+                            { cells: [{ text: isBn ? 'পণ্যের ক্রয়মূল্য' : 'Product Cost' }, { text: isBn ? 'পাইকারি সোর্সিং' : 'Wholesale' }, { text: formatDashboardTaka(totalDeliveredCost, isBn) }] },
+                            { cells: [{ text: isBn ? 'পণ্যের গ্রস লাভ' : 'Gross Product Profit' }, { text: isBn ? `মার্জিন ${formatDashboardNumber(productProfitMarginPercent, true)}%` : `Margin ${productProfitMarginPercent}%` }, { text: formatDashboardTaka(totalProductProfit, isBn), tone: 'teal' }] },
+                            { cells: [{ text: isBn ? 'কুরিয়ার ও ডেলিভারি ব্যয়' : 'Courier & Delivery Cost' }, { text: isBn ? `আদায়কৃত ডেলিভারি চার্জ: ${formatDashboardTaka(totalDeliveredDeliveryChargesCollected, true)}` : `Collected: ${formatDashboardTaka(totalDeliveredDeliveryChargesCollected, false)}` }, { text: formatDashboardTaka(totalDeliveryExpenses, isBn) }] },
+                            { cells: [{ text: isBn ? 'মোট পরিচালনা খরচ' : 'Operating Expenses' }, { text: isBn ? `অন্যান্য ব্যয়: ${formatDashboardTaka(totalOtherExpenses, true)}` : `Other: ${formatDashboardTaka(totalOtherExpenses, false)}` }, { text: formatDashboardTaka(totalAllExpenses, isBn) }] },
+                            { cells: [{ text: isBn ? 'অন্যান্য আয়' : 'Other Income' }, { text: `${formatDashboardNumber(finFilteredOtherProfits.length, isBn)} ${isBn ? 'টি রেকর্ড' : 'Records'}` }, { text: `+${formatDashboardTaka(totalOtherProfits, isBn)}`, tone: 'teal' }] },
+                            { cells: [{ text: isBn ? 'যাচাইকৃত অগ্রিম ডেলিভারি' : 'Verified Advance' }, { text: `${formatDashboardNumber(verifiedAdvanceOrders.length, isBn)} ${isBn ? 'টি অনুমোদিত' : 'Verified'}` }, { text: formatDashboardTaka(totalVerifiedDeliveryAdvance, isBn) }] },
+                            { cells: [{ text: isBn ? 'পাইপলাইন ফোরকাস্ট' : 'Pipeline Forecast' }, { text: `${formatDashboardNumber(upcomingOrders.length, isBn)} ${isBn ? 'টি চলমান অর্ডার' : 'active orders'}` }, { text: formatDashboardTaka(upcomingTotalAmount, isBn) }] },
+                          ],
+                        },
+                      ],
+                      totalsRows: [
+                        { label: isBn ? 'প্রকৃত নিট লাভ (অর্জিত)' : 'Actual Net Profit', value: formatDashboardTaka(totalNetRevenue, isBn), variant: 'grand' },
+                      ],
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-xs transition-colors cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isBn ? 'PDF / প্রিন্ট' : 'PDF / Print'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleDownloadOverviewReceipt}
                   disabled={isGeneratingReceipt}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F2A007] hover:bg-[#DE9104] text-slate-950 font-extrabold text-xs transition-colors cursor-pointer disabled:opacity-50"
@@ -3184,8 +3234,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                         ? 'তৈরি হচ্ছে...'
                         : 'Generating...'
                       : isBn
-                      ? 'পিএনজি ডাউনলোড'
-                      : 'Download PNG'}
+                      ? 'রসিদ ডাউনলোড'
+                      : 'Download Receipt'}
                   </span>
                 </button>
                 <button

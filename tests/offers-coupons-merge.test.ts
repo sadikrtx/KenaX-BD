@@ -52,12 +52,21 @@ const mergedItem = catalogSection.items.find((i) => i.id === MERGED_OFFERS_COUPO
 assert.ok(mergedItem, 'Merged offers-coupons item must exist in পণ্য ও ক্যাটালগ');
 assert.equal(mergedItem.labelBn, 'অফার ও কুপন');
 
+// Verify standalone sales-pop is removed from all sidebar groups and merged into offers-coupons
+assert.equal(
+  ADMIN_NAV_SECTION_DEFS.some((s) => s.items.some((i) => i.id === ('sales-pop' as any))),
+  false,
+  'Legacy standalone sales-pop sidebar item must be removed from sidebar catalog'
+);
+
 // Active state & section mapping for legacy routes
 assert.equal(isMergedOffersCouponsTab('offers-coupons'), true);
 assert.equal(isMergedOffersCouponsTab('coupons'), true);
 assert.equal(isMergedOffersCouponsTab('get-offers'), true);
+assert.equal(isMergedOffersCouponsTab('sales-pop'), true);
 assert.equal(isSidebarItemActive('offers-coupons', 'get-offers'), true);
 assert.equal(isSidebarItemActive('offers-coupons', 'coupons'), true);
+assert.equal(isSidebarItemActive('offers-coupons', 'sales-pop'), true);
 assert.equal(
   findSectionKeyForTab(
     ADMIN_NAV_SECTION_DEFS.map((s) => ({
@@ -73,14 +82,17 @@ assert.equal(
 // Sub-tab resolution from routes
 assert.equal(resolveOffersCouponsSubTabFromRoute('offers-coupons'), 'slides');
 assert.equal(resolveOffersCouponsSubTabFromRoute('offers-coupons', 'coupons'), 'coupons');
+assert.equal(resolveOffersCouponsSubTabFromRoute('offers-coupons', 'sales-pop'), 'sales-pop');
 assert.equal(resolveOffersCouponsSubTabFromRoute('get-offers'), 'slides');
 assert.equal(resolveOffersCouponsSubTabFromRoute('coupons'), 'coupons');
+assert.equal(resolveOffersCouponsSubTabFromRoute('sales-pop'), 'sales-pop');
 
 // 3. Permissions Matrix (per sub-tab)
 const superPerms = resolveOffersCouponsPermissions('super_admin', []);
 assert.equal(superPerms.canViewMergedTab, true);
 assert.equal(superPerms.canViewPopupSlides, true);
 assert.equal(superPerms.canViewCoupons, true);
+assert.equal(superPerms.canViewSalesPop, true);
 
 const popupOnlyPerms = resolveOffersCouponsPermissions('staff', ['offer_popup.view']);
 assert.equal(popupOnlyPerms.canViewMergedTab, true);
@@ -185,6 +197,8 @@ const portalSrc = read('src/components/AdminPortal.tsx');
 
 assert.ok(hubSrc.includes('পপআপ স্লাইড'), 'Hub must render পপআপ স্লাইড sub-tab');
 assert.ok(hubSrc.includes('কুপনসমূহ'), 'Hub must render কুপনসমূহ sub-tab');
+assert.ok(hubSrc.includes('ক্রয় নোটিফিকেশন'), 'Hub must render ক্রয় নোটিফিকেশন sub-tab');
+assert.ok(hubSrc.includes('data-testid="offers-coupons-subtab-sales-pop"'), 'Hub must expose sales-pop sub-tab testid');
 assert.ok(hubSrc.includes('অফার ও কুপন'), 'Hub must display unified title অফার ও কুপন');
 
 assert.ok(

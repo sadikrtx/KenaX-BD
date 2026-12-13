@@ -30,6 +30,7 @@ import {
   AlertTriangle,
   CheckSquare,
   Star,
+  Phone,
 } from 'lucide-react';
 import type {
   Order,
@@ -63,6 +64,11 @@ import {
 } from './orderHelpers';
 import { isUnifiedTestOrder } from '../../../utils/salesAnalytics';
 import { detectTestLookingOrderHint } from '../../../utils/orderIntegrityAudit';
+import {
+  buildOrderLockedErrorMessage,
+  getOrderActiveLock,
+} from '../../../lib/orderPresenceService';
+import type { LiveTeamMemberStatus } from '../../../lib/staffPresenceService';
 
 interface OrderTableProps {
   orders: Order[];
@@ -104,6 +110,11 @@ interface OrderTableProps {
   onUnfakeOrder: (order: Order) => void;
   onQuickCompleteOrder?: (order: Order) => void;
   onRequestReview?: (order: Order) => void;
+  currentStaffId?: string | null;
+  presenceNowTick?: number;
+  suggestedModerator?: LiveTeamMemberStatus | null;
+  claimingOrderId?: string | null;
+  onClaimOrder?: (order: Order) => void;
 }
 
 const FULFILLMENT_OPTIONS = [
@@ -165,6 +176,11 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   onUnfakeOrder,
   onQuickCompleteOrder,
   onRequestReview,
+  currentStaffId,
+  presenceNowTick = Date.now(),
+  suggestedModerator,
+  claimingOrderId,
+  onClaimOrder,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
@@ -423,6 +439,10 @@ export const OrderTable: React.FC<OrderTableProps> = ({
     ? (activeOrder.paymentStatus || '').toLowerCase().includes('pending') &&
       !(activeOrder.paymentMethod || '').toLowerCase().includes('cash')
     : false;
+  const activeOrderLock = activeOrder ? getOrderActiveLock(activeOrder, presenceNowTick) : null;
+  const isActiveOrderLockedByOther = Boolean(
+    activeOrderLock && activeOrderLock.staffId !== currentStaffId
+  );
 
   return (
     <div ref={tableRef} className="w-full overflow-x-auto visible-x-scrollbar bg-white dark:bg-slate-900">
@@ -448,7 +468,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                 }}
                 onChange={onToggleSelectAll}
                 aria-label="Select all orders on page"
-                className="w-4 h-4 rounded border-slate-300 text-[#EA580C] focus:ring-[#EA580C] cursor-pointer accent-[#EA580C]"
+                className="w-4 h-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer accent-[#0F766E]"
               />
             </th>
             {visibleColumns.map((colId) => renderHeaderCell(colId))}
@@ -532,7 +552,13 @@ export const OrderTable: React.FC<OrderTableProps> = ({
               .join(', ');
 
             const isSeen = isOrderSeen ? isOrderSeen(order) : true;
-            const listAge = computeOrderListAgeDisplay(order);
+            const listAge = computeOrderListAgeDisplay(order, presenceNowTick);
+            const activeLock = getOrderActiveLock(order, presenceNowTick);
+            const isLockedByOther = Boolean(activeLock && activeLock.staffId !== currentStaffId);
+            const isLockedByMe = Boolean(activeLock && currentStaffId && activeLock.staffId === currentStaffId);
+            const isPendingStage = String(order.orderStatus || 'Pending').trim().toLowerCase() === 'pending';
+            const isUnassignedNewOrder =
+              isPendingStage && !order.handledByStaffId && !activeLock;
             const riskInfo = getOrderRiskInfo(
               order,
               duplicateMaps,
@@ -566,7 +592,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                         <div className="min-w-0 flex-1">
                           {/* Line 1: Bold Order ID + copy + New/Test/Source/Risk badges */}
                           <div className="flex items-center gap-1 flex-wrap">
-                            <span className="font-semibold text-slate-900 dark:text-white tracking-tight text-[13px] whitespace-nowrap">
+                            <span className="font-semibold text-slate-900 dark:text-white group-hover:text-[#0F766E] dark:group-hover:text-teal-300 transition-colors tracking-tight text-[13px] whitespace-nowrap">
                               {displayOrderNumber}
                             </span>
                             <button
@@ -682,21 +708,26 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                             {formatExactDateTime(order.createdAt)}
                           </div>
 
-                          {/* Line 3: Relative Age with Pending 24h amber / 48h red escalation */}
-                          <div className="mt-0.5">
+                          {/* Line 3: Relative Age with Pending >6h yellow / >24h red "দেরি হচ্ছে" badge + workload suggestion */}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1">
                             {listAge.severity === 'red' ? (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[10px] font-bold">
                                 <Clock className="w-2.5 h-2.5 shrink-0" />
-                                <span>{isBn ? listAge.textBn : listAge.textEn}</span>
+                                <span>{isPendingStage ? 'দেরি হচ্ছে' : listAge.textBn}</span>
                               </span>
                             ) : listAge.severity === 'amber' ? (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-semibold">
                                 <Clock className="w-2.5 h-2.5 shrink-0" />
-                                <span>{isBn ? listAge.textBn : listAge.textEn}</span>
+                                <span>{listAge.textBn}</span>
                               </span>
                             ) : (
                               <span className="text-[10.5px] text-slate-400 dark:text-slate-500">
                                 {isBn ? listAge.textBn : listAge.textEn}
+                              </span>
+                            )}
+                            {isUnassignedNewOrder && suggestedModerator && (
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-[#FFF9EC] dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 border border-[#0F766E]/25 text-[10px] font-bold">
+                                সাজেস্ট: {suggestedModerator.name}
                               </span>
                             )}
                           </div>
@@ -916,14 +947,19 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                     <td key={colId} className="py-2.5 px-2 align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        disabled={!canChangeStatus}
+                        disabled={!canChangeStatus || isLockedByOther}
+                        title={
+                          isLockedByOther && activeLock
+                            ? buildOrderLockedErrorMessage(activeLock.staffName)
+                            : undefined
+                        }
                         onClick={(e) => toggleRowPopover(order.id, 'status', e.currentTarget)}
-                        className={`h-6.5 px-2 rounded-full border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all disabled:opacity-60 disabled:cursor-not-allowed ${getOrderStatusPillStyle(
+                        className={`h-6.5 px-2 rounded-full border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed ${getOrderStatusPillStyle(
                           order.orderStatus
                         )}`}
                       >
                         <span>{order.orderStatus || 'Pending'}</span>
-                        {canChangeStatus && <ChevronDown className="w-3 h-3 opacity-70" />}
+                        {canChangeStatus && !isLockedByOther && <ChevronDown className="w-3 h-3 opacity-70" />}
                       </button>
                     </td>
                   );
@@ -968,9 +1004,69 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                 case 'actions': {
                   const isReviewEligible =
                     order.orderStatus === 'Delivered' || order.orderStatus === 'Completed';
+                  const waLink = phone ? generateWhatsAppDirectLink(phone, '') : '';
+                  const isClaimingThis = claimingOrderId === order.id;
+
                   return (
                     <td key={colId} className="py-2.5 pl-1.5 pr-3 align-middle text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                      <div className="inline-flex items-center gap-0.5">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {/* Locked by another staff: small Marigold pill on right */}
+                        {isLockedByOther && activeLock ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenOrderDrawer(order, 'overview')}
+                            className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-[#FFF9EC] border border-[#F2A007] text-amber-950 text-[11px] font-bold shadow-2xs hover:bg-amber-50 transition-colors cursor-pointer"
+                          >
+                            {activeLock.staffAvatar ? (
+                              <img
+                                src={activeLock.staffAvatar}
+                                alt={activeLock.staffName}
+                                className="w-4 h-4 rounded-full object-cover shrink-0"
+                              />
+                            ) : (
+                              <span className="w-4 h-4 rounded-full bg-[#F2A007] text-white text-[9px] font-extrabold flex items-center justify-center shrink-0">
+                                {(activeLock.staffName || 'S').charAt(0).toUpperCase()}
+                              </span>
+                            )}
+                            <span>🔒 {activeLock.staffName} কাজ করছেন</span>
+                          </button>
+                        ) : !isLockedByMe && onClaimOrder ? (
+                          /* Free order: "আমি নিচ্ছি" claim button without opening page */
+                          <button
+                            type="button"
+                            data-testid={`claim-order-btn-${order.id}`}
+                            disabled={isClaimingThis}
+                            onClick={() => onClaimOrder(order)}
+                            className="h-7 px-2.5 rounded-full bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.98] text-white text-[11px] font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
+                          >
+                            আমি নিচ্ছি
+                          </button>
+                        ) : null}
+
+                        {/* Quick Row Actions: Call (tel:) & WhatsApp */}
+                        {phone && (
+                          <a
+                            href={`tel:${phone.replace(/[^\d+]/g, '')}`}
+                            title={phone}
+                            aria-label="কল করুন"
+                            className="p-1.5 rounded-lg text-[#0F766E] hover:bg-[#0F766E]/10 transition-colors"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        {waLink && (
+                          <a
+                            href={waLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="WhatsApp"
+                            aria-label="WhatsApp"
+                            className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => onOpenOrderDrawer(order, 'overview')}
@@ -1026,13 +1122,13 @@ export const OrderTable: React.FC<OrderTableProps> = ({
               <tr
                 key={order.id}
                 onClick={() => onOpenOrderDrawer(order, 'overview')}
-                className={`group transition-colors cursor-pointer ${
+                className={`group kx-order-row cursor-pointer ${
                   isSelected
-                    ? 'bg-orange-50/40 dark:bg-orange-950/20'
+                    ? 'kx-order-row--selected'
                     : !isSeen
-                    ? 'bg-sky-50/45 dark:bg-sky-950/20 hover:bg-sky-50/80 dark:hover:bg-sky-950/35 border-l-2 border-l-emerald-600'
-                    : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
-                }`}
+                    ? 'kx-order-row--unseen'
+                    : ''
+                } ${isLockedByOther ? 'opacity-75 bg-[#FFF9EC]/40 dark:bg-amber-950/10' : ''}`}
               >
                 {/* Selection checkbox */}
                 <td className="py-2.5 pl-3.5 pr-1.5 align-middle" onClick={(e) => e.stopPropagation()}>
@@ -1041,7 +1137,7 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                     checked={isSelected}
                     onChange={() => onToggleSelectRow(order.id)}
                     aria-label={`Select order ${order.id}`}
-                    className="w-4 h-4 rounded border-slate-300 text-[#EA580C] focus:ring-[#EA580C] cursor-pointer accent-[#EA580C]"
+                    className="w-4 h-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer accent-[#0F766E]"
                   />
                 </td>
 
@@ -1178,11 +1274,12 @@ export const OrderTable: React.FC<OrderTableProps> = ({
               {canEditOrder && (
                 <button
                   type="button"
+                  disabled={isActiveOrderLockedByOther}
                   onClick={() => {
                     onEditOrder(activeOrder);
                     setOpenPopover(null);
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Edit3 className="w-3.5 h-3.5 text-slate-500" />
                   <span>Edit Order</span>
@@ -1191,10 +1288,11 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
               <button
                 type="button"
+                disabled={isActiveOrderLockedByOther}
                 onClick={() =>
                   setOpenPopover((prev) => (prev ? { ...prev, type: 'assignee' } : null))
                 }
-                className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <UserPlus className="w-3.5 h-3.5 text-slate-500" />
                 <span>Assign Staff</span>
@@ -1204,10 +1302,11 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                 <>
                   <button
                     type="button"
+                    disabled={isActiveOrderLockedByOther}
                     onClick={() =>
                       setOpenPopover((prev) => (prev ? { ...prev, type: 'status' } : null))
                     }
-                    className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
                     <span>Change Order Status</span>
@@ -1215,10 +1314,11 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
                   <button
                     type="button"
+                    disabled={isActiveOrderLockedByOther}
                     onClick={() =>
                       setOpenPopover((prev) => (prev ? { ...prev, type: 'fulfillment' } : null))
                     }
-                    className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    className="w-full px-3 py-1.5 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <Package className="w-3.5 h-3.5 text-slate-500" />
                     <span>Update Fulfillment</span>
@@ -1227,11 +1327,12 @@ export const OrderTable: React.FC<OrderTableProps> = ({
                   {(activeOrder.orderStatus === 'Pending' || activeOrder.orderStatus === 'Follow Up') && (
                     <button
                       type="button"
+                      disabled={isActiveOrderLockedByOther}
                       onClick={() => {
                         onChangeStatus(activeOrder, 'Confirmed');
                         setOpenPopover(null);
                       }}
-                      className="w-full px-3 py-1.5 flex items-center gap-2 text-emerald-700 hover:bg-emerald-50 cursor-pointer font-medium"
+                      className="w-full px-3 py-1.5 flex items-center gap-2 text-emerald-700 hover:bg-emerald-50 cursor-pointer font-medium disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Quick Confirm Order</span>

@@ -625,16 +625,69 @@ export interface OrderTimelineEvent {
   diffSummary?: string;
 }
 
+export type OrderCallOutcome =
+  | 'called_confirmed'
+  | 'no_answer'
+  | 'switched_off'
+  | 'wrong_number';
+
+export interface OrderCallLogEntry {
+  id: string;
+  staffId: string;
+  staffName: string;
+  staffRole?: string;
+  outcome: OrderCallOutcome;
+  outcomeLabelBn: string;
+  timestamp: string;
+}
+
+export interface OrderWaitQueueEntry {
+  staffId: string;
+  staffName: string;
+  staffRole?: string;
+  avatar?: string;
+  joinedAt: string;
+  notifiedAt?: string | null;
+  expiresAt?: string | null;
+}
+
+export interface OrderTakeoverRequest {
+  fromStaffId: string;
+  fromStaffName: string;
+  fromStaffRole?: string;
+  fromSessionId?: string;
+  toStaffId: string;
+  toStaffName: string;
+  requestedAt: string;
+  expiresAt: string;
+  status: 'pending' | 'accepted' | 'declined' | 'expired';
+  respondedAt?: string;
+}
+
+export interface StaffPresenceRecord {
+  staffId: string;
+  staffName: string;
+  staffRole: string;
+  avatar?: string;
+  lastSeenAt: string;
+  isOnline?: boolean;
+  activeOrderId?: string | null;
+}
+
 export interface OrderPresenceRecord {
   orderId: string;
   staffId: string;
   staffName: string;
   staffRole: string;
+  avatar?: string;
   sessionId: string;
   openedAt: string;
   lastHeartbeatAt: string;
+  lockExpiresAt?: string;
   inEditMode: boolean;
   hasUnsavedChanges: boolean;
+  waitQueue?: OrderWaitQueueEntry[];
+  takeoverRequest?: OrderTakeoverRequest | null;
 }
 
 export interface Order {
@@ -757,6 +810,24 @@ export interface Order {
   confirmedByStaffName?: string;
   confirmedByStaffRole?: string;
   confirmedAt?: string;
+
+  // Multi-staff Order Lock fields (Single Source of Truth on order doc)
+  lockByStaffId?: string | null;
+  lockByStaffName?: string | null;
+  lockByStaffAvatar?: string | null;
+  lockByStaffRole?: string | null;
+  lockBySessionId?: string | null;
+  lockAt?: string | null;
+  lockExpiresAt?: string | null;
+  lockExpiresAtTs?: any;
+  lockHeartbeatAt?: string | null;
+
+  // Shared Team Call Log (visible to all staff)
+  callLogs?: OrderCallLogEntry[];
+  lastCallLog?: OrderCallLogEntry | null;
+  noAnswerCount?: number;
+  unreachable?: boolean;
+
   telegramChatId?: string;
   telegramUsername?: string;
 
@@ -1501,6 +1572,7 @@ export type InvoicePrintTemplate = 'classic' | 'brand' | 'minimal';
 
 export type OrderPrintDocumentType =
   | 'invoice'
+  | 'order_receipt'
   | 'half_invoice'
   | 'packing_slip'
   | 'shipping_label'
@@ -2039,6 +2111,8 @@ export interface SiteSettings {
   offerPopup?: OfferPopupSettings;
   categoryDisplayStyle?: CategoryDisplayStyle;
   hideEmptyCategoriesInStorefront?: boolean;
+  categoryAutoMoveEnabled?: boolean;
+  categoryAutoMoveDurationSec?: number;
   [key: string]: any;
 }
 
@@ -2063,6 +2137,7 @@ export interface OrderSecuritySettings {
   orderNumberPrefix?: string;
   invoiceFooterText?: string;
   stockBehaviorMode?: 'on_delivery' | 'on_placement' | 'manual';
+  newOrderSoundEnabled?: boolean;
   lastSavedAt?: string;
 }
 
@@ -2087,6 +2162,7 @@ export const DEFAULT_ORDER_SECURITY_SETTINGS: OrderSecuritySettings = {
   orderNumberPrefix: 'KB',
   invoiceFooterText: '',
   stockBehaviorMode: 'on_delivery',
+  newOrderSoundEnabled: true,
 };
 
 export interface DeliveryZoneItem {
@@ -2569,6 +2645,8 @@ export interface StaffUser {
   avatar?: string;
   ownerNote?: string;
   lastLogin?: string;
+  lastSeenAt?: string;
+  isOnline?: boolean;
   createdAt: string;
   updatedAt?: string;
   createdBy?: string;
@@ -3403,6 +3481,7 @@ export interface TelegramBotSettings {
   botToken: string;
   botUsername?: string;
   superAdminChatId: string; // super admin / owner chatId (synced from Integration)
+  testChatId?: string; // dedicated TEST-only Telegram chat ID (never falls back to production recipients)
   adminChatIds: string[]; // admin, manager chat IDs (synced from Integration)
   moderatorChatIds?: string[]; // moderator/staff chat IDs (synced from Integration)
   channelId?: string; // Telegram Channel ID (synced from Integration)

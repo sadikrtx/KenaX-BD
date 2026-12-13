@@ -1,4 +1,5 @@
 import type { CustomCourierConfig, DeliveryZoneItem, Order, SiteSettings } from '../types/index.ts';
+import { resolveVariantStockForProduct } from './stockUtils.ts';
 
 export interface CourierRegistryEntry {
   id: string;
@@ -2800,6 +2801,7 @@ export function resolveCartItemMaxStock(
     hasVariants?: boolean;
     variants?: Array<{
       id?: string;
+      name?: string;
       stock?: number;
       attributes?: Record<string, string>;
       color?: string;
@@ -2810,66 +2812,7 @@ export function resolveCartItemMaxStock(
   if (!item?.productId) return null;
   const prod = products.find((p) => p && p.id === item.productId);
   if (!prod) return null;
-  if (prod.isPreOrder) return null;
-
-  const variants = Array.isArray(prod.variants) ? prod.variants : [];
-  if (variants.length > 0) {
-    // 1. Direct variantId match
-    if (item.variantId) {
-      const byId = variants.find((v) => v && v.id === item.variantId);
-      if (byId && Number.isFinite(Number(byId.stock))) {
-        return Math.max(0, Number(byId.stock));
-      }
-    }
-    // 2. Match by variantAttributes
-    const itemAttrs = item.variantAttributes || {};
-    const attrEntries = Object.entries(itemAttrs).filter(([, val]) => Boolean(String(val || '').trim()));
-    if (attrEntries.length > 0) {
-      const byAttrs = variants.find((v) => {
-        const vAttrs = v?.attributes || {};
-        return attrEntries.every(([k, val]) => {
-          const vVal = vAttrs[k];
-          return vVal && String(vVal).trim().toLowerCase() === String(val).trim().toLowerCase();
-        });
-      });
-      if (byAttrs && Number.isFinite(Number(byAttrs.stock))) {
-        return Math.max(0, Number(byAttrs.stock));
-      }
-    }
-    // 3. Match by selectedColor / selectedSize / variant string
-    const targetColor = String(item.selectedColor || '').trim().toLowerCase();
-    const targetSize = String(item.selectedSize || '').trim().toLowerCase();
-    const targetVariantStr = String(item.variant || '').trim().toLowerCase();
-    if (targetColor || targetSize || targetVariantStr) {
-      const byLegacy = variants.find((v) => {
-        const vals = [
-          v?.color,
-          v?.size,
-          ...Object.values(v?.attributes || {}),
-        ]
-          .filter(Boolean)
-          .map((x) => String(x).trim().toLowerCase());
-        if (targetColor && targetSize) {
-          return vals.includes(targetColor) && vals.includes(targetSize);
-        }
-        if (targetColor) return vals.includes(targetColor);
-        if (targetSize) return vals.includes(targetSize);
-        if (targetVariantStr) {
-          const joined = vals.join(' / ');
-          return vals.some((val) => val === targetVariantStr) || joined === targetVariantStr || targetVariantStr.includes(joined);
-        }
-        return false;
-      });
-      if (byLegacy && Number.isFinite(Number(byLegacy.stock))) {
-        return Math.max(0, Number(byLegacy.stock));
-      }
-    }
-  }
-
-  if (Number.isFinite(Number(prod.stock))) {
-    return Math.max(0, Number(prod.stock));
-  }
-  return null;
+  return resolveVariantStockForProduct(prod as any, item);
 }
 
 

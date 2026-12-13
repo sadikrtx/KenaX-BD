@@ -10,6 +10,7 @@ import {
   Copy,
   CopyPlus,
   Edit3,
+  ExternalLink,
   Eye,
   Layers,
   LayoutGrid,
@@ -115,6 +116,7 @@ export interface AdminLandingPagesProps {
   onDeleteLandingPage: (pageId: string) => Promise<void> | void;
   onCreateStoreProduct: (product: Product) => Promise<Product | void> | void;
   onOpenOrder?: (orderId: string) => void;
+  onOpenInStore?: (page: LandingPageRecord) => void;
   onConvertIncompleteToOrder?: (lead: IncompleteOrderRecord) => void;
   onDeleteIncompleteOrder?: (leadId: string) => Promise<void> | void;
   onRecordAudit?: (action: string, module: string, targetId: string, details: string) => void;
@@ -229,6 +231,7 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
   onDeleteLandingPage,
   onCreateStoreProduct,
   onOpenOrder,
+  onOpenInStore,
   onConvertIncompleteToOrder,
   onDeleteIncompleteOrder,
   onRecordAudit,
@@ -682,24 +685,84 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
     }
   };
 
+  const cleanLandingPageForSave = (page: LandingPageRecord): LandingPageRecord => {
+    const cleanFeatures = (Array.isArray(page.features) ? page.features : []).filter(
+      (f) => String(f?.title || '').trim() || String(f?.detail || '').trim()
+    );
+    const cleanWhy = (Array.isArray(page.whyChooseUs) ? page.whyChooseUs : []).filter((w) =>
+      String(w || '').trim()
+    );
+    const cleanQa = (Array.isArray(page.qaItems) ? page.qaItems : []).filter(
+      (q) => String(q?.question || '').trim() || String(q?.answer || '').trim()
+    );
+    const cleanReviews = (Array.isArray(page.reviews) ? page.reviews : []).filter(
+      (r) => String(r?.name || '').trim() || String(r?.comment || '').trim()
+    );
+    return {
+      ...page,
+      features: cleanFeatures,
+      whyChooseUs: cleanWhy,
+      qaItems: cleanQa,
+      reviews: cleanReviews,
+    };
+  };
+
+  const handleOpenInStorefront = (lp: LandingPageRecord) => {
+    const targetPage =
+      draft && draft.id === lp.id
+        ? cleanLandingPageForSave({
+            ...lp,
+            ...draft,
+            status: lp.status,
+          })
+        : lp;
+    if (onOpenInStore) {
+      onOpenInStore(targetPage);
+      return;
+    }
+    showToast('স্টোরফ্রন্টে যাওয়ার অপশন পাওয়া যায়নি', 'error');
+  };
+
   const handleToggleStatus = async (lp: LandingPageRecord) => {
-    const nextStatus: LandingPageStatus = lp.status === 'active' ? 'closed' : 'active';
+    const sourcePage =
+      draft && draft.id === lp.id
+        ? cleanLandingPageForSave({ ...lp, ...draft, status: lp.status })
+        : cleanLandingPageForSave(lp);
+    const nextStatus: LandingPageStatus = sourcePage.status === 'active' ? 'closed' : 'active';
+    let normalizedSlug = sourcePage.slug;
     if (nextStatus === 'active') {
-      const slugCheck = validateLandingPageSlug(lp.slug, landingPages, lp.id);
+      const slugCheck = validateLandingPageSlug(sourcePage.slug, landingPages, sourcePage.id);
       if (!slugCheck.valid) {
         showToast(slugCheck.errorBn || 'সঠিক ইংরেজি বা বাংলা স্লাগ ঠিক করে তবেই লাইভ করুন', 'error');
-        openLandingPageEditor(lp.id, 'design');
+        openLandingPageEditor(sourcePage.id, 'design');
         setIsSlugUnlocked(true);
         setDesignSlugError(slugCheck.errorBn || 'স্লাগ ঠিক করুন');
         return;
       }
+      normalizedSlug = slugCheck.normalizedSlug;
+      const contentCheck = isLandingPageContentIncomplete({
+        ...sourcePage,
+        slug: normalizedSlug,
+      });
+      if (contentCheck.incomplete) {
+        showToast(
+          contentCheck.reasonsBn[0] || 'পেজের নাম বা স্লাগ সঠিকভাবে লিখে তারপর লাইভ করুন',
+          'error'
+        );
+        openLandingPageEditor(sourcePage.id, 'design');
+        return;
+      }
     }
-    if (nextStatus === 'active' && lp.productSource === 'store' && lp.productId) {
-      const existingActive = findActiveLandingPageForProduct(lp.productId, landingPages, lp.id);
+    if (nextStatus === 'active' && sourcePage.productSource === 'store' && sourcePage.productId) {
+      const existingActive = findActiveLandingPageForProduct(
+        sourcePage.productId,
+        landingPages,
+        sourcePage.id
+      );
       if (existingActive) {
-        const linkedProd = products.find((p) => p.id === lp.productId);
+        const linkedProd = products.find((p) => p.id === sourcePage.productId);
         setActiveConflictModal({
-          targetPage: { ...lp, status: 'active' },
+          targetPage: { ...sourcePage, slug: normalizedSlug, status: 'active' },
           existingActivePage: existingActive,
           productName: linkedProd?.banglaName || linkedProd?.name || 'এই পণ্য',
           mode: 'activate',
@@ -708,19 +771,27 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
       }
     }
     const updated: LandingPageRecord = {
-      ...lp,
+      ...sourcePage,
+      slug: normalizedSlug,
       status: nextStatus,
       updatedAt: new Date().toISOString(),
     };
-    await Promise.resolve(onSaveLandingPage(updated));
-    if (draft?.id === lp.id) setDraft(updated);
+    const saved = await Promise.resolve(onSaveLandingPage(updated));
+    const finalRecord = (saved && typeof saved === 'object' ? saved : updated) as LandingPageRecord;
+    if (draft?.id === lp.id) setDraft(JSON.parse(JSON.stringify(finalRecord)));
     onRecordAudit?.(
       nextStatus === 'active' ? 'Landing Page Activated' : 'Landing Page Closed',
       'landing_pages',
       lp.id,
-      `Set landing page "${lp.name}" to ${nextStatus}`
+      `Set landing page "${finalRecord.name}" to ${nextStatus}`
     );
-    showToast(nextStatus === 'active' ? 'পেজ এখন লাইভ' : 'পেজ বন্ধ করা হয়েছে');
+    showToast(
+      nextStatus === 'active'
+        ? finalRecord.productSource === 'store'
+          ? 'পেজ এখন লাইভ — স্টোরে এই পণ্যে ঢুকলে ল্যান্ডিং পেজ দেখাবে'
+          : 'পেজ এখন লাইভ'
+        : 'পেজ বন্ধ করা হয়েছে'
+    );
   };
 
   const handleResolveActiveConflict = async (choice: 'keep_existing' | 'activate_target') => {
@@ -992,12 +1063,13 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
       ])
     ).filter((s) => s && s.toLowerCase() !== slugCheck.normalizedSlug.toLowerCase());
 
-    const normalizedDraft: LandingPageRecord = {
+    const normalizedDraft: LandingPageRecord = cleanLandingPageForSave({
       ...draft,
+      status: selectedPage?.status || draft.status,
       slug: slugCheck.normalizedSlug,
       ...(nextPreviousSlugs.length > 0 ? { previousSlugs: nextPreviousSlugs } : {}),
       updatedAt: new Date().toISOString(),
-    };
+    });
     if (
       normalizedDraft.status === 'active' &&
       normalizedDraft.productSource === 'store' &&
@@ -1256,6 +1328,17 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                 <span>প্রিভিউ</span>
               </button>
 
+              <button
+                type="button"
+                onClick={() => handleOpenInStorefront(selectedPage)}
+                title="স্টোরে দেখুন"
+                aria-label="স্টোরে দেখুন"
+                className="h-9 px-3 rounded-xl border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-xs font-bold text-[#0F766E] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>স্টোরে দেখুন</span>
+              </button>
+
               {detailTab === 'design' && (
                 <button
                   type="button"
@@ -1274,13 +1357,27 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 min-w-0">
               <Link2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
-              <span className="text-[13px] font-mono text-slate-700 truncate" title={publicUrl}>
+              <button
+                type="button"
+                onClick={() => handleOpenInStorefront(selectedPage)}
+                className="text-[13px] font-mono text-slate-700 hover:text-[#0F766E] hover:underline truncate cursor-pointer text-left"
+                title={`স্টোরে দেখুন: ${publicUrl}`}
+              >
                 {publicUrl}
-              </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenInStorefront(selectedPage)}
+                title="স্টোরে দেখুন"
+                aria-label="স্টোরে দেখুন"
+                className="p-1 rounded-lg bg-white border border-slate-300 text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <ExternalLink className="w-3 h-3" />
+              </button>
               <button
                 type="button"
                 onClick={() => handleCopySlugUrl(draft)}
-                className="ml-1 px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                className="px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer shrink-0"
               >
                 {copiedPageId === draft.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                 <span>{copiedPageId === draft.id ? 'কপি হয়েছে' : 'কপি'}</span>
@@ -3317,14 +3414,16 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                               return (
                                 <div className="space-y-1">
                                   <div className="inline-flex items-center gap-1.5 max-w-full">
-                                    <span
-                                      className={`font-mono text-[13px] truncate max-w-[225px] ${
-                                        badSlug ? 'text-amber-800 font-semibold' : 'text-slate-700'
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenInStorefront(lp)}
+                                      className={`font-mono text-[13px] truncate max-w-[225px] text-left hover:underline cursor-pointer ${
+                                        badSlug ? 'text-amber-800 font-semibold' : 'text-slate-700 hover:text-[#0F766E]'
                                       }`}
-                                      title={fullPublicUrl}
+                                      title={`স্টোরে দেখুন: ${fullPublicUrl}`}
                                     >
                                       {fullPublicUrl}
-                                    </span>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => handleCopySlugUrl(lp)}
@@ -3435,6 +3534,15 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                                 className="w-7 h-7 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-[#0F766E] hover:border-teal-200 hover:bg-teal-50 inline-flex items-center justify-center transition-colors cursor-pointer"
                               >
                                 <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenInStorefront(lp)}
+                                title="স্টোরে দেখুন"
+                                aria-label="স্টোরে দেখুন"
+                                className="w-7 h-7 rounded-lg border border-teal-200 bg-teal-50/70 text-[#0F766E] hover:bg-teal-100 inline-flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
@@ -3569,18 +3677,34 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                       </div>
 
                       {/* Copyable clean /lp/<slug> link */}
-                      <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
-                        <span className="text-[13px] font-mono text-slate-700 truncate" title={url}>
-                          {url}
-                        </span>
+                      <div className="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
                         <button
                           type="button"
-                          onClick={() => handleCopySlugUrl(lp)}
-                          className="px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          onClick={() => handleOpenInStorefront(lp)}
+                          className="text-[13px] font-mono text-slate-700 hover:text-[#0F766E] hover:underline truncate text-left cursor-pointer min-w-0 flex-1"
+                          title={`স্টোরে দেখুন: ${url}`}
                         >
-                          {copiedPageId === lp.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedPageId === lp.id ? 'কপি হয়েছে' : 'কপি'}</span>
+                          {url}
                         </button>
+                        <div className="inline-flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenInStorefront(lp)}
+                            title="স্টোরে দেখুন"
+                            aria-label="স্টোরে দেখুন"
+                            className="p-1 rounded-lg bg-white border border-slate-300 text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopySlugUrl(lp)}
+                            className="px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 hover:text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedPageId === lp.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedPageId === lp.id ? 'কপি হয়েছে' : 'কপি'}</span>
+                          </button>
+                        </div>
                       </div>
 
                       {/* Real Lifetime Metrics Line */}
@@ -3648,6 +3772,16 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
                         >
                           <Eye className="w-3 h-3" />
                           <span>প্রিভিউ</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenInStorefront(lp)}
+                          title="স্টোরে দেখুন"
+                          aria-label="স্টোরে দেখুন"
+                          className="h-8 px-2.5 rounded-xl border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-[11px] font-bold text-[#0F766E] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>স্টোরে দেখুন</span>
                         </button>
                         <button
                           type="button"

@@ -16,26 +16,24 @@ html, body {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
   font-family: 'Hind Siliguri', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  text-rendering: optimizeLegibility;
+  text-rendering: auto;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overscroll-behavior-y: none;
-  transition: background-color 200ms ease, color 200ms ease;
 }
 
 body {
   background-color: #f8fafc;
   color: #0f172a;
-  min-height: 100vh;
-  overflow-x: hidden;
+  margin: 0;
+  min-height: 100%;
   width: 100%;
 }
 
 #root {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  overflow-x: hidden;
+  overflow-x: clip;
   width: 100%;
 }
 
@@ -778,11 +776,84 @@ html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-pr
   background-color: var(--kx-surface);
 }
 html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr:hover {
-  background-color: rgba(34, 48, 74, 0.55);
+  background-color: rgba(20, 184, 166, 0.085);
 }
 html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody td {
   border-color: var(--kx-border);
   color: #E2E8F0;
+}
+
+/* Refined Order List Row Hover States (Light & Dark Mode) */
+table tbody tr.kx-order-row {
+  background-color: #FFFFFF;
+  transition: background-color 150ms ease-out;
+}
+table tbody tr.kx-order-row > td:first-child {
+  transition: box-shadow 150ms ease-out;
+}
+table tbody tr.kx-order-row:hover {
+  background-color: #F0F9F7;
+}
+table tbody tr.kx-order-row:hover > td:first-child {
+  box-shadow: inset 3px 0 0 #0F766E;
+}
+table tbody tr.kx-order-row.kx-order-row--unseen {
+  background-color: #F6FBF9;
+}
+table tbody tr.kx-order-row.kx-order-row--unseen > td:first-child {
+  box-shadow: inset 3px 0 0 rgba(15, 118, 110, 0.45);
+}
+table tbody tr.kx-order-row.kx-order-row--unseen:hover {
+  background-color: #E6F5F2;
+}
+table tbody tr.kx-order-row.kx-order-row--unseen:hover > td:first-child {
+  box-shadow: inset 3px 0 0 #0F766E;
+}
+table tbody tr.kx-order-row.kx-order-row--selected {
+  background-color: #E8F5F2;
+}
+table tbody tr.kx-order-row.kx-order-row--selected > td:first-child {
+  box-shadow: inset 3px 0 0 #0F766E;
+}
+table tbody tr.kx-order-row.kx-order-row--selected:hover {
+  background-color: #DDF0EC;
+}
+table tbody tr.kx-order-row.kx-order-row--selected:hover > td:first-child {
+  box-shadow: inset 3px 0 0 #0D655E;
+}
+
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row {
+  background-color: var(--kx-surface);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row:hover {
+  background-color: rgba(20, 184, 166, 0.12);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row:hover > td:first-child {
+  box-shadow: inset 3px 0 0 #14B8A6;
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--unseen {
+  background-color: rgba(20, 184, 166, 0.065);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--unseen > td:first-child {
+  box-shadow: inset 3px 0 0 rgba(20, 184, 166, 0.55);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--unseen:hover {
+  background-color: rgba(20, 184, 166, 0.15);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--unseen:hover > td:first-child {
+  box-shadow: inset 3px 0 0 #2DD4BF;
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--selected {
+  background-color: rgba(20, 184, 166, 0.15);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--selected > td:first-child {
+  box-shadow: inset 3px 0 0 #14B8A6;
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--selected:hover {
+  background-color: rgba(20, 184, 166, 0.21);
+}
+html.dark table:not(.kx-print-root, .kx-print-root *, .kx-preserve-light, .kx-preserve-light *) tbody tr.kx-order-row.kx-order-row--selected:hover > td:first-child {
+  box-shadow: inset 3px 0 0 #2DD4BF;
 }
 
 /* Admin Portal Labels (light mode unchanged, dark mode crisp slate) */
@@ -872,12 +943,9 @@ img {
   line-height: 1.45;
 }
 
-/* Ultra-smooth mobile scrolling & content containment for 60fps performance */
+/* Lightweight containment without content-visibility height jumps or excessive GPU layers on mobile */
 .product-card-contain {
-  contain: layout style paint;
-  content-visibility: auto;
-  contain-intrinsic-size: 240px 360px;
-  transform: translateZ(0);
+  contain: layout style;
 }
 
 /* Explicit visible horizontal scrollbar opt-in for wide data tables */
@@ -1052,14 +1120,22 @@ html.dark .visible-y-scrollbar::-webkit-scrollbar-thumb {
   background: #64748b !important;
 }
 
-/* Hide all scrollbars on mobile screens except explicit visible-x/y-scrollbar containers */
+/* Hide scrollbars cleanly on mobile scrollable containers without universal * matching */
 @media (max-width: 768px) {
-  *:not(.visible-x-scrollbar):not(.visible-y-scrollbar)::-webkit-scrollbar {
+  .overflow-x-auto:not(.visible-x-scrollbar)::-webkit-scrollbar,
+  .overflow-y-auto:not(.visible-y-scrollbar)::-webkit-scrollbar,
+  .overflow-auto:not(.visible-x-scrollbar):not(.visible-y-scrollbar)::-webkit-scrollbar,
+  .overflow-x-scroll:not(.visible-x-scrollbar)::-webkit-scrollbar,
+  .overflow-y-scroll:not(.visible-y-scrollbar)::-webkit-scrollbar {
     display: none !important;
     width: 0 !important;
     height: 0 !important;
   }
-  *:not(.visible-x-scrollbar):not(.visible-y-scrollbar) {
+  .overflow-x-auto:not(.visible-x-scrollbar),
+  .overflow-y-auto:not(.visible-y-scrollbar),
+  .overflow-auto:not(.visible-x-scrollbar):not(.visible-y-scrollbar),
+  .overflow-x-scroll:not(.visible-x-scrollbar),
+  .overflow-y-scroll:not(.visible-y-scrollbar) {
     -ms-overflow-style: none !important;
     scrollbar-width: none !important;
   }
@@ -1091,17 +1167,14 @@ html.dark .visible-y-scrollbar::-webkit-scrollbar-thumb {
   --content-max-width: 1440px;
 }
 
-/* 2. Zero Accidental Horizontal Overflow Protection */
+/* 2. Zero Accidental Horizontal Overflow Protection (clip ONLY on #root so html/body keep pure native mobile viewport scrolling) */
 html, body {
-  overflow-x: clip;
-  max-width: 100vw;
   width: 100%;
 }
 
 #root {
   overflow-x: clip;
   width: 100%;
-  max-width: 100vw;
 }
 
 /* 3. Central Content Width Wrapper for 2K/4K Displays (Prevents over-stretching) */

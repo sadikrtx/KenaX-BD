@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Star,
   ShoppingCart,
@@ -47,7 +47,14 @@ import {
 import { Review } from '../types';
 import { uploadCustomerReviewPhoto, resolveGoogleDriveUrl, getDriveDirectImageUrl, handleImageErrorFallback } from '../lib/googleDriveService';
 import { ProductVideoPlayer } from './ProductVideoPlayer';
-import { getProductStockStatus, getStockStatusInfo, isPlaceholderStock999, getAuthoritativeProductStock } from '../utils/stockUtils';
+import {
+  formatInsufficientStockMessage,
+  getProductStockStatus,
+  getProductTotalStock,
+  getStockStatusInfo,
+  isPlaceholderStock999,
+} from '../utils/stockUtils';
+import { emitStorefrontToast } from './ProductCard';
 import { isGibberishOrEmptyText } from '../utils/catalogueSanitizer';
 import { formatTaka, toBanglaDigits } from '../utils/formatters';
 import { HighlightIcon } from './HighlightIcon';
@@ -76,6 +83,50 @@ import {
   resolveInitialProductGalleryState,
   resolveSlideChangeGalleryState,
 } from '../utils/productGallerySync';
+import {
+  computeMobileAccordionScrollAdjustment,
+  measureStickyHeaderOffset,
+} from '../utils/mobileAccordionScroll';
+
+type MobileProductSectionId = 'details' | 'specs' | 'reviews' | 'shipping';
+
+const MobileAccordionPanel: React.FC<{
+  animateOnMount: boolean;
+  children: React.ReactNode;
+}> = ({ animateOnMount, children }) => {
+  const [expanded, setExpanded] = useState(!animateOnMount);
+
+  useEffect(() => {
+    if (!animateOnMount) {
+      setExpanded(true);
+      return;
+    }
+    let innerRaf = 0;
+    const outerRaf = window.requestAnimationFrame(() => {
+      innerRaf = window.requestAnimationFrame(() => {
+        setExpanded(true);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outerRaf);
+      window.cancelAnimationFrame(innerRaf);
+    };
+  }, [animateOnMount]);
+
+  return (
+    <div
+      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none ${
+        expanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+      }`}
+    >
+      <div className="overflow-hidden min-w-0">
+        <div className="px-4 py-4 bg-white border-t border-[#EDE7DD]/70">
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export interface CustomerReview {
   id: string;
@@ -205,8 +256,14 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   const [isInlineVideoPlaying, setIsInlineVideoPlaying] = useState(false);
   const [resolvedInlineVideoThumbSrc, setResolvedInlineVideoThumbSrc] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
-  const [activeTab, setActiveTab] = useState<'details' | 'specs' | 'reviews' | 'shipping'>('details');
-  const [mobileOpenSection, setMobileOpenSection] = useState<'details' | 'specs' | 'reviews' | 'shipping' | null>('details');
+  const [activeTab, setActiveTab] = useState<MobileProductSectionId>('details');
+  const [mobileOpenSection, setMobileOpenSection] = useState<MobileProductSectionId | null>('details');
+  const mobileSectionRefs = useRef<Partial<Record<MobileProductSectionId, HTMLDivElement | null>>>({});
+  const pendingMobileAnchorRef = useRef<{
+    sectionId: MobileProductSectionId;
+    prevHeaderTop: number;
+  } | null>(null);
+  const hasInteractedMobileAccordionRef = useRef(false);
   const [isPaused, setIsPaused] = useState(false);
   const [holdUntil, setHoldUntil] = useState<number>(() => Date.now() + 4000);
   const [manualInteractionTick, setManualInteractionTick] = useState(0);
@@ -258,18 +315,16 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   const isUnverifiedStock999 = useMemo(() => isPlaceholderStock999(product), [product]);
 
   // Single source of truth for real available stock cap (Admin === Storefront):
-  // - Placeholder 999 stock is treated as unverified (0 orderable until verified by owner)
+  // - Placeholder 999 stock stays buyable on the storefront (flagged in Admin only)
   // - Products with explicit variant rows use the matched variant's stock
-  // - Products with color/size axes but NO per-variant rows inherit base product.stock directly
+  // - Products without explicit variant rows use product total stock
   const effectiveMaxStock = useMemo(() => {
-    if (isUnverifiedStock999) return 0;
     if (axes.length > 0 && normalizedVariants.length > 0 && allRequiredAxesSelected) {
-      return Math.max(0, Number(matchedVariant ? activeStock : 0));
+      return Math.max(0, Number(matchedVariant ? matchedVariant.stock ?? activeStock : 0));
     }
-    const raw = axes.length > 0 ? activeStock : getAuthoritativeProductStock(product);
-    return Math.max(0, Number(raw ?? getAuthoritativeProductStock(product) ?? 0));
+    const raw = axes.length > 0 ? activeStock : getProductTotalStock(product);
+    return Math.max(0, Number(raw ?? getProductTotalStock(product) ?? 0));
   }, [
-    isUnverifiedStock999,
     axes.length,
     normalizedVariants.length,
     allRequiredAxesSelected,
@@ -280,10 +335,10 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
   // Keep quantity clamped whenever the active variant or stock changes
   useEffect(() => {
-    if (effectiveMaxStock > 0 && quantity > effectiveMaxStock) {
+    if (!product?.isPreOrder && effectiveMaxStock > 0 && quantity > effectiveMaxStock) {
       setQuantity(effectiveMaxStock);
     }
-  }, [effectiveMaxStock, quantity]);
+  }, [product?.isPreOrder, effectiveMaxStock, quantity]);
 
   const computedDiscountPct = useMemo(
     () => computeProductDiscountPercent(activeUnitPrice, activeOriginalPrice),
@@ -551,6 +606,8 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     setAddedFeedback(false);
     setTouchZoomScale(1);
     setActiveTab('details');
+    hasInteractedMobileAccordionRef.current = false;
+    pendingMobileAnchorRef.current = null;
     setMobileOpenSection('details');
     setIsBuyAreaPassed(false);
     const hasReviewedThisSession = typeof window !== 'undefined' && product?.id && sessionStorage.getItem('kenax_reviewed_' + product.id) === 'true';
@@ -588,28 +645,42 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const evaluateScroll = () => {
-      const y = window.scrollY || document.documentElement.scrollTop || 0;
-      setShowBackToTop(y > Math.max(400, window.innerHeight * 0.9));
+    const hasIO = 'IntersectionObserver' in window;
+    let rafId: number | null = null;
 
-      const buyEl = buyAreaRef.current;
-      if (buyEl) {
-        const rect = buyEl.getBoundingClientRect();
-        setIsBuyAreaPassed(rect.bottom < 0);
+    const evaluateScroll = () => {
+      rafId = null;
+      const y = window.scrollY || document.documentElement.scrollTop || 0;
+      const shouldShow = y > Math.max(400, window.innerHeight * 0.9);
+      setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
+
+      if (!hasIO) {
+        const buyEl = buyAreaRef.current;
+        if (buyEl) {
+          const rect = buyEl.getBoundingClientRect();
+          const passed = rect.bottom < 0;
+          setIsBuyAreaPassed((prev) => (prev === passed ? prev : passed));
+        }
       }
     };
 
+    const scheduleEvaluate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(evaluateScroll);
+    };
+
     evaluateScroll();
-    window.addEventListener('scroll', evaluateScroll, { passive: true });
-    window.addEventListener('resize', evaluateScroll, { passive: true });
+    window.addEventListener('scroll', scheduleEvaluate, { passive: true });
+    window.addEventListener('resize', scheduleEvaluate, { passive: true });
 
     let buyObserver: IntersectionObserver | null = null;
-    if (buyAreaRef.current && 'IntersectionObserver' in window) {
+    if (buyAreaRef.current && hasIO) {
       buyObserver = new IntersectionObserver(
         (entries) => {
           const entry = entries[0];
           if (!entry) return;
-          setIsBuyAreaPassed(!entry.isIntersecting && entry.boundingClientRect.bottom < 0);
+          const passed = !entry.isIntersecting && entry.boundingClientRect.bottom < 0;
+          setIsBuyAreaPassed((prev) => (prev === passed ? prev : passed));
         },
         { threshold: 0 }
       );
@@ -618,12 +689,12 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
     let footerObserver: IntersectionObserver | null = null;
     const footerEl = document.querySelector('footer');
-    if (footerEl && 'IntersectionObserver' in window) {
+    if (footerEl && hasIO) {
       footerObserver = new IntersectionObserver(
         (entries) => {
           const entry = entries[0];
           if (!entry) return;
-          setIsFooterInView(entry.isIntersecting);
+          setIsFooterInView((prev) => (prev === entry.isIntersecting ? prev : entry.isIntersecting));
         },
         { threshold: 0.12 }
       );
@@ -631,8 +702,9 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     }
 
     return () => {
-      window.removeEventListener('scroll', evaluateScroll);
-      window.removeEventListener('resize', evaluateScroll);
+      window.removeEventListener('scroll', scheduleEvaluate);
+      window.removeEventListener('resize', scheduleEvaluate);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       buyObserver?.disconnect();
       footerObserver?.disconnect();
     };
@@ -911,38 +983,29 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     }
 
     if (!product.isPreOrder) {
-      if (isUnverifiedStock999) {
-        setVariationError(
-          t(
-            'এই পণ্যের স্টক যাচাই বাকি আছে — এই মুহূর্তে অর্ডার করা যাচ্ছে না।',
-            'Stock verification is pending for this item — ordering is temporarily unavailable.'
-          )
-        );
-        return false;
-      }
-
       if (
         normalizedVariants.length > 0 &&
         allRequiredAxesSelected &&
-        (!matchedVariant || activeStock <= 0)
+        (!matchedVariant || effectiveMaxStock <= 0)
       ) {
-        setVariationError(t('এই ভ্যারিয়েন্টটি স্টকে নেই।', 'This variant is out of stock.'));
+        const msg = 'স্টকে নেই';
+        setVariationError(msg);
+        emitStorefrontToast(msg);
         return false;
       }
 
       if (effectiveMaxStock <= 0) {
-        setVariationError(t('এই পণ্যটি বর্তমানে স্টকে নেই।', 'This item is currently out of stock.'));
+        const msg = 'স্টকে নেই';
+        setVariationError(msg);
+        emitStorefrontToast(msg);
         return false;
       }
 
       if (quantity > effectiveMaxStock) {
         setQuantity(effectiveMaxStock);
-        setVariationError(
-          t(
-            `স্টকে মাত্র ${effectiveMaxStock}টি আছে। পরিমাণ সমন্বয় করা হয়েছে।`,
-            `Only ${effectiveMaxStock} available in stock. Quantity adjusted.`
-          )
-        );
+        const msg = formatInsufficientStockMessage(effectiveMaxStock);
+        setVariationError(msg);
+        emitStorefrontToast(msg);
         return false;
       }
     }
@@ -1233,6 +1296,60 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     [allProducts, autoSimilarProducts, product?.id]
   );
 
+  const handleMobileAccordionToggle = useCallback(
+    (sectionId: MobileProductSectionId) => {
+      hasInteractedMobileAccordionRef.current = true;
+      const isClosingCurrent = mobileOpenSection === sectionId;
+      if (!isClosingCurrent) {
+        const sectionEl = mobileSectionRefs.current[sectionId];
+        if (sectionEl) {
+          pendingMobileAnchorRef.current = {
+            sectionId,
+            prevHeaderTop: sectionEl.getBoundingClientRect().top,
+          };
+        }
+      } else {
+        pendingMobileAnchorRef.current = null;
+      }
+      setMobileOpenSection(isClosingCurrent ? null : sectionId);
+    },
+    [mobileOpenSection]
+  );
+
+  useLayoutEffect(() => {
+    const pending = pendingMobileAnchorRef.current;
+    if (!pending || mobileOpenSection !== pending.sectionId) return;
+    pendingMobileAnchorRef.current = null;
+
+    const sectionEl = mobileSectionRefs.current[pending.sectionId];
+    if (!sectionEl || typeof window === 'undefined') return;
+
+    const { instantScrollY, smoothTargetScrollY } = computeMobileAccordionScrollAdjustment({
+      actualScrollY: window.scrollY,
+      prevHeaderTop: pending.prevHeaderTop,
+      nextHeaderTop: sectionEl.getBoundingClientRect().top,
+      viewportHeight: window.innerHeight,
+      stickyTopOffset: measureStickyHeaderOffset(76),
+    });
+
+    if (Math.abs(instantScrollY - window.scrollY) >= 1) {
+      window.scrollTo({ top: instantScrollY, behavior: 'instant' });
+    }
+
+    if (smoothTargetScrollY !== null) {
+      let innerRaf = 0;
+      const outerRaf = window.requestAnimationFrame(() => {
+        innerRaf = window.requestAnimationFrame(() => {
+          window.scrollTo({ top: smoothTargetScrollY, behavior: 'smooth' });
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(outerRaf);
+        window.cancelAnimationFrame(innerRaf);
+      };
+    }
+  }, [mobileOpenSection]);
+
   if (!product) {
     return (
       <div className="min-h-[50vh] flex flex-col items-center justify-center p-8 text-center bg-[#FAF6F0]">
@@ -1244,28 +1361,24 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
   const isPreOrder = Boolean(product.isPreOrder);
   const productStockStatus = getProductStockStatus(product);
-  const stockStatusInfo = getStockStatusInfo(productStockStatus);
   const isVariantUnavailable =
     !isPreOrder &&
     normalizedVariants.length > 0 &&
     allRequiredAxesSelected &&
-    (!matchedVariant || activeStock <= 0);
-  const isOrderUnavailable =
-    !isPreOrder &&
-    (isUnverifiedStock999 ||
-      productStockStatus === 'out_of_stock' ||
-      productStockStatus === 'upcoming' ||
-      isVariantUnavailable);
+    (!matchedVariant || effectiveMaxStock <= 0);
+  const effectiveStockStatus = isPreOrder
+    ? 'in_stock'
+    : productStockStatus === 'upcoming'
+    ? 'upcoming'
+    : effectiveMaxStock > 0 && !isVariantUnavailable
+    ? 'in_stock'
+    : 'out_of_stock';
+  const stockStatusInfo = getStockStatusInfo(effectiveStockStatus);
+  const isOrderUnavailable = !isPreOrder && effectiveStockStatus !== 'in_stock';
   const effectiveZoomScale = enableImageZoom ? Math.max(isZooming ? 2.2 : 1, touchZoomScale) : 1;
   const isBn = language === 'bn';
   const hasValidDescription = !isGibberishOrEmptyText(product.description);
   const hasValidShortDescription = !isGibberishOrEmptyText(product.shortDescription);
-
-  const openReviewsSection = () => {
-    setActiveTab('reviews');
-    setMobileOpenSection('reviews');
-    detailsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
 
   const renderDescriptionContent = () => (
     <div className="space-y-5 sm:space-y-6 min-w-0">
@@ -1858,7 +1971,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   );
 
   return (
-    <div className="bg-[#FAF6F0] text-[#1B1B1B] min-h-screen overflow-x-hidden pb-36 md:pb-24 animate-in fade-in duration-200">
+    <div className="bg-[#FAF6F0] text-[#1B1B1B] min-h-screen overflow-x-clip pb-36 md:pb-24 animate-in fade-in duration-200">
       {/* 1. Breadcrumbs and Top Navigation Bar */}
       <div className="bg-white border-b border-[#EDE7DD]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-2 text-xs">
@@ -2192,11 +2305,6 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                   </div>
                 </div>
               </div>
-              {enableImageZoom && (
-                <p className="sm:hidden text-[11px] text-[#9A968F] mt-1.5 text-center">
-                  {t('বড় করে দেখতে ছবিতে ডাবল-ট্যাপ বা পিঞ্চ করুন', 'Double-tap or pinch image to zoom')}
-                </p>
-              )}
 
               {/* Dedicated Product Video Box Directly Under Product Image Gallery */}
               {hasVideo && product.videoUrl && (
@@ -2280,32 +2388,6 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
           const renderInfoColumn = (colSpanClass: string) => (
             <div key="product-info-col" className={`${colSpanClass} flex flex-col lg:justify-between min-w-0`}>
               <div className="space-y-3 sm:space-y-5">
-                {/* Category & SKU meta */}
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onSelectCategory) onSelectCategory(product.category);
-                      onNavigate('shop');
-                    }}
-                    className="font-semibold text-[#0E6B5C] hover:underline uppercase tracking-wider cursor-pointer"
-                  >
-                    {product.category}
-                  </button>
-                  {product.brand && (
-                    <>
-                      <span className="text-[#EDE7DD]">•</span>
-                      <span className="font-medium text-[#5C5A57]">{product.brand}</span>
-                    </>
-                  )}
-                  {product.sku && (
-                    <>
-                      <span className="text-[#EDE7DD]">•</span>
-                      <span className="text-[#9A968F] font-mono text-[11px] break-all">SKU: {product.sku}</span>
-                    </>
-                  )}
-                </div>
-
                 {/* Standalone Serif Product Title */}
                 <div className="min-w-0">
                   <h1 className="sf-serif text-xl sm:text-3xl font-bold text-[#1B1B1B] leading-snug sm:leading-tight break-words">
@@ -2314,59 +2396,6 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                   {product.banglaName && product.banglaName.trim() !== product.name.trim() && (
                     <p className="text-xs sm:text-sm text-[#5C5A57] mt-0.5 sm:mt-1 break-words">{product.banglaName}</p>
                   )}
-                </div>
-
-                {/* Rating & Stock Status (Functional Green #1E7A46 ONLY for in-stock text) */}
-                <div className="flex flex-wrap items-center gap-2.5 sm:gap-4 text-xs">
-                  <button
-                    type="button"
-                    onClick={openReviewsSection}
-                    className="flex items-center gap-1.5 cursor-pointer group"
-                  >
-                    <div className="flex items-center text-[#E9A426]">
-                      {[...Array(5)].map((_, i) => (
-                        <Star
-                          key={i}
-                          className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
-                            i < Math.round(reviewStats.avgRating) ? 'fill-[#E9A426] text-[#E9A426]' : 'text-[#EDE7DD]'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                    <span className="font-bold text-[#1B1B1B]">
-                      {reviewStats.count > 0 ? reviewStats.avgRating.toFixed(1) : '0.0'}
-                    </span>
-                    <span className="text-[#9A968F] group-hover:text-[#0E6B5C] transition-colors">
-                      ({reviewStats.count} {t('রিভিউ', reviewStats.count === 1 ? 'review' : 'reviews')})
-                    </span>
-                  </button>
-
-                  <span className="text-[#EDE7DD]">|</span>
-
-                  <span
-                    className={`inline-flex items-center gap-1.5 font-semibold ${
-                      isUnverifiedStock999
-                        ? 'text-[#B45309]'
-                        : productStockStatus === 'in_stock'
-                        ? 'text-[#1E7A46]'
-                        : productStockStatus === 'upcoming'
-                        ? 'text-[#B45309]'
-                        : 'text-[#B91C1C]'
-                    }`}
-                  >
-                    {isUnverifiedStock999 ? (
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <CheckCircle className="w-3.5 h-3.5 shrink-0" />
-                    )}
-                    <span>
-                      {isUnverifiedStock999
-                        ? t('স্টক যাচাই প্রয়োজন', 'Stock verification pending')
-                        : language === 'bn'
-                        ? stockStatusInfo.labelBn
-                        : stockStatusInfo.labelEn}
-                    </span>
-                  </span>
                 </div>
 
                 {/* Price Display */}
@@ -2486,7 +2515,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 disabled={outOfStock && activeVal !== displayVal}
                               >
                                 {displayVal}
-                                {outOfStock ? ` (${t('স্টক নেই', 'Out')})` : ''}
+                                {outOfStock ? ` (${t('স্টকে নেই', 'Out')})` : ''}
                               </option>
                             );
                           })}
@@ -2560,7 +2589,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 </span>
                                 {outOfStock && (
                                   <span className="text-[9px] font-bold text-[#B91C1C]">
-                                    {t('স্টক নেই', 'Out')}
+                                    {t('স্টকে নেই', 'Out')}
                                   </span>
                                 )}
                               </button>
@@ -2598,7 +2627,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 </span>
                                 {outOfStock && (
                                   <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-[#B91C1C]">
-                                    {t('স্টক নেই', 'Out')}
+                                    {t('স্টকে নেই', 'Out')}
                                   </span>
                                 )}
                               </button>
@@ -2632,17 +2661,31 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            setQuantity((prev) =>
-                              isPreOrder
-                                ? prev + 1
-                                : effectiveMaxStock > 0
-                                ? Math.min(effectiveMaxStock, prev + 1)
-                                : prev
-                            )
-                          }
-                          disabled={!isPreOrder && (effectiveMaxStock <= 0 || quantity >= effectiveMaxStock)}
-                          className="w-8 h-8 flex items-center justify-center text-[#1B1B1B] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed rounded-lg font-bold text-sm transition-colors cursor-pointer"
+                          onClick={() => {
+                            if (isPreOrder) {
+                              setQuantity((prev) => prev + 1);
+                              return;
+                            }
+                            if (effectiveMaxStock <= 0) {
+                              setVariationError('স্টকে নেই');
+                              emitStorefrontToast('স্টকে নেই');
+                              return;
+                            }
+                            if (quantity >= effectiveMaxStock) {
+                              const msg = formatInsufficientStockMessage(effectiveMaxStock);
+                              setVariationError(msg);
+                              emitStorefrontToast(msg);
+                              return;
+                            }
+                            setVariationError(null);
+                            setQuantity((prev) => Math.min(effectiveMaxStock, prev + 1));
+                          }}
+                          aria-disabled={!isPreOrder && (effectiveMaxStock <= 0 || quantity >= effectiveMaxStock)}
+                          className={`w-8 h-8 flex items-center justify-center text-[#1B1B1B] hover:bg-white rounded-lg font-bold text-sm transition-colors ${
+                            !isPreOrder && (effectiveMaxStock <= 0 || quantity >= effectiveMaxStock)
+                              ? 'opacity-40 cursor-not-allowed'
+                              : 'cursor-pointer'
+                          }`}
                           aria-label="Increase quantity"
                         >
                           +
@@ -2652,25 +2695,41 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         (isPreOrder || stockDisplayMode !== 'hide') && (
                           <span
                             data-testid="product-stock-badge"
-                            className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
                               isPreOrder
-                                ? 'bg-[#F2A007] text-[#1B1B1B]'
-                                : isUnverifiedStock999
-                                ? 'bg-amber-50 text-[#B45309] border border-amber-200'
-                                : effectiveMaxStock > 0
-                                ? 'bg-[#ECF5F3] text-[#0E6B5C]'
-                                : 'bg-rose-50 text-[#B91C1C]'
+                                ? 'px-2.5 py-1 rounded-lg bg-[#F2A007] text-[#1B1B1B] font-bold'
+                                : effectiveStockStatus === 'in_stock'
+                                ? 'text-[#1E7A46]'
+                                : effectiveStockStatus === 'upcoming'
+                                ? 'text-[#B45309]'
+                                : 'text-[#B91C1C]'
                             }`}
                           >
-                            {isPreOrder
-                              ? 'প্রি অর্ডার চলছে'
-                              : isUnverifiedStock999
-                              ? t('স্টক যাচাই প্রয়োজন', 'Verify stock')
-                              : effectiveMaxStock > 0
-                              ? stockDisplayMode === 'in_stock_only'
-                                ? t('স্টকে আছে', 'In Stock')
-                                : t(`স্টকে আছে: ${toBanglaDigits(effectiveMaxStock)}টি`, `In Stock: ${effectiveMaxStock}`)
-                              : t('স্টকে নেই', 'Out of stock')}
+                            {isPreOrder ? (
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                            ) : effectiveStockStatus === 'in_stock' ? (
+                              <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                            ) : effectiveStockStatus === 'upcoming' ? (
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {isPreOrder
+                                ? 'প্রি অর্ডার চলছে'
+                                : effectiveStockStatus === 'in_stock'
+                                ? stockDisplayMode === 'in_stock_only' || isUnverifiedStock999
+                                  ? t('ইন স্টক', 'In Stock')
+                                  : t(
+                                      `ইন স্টক: ${toBanglaDigits(effectiveMaxStock)}টি`,
+                                      `In Stock: ${effectiveMaxStock}`
+                                    )
+                                : effectiveStockStatus === 'upcoming'
+                                ? language === 'bn'
+                                  ? stockStatusInfo.labelBn
+                                  : stockStatusInfo.labelEn
+                                : t('স্টকে নেই', 'Out of stock')}
+                            </span>
                           </span>
                         )}
                     </div>
@@ -2708,32 +2767,14 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
                 {/* Primary CTA (ONE solid Deep Teal button) + Quiet Secondary Add to Cart — ref tracked for Part E sticky order bar */}
                 <div ref={buyAreaRef} className="pt-1 sm:pt-2 space-y-2.5 sm:space-y-3">
-                  {isUnverifiedStock999 && !isPreOrder ? (
-                    <div className="flex items-center gap-2.5 sm:gap-3">
-                      <button
-                        disabled
-                        className="flex-1 py-3 sm:py-3.5 px-5 sm:px-6 rounded-xl bg-amber-50 text-[#B45309] font-semibold text-sm flex items-center justify-center gap-2 border border-amber-200 cursor-not-allowed"
-                      >
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>{t('স্টক যাচাই প্রয়োজন', 'Stock Verification Pending')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleWishlist(product)}
-                        className="h-11 w-11 sm:h-12 sm:w-12 shrink-0 rounded-xl border-[1.5px] border-[#0E6B5C] bg-white text-[#0E6B5C] hover:bg-[#ECF5F3] flex items-center justify-center transition-colors cursor-pointer"
-                        aria-label="Wishlist"
-                      >
-                        <Heart className={`w-5 h-5 ${isWishlisted ? 'fill-[#0E6B5C]' : ''}`} />
-                      </button>
-                    </div>
-                  ) : productStockStatus === 'out_of_stock' ? (
+                  {effectiveStockStatus === 'out_of_stock' ? (
                     <div className="flex items-center gap-2.5 sm:gap-3">
                       <button
                         disabled
                         className="flex-1 py-3 sm:py-3.5 px-5 sm:px-6 rounded-xl bg-[#FAF6F0] text-[#9A968F] font-semibold text-sm flex items-center justify-center gap-2 border border-[#EDE7DD] cursor-not-allowed"
                       >
                         <AlertCircle className="w-4 h-4" />
-                        <span>{t('স্টক শেষ', 'Out of Stock')}</span>
+                        <span>{t('স্টকে নেই', 'Out of Stock')}</span>
                       </button>
                       <button
                         type="button"
@@ -2744,7 +2785,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         <Heart className={`w-5 h-5 ${isWishlisted ? 'fill-[#0E6B5C]' : ''}`} />
                       </button>
                     </div>
-                  ) : productStockStatus === 'upcoming' ? (
+                  ) : effectiveStockStatus === 'upcoming' ? (
                     <div className="flex items-center gap-2.5 sm:gap-3">
                       <button
                         disabled
@@ -2887,8 +2928,11 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
               ref={detailsSectionRef}
               className="mt-5 sm:mt-8 md:mt-12 bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] overflow-hidden"
             >
-              {/* PART C — Mobile Accordion Pattern (fits 360px cleanly with zero squeezing or overflow) */}
-              <div data-testid="product-mobile-accordions" className="md:hidden divide-y divide-[#EDE7DD]">
+              {/* PART C — Mobile Accordion Pattern (fits 360px cleanly with zero squeezing or viewport jump) */}
+              <div
+                data-testid="product-mobile-accordions"
+                className="md:hidden divide-y divide-[#EDE7DD] [overflow-anchor:none]"
+              >
                 {(
                   [
                     {
@@ -2916,11 +2960,18 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                   const IconComp = sec.icon;
                   const isOpen = mobileOpenSection === sec.id;
                   return (
-                    <div key={sec.id}>
+                    <div
+                      key={sec.id}
+                      ref={(el) => {
+                        mobileSectionRefs.current[sec.id] = el;
+                      }}
+                      data-mobile-accordion-section={sec.id}
+                      className="scroll-mt-24"
+                    >
                       <button
                         type="button"
                         aria-expanded={isOpen}
-                        onClick={() => setMobileOpenSection((prev) => (prev === sec.id ? null : sec.id))}
+                        onClick={() => handleMobileAccordionToggle(sec.id)}
                         className={`w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                           isOpen ? 'bg-[#FAF6F0]/80 text-[#0E6B5C]' : 'bg-white text-[#1B1B1B]'
                         }`}
@@ -2936,12 +2987,15 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         />
                       </button>
                       {isOpen && (
-                        <div className="px-4 py-4 bg-white border-t border-[#EDE7DD]/70 overflow-hidden">
+                        <MobileAccordionPanel
+                          key={sec.id}
+                          animateOnMount={hasInteractedMobileAccordionRef.current}
+                        >
                           {sec.id === 'details' && renderDescriptionContent()}
                           {sec.id === 'specs' && renderSpecsContent(true)}
                           {sec.id === 'reviews' && renderReviewsContent()}
                           {sec.id === 'shipping' && renderShippingContent()}
-                        </div>
+                        </MobileAccordionPanel>
                       )}
                     </div>
                   );
@@ -3207,7 +3261,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
       {showStickyOrderBar && (
         <div
           data-testid="product-sticky-order-bar"
-          className="fixed left-0 right-0 bottom-[calc(60px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#EDE7DD] shadow-[0_-6px_24px_rgba(27,27,27,0.08)]"
+          className="fixed left-0 right-0 bottom-[calc(60px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 bg-white/[0.98] border-t border-[#EDE7DD] shadow-[0_-6px_24px_rgba(27,27,27,0.08)]"
         >
           <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-2.5 md:py-3 flex items-center justify-between gap-3 sm:gap-6">
             <div className="flex items-center gap-3 min-w-0">
@@ -3241,7 +3295,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
             {isOrderUnavailable ? (
               <div className="flex-1 sm:flex-initial sm:min-w-[200px] py-2.5 px-4 rounded-xl bg-[#FAF6F0] text-[#9A968F] font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-[#EDE7DD] cursor-not-allowed">
-                {productStockStatus === 'upcoming' ? (
+                {effectiveStockStatus === 'upcoming' ? (
                   <>
                     <Clock className="w-4 h-4 text-[#0E6B5C] shrink-0" />
                     <span>{t('শীঘ্রই আসছে', 'Coming Soon')}</span>
@@ -3249,7 +3303,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 ) : (
                   <>
                     <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{t('স্টক শেষ', 'Out of Stock')}</span>
+                    <span>{t('স্টকে নেই', 'Out of Stock')}</span>
                   </>
                 )}
               </div>

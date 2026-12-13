@@ -131,6 +131,9 @@ interface OrderFilterToolbarProps {
   onToggleColumn: (colId: OrderColumnId) => void;
   onReorderColumns: (fromIndex: number, toIndex: number) => void;
   onResetColumns: () => void;
+  myOrdersOnly?: boolean;
+  onToggleMyOrdersOnly?: () => void;
+  myOrdersCount?: number;
   isBn?: boolean;
 }
 
@@ -167,6 +170,9 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
   onToggleColumn,
   onReorderColumns,
   onResetColumns,
+  myOrdersOnly = false,
+  onToggleMyOrdersOnly,
+  myOrdersCount,
   isBn = false,
 }) => {
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
@@ -251,7 +257,8 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
   const activeFilterCount =
     Object.values(filters).filter((v) => v !== 'all').length +
     (searchQuery.trim() ? 1 : 0) +
-    (dateRange !== 'all' ? 1 : 0);
+    (dateRange !== 'all' ? 1 : 0) +
+    (myOrdersOnly ? 1 : 0);
 
   const activeDateOption = DATE_RANGE_OPTIONS.find((opt) => opt.value === dateRange);
   const dateButtonLabel =
@@ -374,8 +381,34 @@ export const OrderFilterToolbar: React.FC<OrderFilterToolbarProps> = ({
         </div>
       </div>
 
-      {/* Row 2: 8 Compact Multi-Select Dashed Filter Pills (clean wrapping, zero horizontal overflow) */}
+      {/* Row 2: "আমার অর্ডার" Filter + 8 Compact Multi-Select Dashed Filter Pills */}
       <div className="flex flex-wrap items-center gap-1.5">
+        {onToggleMyOrdersOnly && (
+          <button
+            type="button"
+            data-testid="filter-my-orders-btn"
+            onClick={onToggleMyOrdersOnly}
+            aria-pressed={myOrdersOnly}
+            className={`h-8 px-3 rounded-lg border text-[11.5px] font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+              myOrdersOnly
+                ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-xs'
+                : 'bg-[#FFF9EC] dark:bg-slate-800 border-[#0F766E]/40 text-[#0F766E] dark:text-teal-300 hover:bg-amber-50 dark:hover:bg-slate-700'
+            }`}
+          >
+            <span>আমার অর্ডার</span>
+            {typeof myOrdersCount === 'number' && (
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                  myOrdersOnly
+                    ? 'bg-white/20 text-white'
+                    : 'bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-200'
+                }`}
+              >
+                {myOrdersCount}
+              </span>
+            )}
+          </button>
+        )}
         {FILTER_CONFIGS.map((cfg) => {
           const currentVal = filters[cfg.key];
           const selectedValues = currentVal === 'all' ? [] : currentVal.split(',').filter(Boolean);

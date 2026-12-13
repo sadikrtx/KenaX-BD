@@ -5,6 +5,7 @@ import type { Product } from '../types/index.ts';
 import fs from 'fs';
 import path from 'path';
 import { INITIAL_PRODUCTS, isDemoProductId } from '../data/initialProducts.ts';
+import { reconcileProductStockFields } from '../utils/stockUtils.ts';
 
 const SERVER_STORE_DIR = path.join(process.cwd(), 'data');
 
@@ -113,7 +114,7 @@ function sanitizeProduct(p: Product): Product {
   } else {
     delete result.videoUrl;
   }
-  return result;
+  return reconcileProductStockFields(result);
 }
 
 function ensureStoreFile(isEnvPreview?: boolean): Product[] {
@@ -269,14 +270,16 @@ export async function saveProductToSQL(product: Product, isEnvPreview?: boolean,
     }
   }
 
+  const reconciledProduct = sanitizeProduct(product);
+
   // 1. Save to central server file store (persists full quality image base64/URLs & cross-device sync)
   try {
     const current = ensureStoreFile(isEnvPreview);
-    const idx = current.findIndex((p) => p.id === product.id);
+    const idx = current.findIndex((p) => p.id === reconciledProduct.id);
     if (idx >= 0) {
-      current[idx] = product;
+      current[idx] = reconciledProduct;
     } else {
-      current.unshift(product);
+      current.unshift(reconciledProduct);
     }
     saveToStoreFile(current, isEnvPreview);
   } catch (e) {
@@ -286,44 +289,44 @@ export async function saveProductToSQL(product: Product, isEnvPreview?: boolean,
   // 2. Try saving to PostgreSQL if DB is connected (production only)
   if (!isEnvPreview) {
   try {
-    const cleanPayload = JSON.parse(JSON.stringify(product));
+    const cleanPayload = JSON.parse(JSON.stringify(reconciledProduct));
 
     const values = {
-      id: product.id,
-      name: product.name || 'Product',
-      banglaName: product.banglaName || null,
-      category: product.category || 'General',
-      subcategory: product.subcategory || null,
-      brand: product.brand || 'KenaX BD',
-      price: Math.round(Number(product.price) || 0),
-      originalPrice: Math.round(Number(product.originalPrice) || Number(product.price) || 0),
-      costPrice: product.costPrice ? Math.round(Number(product.costPrice)) : null,
-      discountPercent: product.discountPercent ? Math.round(Number(product.discountPercent)) : null,
-      stock: product.stock !== undefined && product.stock !== null ? Number(product.stock) : 100,
-      sku: product.sku || `SKU-${Date.now()}`,
-      images: Array.isArray(product.images) ? product.images : [],
-      videoUrl: product.videoUrl || null,
-      description: product.description || '',
-      specifications: product.specifications || {},
-      productType: product.productType || 'own',
-      supplierName: product.supplierName || null,
-      supplierUrl: product.supplierUrl || null,
-      supplierSku: product.supplierSku || null,
-      rating: String(product.rating || 4.8),
-      reviewsCount: product.reviewsCount ? Number(product.reviewsCount) : 10,
-      isBestSeller: Boolean(product.isBestSeller),
-      isNew: Boolean(product.isNew),
-      isHot: Boolean(product.isHot),
-      isTrending: Boolean(product.isTrending),
-      isFeatured: Boolean(product.isFeatured),
-      saleBadge: product.saleBadge || null,
-      discountType: product.discountType || null,
-      discountValue: product.discountValue ? Number(product.discountValue) : null,
-      tags: Array.isArray(product.tags) ? product.tags : [],
-      variations: Array.isArray(product.variations) ? product.variations : [],
-      colors: Array.isArray(product.colors) ? product.colors : [],
-      sizes: Array.isArray(product.sizes) ? product.sizes : [],
-      variants: Array.isArray(product.variants) ? product.variants : [],
+      id: reconciledProduct.id,
+      name: reconciledProduct.name || 'Product',
+      banglaName: reconciledProduct.banglaName || null,
+      category: reconciledProduct.category || 'General',
+      subcategory: reconciledProduct.subcategory || null,
+      brand: reconciledProduct.brand || 'KenaX BD',
+      price: Math.round(Number(reconciledProduct.price) || 0),
+      originalPrice: Math.round(Number(reconciledProduct.originalPrice) || Number(reconciledProduct.price) || 0),
+      costPrice: reconciledProduct.costPrice ? Math.round(Number(reconciledProduct.costPrice)) : null,
+      discountPercent: reconciledProduct.discountPercent ? Math.round(Number(reconciledProduct.discountPercent)) : null,
+      stock: reconciledProduct.stock,
+      sku: reconciledProduct.sku || `SKU-${Date.now()}`,
+      images: Array.isArray(reconciledProduct.images) ? reconciledProduct.images : [],
+      videoUrl: reconciledProduct.videoUrl || null,
+      description: reconciledProduct.description || '',
+      specifications: reconciledProduct.specifications || {},
+      productType: reconciledProduct.productType || 'own',
+      supplierName: reconciledProduct.supplierName || null,
+      supplierUrl: reconciledProduct.supplierUrl || null,
+      supplierSku: reconciledProduct.supplierSku || null,
+      rating: String(reconciledProduct.rating || 4.8),
+      reviewsCount: reconciledProduct.reviewsCount ? Number(reconciledProduct.reviewsCount) : 10,
+      isBestSeller: Boolean(reconciledProduct.isBestSeller),
+      isNew: Boolean(reconciledProduct.isNew),
+      isHot: Boolean(reconciledProduct.isHot),
+      isTrending: Boolean(reconciledProduct.isTrending),
+      isFeatured: Boolean(reconciledProduct.isFeatured),
+      saleBadge: reconciledProduct.saleBadge || null,
+      discountType: reconciledProduct.discountType || null,
+      discountValue: reconciledProduct.discountValue ? Number(reconciledProduct.discountValue) : null,
+      tags: Array.isArray(reconciledProduct.tags) ? reconciledProduct.tags : [],
+      variations: Array.isArray(reconciledProduct.variations) ? reconciledProduct.variations : [],
+      colors: Array.isArray(reconciledProduct.colors) ? reconciledProduct.colors : [],
+      sizes: Array.isArray(reconciledProduct.sizes) ? reconciledProduct.sizes : [],
+      variants: Array.isArray(reconciledProduct.variants) ? reconciledProduct.variants : [],
       payload: cleanPayload,
       updatedAt: new Date(),
     };
@@ -343,7 +346,7 @@ export async function saveProductToSQL(product: Product, isEnvPreview?: boolean,
   }
   }
 
-  return product;
+  return reconciledProduct;
 }
 
 export async function deleteProductFromSQL(productId: string, _isEnvPreview?: boolean): Promise<boolean> {

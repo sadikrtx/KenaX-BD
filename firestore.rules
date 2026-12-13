@@ -261,7 +261,7 @@ service cloud.firestore {
         );
     }
 
-    // Moderators can update operational status/tracking/notes/timeline/fraud/hold, NOT pricing/items, and cannot cancel Delivered orders
+    // Moderators can update operational status/tracking/notes/timeline/fraud/hold/lock/call-log, NOT pricing/items, and cannot cancel Delivered orders
     function isAllowedModeratorOrderUpdate() {
       let changedKeys = incoming().diff(resource.data).affectedKeys();
       let prevStatus = resource.data.orderStatus;
@@ -278,30 +278,62 @@ service cloud.firestore {
           'stockDeducted', 'stockDeductedAt', 'stockLifecycleState',
           'returnStockDisposition', 'returnStockHandledAt', 'returnStockHandledBy',
           'updatedAt', 'updatedAtServer',
-          'assignedTo', 'callStatus', 'followUpDate', 'isV2Order', 'isFakeOrder'
+          'assignedTo', 'callStatus', 'followUpDate', 'isV2Order', 'isFakeOrder',
+          'lockByStaffId', 'lockByStaffName', 'lockByStaffAvatar', 'lockByStaffRole',
+          'lockBySessionId', 'lockAt', 'lockExpiresAt', 'lockExpiresAtTs', 'lockHeartbeatAt',
+          'callLogs', 'lastCallLog', 'noAnswerCount', 'unreachable'
         ])
         && !(prevStatus in ['Delivered', 'Completed'] && nextStatus in ['Cancelled', 'Spam', 'Fake Order']);
     }
 
+    // Data-layer order lock check: true when another staff member holds a non-expired lock
+    function isOrderLockedByOtherStaff() {
+      return ('lockByStaffId' in resource.data)
+        && resource.data.lockByStaffId is string
+        && resource.data.lockByStaffId.size() > 0
+        && (!hasStaffClaim() || resource.data.lockByStaffId != request.auth.token.staffId)
+        && ('lockExpiresAtTs' in resource.data)
+        && resource.data.lockExpiresAtTs is timestamp
+        && resource.data.lockExpiresAtTs > request.time;
+    }
+
+    function isValidStaffPresence(data, staffId) {
+      return isValidId(staffId)
+        && data.keys().hasAll(['staffId', 'staffName', 'lastSeenAt'])
+        && data.keys().hasOnly([
+          'staffId', 'staffName', 'staffRole', 'avatar',
+          'lastSeenAt', 'isOnline', 'activeOrderId', 'updatedAtServer'
+        ])
+        && data.staffId is string && data.staffId == staffId
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 160
+        && (!('staffRole' in data) || (data.staffRole is string && data.staffRole.size() <= 48))
+        && (!('avatar' in data) || data.avatar == null || (data.avatar is string && data.avatar.size() <= 200000))
+        && data.lastSeenAt is string && data.lastSeenAt.size() >= 1 && data.lastSeenAt.size() <= 64
+        && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('activeOrderId' in data) || data.activeOrderId == null || (data.activeOrderId is string && data.activeOrderId.size() <= 120));
+    }
+
     function isValidOrderPresence(data, orderId) {
       return isValidId(orderId)
-        && data.keys().hasAll([
-          'orderId', 'staffId', 'staffName', 'sessionId',
-          'openedAt', 'lastHeartbeatAt', 'inEditMode', 'hasUnsavedChanges'
-        ])
+        && data.keys().hasAll(['orderId'])
         && data.keys().hasOnly([
-          'orderId', 'staffId', 'staffName', 'staffRole', 'sessionId',
-          'openedAt', 'lastHeartbeatAt', 'inEditMode', 'hasUnsavedChanges', 'updatedAtServer'
+          'orderId', 'staffId', 'staffName', 'staffRole', 'avatar', 'sessionId',
+          'openedAt', 'lastHeartbeatAt', 'lockExpiresAt', 'inEditMode', 'hasUnsavedChanges',
+          'waitQueue', 'takeoverRequest', 'updatedAtServer'
         ])
         && data.orderId is string && data.orderId == orderId
-        && data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 160
-        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 160
-        && (!('staffRole' in data) || (data.staffRole is string && data.staffRole.size() <= 40))
-        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 120
-        && data.openedAt is string && data.openedAt.size() >= 1 && data.openedAt.size() <= 64
-        && data.lastHeartbeatAt is string && data.lastHeartbeatAt.size() >= 1 && data.lastHeartbeatAt.size() <= 64
-        && data.inEditMode is bool
-        && data.hasUnsavedChanges is bool;
+        && (!('staffId' in data) || data.staffId == null || (data.staffId is string && data.staffId.size() <= 160))
+        && (!('staffName' in data) || data.staffName == null || (data.staffName is string && data.staffName.size() <= 160))
+        && (!('staffRole' in data) || data.staffRole == null || (data.staffRole is string && data.staffRole.size() <= 48))
+        && (!('avatar' in data) || data.avatar == null || (data.avatar is string && data.avatar.size() <= 200000))
+        && (!('sessionId' in data) || data.sessionId == null || (data.sessionId is string && data.sessionId.size() <= 120))
+        && (!('openedAt' in data) || data.openedAt == null || (data.openedAt is string && data.openedAt.size() <= 64))
+        && (!('lastHeartbeatAt' in data) || data.lastHeartbeatAt == null || (data.lastHeartbeatAt is string && data.lastHeartbeatAt.size() <= 64))
+        && (!('lockExpiresAt' in data) || data.lockExpiresAt == null || (data.lockExpiresAt is string && data.lockExpiresAt.size() <= 64))
+        && (!('inEditMode' in data) || data.inEditMode is bool)
+        && (!('hasUnsavedChanges' in data) || data.hasUnsavedChanges is bool)
+        && (!('waitQueue' in data) || (data.waitQueue is list && data.waitQueue.size() <= 20))
+        && (!('takeoverRequest' in data) || data.takeoverRequest == null || data.takeoverRequest is map);
     }
 
     function isValidStaffDoc(data, staffId) {
@@ -377,7 +409,27 @@ service cloud.firestore {
         || (isActiveStaff() && request.auth.token.staffId == staffId)
         || (isSignedIn() && resource != null && 'email' in resource.data && 'email' in request.auth.token && resource.data.email == request.auth.token.email);
       allow list: if isSuperAdmin();
-      allow create, update: if isSuperAdmin() && isValidStaffDoc(incoming(), staffId);
+      allow create: if isSuperAdmin() && isValidStaffDoc(incoming(), staffId);
+      allow update: if (isSuperAdmin() && isValidStaffDoc(incoming(), staffId))
+        || (
+          isActiveStaff()
+          && request.auth.token.staffId == staffId
+          && incoming().diff(resource.data).affectedKeys().hasOnly(['lastSeenAt', 'lastSeenAtServer', 'isOnline'])
+          && (!('lastSeenAt' in incoming()) || (incoming().lastSeenAt is string && incoming().lastSeenAt.size() <= 64))
+          && (!('isOnline' in incoming()) || incoming().isOnline is bool)
+        );
+      allow delete: if isSuperAdmin() && isValidId(staffId);
+    }
+
+    // Zero-PII live staff online/offline presence (readable by all active staff; self-writable only)
+    match /staffPresence/{staffId} {
+      allow get: if isModeratorOrAbove() && isValidId(staffId);
+      allow list: if isModeratorOrAbove();
+      allow create, update: if isValidStaffPresence(incoming(), staffId)
+        && (
+          isSuperAdmin()
+          || (isActiveStaff() && request.auth.token.staffId == staffId)
+        );
       allow delete: if isSuperAdmin() && isValidId(staffId);
     }
 
@@ -387,12 +439,12 @@ service cloud.firestore {
     }
 
     match /roles/{roleId} {
-      allow read: if isActiveStaff();
+      allow read: if isActiveStaff() || isSuperAdmin();
       allow write: if isSuperAdmin() && isValidId(roleId);
     }
 
     match /permissions/{permissionId} {
-      allow read: if isActiveStaff();
+      allow read: if isActiveStaff() || isSuperAdmin();
       allow write: if isSuperAdmin() && isValidId(permissionId);
     }
 
@@ -411,7 +463,20 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if true;
       allow create: if isManagerOrAbove() && isValidId(productId) && hasValidProductDoc(incoming());
-      allow update: if isManagerOrAbove() && isValidId(productId) && incoming().keys().size() <= 140;
+      allow update: if (isManagerOrAbove() && isValidId(productId) && incoming().keys().size() <= 140)
+        || (
+          isValidId(productId)
+          && incoming().diff(resource.data).affectedKeys().hasOnly([
+            'stock', 'variants', 'stockStatus', 'lastStockUpdatedAt', 'updatedAt', 'updatedAtServer'
+          ])
+          && incoming().stock is number
+          && incoming().stock >= 0
+          && resource.data.stock is number
+          && incoming().stock <= resource.data.stock
+          && (resource.data.stock - incoming().stock) <= 100
+          && (!('stockStatus' in incoming()) || incoming().stockStatus in ['in_stock', 'out_of_stock', 'upcoming'])
+          && (!('variants' in incoming()) || (incoming().variants is list && incoming().variants.size() <= 200))
+        );
       allow delete: if isAdminOrAbove() && isValidId(productId);
     }
 
@@ -649,10 +714,16 @@ service cloud.firestore {
           || isValidPublicOrderCreate(incoming())
         );
       allow update: if isValidId(orderId)
-        && incoming().keys().size() <= 140
+        && incoming().keys().size() <= 155
         && (
-          isManagerOrAbove()
-          || (isModeratorOrAbove() && isAllowedModeratorOrderUpdate())
+          isSuperAdmin()
+          || (
+            !isOrderLockedByOtherStaff()
+            && (
+              isManagerOrAbove()
+              || (isModeratorOrAbove() && isAllowedModeratorOrderUpdate())
+            )
+          )
         );
       allow delete: if isAdminOrAbove() && isValidId(orderId);
     }
@@ -755,21 +826,29 @@ service cloud.firestore {
     }
 
     match /suppliers/{supplierId} {
-      allow read, create, update: if isManagerOrAbove() && isValidId(supplierId);
+      allow get: if isManagerOrAbove() && isValidId(supplierId);
+      allow list: if isManagerOrAbove();
+      allow create, update: if isManagerOrAbove() && isValidId(supplierId);
       allow delete: if isAdminOrAbove() && isValidId(supplierId);
     }
 
     match /deletedSuppliers/{supplierId} {
-      allow read, write: if isManagerOrAbove() && isValidId(supplierId);
+      allow get: if isManagerOrAbove() && isValidId(supplierId);
+      allow list: if isManagerOrAbove();
+      allow write: if isManagerOrAbove() && isValidId(supplierId);
     }
 
     match /sourcingLocations/{locId} {
-      allow read, create, update: if isManagerOrAbove() && isValidId(locId);
+      allow get: if isManagerOrAbove() && isValidId(locId);
+      allow list: if isManagerOrAbove();
+      allow create, update: if isManagerOrAbove() && isValidId(locId);
       allow delete: if isAdminOrAbove() && isValidId(locId);
     }
 
     match /deletedSourcingLocations/{locId} {
-      allow read, write: if isManagerOrAbove() && isValidId(locId);
+      allow get: if isManagerOrAbove() && isValidId(locId);
+      allow list: if isManagerOrAbove();
+      allow write: if isManagerOrAbove() && isValidId(locId);
     }
 
     match /inventory/{inventoryId} {
@@ -827,7 +906,9 @@ service cloud.firestore {
     }
 
     match /notifications/{notificationId} {
-      allow read, create, update: if isModeratorOrAbove() && isValidId(notificationId);
+      allow get: if isModeratorOrAbove() && isValidId(notificationId);
+      allow list: if isModeratorOrAbove();
+      allow create, update: if isModeratorOrAbove() && isValidId(notificationId);
       allow delete: if isAdminOrAbove() && isValidId(notificationId);
     }
 
@@ -888,20 +969,28 @@ service cloud.firestore {
     }
 
     match /newsletterTemplates/{templateId} {
-      allow read, create, update, delete: if isManagerOrAbove() && isValidId(templateId);
+      allow get: if isManagerOrAbove() && isValidId(templateId);
+      allow list: if isManagerOrAbove();
+      allow create, update, delete: if isManagerOrAbove() && isValidId(templateId);
     }
 
     match /newsletterCampaigns/{campaignId} {
-      allow read, create, delete: if isManagerOrAbove() && isValidId(campaignId);
+      allow get: if isManagerOrAbove() && isValidId(campaignId);
+      allow list: if isManagerOrAbove();
+      allow create, delete: if isManagerOrAbove() && isValidId(campaignId);
     }
 
     match /emailLogs/{logId} {
-      allow read, create: if isModeratorOrAbove() && isValidId(logId);
+      allow get: if isModeratorOrAbove() && isValidId(logId);
+      allow list: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove() && isValidId(logId);
       allow update, delete: if isAdminOrAbove() && isValidId(logId);
     }
 
     match /sms_logs/{logId} {
-      allow read, create: if isModeratorOrAbove() && isValidId(logId);
+      allow get: if isModeratorOrAbove() && isValidId(logId);
+      allow list: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove() && isValidId(logId);
       allow update, delete: if isAdminOrAbove() && isValidId(logId);
     }
 
@@ -910,7 +999,9 @@ service cloud.firestore {
     }
 
     match /whatsapp_messages/{messageId} {
-      allow read, create, update: if isModeratorOrAbove() && isValidId(messageId);
+      allow get: if isModeratorOrAbove() && isValidId(messageId);
+      allow list: if isModeratorOrAbove();
+      allow create, update: if isModeratorOrAbove() && isValidId(messageId);
       allow delete: if isAdminOrAbove() && isValidId(messageId);
     }
 
@@ -920,11 +1011,15 @@ service cloud.firestore {
     }
 
     match /whatsapp_metadata/{docId} {
-      allow read, write: if isModeratorOrAbove() && isValidId(docId);
+      allow get: if isModeratorOrAbove() && isValidId(docId);
+      allow list: if isModeratorOrAbove();
+      allow write: if isModeratorOrAbove() && isValidId(docId);
     }
 
     match /telegram_logs/{logId} {
-      allow read, create: if isModeratorOrAbove() && isValidId(logId);
+      allow get: if isModeratorOrAbove() && isValidId(logId);
+      allow list: if isModeratorOrAbove();
+      allow create: if isModeratorOrAbove() && isValidId(logId);
       allow update, delete: if isAdminOrAbove() && isValidId(logId);
     }
 
@@ -1259,16 +1354,24 @@ service cloud.firestore {
     // Courier Invoices (/courierInvoices/{invoiceId}) — Strictly Staff/Admin Only
     // -------------------------------------------------------------------------
     match /courierInvoices/{invoiceId} {
-      allow read, write: if isModeratorOrAbove() && isValidId(invoiceId);
+      allow get: if isModeratorOrAbove() && isValidId(invoiceId);
+      allow list: if isModeratorOrAbove();
+      allow write: if isModeratorOrAbove() && isValidId(invoiceId);
       match /chunks/{chunkId} {
-        allow read, write: if isModeratorOrAbove() && isValidId(chunkId);
+        allow get: if isModeratorOrAbove() && isValidId(chunkId);
+        allow list: if isModeratorOrAbove();
+        allow write: if isModeratorOrAbove() && isValidId(chunkId);
       }
     }
 
     match /preview_courierInvoices/{invoiceId} {
-      allow read, write: if isModeratorOrAbove() && isValidId(invoiceId);
+      allow get: if isModeratorOrAbove() && isValidId(invoiceId);
+      allow list: if isModeratorOrAbove();
+      allow write: if isModeratorOrAbove() && isValidId(invoiceId);
       match /chunks/{chunkId} {
-        allow read, write: if isModeratorOrAbove() && isValidId(chunkId);
+        allow get: if isModeratorOrAbove() && isValidId(chunkId);
+        allow list: if isModeratorOrAbove();
+        allow write: if isModeratorOrAbove() && isValidId(chunkId);
       }
     }
 

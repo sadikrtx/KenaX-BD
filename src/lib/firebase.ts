@@ -1,9 +1,4 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getFirestore,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   setLogLevel,
   doc,
   getDoc,
@@ -26,7 +21,6 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
-  getAuth,
   setPersistence,
   browserLocalPersistence,
   onAuthStateChanged,
@@ -37,19 +31,26 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
+import { firebaseApp as app, db, auth } from './firebaseClient.ts';
 import { safeSetLocalStorage, getIdbItem, setIdbItem } from './storage.ts';
 import { getEnvCollectionName, getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper.ts';
 import {
   stripStaffSecrets,
+  loadStaffSession,
   saveStaffSession,
   clearStaffSession,
   setServerStaffToken,
   getStaffAuthBearerToken,
 } from './passwordHash.ts';
-import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import type { Product, Order, OrderStatus, Category, SubCategoryItem, WebsiteSettings, OrderItem, HeroBannerItem, Review, Supplier, SourcingLocation, CustomerStaffNote, BrandRecord, BlockedIpEntry, IpBlockingRule, LandingPageRecord, IncompleteOrderRecord, CourierInvoiceRecord } from '../types/index.ts';
 import { isIncompleteOrderExpired } from './landingPageRouteUtils.ts';
 import { normalizeBDPhoneNumber } from '../utils/phoneUtils.ts';
+import { reconcileProductStockFields } from '../utils/stockUtils.ts';
+import {
+  normalizeStaffClaimLevel,
+  meetsStaffFirebaseAccessLevel,
+  type StaffFirebaseAccessLevel,
+} from '../utils/adminListenerPermissions.ts';
 import {
   buildAddressFromOrder,
   buildCustomerDeduplicationMigrationPlan,
@@ -104,8 +105,8 @@ import { isDemoOtherProfit } from '../types/index.ts';
 import { DEFAULT_VARIANT_TYPES } from '../utils/variantSystem.ts';
 import { NEUTRAL_PRODUCT_PLACEHOLDER } from '../utils/imageOptimizer.ts';
 
-// Initialize Firebase App
-const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
+// Re-export centralized Firebase App, (default) Firestore, and Auth from ./firebaseClient.ts
+export { app, db, auth };
 
 // Set Firestore log level to silent early to prevent benign grpc/stream timeout noise
 try {
@@ -153,27 +154,6 @@ if (typeof window !== 'undefined') {
     originalConsoleWarn.apply(console, args);
   };
 }
-
-// Initialize the configured Cloud Firestore database (`(default)`) with persistent IndexedDB cache
-// so repeat visits and reloads render cached collections in <20ms while syncing live in background.
-export const db = (() => {
-  if (typeof window !== 'undefined') {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
-    } catch {
-      // Fallback if Firestore was already initialized (e.g. HMR or secondary module evaluation)
-    }
-  }
-  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-})();
 
 // Lightweight 60s TTL tombstone caches to prevent nested `getDocs(deleted*)` scans on every onSnapshot emit
 const TOMBSTONE_CACHE_TTL_MS = 60_000;
@@ -224,10 +204,7 @@ async function getCachedDeletedCustomerIds(envCollectionName?: string): Promise<
   return deletedCustomersCache.ids;
 }
 
-export const auth = getAuth(app);
-if (typeof window !== 'undefined') {
-  setPersistence(auth, browserLocalPersistence).catch(() => {});
-}
+// Auth is initialized and persisted in ./firebaseClient.ts and re-exported above.
 
 /**
  * Waits for Firebase Auth persistence hydration (`auth.authStateReady()`) and returns
@@ -247,16 +224,60 @@ export async function waitForFirebaseAuthUser(timeoutMs = 2000): Promise<User | 
 }
 
 /**
+ * Resolves the caller's verified Firebase Auth staff tier (`super_admin` | `admin` | `manager` | `moderator`)
+ * from server-minted custom claims (`staffId` + `role`) or verified bootstrap Super Admin email.
+ * Returns `null` for customers, anonymous users, or sessions without staff claims.
+ */
+export async function resolveFirebaseStaffClaimLevel(
+  user: User | null | undefined
+): Promise<StaffFirebaseAccessLevel | null> {
+  if (!user) return null;
+  const emailLower = (user.email || '').trim().toLowerCase();
+  if (emailLower === 'sadikrtx3060@gmail.com' && user.emailVerified) {
+    return 'super_admin';
+  }
+  try {
+    const tokenResult = await user.getIdTokenResult();
+    const staffId =
+      typeof tokenResult?.claims?.staffId === 'string'
+        ? tokenResult.claims.staffId.trim()
+        : '';
+    const roleClaim =
+      typeof tokenResult?.claims?.role === 'string'
+        ? tokenResult.claims.role.trim().toLowerCase()
+        : '';
+    if (!staffId || !roleClaim) return null;
+    return normalizeStaffClaimLevel(roleClaim);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks whether the current Firebase Auth session meets the requested staff tier.
+ */
+export async function hasFirebaseStaffAccess(
+  required: StaffFirebaseAccessLevel = 'moderator'
+): Promise<boolean> {
+  const fbUser = await waitForFirebaseAuthUser();
+  if (!fbUser) return false;
+  const actual = await resolveFirebaseStaffClaimLevel(fbUser);
+  return meetsStaffFirebaseAccessLevel(actual, required);
+}
+
+/**
  * Attaches a protected Firestore real-time listener ONLY after Firebase Auth has resolved
- * and an authenticated user is present. Automatically detaches on sign-out and re-attaches
- * immediately when a user signs in (e.g. via Google Super Admin login or Custom Token).
+ * and an authenticated user is present (and optionally meets `minStaffLevel`).
+ * Automatically detaches on sign-out and re-attaches when auth state changes.
  */
 export function subscribeWhenFirebaseAuthenticated(
-  attach: (user: User) => Unsubscribe
+  attach: (user: User) => Unsubscribe,
+  options?: { minStaffLevel?: StaffFirebaseAccessLevel }
 ): Unsubscribe {
   if (!auth) return () => {};
   let innerUnsub: Unsubscribe | null = null;
   let disposed = false;
+  let authEpoch = 0;
 
   const detachInner = () => {
     if (innerUnsub) {
@@ -267,10 +288,17 @@ export function subscribeWhenFirebaseAuthenticated(
     }
   };
 
-  const authUnsub = onAuthStateChanged(auth, (user) => {
+  const authUnsub = onAuthStateChanged(auth, async (user) => {
+    const epoch = ++authEpoch;
     if (disposed) return;
     detachInner();
     if (!user) return;
+    if (options?.minStaffLevel) {
+      const level = await resolveFirebaseStaffClaimLevel(user);
+      if (disposed || epoch !== authEpoch) return;
+      if (!meetsStaffFirebaseAccessLevel(level, options.minStaffLevel)) return;
+    }
+    if (disposed || epoch !== authEpoch) return;
     try {
       innerUnsub = attach(user);
     } catch (err) {
@@ -280,6 +308,7 @@ export function subscribeWhenFirebaseAuthenticated(
 
   return () => {
     disposed = true;
+    authEpoch += 1;
     try {
       authUnsub();
     } catch {}
@@ -1423,7 +1452,7 @@ export async function saveProductToDB(product: Product): Promise<void> {
   }
 
   const nowIso = new Date().toISOString();
-  const cloudProduct: Product = {
+  const cloudProduct: Product = reconcileProductStockFields({
     ...product,
     id: productId,
     images: cloudImages,
@@ -1432,7 +1461,7 @@ export async function saveProductToDB(product: Product): Promise<void> {
     ...(cloudVideoSourceType ? { videoSourceType: cloudVideoSourceType } : {}),
     createdAt: product.createdAt || nowIso,
     updatedAt: nowIso,
-  };
+  });
 
   // Non-blocking mirror to Express backend if running
   try {
@@ -1454,6 +1483,33 @@ export async function saveProductToDB(product: Product): Promise<void> {
     await deleteDoc(doc(db, 'deletedProducts', cloudProduct.id)).catch(() => {});
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `products/${cloudProduct.id}`);
+  }
+}
+
+/**
+ * Lightweight stock-only Firestore update used when a storefront customer places an order.
+ * Only touches the strictly allowed stock fields (`stock`, `variants`, `stockStatus`,
+ * `lastStockUpdatedAt`, `updatedAt`, `updatedAtServer`) so Firestore rules can validate
+ * monotonic stock decrements without requiring staff auth.
+ */
+export async function updateProductStockInDB(product: Product): Promise<void> {
+  if (!product?.id) return;
+  const reconciled = reconcileProductStockFields(product);
+  const nowIso = reconciled.updatedAt || new Date().toISOString();
+  const stockPatch: Record<string, any> = {
+    stock: reconciled.stock,
+    stockStatus: reconciled.stockStatus || (reconciled.stock > 0 ? 'in_stock' : 'out_of_stock'),
+    lastStockUpdatedAt: reconciled.lastStockUpdatedAt || nowIso,
+    updatedAt: nowIso,
+    updatedAtServer: serverTimestamp(),
+  };
+  if (Array.isArray(reconciled.variants)) {
+    stockPatch.variants = cleanFirestoreData(reconciled.variants);
+  }
+  try {
+    await updateDoc(doc(db, 'products', reconciled.id), stockPatch);
+  } catch (err) {
+    console.warn(`[Stock Sync] updateProductStockInDB warning for ${reconciled.id}:`, err);
   }
 }
 
@@ -1978,8 +2034,8 @@ export async function deleteOrderFromDB(orderId: string): Promise<void> {
 
 // Fetch all Orders directly from Cloud Firestore (Single Source of Truth — never localStorage)
 export async function getOrdersFromDB(): Promise<Order[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   try {
     const colRef = collection(db, 'orders');
     const snapshot = await getDocs(colRef);
@@ -2035,7 +2091,7 @@ export function subscribeToOrders(onOrdersChanged: (orders: Order[]) => void): U
       console.warn('[KenaX BD] subscribeToOrders setup failed:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 // Fetch specific Customer's Orders — reads via verified server endpoint first (same orders collection as Track Order),
@@ -2538,6 +2594,37 @@ export async function updateOrderInDB(orderId: string, updates: Partial<Order>):
     isV2Order: true,
   });
 
+  // 0. Data-layer Order Lock Enforcement: reject mutations if another staff holds an active lock
+  const activeSession = loadStaffSession();
+  const actorStaffId = activeSession?.id || '';
+  if (auth?.currentUser && actorStaffId) {
+    try {
+      const currentSnap = await getDoc(doc(db, 'orders', orderId));
+      if (currentSnap.exists()) {
+        const cur = currentSnap.data() as Partial<Order>;
+        const expMs = cur?.lockExpiresAt ? Date.parse(cur.lockExpiresAt) : NaN;
+        if (
+          cur?.lockByStaffId &&
+          Number.isFinite(expMs) &&
+          expMs > Date.now() &&
+          cur.lockByStaffId !== actorStaffId
+        ) {
+          const holderName = cur.lockByStaffName || 'অন্য স্টাফ';
+          const lockErr = new Error(`অর্ডারটি এখন ${holderName}-এর কাছে লক করা আছে`);
+          lockErr.name = 'OrderLockedError';
+          (lockErr as any).holderId = cur.lockByStaffId;
+          (lockErr as any).holderName = holderName;
+          (lockErr as any).orderId = orderId;
+          throw lockErr;
+        }
+      }
+    } catch (lockCheckErr: any) {
+      if (lockCheckErr?.name === 'OrderLockedError') {
+        throw lockCheckErr;
+      }
+    }
+  }
+
   // 1. Authoritative Cloud Firestore update with serverTimestamp()
   try {
     await setDoc(
@@ -2548,7 +2635,33 @@ export async function updateOrderInDB(orderId: string, updates: Partial<Order>):
       },
       { merge: true }
     );
-  } catch (err) {
+  } catch (err: any) {
+    // If Firestore security rule blocked due to concurrent lock, surface exact Bangla lock error
+    if (err?.code === 'permission-denied' && auth?.currentUser) {
+      try {
+        const snap = await getDoc(doc(db, 'orders', orderId));
+        if (snap.exists()) {
+          const cur = snap.data() as Partial<Order>;
+          const expMs = cur?.lockExpiresAt ? Date.parse(cur.lockExpiresAt) : NaN;
+          if (
+            cur?.lockByStaffId &&
+            Number.isFinite(expMs) &&
+            expMs > Date.now() &&
+            cur.lockByStaffId !== actorStaffId
+          ) {
+            const holderName = cur.lockByStaffName || 'অন্য স্টাফ';
+            const lockErr = new Error(`অর্ডারটি এখন ${holderName}-এর কাছে লক করা আছে`);
+            lockErr.name = 'OrderLockedError';
+            (lockErr as any).holderId = cur.lockByStaffId;
+            (lockErr as any).holderName = holderName;
+            (lockErr as any).orderId = orderId;
+            throw lockErr;
+          }
+        }
+      } catch (reErr: any) {
+        if (reErr?.name === 'OrderLockedError') throw reErr;
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
   }
 
@@ -2841,8 +2954,8 @@ async function fetchRawStaffDocsFromFirestore(): Promise<{
 // Fetch all Staff (Super Admin only — strips secrets, falls back to server API if needed)
 export async function getStaffFromDB(): Promise<StaffUser[]> {
   try {
-    const fbUser = await waitForFirebaseAuthUser();
-    if (fbUser) {
+    const hasSuperAccess = await hasFirebaseStaffAccess('super_admin');
+    if (hasSuperAccess) {
       const { docs } = await fetchRawStaffDocsFromFirestore();
       if (docs.length > 0) return docs.map((s) => stripStaffSecrets(s) as StaffUser);
     }
@@ -3031,6 +3144,30 @@ export async function authenticateStaffFromDB(
           await auth.currentUser?.getIdToken(true);
         } catch (firebaseAuthErr) {
           console.warn('[KenaX BD] Custom token sign-in notice:', firebaseAuthErr);
+        }
+      } else if (auth?.currentUser) {
+        // Clear any leftover Customer or mismatched Firebase Auth session so it cannot
+        // fire privileged staff Firestore listeners without matching staff claims.
+        try {
+          const currentFbUser = auth.currentUser;
+          const staffEmailLower = String(data.staff.email || '').trim().toLowerCase();
+          const currentEmailLower = (currentFbUser.email || '').trim().toLowerCase();
+          const isMatchingBootstrap =
+            staffEmailLower === 'sadikrtx3060@gmail.com' &&
+            currentEmailLower === 'sadikrtx3060@gmail.com' &&
+            Boolean(currentFbUser.emailVerified);
+          let hasMatchingStaffClaim = false;
+          if (!isMatchingBootstrap) {
+            const tokenRes = await currentFbUser.getIdTokenResult().catch(() => null);
+            hasMatchingStaffClaim =
+              typeof tokenRes?.claims?.staffId === 'string' &&
+              tokenRes.claims.staffId === data.staff.id;
+          }
+          if (!isMatchingBootstrap && !hasMatchingStaffClaim) {
+            await signOut(auth).catch(() => {});
+          }
+        } catch {
+          await signOut(auth).catch(() => {});
         }
       }
 
@@ -3666,6 +3803,10 @@ export function subscribeToStaff(callback: (staff: StaffUser[]) => void): () => 
                 lastLogin:
                   normalizeFirestoreTimestampValue((raw as any).lastLoginServer) ||
                   normalizeFirestoreTimestampValue(raw.lastLogin),
+                lastSeenAt:
+                  normalizeFirestoreTimestampValue((raw as any).lastSeenAtServer) ||
+                  normalizeFirestoreTimestampValue(raw.lastSeenAt),
+                isOnline: raw.isOnline,
               }) as StaffUser
             );
           });
@@ -3679,7 +3820,7 @@ export function subscribeToStaff(callback: (staff: StaffUser[]) => void): () => 
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'super_admin' });
 }
 
 // Real-time Firestore listener for a single staff member's own document (used by Moderator/Manager/Admin)
@@ -3723,7 +3864,7 @@ export function subscribeToOwnStaffDoc(
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 // ----------------------------------------------------
@@ -3772,8 +3913,8 @@ export async function fetchServerCustomers(): Promise<CustomerRecord[]> {
 }
 
 export async function getCustomersFromDB(): Promise<CustomerRecord[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   const deletedCustomerIds = new Set<string>();
   try {
     const cachedDeletedIds = await getCachedDeletedCustomerIds('deletedCustomers');
@@ -4213,8 +4354,8 @@ export async function fetchServerActivityLogs(): Promise<ActivityLog[]> {
 }
 
 export async function getActivityLogsFromDB(maxLimit: number = 1000): Promise<ActivityLog[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   await syncPendingActivityLogs().catch(() => {});
 
   try {
@@ -4329,7 +4470,7 @@ export function subscribeToActivityLogs(
       console.warn('[KenaX BD] subscribeToActivityLogs setup failed:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 // ----------------------------------------------------
@@ -4558,8 +4699,8 @@ export async function deleteActivityLogsFromDB(
 // INVENTORY LOGS (STOCK ADJUSTMENTS)
 // ----------------------------------------------------
 export async function getStockLogsFromDB(maxLimit: number = 100): Promise<StockLog[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   try {
     const colRef = collection(db, 'inventoryLogs');
     let snapshot = await getDocs(query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit)));
@@ -4618,8 +4759,8 @@ export async function logStockAdjustmentToDB(
 // ADMIN NOTIFICATIONS (Cloud Firestore Single Source of Truth)
 // ----------------------------------------------------
 export async function getNotificationsFromDB(maxLimit: number = 100): Promise<AdminNotification[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   try {
     const colRef = collection(db, 'notifications');
     let snap = await getDocs(query(colRef, orderBy('createdAt', 'desc'), limit(maxLimit)));
@@ -4714,15 +4855,15 @@ export function subscribeToNotifications(
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 // ----------------------------------------------------
 // CART ACTIVITIES (LIVE CART TRACKING — Cloud Firestore Single Source of Truth)
 // ----------------------------------------------------
 export async function getCartActivitiesFromDB(maxLimit: number = 100): Promise<import('../types').CartActivity[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   try {
     const colRef = collection(db, 'cartActivities');
     let snapshot = await getDocs(query(colRef, orderBy('updatedAt', 'desc'), limit(maxLimit)));
@@ -4782,7 +4923,7 @@ export function subscribeToCartActivities(
       console.warn('[KenaX BD] subscribeToCartActivities init error:', err);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 export async function saveCartActivityToDB(cart: import('../types').CartActivity): Promise<void> {
@@ -5683,7 +5824,7 @@ export function subscribeToCustomers(onCustomersChanged: (customers: CustomerRec
       console.warn('[KenaX BD] subscribeToCustomers setup failed:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 // ----------------------------------------------------
@@ -5727,8 +5868,8 @@ if (typeof window !== 'undefined') {
 }
 
 export async function getEmailLogsFromDB(maxLimit: number = 150): Promise<EmailLog[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   await syncPendingEmailLogs().catch(() => {});
 
   try {
@@ -5787,7 +5928,7 @@ export function subscribeToEmailLogs(callback: (logs: EmailLog[]) => void, maxLi
       console.warn('[KenaX BD] subscribeToEmailLogs setup failed:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 export async function getEmailTemplatesFromDB(): Promise<Record<string, EmailTemplate> | null> {
@@ -5894,8 +6035,8 @@ export async function saveGmailPermissionsToDB(config: Record<string, any>): Pro
 export const INITIAL_EXPENSES: ExpenseRecord[] = [];
 
 export async function getExpensesFromDB(): Promise<ExpenseRecord[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('manager');
+  if (!hasAccess) return [];
   try {
     const colRef = collection(db, 'expenses');
     const snapshot = await getDocs(colRef);
@@ -5958,15 +6099,15 @@ export function subscribeToExpenses(onExpensesChanged: (expenses: ExpenseRecord[
       console.warn('[KenaX BD] subscribeToExpenses setup failed:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'manager' });
 }
 
 // ----------------------------------------------------
 // OTHERS PROFIT / EXTRA INCOME OPERATIONS
 // ----------------------------------------------------
 export async function getOtherProfitsFromDB(): Promise<OtherProfitRecord[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('manager');
+  if (!hasAccess) return [];
   try {
     const colRef = collection(db, 'other_profits');
     const snapshot = await getDocs(colRef);
@@ -6043,7 +6184,7 @@ export function subscribeToOtherProfits(onProfitsChanged: (profits: OtherProfitR
       console.warn('[KenaX BD] subscribeToOtherProfits setup failed:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'manager' });
 }
 
 // ==========================================
@@ -6082,8 +6223,8 @@ export async function saveSMSSettingsToDB(settings: SMSSettings): Promise<boolea
 }
 
 export async function getSMSLogsFromDB(maxLimit: number = 100): Promise<SMSLog[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return [];
+  const hasAccess = await hasFirebaseStaffAccess('moderator');
+  if (!hasAccess) return [];
   try {
     const colRef = collection(db, 'sms_logs');
     let snap = await getDocs(query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit)));
@@ -6134,7 +6275,7 @@ export function subscribeToSMSLogs(onLogsChanged: (logs: SMSLog[]) => void, maxL
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 // ----------------------------------------------------
@@ -6340,8 +6481,13 @@ async function getDeletedSupplierIdsFromFirestore(): Promise<Set<string>> {
 }
 
 export async function getSuppliersFromDB(): Promise<Supplier[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return INITIAL_SUPPLIERS;
+  const hasManagerClaims = await hasFirebaseStaffAccess('manager');
+  if (!hasManagerClaims) {
+    const localRole = String(loadStaffSession()?.role || '').trim().toLowerCase();
+    return localRole === 'super_admin' || localRole === 'admin' || localRole === 'manager'
+      ? INITIAL_SUPPLIERS
+      : [];
+  }
   try {
     const [snap, deletedIds] = await Promise.all([
       getDocs(collection(db, 'suppliers')),
@@ -6359,8 +6505,7 @@ export async function getSuppliersFromDB(): Promise<Supplier[]> {
     });
     return fetched;
   } catch (err) {
-    console.warn('[KenaX BD] getSuppliersFromDB error:', err);
-    return [];
+    handleFirestoreError(err, OperationType.LIST, 'suppliers');
   }
 }
 
@@ -6411,14 +6556,14 @@ export function subscribeToSuppliers(callback: (suppliers: Supplier[]) => void):
           callback(fetched);
         },
         (err) => {
-          console.warn('[KenaX BD] subscribeToSuppliers listener warning:', err);
+          handleFirestoreError(err, OperationType.LIST, 'suppliers');
         }
       );
     } catch (e) {
       console.warn('[KenaX BD] subscribeToSuppliers setup error:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'manager' });
 }
 
 // ==========================================
@@ -6434,8 +6579,13 @@ async function getDeletedSourcingLocationIdsFromFirestore(): Promise<Set<string>
 }
 
 export async function getSourcingLocationsFromDB(): Promise<SourcingLocation[]> {
-  const fbUser = await waitForFirebaseAuthUser();
-  if (!fbUser) return INITIAL_SOURCING_LOCATIONS;
+  const hasManagerClaims = await hasFirebaseStaffAccess('manager');
+  if (!hasManagerClaims) {
+    const localRole = String(loadStaffSession()?.role || '').trim().toLowerCase();
+    return localRole === 'super_admin' || localRole === 'admin' || localRole === 'manager'
+      ? INITIAL_SOURCING_LOCATIONS
+      : [];
+  }
   try {
     const [snap, deletedIds] = await Promise.all([
       getDocs(collection(db, 'sourcingLocations')),
@@ -6453,8 +6603,7 @@ export async function getSourcingLocationsFromDB(): Promise<SourcingLocation[]> 
     });
     return fetched;
   } catch (err) {
-    console.warn('[KenaX BD] getSourcingLocationsFromDB error:', err);
-    return [];
+    handleFirestoreError(err, OperationType.LIST, 'sourcingLocations');
   }
 }
 
@@ -6505,14 +6654,14 @@ export function subscribeToSourcingLocations(callback: (locations: SourcingLocat
           callback(fetched);
         },
         (err) => {
-          console.warn('[KenaX BD] subscribeToSourcingLocations listener warning:', err);
+          handleFirestoreError(err, OperationType.LIST, 'sourcingLocations');
         }
       );
     } catch (e) {
       console.warn('[KenaX BD] subscribeToSourcingLocations setup error:', e);
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'manager' });
 }
 
 // ----------------------------------------------------
@@ -6760,7 +6909,7 @@ export function subscribeToCustomerStaffNotes(
       handleFirestoreError(err, OperationType.LIST, 'customerStaffNotes');
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 export async function addCustomerStaffNoteToDB(
@@ -6853,7 +7002,7 @@ export function subscribeToBlockedIps(
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'super_admin' });
 }
 
 export async function blockIpEntryInDB(params: {
@@ -7073,7 +7222,7 @@ export function subscribeToIpBlockingRules(
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'super_admin' });
 }
 
 export async function saveIpBlockingRuleToDB(rule: IpBlockingRule): Promise<IpBlockingRule> {
@@ -7253,7 +7402,7 @@ export function subscribeToIncompleteOrders(
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }
 
 export async function upsertIncompleteOrderInDB(

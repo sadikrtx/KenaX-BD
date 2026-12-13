@@ -99,6 +99,7 @@ interface OrderDetailHeaderProps {
   onReorder: () => void;
   onOpenCourierBooking?: () => void;
   onPrintInvoice: () => void;
+  onPrintOrderReceipt?: () => void;
   onPrintHalfInvoice?: () => void;
   onPrintPackingSlip: () => void;
   onPrintShippingLabel: () => void;
@@ -155,6 +156,7 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
   onReorder,
   onOpenCourierBooking,
   onPrintInvoice,
+  onPrintOrderReceipt,
   onPrintHalfInvoice,
   onPrintPackingSlip,
   onPrintShippingLabel,
@@ -528,7 +530,22 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                   className="w-full min-h-[40px] px-3.5 py-2 text-left text-xs font-bold text-slate-800 hover:bg-[#FFF9EC] flex items-center gap-2.5 cursor-pointer"
                 >
                   <FileText className="w-4 h-4 text-[#0F766E] shrink-0" />
-                  <span>{isBn ? 'চালান' : 'Invoice'}</span>
+                  <span>{isBn ? 'ইনভয়েস (A4)' : 'Invoice (A4)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintMenuOpen(false);
+                    if (onPrintOrderReceipt) {
+                      onPrintOrderReceipt();
+                    } else {
+                      onPrintInvoice();
+                    }
+                  }}
+                  className="w-full min-h-[40px] px-3.5 py-2 text-left text-xs font-bold text-slate-800 hover:bg-[#FFF9EC] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Receipt className="w-4 h-4 text-[#0F766E] shrink-0" />
+                  <span>{isBn ? 'রসিদ ডাউনলোড (A4)' : 'Order Receipt (A4)'}</span>
                 </button>
                 <button
                   type="button"
@@ -543,7 +560,7 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                   className="w-full min-h-[40px] px-3.5 py-2 text-left text-xs font-bold text-slate-800 hover:bg-[#FFF9EC] flex items-center gap-2.5 cursor-pointer"
                 >
                   <Layers className="w-4 h-4 text-[#0F766E] shrink-0" />
-                  <span>{isBn ? 'হাফ চালান' : 'Half Invoice'}</span>
+                  <span>{isBn ? 'হাফ ইনভয়েস' : 'Half Invoice'}</span>
                 </button>
                 <button
                   type="button"
@@ -579,8 +596,8 @@ export const OrderDetailHeader: React.FC<OrderDetailHeaderProps> = ({
                   }}
                   className="w-full min-h-[40px] px-3.5 py-2 text-left text-xs font-bold text-slate-800 hover:bg-[#FFF9EC] flex items-center gap-2.5 cursor-pointer"
                 >
-                  <Receipt className="w-4 h-4 text-[#0F766E] shrink-0" />
-                  <span>{isBn ? 'রসিদ' : 'Thermal Receipt'}</span>
+                  <Receipt className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>{isBn ? 'থার্মাল রসিদ (80mm)' : 'Thermal Receipt (80mm)'}</span>
                 </button>
               </div>
             )}

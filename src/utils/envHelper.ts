@@ -1,51 +1,63 @@
 /**
  * Environment isolation helper for KenaX BD.
- * Differentiates between AI Studio Preview Sandbox (ais-dev-...) and Live Published Website (kenaxbd.ai.studio / ais-pre-...).
+ * Delegates strictly to the single central hostname-only environment guard in `src/lib/appEnv.ts`.
  */
 
+import {
+  APP_ENV,
+  IS_TEST_ENV,
+  IS_PRODUCTION_ENV,
+  PRODUCTION_HOSTS,
+  ACTIVE_FIREBASE_CONFIG,
+  getEnvStorageKey as buildEnvStorageKey,
+  resolveAppEnvForHost,
+  prefixTitleForEnv,
+  prefixAlertMessageForEnv,
+  type AppEnv,
+} from '../lib/appEnv.ts';
+
+export {
+  APP_ENV,
+  IS_TEST_ENV,
+  IS_PRODUCTION_ENV,
+  PRODUCTION_HOSTS,
+  ACTIVE_FIREBASE_CONFIG,
+  resolveAppEnvForHost,
+  prefixTitleForEnv,
+  prefixAlertMessageForEnv,
+  type AppEnv,
+};
+
+/**
+ * Returns true whenever the app is running in TEST mode (AI Studio preview, localhost,
+ * staging, or any host not strictly in PRODUCTION_HOSTS).
+ */
 export function isPreviewEnvironment(): boolean {
-  if (typeof window === 'undefined') {
-    return process.env.NODE_ENV !== 'production';
-  }
-  const host = window.location.hostname || '';
-  // Check if running in AI Studio Dev Preview container, localhost, or dev URL:
-  if (
-    host.includes('ais-dev-') ||
-    host.includes('localhost') ||
-    host.includes('127.0.0.1') ||
-    (host.includes('.run.app') && host.includes('dev'))
-  ) {
-    return true;
-  }
-  return false;
+  return IS_TEST_ENV;
 }
 
 /**
- * Return the canonical shared Cloud Firestore collection name.
- * All browsers, devices, and deployments read/write the same central Firestore collections
- * in project `gen-lang-client-0077501500` so orders, products, staff, and reports stay 100% synced.
+ * Returns the canonical Cloud Firestore collection name inside the active environment's
+ * own Firebase project (`gen-lang-client-0077501500` in test, `kenaxbd` in production).
  */
 export function getEnvCollectionName(baseName: string): string {
   return baseName;
 }
 
 /**
- * Get dynamic LocalStorage key based on current environment.
- * E.g. 'kenax_products_cache' -> 'preview_kenax_products_cache' in dev preview, 'kenax_products_cache' in live production site.
+ * Returns an environment-namespaced browser storage key (`test:<key>` or `production:<key>`)
+ * so test and production sessions, carts, and caches can never mix in one browser.
  */
 export function getEnvStorageKey(baseKey: string): string {
-  if (isPreviewEnvironment()) {
-    return `preview_${baseKey}`;
-  }
-  return baseKey;
+  return buildEnvStorageKey(baseKey, APP_ENV);
 }
 
 /**
- * Get default headers for API fetch requests to pass environment context to server.
+ * Returns default headers for API fetch requests passing the active APP_ENV ('test' | 'production').
  */
 export function getEnvApiHeaders(): Record<string, string> {
   return {
     'Content-Type': 'application/json',
-    'X-App-Env': isPreviewEnvironment() ? 'preview' : 'production',
+    'X-App-Env': APP_ENV,
   };
 }

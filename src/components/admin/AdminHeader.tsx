@@ -40,6 +40,9 @@ import {
 import { HeaderQuickSmsPopup } from './sms/HeaderQuickSmsPopup';
 import { AdminGlobalSearchModal } from './AdminGlobalSearchModal';
 import { useHistoryModal } from '../../utils/navigationHistory';
+import type { LiveTeamMemberStatus } from '../../lib/staffPresenceService';
+import { IS_TEST_ENV } from '../../lib/appEnv.ts';
+import { EnvironmentBadge } from '../TestEnvironmentBanner.tsx';
 
 interface AdminHeaderProps {
   currentTab: AdminTab;
@@ -66,6 +69,7 @@ interface AdminHeaderProps {
   onOpenOrder?: (order: Order) => void;
   onOpenProduct?: (product: Product) => void;
   onOpenCustomer?: (customerKey: string) => void;
+  liveTeamPresence?: LiveTeamMemberStatus[];
 }
 
 export const AdminHeader: React.FC<AdminHeaderProps> = ({
@@ -93,7 +97,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   onOpenOrder,
   onOpenProduct,
   onOpenCustomer,
+  liveTeamPresence = [],
 }) => {
+  const onlineTeamMembers = liveTeamPresence.filter((m) => m.isOnline);
   const { language, toggleLanguage } = useLanguage();
   const { isDark, toggleTheme } = useTheme();
   const isBn = language === 'bn';
@@ -159,7 +165,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
     };
 
     document.addEventListener('mousedown', handleOutsideClick);
-    document.addEventListener('touchstart', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick, { passive: true });
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
@@ -206,7 +212,6 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
       case 'order-protection':
       case 'ip-management':
         return isBn ? 'অর্ডার সেটিংস ও সুরক্ষা' : 'Order Settings & Protection';
-      case 'sales-pop': return isBn ? 'ক্রয় নোটিফিকেশন' : 'Sales Pop';
       case 'cart-activities': return isBn ? 'কার্ট অ্যাক্টিভিটি' : 'Cart Activities';
       case 'wishlist-activities': return isBn ? 'উইশলিস্ট অ্যাক্টিভিটি' : 'Wishlist Activities';
       case 'payments-advance':
@@ -225,6 +230,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
       case 'offers-coupons':
       case 'coupons':
       case 'get-offers':
+      case 'sales-pop':
         return isBn ? 'অফার ও কুপন' : 'Offers & Coupons';
       case 'payment-gateways': return isBn ? 'পেমেন্ট গেটওয়ে' : 'Payment Gateways';
       case 'facebook-ads': return isBn ? 'Facebook অ্যাডস' : 'Facebook Ads';
@@ -276,7 +282,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   return (
     <header
       data-testid="admin-top-header"
-      className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800"
+      className={`sticky ${IS_TEST_ENV ? 'top-9 md:top-8' : 'top-0'} z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800`}
     >
       {/* Row 1 (Desktop: Single 56px bar | Mobile: Menu + Title + Bell + Avatar) */}
       <div className="h-14 px-3 md:px-5 lg:px-6 flex items-center gap-2 md:gap-4">
@@ -313,12 +319,15 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
             </button>
           )}
 
-          <h1
-            data-testid="admin-header-title"
-            className="text-[15px] md:text-base font-bold text-slate-900 dark:text-white tracking-tight leading-tight truncate md:max-w-[190px] lg:max-w-[230px]"
-          >
-            {tabTitle}
-          </h1>
+          <div className="flex items-center gap-2 min-w-0">
+            <h1
+              data-testid="admin-header-title"
+              className="text-[15px] md:text-base font-bold text-slate-900 dark:text-white tracking-tight leading-tight truncate md:max-w-[190px] lg:max-w-[230px]"
+            >
+              {tabTitle}
+            </h1>
+            <EnvironmentBadge testId="admin-env-badge" />
+          </div>
         </div>
 
         {/* Desktop Search Field (ONE rounded field, flexible width up to ~420px) */}
@@ -430,11 +439,47 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
             )}
           </div>
 
-          {/* Utility Group: Equal 40x40 Icon Buttons with even 8px (gap-2) spacing */}
+          {/* Utility Group: Online Staff Stack + Equal 40x40 Icon Buttons */}
           <div
             data-testid="admin-header-utility-group"
             className="flex items-center gap-2 shrink-0"
           >
+            {/* Live Online Staff Avatar Stack + Count Badge (clicking opens Staff Management) */}
+            {onlineTeamMembers.length > 0 && (
+              <button
+                type="button"
+                data-testid="admin-header-online-staff"
+                onClick={() => onSelectTab('staff')}
+                title={onlineTeamMembers.map((m) => m.name).join(', ')}
+                aria-label={`অনলাইন স্টাফ (${toBanglaDigits(onlineTeamMembers.length)})`}
+                className="h-10 px-2 sm:px-2.5 rounded-full border border-[#0F766E]/25 bg-[#FFF9EC] dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
+                <div className="flex items-center -space-x-2">
+                  {onlineTeamMembers.slice(0, 3).map((member) => (
+                    <span
+                      key={member.staffId}
+                      className="relative inline-flex w-6 h-6 rounded-full ring-2 ring-white dark:ring-slate-900 bg-[#0F766E] text-white text-[10px] font-bold items-center justify-center overflow-hidden shrink-0"
+                    >
+                      {member.avatar ? (
+                        <img
+                          src={member.avatar}
+                          alt={member.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        (member.name || 'S').charAt(0).toUpperCase()
+                      )}
+                      <span className="absolute bottom-0 right-0 w-2 h-2 rounded-full bg-emerald-500 ring-1 ring-white" />
+                    </span>
+                  ))}
+                </div>
+                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0F766E] dark:text-teal-300 tabular-nums">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  {toBanglaDigits(onlineTeamMembers.length)}
+                </span>
+              </button>
+            )}
+
             {/* Desktop Quick-SMS (only renders when SMS gateway is connected) */}
             <div className="hidden md:block shrink-0">
               <HeaderQuickSmsPopup

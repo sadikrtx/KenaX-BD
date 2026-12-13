@@ -242,47 +242,36 @@ export function canonicalizeColorKey(name?: string | null): string {
 export function isPlaceholderStock999(product?: Partial<Product> | null): boolean {
   if (!product) return false;
   if (product.isPreOrder) return false;
-  if (product.stockStatus === 'out_of_stock' || product.stockStatus === 'upcoming') return false;
+  if (product.stockStatus === 'upcoming') return false;
 
   const variants = Array.isArray(product.variants) ? product.variants : [];
-  const hasRealVariantStocks =
-    variants.length > 0 &&
-    variants.some((v) => typeof v?.stock === 'number' && v.stock >= 0 && v.stock !== 999);
-
-  if (hasRealVariantStocks) {
+  if (variants.length > 0) {
+    const sum = variants.reduce((acc, v) => {
+      const s = Number(v?.stock ?? 0);
+      return acc + (Number.isFinite(s) && s > 0 ? Math.round(s) : 0);
+    }, 0);
+    if (sum === 999) return true;
+    if (variants.every((v) => Math.round(Number(v?.stock ?? 0)) === 999)) return true;
     return false;
   }
 
-  const rawStock = Number(product.stock ?? 0);
-  if (rawStock === 999) return true;
-
-  if (
-    variants.length > 0 &&
-    variants.every((v) => Number(v?.stock) === 999)
-  ) {
-    return true;
-  }
-
-  return false;
+  const rawStock = Math.round(Number(product.stock ?? 0));
+  return rawStock === 999;
 }
 
 /**
- * Resolves the authoritative total stock for a product:
- * - If explicit `variants` rows carry real (non-999) stock counts, sums those variant stocks
- *   (e.g. Boys Denim Baggy Joggers: 9 + 49 + 41 = 99 instead of stale top-level 999).
- * - Otherwise returns `Math.max(0, Number(product.stock) || 0)`.
+ * Single Source of Truth for a product's total stock:
+ * - If the product has `variants` rows, total stock is ALWAYS computed as the sum of its variant stocks.
+ * - For products without `variants`, stock lives on `product.stock`.
+ * Never trusts stale duplicate product-level stock when variants exist.
  */
 export function getAuthoritativeProductStock(product?: Partial<Product> | null): number {
   if (!product) return 0;
   const variants = Array.isArray(product.variants) ? product.variants : [];
-  const hasRealVariantStocks =
-    variants.length > 0 &&
-    variants.some((v) => typeof v?.stock === 'number' && v.stock >= 0 && v.stock !== 999);
-
-  if (hasRealVariantStocks) {
+  if (variants.length > 0) {
     return variants.reduce((sum, v) => {
       const s = Number(v?.stock ?? 0);
-      return sum + (Number.isFinite(s) && s > 0 && s !== 999 ? s : 0);
+      return sum + (Number.isFinite(s) && s > 0 ? Math.round(s) : 0);
     }, 0);
   }
 
@@ -480,6 +469,30 @@ export function normalizeCatalogProduct(product: Product): Product {
 // LANDING PAGE CONTENT COMPLETENESS CHECK (Item 2)
 // ============================================================================
 
+function isLandingPageTextSmashGibberish(raw?: string | null): boolean {
+  const plain = stripHtmlTags(String(raw || ''));
+  if (!plain) return false;
+  const banglaChars = (plain.match(/[\u0980-\u09FF]/g) || []).length;
+  if (banglaChars >= 2) return false;
+
+  const words = plain
+    .split(/[\s,.;:!?/\\|()[\]{}"'`~@#$%^&*+=<>_-]+/)
+    .map((w) => w.trim())
+    .filter((w) => /[a-zA-Z]/.test(w));
+  if (words.length === 0) return false;
+
+  const smashCount = words.filter((w) => {
+    const clean = w.toLowerCase().replace(/[^a-z]/g, '');
+    if (!clean) return false;
+    // Allow common campaign/testing labels an owner intentionally types (e.g. "test", "testing")
+    if (clean === 'test' || clean === 'testing' || clean === 'demo') return false;
+    return isSingleWordGibberish(w);
+  }).length;
+
+  if (words.length === 1) return smashCount === 1;
+  return smashCount / words.length >= 0.6;
+}
+
 export function isLandingPageContentIncomplete(
   page?: LandingPageRecord | null
 ): { incomplete: boolean; reasonsBn: string[] } {
@@ -490,52 +503,69 @@ export function isLandingPageContentIncomplete(
   const effectivePageName =
     String(page.name || '').trim() ||
     (page.productSource === 'standalone' ? String(page.standaloneProduct?.name || '').trim() : '');
-  if (isGibberishOrEmptyText(effectivePageName)) {
+  if (!effectivePageName || isLandingPageTextSmashGibberish(effectivePageName)) {
     reasons.push('পেজের নাম অসম্পূর্ণ বা এলোমেলো');
   }
 
-  if (isGibberishText(page.slug)) {
+  if (page.slug && isLandingPageTextSmashGibberish(page.slug)) {
     reasons.push('লিংক (slug) অর্থবহ নয়');
   }
 
-  if (page.hero?.headline && isGibberishText(page.hero.headline)) {
+  if (page.hero?.headline && isLandingPageTextSmashGibberish(page.hero.headline)) {
     reasons.push('হিরো শিরোনাম এলোমেলো');
   }
 
-  if (page.hero?.supportLine && isGibberishText(page.hero.supportLine)) {
+  if (page.hero?.supportLine && isLandingPageTextSmashGibberish(page.hero.supportLine)) {
     reasons.push('হিরো সাব-লাইন এলোমেলো');
   }
 
-  const features = Array.isArray(page.features) ? page.features : [];
+  const nonEmptyFeatures = (Array.isArray(page.features) ? page.features : []).filter(
+    (f) => String(f?.title || '').trim() || String(f?.detail || '').trim()
+  );
   if (
-    features.length > 0 &&
-    features.every(
-      (f) => isGibberishOrEmptyText(f?.title) && isGibberishOrEmptyText(f?.detail)
+    nonEmptyFeatures.length > 0 &&
+    nonEmptyFeatures.every(
+      (f) =>
+        (!String(f?.title || '').trim() || isLandingPageTextSmashGibberish(f?.title)) &&
+        (!String(f?.detail || '').trim() || isLandingPageTextSmashGibberish(f?.detail))
     )
   ) {
     reasons.push('ফিচার কনটেন্ট বাকি');
   }
 
-  const whyList = Array.isArray(page.whyChooseUs) ? page.whyChooseUs : [];
-  if (whyList.length > 0 && whyList.every((w) => isGibberishOrEmptyText(w))) {
+  const nonEmptyWhyList = (Array.isArray(page.whyChooseUs) ? page.whyChooseUs : []).filter(
+    (w) => String(w || '').trim()
+  );
+  if (
+    nonEmptyWhyList.length > 0 &&
+    nonEmptyWhyList.every((w) => isLandingPageTextSmashGibberish(w))
+  ) {
     reasons.push('কেন কিনবেন অংশের কনটেন্ট বাকি');
   }
 
-  const reviews = Array.isArray(page.reviews) ? page.reviews : [];
+  const nonEmptyReviews = (Array.isArray(page.reviews) ? page.reviews : []).filter(
+    (r) => String(r?.name || '').trim() || String(r?.comment || '').trim()
+  );
   if (
-    reviews.length > 0 &&
-    reviews.every(
-      (r) => isGibberishOrEmptyText(r?.name) || isGibberishOrEmptyText(r?.comment)
+    nonEmptyReviews.length > 0 &&
+    nonEmptyReviews.every(
+      (r) =>
+        (String(r?.name || '').trim() && isLandingPageTextSmashGibberish(r?.name)) ||
+        (String(r?.comment || '').trim() && isLandingPageTextSmashGibberish(r?.comment))
     )
   ) {
     reasons.push('রিভিউ অংশে এলোমেলো লেখা');
   }
 
-  const qaItems = Array.isArray(page.qaItems) ? page.qaItems : [];
+  const nonEmptyQaItems = (Array.isArray(page.qaItems) ? page.qaItems : []).filter(
+    (q) => String(q?.question || '').trim() || String(q?.answer || '').trim()
+  );
   if (
-    qaItems.length > 0 &&
-    qaItems.every(
-      (q) => isGibberishOrEmptyText(q?.question) || isGibberishOrEmptyText(q?.answer)
+    nonEmptyQaItems.length > 0 &&
+    nonEmptyQaItems.every(
+      (q) =>
+        (String(q?.question || '').trim() && isLandingPageTextSmashGibberish(q?.question)) ||
+        (String(q?.answer || '').trim() && isLandingPageTextSmashGibberish(q?.answer))
     )
   ) {
     reasons.push('প্রশ্ন-উত্তর অংশের কনটেন্ট বাকি');

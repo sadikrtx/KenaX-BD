@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { IS_TEST_ENV } from '../lib/appEnv.ts';
 import {
   AlertCircle,
   Banknote,
@@ -48,8 +49,12 @@ import {
 import { formatTakaBn } from '../utils/formatters.ts';
 import {
   isLandingPageContentIncomplete,
-  isPlaceholderStock999,
 } from '../utils/catalogueSanitizer.ts';
+import {
+  formatInsufficientStockMessage,
+  getProductStockStatus,
+  getProductTotalStock,
+} from '../utils/stockUtils.ts';
 import { buildPhoneCustomerId } from '../utils/customerPhoneIdentity.ts';
 import {
   checkIpBlockedForCheckout,
@@ -323,7 +328,9 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
 
   const storeStockCount =
     page.productSource === 'store'
-      ? Number(variantEval?.matchedVariant?.stock ?? product?.stock ?? 0)
+      ? variantEval?.axes && variantEval.axes.length > 0 && variantEval.variants.length > 0 && variantEval.allRequiredAxesSelected
+        ? Math.max(0, Number(variantEval.matchedVariant?.stock ?? 0))
+        : getProductTotalStock(product)
       : 999;
 
   const isPreOrder = Boolean(product?.isPreOrder);
@@ -331,18 +338,18 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
   const isStoreOutOfStock =
     page.productSource === 'store' &&
     !isPreOrder &&
-    (storeStockCount <= 0 || product?.stockStatus === 'out_of_stock');
+    (storeStockCount <= 0 || getProductStockStatus(product) === 'out_of_stock');
 
   const stockDisplayText = useMemo(() => {
     const manual = String(page.pricing?.stockMessageOverride || '').trim();
     if (page.productSource === 'store') {
       if (isPreOrder) return 'প্রি অর্ডার চলছে';
-      if (isStoreOutOfStock) return 'স্টক শেষ';
+      if (isStoreOutOfStock) return 'স্টকে নেই';
       if (manual) return manual;
       if (storeStockCount > 0 && storeStockCount <= 15) {
         return `মাত্র ${toBanglaDigits(storeStockCount)} টি বাকি`;
       }
-      return 'স্টকে আছে';
+      return 'ইন স্টক';
     }
     return manual || page.standaloneProduct?.stockText || '';
   }, [
@@ -356,6 +363,11 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
 
   // Quantity & Bundle Discount
   const [quantity, setQuantity] = useState(1);
+  useEffect(() => {
+    if (page.productSource === 'store' && !isPreOrder && storeStockCount > 0 && quantity > storeStockCount) {
+      setQuantity(storeStockCount);
+    }
+  }, [page.productSource, isPreOrder, storeStockCount, quantity]);
   const bundleResult = useMemo(
     () =>
       computeLandingPageBundleTotal(
@@ -860,7 +872,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       return;
     }
     if (isStoreOutOfStock) {
-      setFormError('দুঃখিত, এই পণ্যটির স্টক শেষ হয়ে গেছে।');
+      setFormError('স্টকে নেই');
       return;
     }
 
@@ -869,8 +881,9 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       setFormError('এই অফার পেজটি বর্তমানে অর্ডারের জন্য উপলব্ধ নয়।');
       return;
     }
-    if (!isPreOrder && isPlaceholderStock999(product)) {
-      setFormError('এই পণ্যের স্টক যাচাই বাকি আছে — এই মুহূর্তে অর্ডার করা যাচ্ছে না।');
+    if (page.productSource === 'store' && !isPreOrder && quantity > storeStockCount) {
+      setQuantity(Math.max(1, storeStockCount));
+      setFormError(formatInsufficientStockMessage(storeStockCount));
       return;
     }
     const cleanName = customerName.trim();
@@ -2474,10 +2487,10 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     <div
       className={`${
         isPreviewMode ? 'min-h-[520px] pb-6' : 'min-h-screen pb-20 md:pb-8'
-      } ${pageSurfaceClass} text-slate-900 flex flex-col overflow-x-hidden`}
+      } ${pageSurfaceClass} text-slate-900 flex flex-col overflow-x-clip`}
     >
       {/* Distraction-Free Store Profile Top Bar */}
-      <header className="bg-white border-b border-stone-200 sticky top-0 z-30">
+      <header className={`bg-white border-b border-stone-200 sticky ${IS_TEST_ENV && !isPreviewMode ? 'top-9 md:top-8' : 'top-0'} z-30`}>
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -2537,7 +2550,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
         <div
           className={`md:hidden ${
             isPreviewMode ? 'sticky bottom-0 mt-4' : 'fixed bottom-0 inset-x-0 z-40 shadow-lg'
-          } bg-white/95 backdrop-blur-sm border-t border-stone-200 px-3 py-2.5 flex items-center justify-between gap-3`}
+          } bg-white/[0.98] border-t border-stone-200 px-3 py-2.5 flex items-center justify-between gap-3`}
         >
           <div className="font-bangla min-w-0">
             <div className="text-[11px] text-slate-500">সর্বমোট মূল্য</div>

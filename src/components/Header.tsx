@@ -19,6 +19,7 @@ import {
   LogIn,
   UserPlus,
   RotateCcw,
+  Globe,
 } from 'lucide-react';
 import { KenaXLogo } from './KenaXLogo';
 import { SmartSearchBar } from './SmartSearchBar';
@@ -43,6 +44,7 @@ import {
 } from '../utils/storeProfileEngine';
 import { useHistoryModal } from '../utils/navigationHistory';
 import { resolvePageBlocks } from '../utils/storePageBuilder';
+import { IS_TEST_ENV } from '../lib/appEnv.ts';
 
 interface HeaderProps {
   cartCount: number;
@@ -101,6 +103,14 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const { language, toggleLanguage, t } = useLanguage();
   const contactInfo = getStoreContactInfo(siteSettings);
+
+  const mobileBottomNavActions = useMemo(() => {
+    const blocks = resolvePageBlocks('mobileNav', siteSettings).filter((b) => b.enabled !== false);
+    return new Set(blocks.map((b) => b.mobileNavAction || 'shop'));
+  }, [siteSettings]);
+  const hasBottomNavSearch = mobileBottomNavActions.has('search');
+  const hasBottomNavCart = mobileBottomNavActions.has('cart');
+  const hasBottomNavAccount = mobileBottomNavActions.has('account');
 
   const getLocalizedNavLabel = (label: string) => {
     const trimmed = (label || '').trim();
@@ -389,12 +399,26 @@ export const Header: React.FC<HeaderProps> = ({
       setIsHeaderScrolled(false);
       return;
     }
-    const handleScroll = () => {
-      setIsHeaderScrolled(window.scrollY > 14);
+    let rafId: number | null = null;
+    const updateScrolled = () => {
+      rafId = null;
+      const y = window.scrollY || 0;
+      setIsHeaderScrolled((prev) => {
+        if (!prev && y > 40) return true;
+        if (prev && y < 12) return false;
+        return prev;
+      });
     };
-    handleScroll();
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateScrolled);
+    };
+    updateScrolled();
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [activeHeaderStyle]);
 
   // Shared Account Dropdown Panel (identical actions in Style 1 & Style 2)
@@ -749,15 +773,31 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Drawer Footer */}
           <div className="p-4 bg-[#FAF6F0] border-t border-[#EDE7DD] space-y-2.5">
-            {allowDesktopDrawer && (
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EDE7DD]/80">
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#EDE7DD]/80">
+              <button
+                type="button"
+                data-testid="drawer-language-toggle"
+                onClick={toggleLanguage}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5 text-[#0E6B5C]" />
+                <span>{language === 'bn' ? 'English' : 'বাংলা'}</span>
+              </button>
+
+              {currentCustomer && onCustomerLogout ? (
                 <button
                   type="button"
-                  onClick={toggleLanguage}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#EDE7DD] bg-white text-xs font-semibold text-[#1B1B1B] cursor-pointer"
+                  data-testid="drawer-logout-btn"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    onCustomerLogout();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600 transition-colors cursor-pointer"
                 >
-                  {language === 'bn' ? 'English' : 'বাংলা'}
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{t('লগ আউট', 'Log Out')}</span>
                 </button>
+              ) : (
                 <button
                   type="button"
                   onClick={() => {
@@ -771,8 +811,38 @@ export const Header: React.FC<HeaderProps> = ({
                   <User className="w-3.5 h-3.5" />
                   <span>{currentCustomer ? currentCustomer.name.split(' ')[0] : t('লগইন / অ্যাকাউন্ট', 'Sign In')}</span>
                 </button>
+              )}
+            </div>
+
+            {isStaffLoggedIn && (
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EDE7DD]/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    onNavigate('admin');
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] cursor-pointer"
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  <span>{t('অ্যাডমিন ড্যাশবোর্ড', 'Admin Dashboard')}</span>
+                </button>
+                {onStaffLogout && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      onStaffLogout();
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5C5A57] hover:text-red-600 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{t('স্টাফ লগআউট', 'Staff Logout')}</span>
+                  </button>
+                )}
               </div>
             )}
+
             <a
               href={`tel:${contactInfo.phoneRaw}`}
               className="flex items-center gap-2 text-xs font-semibold text-[#0E6B5C]"
@@ -826,8 +896,8 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Row 1: Balanced 3-zone grid — Left staggered hamburger | Centered Store Logo | Right Shopping Bag (+ Desktop Search & Account) */}
         <div className="max-w-[1440px] mx-auto px-2.5 sm:px-6 lg:px-8">
           <div
-            className={`grid grid-cols-[1fr_auto_1fr] items-center gap-2 transition-all duration-150 ${
-              isHeaderScrolled ? 'h-[50px] sm:h-[54px] lg:h-[58px]' : 'h-[54px] sm:h-[60px] lg:h-[66px]'
+            className={`grid grid-cols-[1fr_auto_1fr] items-center gap-2 transition-colors duration-150 h-[54px] sm:h-[58px] ${
+              isHeaderScrolled ? 'lg:h-[58px]' : 'lg:h-[66px]'
             }`}
           >
             {/* Left Cluster: Staggered 3-line Hamburger (top line shorter) */}
@@ -932,12 +1002,47 @@ export const Header: React.FC<HeaderProps> = ({
                     {isAccountDropdownOpen && renderAccountDropdownPanel()}
                   </div>
 
-                  {/* Shopping Bag Icon + Red Circular Count Badge (always visible, shows ০/0 when empty) */}
+                  {/* Track Order + Wishlist on mobile when Cart is already in bottom nav */}
+                  {hasBottomNavCart && (
+                    <div className="md:hidden flex items-center gap-1 -mr-1">
+                      <button
+                        type="button"
+                        data-testid="header-track-order-btn-fimon"
+                        onClick={() => onNavigate('track')}
+                        className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          currentView === 'track'
+                            ? 'bg-[#ECF5F3] border-[#0E6B5C] text-[#0E6B5C]'
+                            : 'bg-[#FAF6F0] border-[#EDE7DD] text-[#1B1B1B] hover:border-[#0E6B5C] hover:text-[#0E6B5C]'
+                        }`}
+                        aria-label={t('অর্ডার ট্র্যাক করুন', 'Track Order')}
+                      >
+                        <MapPin className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                        <span>{t('অর্ডার ট্র্যাক', 'Track')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenWishlist}
+                        className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                        aria-label={t('উইশলিস্ট', 'Wishlist')}
+                      >
+                        <Heart className="w-[20px] h-[20px]" strokeWidth={1.85} />
+                        {wishlistCount > 0 && (
+                          <span className="absolute top-1 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-white">
+                            {wishlistCount > 99 ? '99+' : wishlistCount}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Shopping Bag Icon + Red Circular Count Badge (hidden on mobile when bottom nav already shows Cart) */}
                   <button
                     type="button"
                     data-testid="fimon-cart-btn"
                     onClick={onOpenCart}
-                    className="relative min-w-[44px] min-h-[44px] -mr-1 flex items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer overflow-visible"
+                    className={`${
+                      hasBottomNavCart ? 'hidden md:flex' : 'flex'
+                    } relative min-w-[44px] min-h-[44px] -mr-1 items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer overflow-visible`}
                     aria-label={t('কার্ট', 'Cart')}
                   >
                     <ShoppingBag className="w-[22px] h-[22px]" strokeWidth={1.85} />
@@ -988,15 +1093,13 @@ export const Header: React.FC<HeaderProps> = ({
     const fimonMenuBand = headerLayoutConfig.showMenu ? (
       <div
         key="fimon-menu"
-        className={`bg-white transition-all duration-150 ${
-          isHeaderScrolled ? 'py-1.5' : 'pt-0.5 pb-2.5 lg:py-2'
-        }`}
+        className="bg-white pt-0.5 pb-2 lg:py-2"
       >
         {/* Mobile Horizontally Scrollable Menu Row */}
         <nav
           data-testid="fimon-mobile-nav"
           aria-label={t('প্রধান মেনু', 'Main navigation')}
-          className="lg:hidden flex items-center gap-1.5 overflow-x-auto scrollbar-none px-3 touch-pan-x"
+          className="lg:hidden flex items-center gap-1.5 overflow-x-auto scrollbar-none px-3"
         >
           {navItems.map((item) => {
             const isActive = isNavItemActive(item, currentView, selectedCategory);
@@ -1073,7 +1176,7 @@ export const Header: React.FC<HeaderProps> = ({
     return (
       <header
         data-header-style="fimon"
-        className={`sticky top-0 z-40 bg-white border-b border-slate-200/90 transition-shadow duration-200 ${
+        className={`sticky ${IS_TEST_ENV ? 'top-9 md:top-8' : 'top-0'} z-40 bg-white border-b border-slate-200/90 transition-shadow duration-200 ${
           isHeaderScrolled ? 'shadow-[0_2px_10px_rgba(15,23,42,0.06)]' : ''
         }`}
       >
@@ -1251,18 +1354,18 @@ export const Header: React.FC<HeaderProps> = ({
             className="flex items-center gap-1 sm:gap-2.5 shrink-0"
             style={{ order: headerLayoutConfig.iconsOrder }}
           >
-            {/* Language Toggle */}
+            {/* Language Toggle (Desktop only — mobile users switch language cleanly in Profile, Footer, or Menu Drawer) */}
             <button
               type="button"
               onClick={toggleLanguage}
-              className="px-2 sm:px-2.5 py-1.5 rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] hover:border-[#0E6B5C] text-[11px] sm:text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer"
+              className="hidden md:inline-flex items-center px-2.5 py-1.5 rounded-xl border border-[#EDE7DD] bg-[#FAF6F0] hover:border-[#0E6B5C] text-xs font-semibold text-[#1B1B1B] hover:text-[#0E6B5C] transition-colors cursor-pointer"
               title={t('ভাষা পরিবর্তন করুন', 'Switch language')}
             >
               {language === 'bn' ? 'EN' : 'বাংলা'}
             </button>
 
-            {/* Mobile-only Search Trigger (opens clean expandable search row on tap) */}
-            {headerLayoutConfig.showSearch && (
+            {/* Mobile-only Search Trigger (only when bottom nav does NOT already provide Search) */}
+            {headerLayoutConfig.showSearch && !hasBottomNavSearch && (
               <button
                 type="button"
                 data-testid="classic-mobile-search-btn"
@@ -1279,28 +1382,30 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {/* Track Order (Desktop) */}
+            {/* Track Order (always visible right beside Wishlist on mobile & desktop) */}
             <button
               type="button"
+              data-testid="header-track-order-btn"
               onClick={() => onNavigate('track')}
-              className={`hidden xl:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 currentView === 'track'
-                  ? 'bg-[#ECF5F3] text-[#0E6B5C]'
-                  : 'text-[#5C5A57] hover:text-[#0E6B5C] hover:bg-[#FAF6F0]'
+                  ? 'bg-[#ECF5F3] border-[#0E6B5C] text-[#0E6B5C]'
+                  : 'bg-[#FAF6F0] border-[#EDE7DD] text-[#1B1B1B] hover:border-[#0E6B5C] hover:text-[#0E6B5C]'
               }`}
+              aria-label={t('অর্ডার ট্র্যাক করুন', 'Track Order')}
             >
-              <MapPin className="w-4 h-4 text-[#0E6B5C]" />
+              <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0E6B5C] shrink-0" />
               <span>{t('অর্ডার ট্র্যাক', 'Track Order')}</span>
             </button>
 
-            {/* Wishlist */}
+            {/* Wishlist (kept cleanly visible in top header on mobile & desktop) */}
             <button
               type="button"
               onClick={onOpenWishlist}
-              className="relative p-1.5 sm:p-2 rounded-xl text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
+              className="relative p-2 rounded-xl text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
               aria-label={t('উইশলিস্ট', 'Wishlist')}
             >
-              <Heart className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+              <Heart className="w-5 h-5" />
               {wishlistCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[9.5px] sm:text-[10px] font-bold flex items-center justify-center">
                   {wishlistCount > 99 ? '99+' : wishlistCount}
@@ -1308,11 +1413,13 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </button>
 
-            {/* Cart */}
+            {/* Cart (hidden on mobile when MobileBottomNav already has Cart) */}
             <button
               type="button"
               onClick={onOpenCart}
-              className="relative inline-flex items-center gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer"
+              className={`${
+                hasBottomNavCart ? 'hidden md:inline-flex' : 'inline-flex'
+              } relative items-center gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer`}
               aria-label={t('কার্ট', 'Cart')}
             >
               <ShoppingCart className="w-4 h-4" />
@@ -1324,10 +1431,10 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </button>
 
-            {/* Account Dropdown */}
+            {/* Account Dropdown (hidden on mobile when MobileBottomNav already has Profile/Login) */}
             <div
               ref={accountDropdownRef}
-              className="relative"
+              className={`relative ${hasBottomNavAccount ? 'hidden md:block' : 'block'}`}
               onMouseEnter={() => {
                 if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
                 if (!isAccountDropdownOpen) {
@@ -1406,7 +1513,7 @@ export const Header: React.FC<HeaderProps> = ({
       <nav
         data-testid="classic-mobile-nav"
         aria-label={t('প্রধান মেনু', 'Main navigation')}
-        className="lg:hidden flex items-center gap-1 overflow-x-auto scrollbar-none px-2.5 sm:px-6 py-1.5 touch-pan-x"
+        className="lg:hidden flex items-center gap-1 overflow-x-auto scrollbar-none px-2.5 sm:px-6 py-1.5"
       >
         {navItems.map((item) => {
           const isActive = isNavItemActive(item, currentView, selectedCategory);
@@ -1699,7 +1806,7 @@ export const Header: React.FC<HeaderProps> = ({
   ) : null;
 
   return (
-    <header data-header-style="classic" className="sticky top-0 z-40 bg-white border-b border-[#EDE7DD]">
+    <header data-header-style="classic" className={`sticky ${IS_TEST_ENV ? 'top-9 md:top-8' : 'top-0'} z-40 bg-white border-b border-[#EDE7DD]`}>
       {headerLayoutConfig.bandOrder.map((band) => {
         if (band === 'announcement') return classicAnnouncementBand;
         if (band === 'main') return classicMainBand;

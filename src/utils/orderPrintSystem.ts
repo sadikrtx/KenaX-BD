@@ -2,6 +2,7 @@ import type {
   InvoicePrintTemplate,
   Order,
   OrderPrintDocumentType,
+  Product,
   SiteSettings,
 } from '../types/index.ts';
 import {
@@ -11,19 +12,29 @@ import {
 } from './orderStatusMachine.ts';
 import { normalizeBDPhoneNumber } from './phoneUtils.ts';
 import {
-  buildOrderTrackingUrl,
   generateCode128BarcodeSvg,
-  generateQrCodeSvg,
 } from './printCodes.ts';
+import {
+  getPremiumPdfCss,
+  getPremiumStoreIdentity,
+  printHtmlInHiddenIframe,
+  renderPremiumOrderDocumentUnit,
+  renderPremiumPdfShell,
+} from './premiumPdfTemplate.ts';
+import {
+  embedDocumentImagesForOrders,
+  type EmbeddedDocumentImages,
+} from './pdfImageEmbedder.ts';
 
 // ============================================================================
-// KenaX BD — Unified Print System (Single Source of Truth for ALL 6 Print Types)
-// 1. Customer Invoice (A4, full page)           — templates: classic | brand | minimal
-// 2. Half Invoice (A5 — two per A4 sheet)       — templates: classic | brand | minimal
-// 3. Packing Slip (A4, strictly NO prices)      — fixed clean warehouse design
-// 4. Shipping Label (A6 / 100×150mm)            — fixed high-contrast parcel label
-// 5. Thermal Receipt (80mm mono)                — fixed plain black-on-white POS layout
-// 6. Courier Handover Manifest (A4)             — shared with Courier Khata
+// KenaX BD — Unified Print System (Single Source of Truth for ALL Print Types)
+// 1. Customer Invoice (A4, full page)           — shared smart premium A4 template
+// 2. Customer Order Receipt (A4, full page)     — shared smart premium A4 template
+// 3. Half Invoice (A5 — two per A4 sheet)       — shared smart premium template (compact)
+// 4. Packing Slip (A4, strictly NO prices)      — fixed clean warehouse design
+// 5. Shipping Label (A6 / 100×150mm)            — fixed high-contrast parcel label
+// 6. Thermal Receipt (80mm mono)                — fixed plain black-on-white POS layout
+// 7. Courier Handover Manifest (A4)             — shared with Courier Khata
 // ============================================================================
 
 export interface HandoverManifestRow {
@@ -44,11 +55,13 @@ export interface PrintBuildOptions {
   documentType: OrderPrintDocumentType;
   orders: Order[];
   settings?: SiteSettings;
+  products?: Product[];
   templateOverride?: InvoicePrintTemplate;
   handoverGroups?: HandoverManifestGroup[];
   handoverDateIso?: string;
   staffName?: string;
   language?: 'bn' | 'en';
+  embeddedImages?: EmbeddedDocumentImages;
 }
 
 function resolveActivePrintLanguage(lang?: 'bn' | 'en'): 'bn' | 'en' {
@@ -356,216 +369,40 @@ function renderStoreLogoOrWordmark(
 }
 
 // ============================================================================
-// 1 & 2. CUSTOMER INVOICE (A4) AND HALF INVOICE (A5 — 2 PER A4 SHEET)
+// 1 & 2. CUSTOMER INVOICE / ORDER RECEIPT (A4) AND HALF INVOICE (2 PER A4)
+// Delegated 100% to the ONE shared smart premium template (premiumPdfTemplate.ts).
 // ============================================================================
 function renderCustomerInvoiceUnit(
   order: Order,
-  store: LiveStoreIdentity,
-  returnPolicyLine: string,
-  template: InvoicePrintTemplate,
+  settings: SiteSettings | undefined,
+  products: Product[] | undefined,
+  kind: 'invoice' | 'receipt',
   isHalf: boolean,
-  lang: 'bn' | 'en' = 'bn'
+  lang: 'bn' | 'en' = 'bn',
+  embeddedImages?: EmbeddedDocumentImages
 ): string {
-  const isBn = lang === 'bn';
-  const fin = computeOrderFinancials(order);
-  const customerName = getCustomerName(order);
-  const customerPhone = getCustomerPhone(order);
-  const customerAddress = getCustomerFullAddress(order);
-  const courier = getCourierDisplay(order);
-  const paymentMethod = getPaymentMethodBangla(order, lang);
-  const dateText = formatBanglaDateWithWeekday(order.createdAt, !isHalf, lang);
-  const barcodeSvg = generateCode128BarcodeSvg(order.id, {
-    height: isHalf ? 24 : 34,
-    barWidth: isHalf ? 1.15 : 1.4,
-    fontSize: isHalf ? 8.5 : 10,
-    maxWidth: isHalf ? 155 : 210,
+  return renderPremiumOrderDocumentUnit({
+    order,
+    kind,
+    settings,
+    products,
+    language: lang,
+    compactHalf: isHalf,
+    embeddedImages,
   });
-  const trackingUrl = buildOrderTrackingUrl(order.id);
-  const qrSvg = generateQrCodeSvg(trackingUrl, {
-    size: isHalf ? 54 : 74,
-  });
-
-  const isBrand = template === 'brand';
-  const contactBits = [store.phone, store.email].filter(Boolean).join(' · ');
-
-  const itemRowsHtml = (order.items || [])
-    .map((item, idx) => {
-      const qty = Math.max(1, Number(item.quantity || 1));
-      const unitPrice = Math.max(0, Number(item.price || 0));
-      const lineTotal = unitPrice * qty;
-      const variantLabel = getItemVariantLabel(item, lang);
-      return `
-        <tr>
-          <td class="kx-td-idx">${formatBanglaInt(idx + 1, lang)}</td>
-          <td class="kx-td-prod">
-            <div class="kx-prod-title">${escapePrintHtml(item.productName || item.name || '')}</div>
-            ${variantLabel ? `<div class="kx-prod-var">${escapePrintHtml(variantLabel)}</div>` : ''}
-          </td>
-          <td class="kx-td-qty">${formatBanglaInt(qty, lang)}</td>
-          <td class="kx-td-num">${formatBanglaCurrency(unitPrice, lang)}</td>
-          <td class="kx-td-num kx-td-bold">${formatBanglaCurrency(lineTotal, lang)}</td>
-        </tr>
-      `;
-    })
-    .join('');
-
-  const isPaidFull = fin.dueAmount <= 0;
-  const storeDisplayName = isBn
-    ? store.nameBn || store.primaryName
-    : store.nameEn || store.primaryName;
-
-  return `
-    <article class="kx-doc kx-invoice kx-tpl-${template} ${isHalf ? 'kx-half-unit' : 'kx-a4-unit'} ${order.isTestOrder ? 'kx-is-test' : ''}">
-      ${order.isTestOrder ? '<div class="kx-test-watermark" aria-hidden="true">TEST</div>' : ''}
-
-      <!-- Header -->
-      <header class="kx-inv-header">
-        <div class="kx-inv-header-left">
-          ${renderStoreLogoOrWordmark(store, isBrand, isHalf, lang)}
-          ${store.address ? `<div class="kx-store-meta ${isBrand ? 'kx-text-inv-sub' : ''}">${escapePrintHtml(store.address)}</div>` : ''}
-          ${contactBits ? `<div class="kx-store-meta ${isBrand ? 'kx-text-inv-sub' : ''}">${escapePrintHtml(contactBits)}</div>` : ''}
-        </div>
-        <div class="kx-inv-header-right">
-          <div class="kx-inv-title-row">
-            ${renderTestBadgeHtml(order, isHalf)}
-            <span class="kx-doc-label ${isBrand ? 'kx-doc-label-brand' : ''}">${isBn ? 'চালান' : 'INVOICE'}</span>
-          </div>
-          <div class="kx-barcode-box">${barcodeSvg}</div>
-        </div>
-      </header>
-
-      <!-- Body -->
-      <div class="kx-inv-body">
-        <!-- Customer + Order Metadata Grid -->
-        <div class="kx-meta-grid">
-          <div class="kx-meta-card">
-            <div class="kx-meta-heading">${isBn ? 'কাস্টমার ও ডেলিভারি ঠিকানা' : 'Customer & Delivery Address'}</div>
-            ${customerName ? `<div class="kx-cust-name">${escapePrintHtml(customerName)}</div>` : ''}
-            ${customerPhone ? `<div class="kx-meta-line"><strong>${isBn ? 'ফোন:' : 'Phone:'}</strong> ${escapePrintHtml(customerPhone)}</div>` : ''}
-            ${customerAddress ? `<div class="kx-meta-line">${escapePrintHtml(customerAddress)}</div>` : ''}
-          </div>
-          <div class="kx-meta-card">
-            <div class="kx-meta-heading">${isBn ? 'অর্ডার তথ্য' : 'Order Info'}</div>
-            <div class="kx-meta-line"><strong>${isBn ? 'চালান নং:' : 'Invoice No:'}</strong> <span class="kx-mono">${escapePrintHtml(order.id)}</span></div>
-            <div class="kx-meta-line"><strong>${isBn ? 'তারিখ:' : 'Date:'}</strong> ${escapePrintHtml(dateText)}</div>
-            ${paymentMethod ? `<div class="kx-meta-line"><strong>${isBn ? 'পেমেন্ট:' : 'Payment:'}</strong> ${escapePrintHtml(paymentMethod)}</div>` : ''}
-            ${
-              courier.name
-                ? `<div class="kx-meta-line"><strong>${isBn ? 'কুরিয়ার:' : 'Courier:'}</strong> ${escapePrintHtml(courier.name)}${
-                    courier.trackingId ? ` · <span class="kx-mono">${escapePrintHtml(courier.trackingId)}</span>` : ''
-                  }</div>`
-                : ''
-            }
-          </div>
-        </div>
-
-        <!-- Item Table -->
-        <table class="kx-table">
-          <thead>
-            <tr>
-              <th class="kx-th-idx">#</th>
-              <th>${isBn ? 'পণ্যের বিবরণ ও ভ্যারিয়েন্ট' : 'Product & Variant'}</th>
-              <th class="kx-th-qty">${isBn ? 'পরিমাণ' : 'Qty'}</th>
-              <th class="kx-th-num">${isBn ? 'একক দাম' : 'Unit Price'}</th>
-              <th class="kx-th-num">${isBn ? 'মোট' : 'Total'}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${itemRowsHtml}
-          </tbody>
-        </table>
-
-        <!-- Summary + QR Split -->
-        <div class="kx-bottom-split">
-          <div class="kx-qr-block">
-            ${qrSvg ? `<div class="kx-qr-svg">${qrSvg}</div>` : ''}
-            <div class="kx-qr-caption">
-              <div class="kx-qr-title">${isBn ? 'অর্ডার ট্র্যাকিং QR' : 'Order Tracking QR'}</div>
-              <div class="kx-qr-sub">${isBn ? 'স্ক্যান করে অর্ডারের লাইভ অবস্থা দেখুন' : 'Scan to track live order status'}</div>
-              ${
-                order.transactionId
-                  ? `<div class="kx-trx-line">TrxID: <span class="kx-mono">${escapePrintHtml(order.transactionId)}</span></div>`
-                  : ''
-              }
-            </div>
-          </div>
-
-          <div class="kx-totals-block">
-            <table class="kx-totals-table">
-              <tr>
-                <td>${isBn ? 'সাবটোটাল' : 'Subtotal'}</td>
-                <td class="kx-td-num">${formatBanglaCurrency(fin.subtotal, lang)}</td>
-              </tr>
-              <tr>
-                <td>${isBn ? 'ডেলিভারি চার্জ' : 'Delivery Charge'}</td>
-                <td class="kx-td-num">${formatBanglaCurrency(fin.deliveryCharge, lang)}</td>
-              </tr>
-              ${
-                fin.discount > 0
-                  ? `<tr class="kx-row-discount">
-                      <td>${isBn ? 'ডিসকাউন্ট' : 'Discount'}${order.couponCode ? ` (${escapePrintHtml(order.couponCode)})` : ''}</td>
-                      <td class="kx-td-num">-${formatBanglaCurrency(fin.discount, lang)}</td>
-                    </tr>`
-                  : ''
-              }
-              <tr class="kx-row-grand">
-                <td>${isBn ? 'সর্বমোট বিল' : 'Grand Total'}</td>
-                <td class="kx-td-num">${formatBanglaCurrency(fin.totalAmount, lang)}</td>
-              </tr>
-              ${
-                fin.paidAmount > 0
-                  ? `<tr class="kx-row-advance">
-                      <td>${isBn ? 'অগ্রিম পরিশোধিত' : 'Advance Paid'}</td>
-                      <td class="kx-td-num">-${formatBanglaCurrency(fin.paidAmount, lang)}</td>
-                    </tr>`
-                  : ''
-              }
-            </table>
-
-            <div class="kx-cod-highlight ${isPaidFull ? 'kx-cod-paid' : ''}">
-              <span class="kx-cod-label">${
-                isPaidFull
-                  ? isBn
-                    ? 'পেমেন্ট অবস্থা'
-                    : 'Payment Status'
-                  : isBn
-                    ? 'বকেয়া'
-                    : 'COD Due'
-              }</span>
-              <span class="kx-cod-value">${
-                isPaidFull
-                  ? isBn
-                    ? 'পরিশোধিত'
-                    : 'PAID'
-                  : formatBanglaCurrency(fin.dueAmount, lang)
-              }</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Footer -->
-      <footer class="kx-inv-footer">
-        <div class="kx-thank-you">${
-          isBn
-            ? `${escapePrintHtml(storeDisplayName)}-এর সাথে কেনাকাটার জন্য ধন্যবাদ।`
-            : `Thank you for shopping with ${escapePrintHtml(storeDisplayName)}.`
-        }</div>
-        ${returnPolicyLine ? `<div class="kx-policy-line">${escapePrintHtml(returnPolicyLine)}</div>` : ''}
-      </footer>
-    </article>
-  `;
 }
 
 // ============================================================================
-// 3. PACKING SLIP (A4, STRICTLY NO PRICES, CLEAN WAREHOUSE CHECKBOXES)
+// 3. PACKING SLIP (A4, SHARED BRAND FAMILY, STRICTLY NO PRICES)
 // ============================================================================
 function renderPackingSlipUnit(
   order: Order,
-  store: LiveStoreIdentity,
-  lang: 'bn' | 'en' = 'bn'
+  settings: SiteSettings | undefined,
+  lang: 'bn' | 'en' = 'bn',
+  embeddedImages?: EmbeddedDocumentImages
 ): string {
   const isBn = lang === 'bn';
+  const premiumStore = getPremiumStoreIdentity(settings, embeddedImages);
   const customerName = getCustomerName(order);
   const customerPhone = getCustomerPhone(order);
   const customerAddress = getCustomerFullAddress(order);
@@ -579,7 +416,7 @@ function renderPackingSlipUnit(
     height: 36,
     barWidth: 1.45,
     fontSize: 10,
-    maxWidth: 215,
+    maxWidth: 230,
   });
 
   const rowsHtml = (order.items || [])
@@ -590,101 +427,118 @@ function renderPackingSlipUnit(
         <tr>
           <td class="kx-td-check"><span class="kx-checkbox" aria-hidden="true"></span></td>
           <td class="kx-td-idx">${formatBanglaInt(idx + 1, lang)}</td>
-          <td class="kx-td-prod">
-            <div class="kx-prod-title">${escapePrintHtml(item.productName || item.name || '')}</div>
-            ${variantLabel ? `<div class="kx-prod-var">${escapePrintHtml(variantLabel)}</div>` : ''}
-            ${item.sku ? `<div class="kx-prod-sku">SKU: ${escapePrintHtml(item.sku)}</div>` : ''}
+          <td class="kx-pdf-td-prod">
+            <div class="kx-pdf-prod-name">${escapePrintHtml(item.productName || item.name || '')}</div>
+            ${variantLabel ? `<div class="kx-pdf-td-var" style="max-width:none;margin-top:2px;">${escapePrintHtml(variantLabel)}</div>` : ''}
+            ${item.sku ? `<div class="kx-pdf-prod-sku">SKU: ${escapePrintHtml(item.sku)}</div>` : ''}
           </td>
-          <td class="kx-td-qty kx-pack-qty">${formatBanglaInt(qty, lang)}</td>
+          <td class="kx-pdf-td-qty kx-pack-qty">${formatBanglaInt(qty, lang)}</td>
         </tr>
       `;
     })
     .join('');
 
-  return `
-    <article class="kx-doc kx-packing-slip kx-a4-unit ${order.isTestOrder ? 'kx-is-test' : ''}">
-      ${order.isTestOrder ? '<div class="kx-test-watermark" aria-hidden="true">TEST</div>' : ''}
+  const leftLines: Array<{ label: string; value: string; mono?: boolean }> = [];
+  if (customerPhone) {
+    leftLines.push({ label: isBn ? 'ফোন' : 'Phone', value: customerPhone, mono: true });
+  }
+  if (customerAddress) {
+    leftLines.push({ label: isBn ? 'ঠিকানা' : 'Address', value: customerAddress });
+  }
 
-      <header class="kx-pack-header">
-        <div>
-          ${renderStoreLogoOrWordmark(store, false, false, lang)}
-          <div class="kx-pack-subtitle">${isBn ? 'প্যাকিং স্লিপ' : 'PACKING SLIP'} · ${escapePrintHtml(dateText)}</div>
-        </div>
-        <div class="kx-inv-header-right">
-          ${renderTestBadgeHtml(order)}
-          <div class="kx-barcode-box">${barcodeSvg}</div>
-        </div>
-      </header>
+  const rightLines: Array<{ label: string; value: string; mono?: boolean }> = [
+    { label: isBn ? 'অর্ডার আইডি' : 'Order ID', value: order.id, mono: true },
+    { label: isBn ? 'অর্ডারের তারিখ' : 'Order Date', value: dateText },
+  ];
+  if (courier.name) {
+    rightLines.push({ label: isBn ? 'কুরিয়ার' : 'Courier', value: courier.name });
+  }
+  if (courier.trackingId) {
+    rightLines.push({
+      label: isBn ? 'ট্র্যাকিং আইডি' : 'Tracking ID',
+      value: courier.trackingId,
+      mono: true,
+    });
+  }
 
-      <div class="kx-meta-grid">
-        <div class="kx-meta-card">
-          <div class="kx-meta-heading">${isBn ? 'প্রাপক' : 'Ship To'}</div>
-          ${customerName ? `<div class="kx-cust-name">${escapePrintHtml(customerName)}</div>` : ''}
-          ${customerPhone ? `<div class="kx-meta-line"><strong>${isBn ? 'ফোন:' : 'Phone:'}</strong> ${escapePrintHtml(customerPhone)}</div>` : ''}
-          ${customerAddress ? `<div class="kx-meta-line">${escapePrintHtml(customerAddress)}</div>` : ''}
-        </div>
-        <div class="kx-meta-card">
-          <div class="kx-meta-heading">${isBn ? 'প্যাকিং তথ্য' : 'Packing Info'}</div>
-          <div class="kx-meta-line"><strong>${isBn ? 'অর্ডার নং:' : 'Order No:'}</strong> <span class="kx-mono">${escapePrintHtml(order.id)}</span></div>
-          <div class="kx-meta-line"><strong>${isBn ? 'তারিখ:' : 'Date:'}</strong> ${escapePrintHtml(dateText)}</div>
-          ${
-            courier.name
-              ? `<div class="kx-meta-line"><strong>${isBn ? 'কুরিয়ার:' : 'Courier:'}</strong> ${escapePrintHtml(courier.name)}${
-                  courier.trackingId ? ` · <span class="kx-mono">${escapePrintHtml(courier.trackingId)}</span>` : ''
-                }</div>`
-              : ''
-          }
-          ${
-            order.deliveryNote || order.deliveryInstructions
-              ? `<div class="kx-meta-line"><strong>${isBn ? 'নোট:' : 'Note:'}</strong> ${escapePrintHtml(order.deliveryNote || order.deliveryInstructions)}</div>`
-              : ''
-          }
-        </div>
+  const deliveryNote = String(order.deliveryNote || order.deliveryInstructions || '').trim();
+
+  const bodyHtml = `
+    <div class="kx-pack-barcode-strip">
+      <div class="kx-pack-barcode-label">${isBn ? 'অর্ডার বারকোড (স্ক্যান করুন)' : 'Order Barcode (Scan to Pack)'}</div>
+      <div class="kx-pack-barcode-svg">${barcodeSvg}</div>
+    </div>
+
+    <table class="kx-pdf-table kx-pack-table">
+      <thead>
+        <tr>
+          <th class="kx-th-check">${isBn ? 'চেক' : 'Check'}</th>
+          <th class="kx-th-idx">#</th>
+          <th>${isBn ? 'পণ্য ও ভ্যারিয়েন্ট' : 'Product & Variant'}</th>
+          <th class="kx-pdf-th-qty">${isBn ? 'পরিমাণ' : 'Qty'}</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="kx-pack-summary">
+      <div class="kx-pack-summary-counts">
+        <span><strong>${isBn ? 'মোট আইটেম:' : 'Total Items:'}</strong> ${formatBanglaInt((order.items || []).length, lang)} ${isBn ? 'ধরনের' : 'types'}</span>
+        <span class="kx-pack-sep">·</span>
+        <span><strong>${isBn ? 'মোট পরিমাণ:' : 'Total Qty:'}</strong> ${formatBanglaInt(totalUnits, lang)} ${isBn ? 'টি' : 'pcs'}</span>
       </div>
-
-      <table class="kx-table kx-pack-table">
-        <thead>
-          <tr>
-            <th class="kx-th-check">${isBn ? 'চেক' : 'Check'}</th>
-            <th class="kx-th-idx">#</th>
-            <th>${isBn ? 'পণ্য ও ভ্যারিয়েন্ট' : 'Product & Variant'}</th>
-            <th class="kx-th-qty">${isBn ? 'পরিমাণ' : 'Qty'}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-
-      <div class="kx-pack-summary">
-        <div>
-          <strong>${isBn ? 'মোট আইটেম:' : 'Total Items:'}</strong> ${formatBanglaInt((order.items || []).length, lang)} ${isBn ? 'ধরনের' : 'types'} ·
-          <strong>${isBn ? 'মোট পরিমাণ:' : 'Total Qty:'}</strong> ${formatBanglaInt(totalUnits, lang)} ${isBn ? 'টি' : 'pcs'}
-        </div>
-        <div class="kx-pack-sign">${isBn ? 'প্যাক করেছেন:' : 'Packed by:'} ___________________________</div>
-      </div>
-    </article>
+      <div class="kx-pack-sign">${isBn ? 'প্যাক করেছেন:' : 'Packed by:'} ___________________________</div>
+    </div>
   `;
+
+  return renderPremiumPdfShell({
+    language: lang,
+    store: premiumStore,
+    documentTitle: isBn ? 'প্যাকিং স্লিপ' : 'Packing Slip',
+    documentNumber: order.id,
+    dateText,
+    statusPill: {
+      label: `${formatBanglaInt(totalUnits, lang)} ${isBn ? 'টি পণ্য' : 'pcs'}`,
+      tone: 'advance',
+    },
+    isTestOrder: Boolean(order.isTestOrder),
+    infoSection: {
+      leftTitle: isBn ? 'প্রাপক' : 'Ship To',
+      leftPrimary: customerName || undefined,
+      leftLines,
+      rightTitle: isBn ? 'প্যাকিং তথ্য' : 'Packing Info',
+      rightLines,
+    },
+    bodyHtml,
+    noteBox: deliveryNote
+      ? {
+          label: isBn ? 'ডেলিভারি নোট' : 'Delivery Note',
+          text: deliveryNote,
+        }
+      : undefined,
+  });
 }
 
 // ============================================================================
-// 4. SHIPPING LABEL (A6 / ~4×6 inch — 100mm × 150mm)
+// 4. SHIPPING LABEL (A6 / ~4×6 inch — 100mm × 150mm, SHARED BRAND FAMILY)
 // ============================================================================
 function renderShippingLabelUnit(
   order: Order,
-  store: LiveStoreIdentity,
-  lang: 'bn' | 'en' = 'bn'
+  settings: SiteSettings | undefined,
+  lang: 'bn' | 'en' = 'bn',
+  embeddedImages?: EmbeddedDocumentImages
 ): string {
   const isBn = lang === 'bn';
   const fin = computeOrderFinancials(order);
+  const premiumStore = getPremiumStoreIdentity(settings, embeddedImages);
   const customerName = getCustomerName(order);
   const customerPhone = getCustomerPhone(order);
   const customerAddress = getCustomerFullAddress(order);
   const courier = getCourierDisplay(order);
+  const dateText = formatBanglaDateWithWeekday(order.createdAt, false, lang);
   const isPaidFull = fin.dueAmount <= 0;
-  const storeDisplayName = isBn
-    ? store.nameBn || store.primaryName
-    : store.nameEn || store.primaryName;
 
   const barcodeSvg = generateCode128BarcodeSvg(order.id, {
     height: 36,
@@ -693,21 +547,43 @@ function renderShippingLabelUnit(
     maxWidth: 260,
   });
 
+  const senderContactParts = [premiumStore.address, premiumStore.phone, premiumStore.email].filter(Boolean);
+
   return `
     <article class="kx-doc kx-shipping-label ${order.isTestOrder ? 'kx-is-test' : ''}">
       ${order.isTestOrder ? '<div class="kx-test-watermark" aria-hidden="true">TEST</div>' : ''}
 
+      <header class="kx-lbl-brand-head">
+        <div class="kx-lbl-brand-left">
+          ${
+            premiumStore.logoUrl
+              ? `<img src="${escapePrintHtml(premiumStore.logoUrl)}" alt="${escapePrintHtml(premiumStore.displayName)}" class="kx-lbl-logo" referrerpolicy="no-referrer" />`
+              : `<div class="kx-lbl-store-wordmark">${escapePrintHtml(premiumStore.displayName)}</div>`
+          }
+          <div class="kx-lbl-doc-tag">${isBn ? 'শিপিং লেবেল' : 'SHIPPING LABEL'}</div>
+        </div>
+        <div class="kx-lbl-brand-right">
+          <div class="kx-lbl-order-id kx-mono">${escapePrintHtml(order.id)}</div>
+          <div class="kx-lbl-date">${escapePrintHtml(dateText)}</div>
+        </div>
+      </header>
+
+      <div class="kx-lbl-brand-rule" aria-hidden="true">
+        <div class="kx-lbl-rule-teal"></div>
+        <div class="kx-lbl-rule-gold"></div>
+      </div>
+
       <div class="kx-lbl-top">
         <div class="kx-lbl-top-row">
-          ${courier.name ? `<span class="kx-lbl-courier">${escapePrintHtml(courier.name)}</span>` : `<span class="kx-lbl-courier">${escapePrintHtml(storeDisplayName)}</span>`}
+          <span class="kx-lbl-courier">${escapePrintHtml(courier.name || premiumStore.displayName)}</span>
           ${renderTestBadgeHtml(order, true)}
+          ${courier.trackingId ? `<span class="kx-lbl-tracking-pill kx-mono">${escapePrintHtml(courier.trackingId)}</span>` : ''}
         </div>
-        ${courier.trackingId ? `<div class="kx-lbl-tracking">${isBn ? 'ট্র্যাকিং:' : 'Tracking:'} <span class="kx-mono">${escapePrintHtml(courier.trackingId)}</span></div>` : ''}
         <div class="kx-lbl-barcode">${barcodeSvg}</div>
       </div>
 
       <div class="kx-lbl-recipient">
-        <div class="kx-lbl-kicker">${isBn ? 'প্রাপক' : 'DELIVER TO'}</div>
+        <div class="kx-lbl-kicker">${isBn ? 'প্রাপক / DELIVER TO' : 'DELIVER TO'}</div>
         ${customerName ? `<div class="kx-lbl-name">${escapePrintHtml(customerName)}</div>` : ''}
         ${customerPhone ? `<div class="kx-lbl-phone">${escapePrintHtml(customerPhone)}</div>` : ''}
         ${customerAddress ? `<div class="kx-lbl-address">${escapePrintHtml(customerAddress)}</div>` : ''}
@@ -716,14 +592,14 @@ function renderShippingLabelUnit(
       <div class="kx-lbl-cod ${isPaidFull ? 'kx-lbl-cod-paid' : ''}">
         ${
           isPaidFull
-            ? `<div class="kx-lbl-cod-val">${isBn ? 'পরিশোধিত' : 'PAID'}</div><div class="kx-lbl-cod-sub">${isBn ? 'সম্পূর্ণ পরিশোধিত' : 'Paid in Full'}</div>`
-            : `<div class="kx-lbl-cod-val">COD: ${formatBanglaCurrency(fin.dueAmount, lang)}</div>`
+            ? `<div class="kx-lbl-cod-tag">${isBn ? 'পেমেন্ট অবস্থা' : 'PAYMENT STATUS'}</div><div class="kx-lbl-cod-val">${isBn ? 'পরিশোধিত · PAID' : 'PAID IN FULL'}</div><div class="kx-lbl-cod-sub">${isBn ? 'কোনো টাকা আদায় করতে হবে না' : 'No Cash Collection Required'}</div>`
+            : `<div class="kx-lbl-cod-tag">${isBn ? 'ক্যাশ অন ডেলিভারি (আদায়যোগ্য)' : 'CASH ON DELIVERY'}</div><div class="kx-lbl-cod-val">COD: ${formatBanglaCurrency(fin.dueAmount, lang)}</div>`
         }
       </div>
 
       <footer class="kx-lbl-sender">
-        <span>${isBn ? 'প্রেরক:' : 'From:'} <strong>${escapePrintHtml(storeDisplayName)}</strong></span>
-        ${store.phone ? `<span>${escapePrintHtml(store.phone)}</span>` : ''}
+        <div class="kx-lbl-sender-name">${isBn ? 'প্রেরক:' : 'From:'} <strong>${escapePrintHtml(premiumStore.displayName)}</strong></div>
+        ${senderContactParts.length > 0 ? `<div class="kx-lbl-sender-contact">${senderContactParts.map((p) => escapePrintHtml(p)).join(' · ')}</div>` : ''}
       </footer>
     </article>
   `;
@@ -778,8 +654,10 @@ function renderThermalReceiptUnit(
       ${order.isTestOrder ? '<div class="kx-th-test">*** TEST ORDER ***</div>' : ''}
       <div class="kx-th-center">
         <div class="kx-th-store">${escapePrintHtml(storeDisplayName)}</div>
-        ${store.phone ? `<div class="kx-th-sub">${isBn ? 'ফোন:' : 'Phone:'} ${escapePrintHtml(store.phone)}</div>` : ''}
         ${store.address ? `<div class="kx-th-sub">${escapePrintHtml(store.address)}</div>` : ''}
+        ${store.phone ? `<div class="kx-th-sub">${isBn ? 'ফোন:' : 'Phone:'} ${escapePrintHtml(store.phone)}</div>` : ''}
+        ${store.email ? `<div class="kx-th-sub">${escapePrintHtml(store.email)}</div>` : ''}
+        <div class="kx-th-doc-title">${isBn ? '— রসিদ —' : '— RECEIPT —'}</div>
       </div>
 
       <div class="kx-th-rule"></div>
@@ -820,7 +698,7 @@ function renderThermalReceiptUnit(
       <div class="kx-th-rule"></div>
 
       <div class="kx-th-barcode">${barcodeSvg}</div>
-      <div class="kx-th-thanks">${isBn ? 'ধন্যবাদ! আবার আসবেন।' : 'Thank you! Visit again.'}</div>
+      <div class="kx-th-thanks">${isBn ? 'ধন্যবাদ! KenaX BD-তে কেনাকাটার জন্য।' : 'Thank you for shopping with KenaX BD.'}</div>
     </article>
   `;
 }
@@ -951,7 +829,9 @@ function getPageRule(documentType: OrderPrintDocumentType): string {
     case 'thermal_receipt':
       return '@page { size: 80mm auto; margin: 2.5mm; }';
     case 'invoice':
+    case 'order_receipt':
     case 'packing_slip':
+      return ''; // Supplied cleanly by getPremiumPdfCss() with 40px margins + page counter
     case 'handover_manifest':
     default:
       return '@page { size: A4 portrait; margin: 11mm; }';
@@ -959,7 +839,15 @@ function getPageRule(documentType: OrderPrintDocumentType): string {
 }
 
 export function getUnifiedPrintCss(documentType: OrderPrintDocumentType): string {
+  const premiumCss =
+    documentType === 'invoice' ||
+    documentType === 'order_receipt' ||
+    documentType === 'half_invoice' ||
+    documentType === 'packing_slip'
+      ? getPremiumPdfCss({ compactHalf: documentType === 'half_invoice' })
+      : '';
   return `
+    ${premiumCss}
     ${getPageRule(documentType)}
     .kx-print-root, .kx-print-root * {
       box-sizing: border-box;
@@ -1489,166 +1377,262 @@ export function getUnifiedPrintCss(documentType: OrderPrintDocumentType): string
     }
     .kx-half-unit .kx-policy-line { font-size: 9px; }
 
-    /* 3. PACKING SLIP */
-    .kx-pack-header {
+    /* 3. PACKING SLIP (SHARED PREMIUM BRAND FAMILY — NO PRICES) */
+    .kx-pack-barcode-strip {
       display: flex;
       justify-content: space-between;
-      align-items: flex-start;
+      align-items: center;
       gap: 12px;
-      padding-bottom: 12px;
-      margin-bottom: 14px;
-      border-bottom: 2px solid #0f172a;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      border-radius: 10px;
+      background: #FFFFFF;
+      border: 1px solid #E5E7EB;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
-    .kx-pack-subtitle {
-      font-size: 11.5px;
-      font-weight: 700;
-      color: #334155;
-      margin-top: 3px;
+    .kx-pack-barcode-label {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #0F766E;
     }
-    .kx-packing-slip .kx-meta-card {
-      border: 1px solid #cbd5e1;
-      border-radius: 5px;
-      padding: 9px 11px;
-      background: #ffffff;
+    .kx-pack-barcode-svg {
+      display: flex;
+      justify-content: flex-end;
     }
-    .kx-pack-table th {
-      background: #0f172a;
-      color: #ffffff;
-    }
-    .kx-th-check, .kx-td-check { width: 42px; text-align: center; }
+    .kx-th-check, .kx-td-check { width: 48px; text-align: center !important; }
+    .kx-th-idx, .kx-td-idx { width: 42px; text-align: center !important; font-weight: 700; color: #6B7280; }
     .kx-checkbox {
       display: inline-block;
-      width: 16px;
-      height: 16px;
-      border: 1.75px solid #0f172a;
-      border-radius: 3px;
+      width: 17px;
+      height: 17px;
+      border: 2px solid #0F766E;
+      border-radius: 4px;
       vertical-align: middle;
+      background: #FFFFFF;
     }
     .kx-pack-qty {
       font-size: 16px !important;
       font-weight: 900 !important;
-      color: #0f172a;
+      color: #0F766E !important;
     }
     .kx-pack-summary {
       margin-top: 14px;
-      padding: 11px 14px;
-      border: 1.5px dashed #0f172a;
-      border-radius: 6px;
+      padding: 13px 16px;
+      border: 1.5px solid #EBDDBB;
+      border-left: 4px solid #0F766E;
+      border-radius: 10px;
+      background: #FFF9EC;
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
-      gap: 10px;
-      font-size: 12px;
+      gap: 12px;
+      font-size: 12.2px;
+      color: #1F2937;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
-    .kx-pack-sign { font-weight: 700; color: #334155; }
+    .kx-pack-summary-counts {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .kx-pack-sep { color: #F2A007; font-weight: 900; }
+    .kx-pack-sign { font-weight: 700; color: #1F2937; }
 
-    /* 4. SHIPPING LABEL (A6 / ~4x6 in) */
+    /* 4. SHIPPING LABEL (A6 / 100×150mm — SHARED BRAND FAMILY, B&W-SAFE) */
     .kx-shipping-label {
-      border: 2.5px solid #000000;
-      border-radius: 6px;
+      border: 2px solid #0F766E;
+      border-radius: 10px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       min-height: 515px;
-      background: #ffffff;
-      color: #000000;
+      background: #FFFFFF;
+      color: #1F2937;
+      overflow: hidden;
     }
+    .kx-lbl-brand-head {
+      padding: 10px 12px 8px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: #FFFFFF;
+    }
+    .kx-lbl-brand-left {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      min-width: 0;
+    }
+    .kx-lbl-logo {
+      max-height: 26px;
+      max-width: 115px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+    }
+    .kx-lbl-store-wordmark {
+      font-size: 15px;
+      font-weight: 900;
+      color: #0F766E;
+      line-height: 1.1;
+    }
+    .kx-lbl-doc-tag {
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #0F766E;
+    }
+    .kx-lbl-brand-right {
+      text-align: right;
+      flex-shrink: 0;
+    }
+    .kx-lbl-order-id {
+      font-size: 12.5px;
+      font-weight: 800;
+      color: #1F2937;
+    }
+    .kx-lbl-date {
+      font-size: 9.8px;
+      color: #6B7280;
+      margin-top: 1px;
+    }
+    .kx-lbl-brand-rule {
+      width: 100%;
+    }
+    .kx-lbl-rule-teal { height: 3px; background: #0F766E; }
+    .kx-lbl-rule-gold { height: 1px; background: #F2A007; }
     .kx-lbl-top {
-      padding: 10px 12px;
-      border-bottom: 2px solid #000000;
+      padding: 8px 12px 9px 12px;
+      border-bottom: 1.5px solid #E5E7EB;
       text-align: center;
     }
     .kx-lbl-top-row {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 6px;
       margin-bottom: 6px;
     }
     .kx-lbl-courier {
-      font-size: 15px;
+      font-size: 13.5px;
       font-weight: 900;
       text-transform: uppercase;
       letter-spacing: 0.4px;
+      color: #0F766E;
     }
-    .kx-lbl-tracking {
-      font-size: 11px;
+    .kx-lbl-tracking-pill {
+      font-size: 10px;
       font-weight: 700;
-      margin-bottom: 4px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      border: 1px solid #EBDDBB;
+      background: #FFF9EC;
+      color: #1F2937;
     }
     .kx-lbl-barcode {
       display: flex;
       justify-content: center;
     }
     .kx-lbl-recipient {
-      padding: 14px 14px;
+      margin: 10px 12px;
+      padding: 12px 13px;
       flex: 1;
       display: flex;
       flex-direction: column;
       justify-content: center;
+      background: #FFF9EC;
+      border: 1px solid #EBDDBB;
+      border-radius: 8px;
     }
     .kx-lbl-kicker {
       font-size: 10px;
       font-weight: 800;
       letter-spacing: 0.8px;
       text-transform: uppercase;
-      color: #475569;
+      color: #0F766E;
       margin-bottom: 4px;
     }
     .kx-lbl-name {
-      font-size: 24px;
-      font-weight: 900;
-      line-height: 1.2;
-      color: #000000;
-    }
-    .kx-lbl-phone {
       font-size: 23px;
       font-weight: 900;
+      line-height: 1.2;
+      color: #111827;
+    }
+    .kx-lbl-phone {
+      font-size: 22px;
+      font-weight: 900;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      letter-spacing: 0.8px;
+      letter-spacing: 0.7px;
       margin-top: 6px;
-      color: #000000;
+      color: #111827;
     }
     .kx-lbl-address {
-      font-size: 15.5px;
+      font-size: 14.5px;
       font-weight: 700;
       line-height: 1.42;
-      margin-top: 8px;
-      color: #000000;
+      margin-top: 7px;
+      color: #1F2937;
     }
     .kx-lbl-cod {
-      margin: 0 12px 12px 12px;
-      padding: 12px 10px;
-      border: 3px solid #000000;
-      border-radius: 6px;
+      margin: 0 12px 10px 12px;
+      padding: 10px 10px;
+      border: 2.5px solid #0F766E;
+      border-left: 6px solid #F2A007;
+      border-radius: 8px;
       text-align: center;
-      background: #ffffff;
+      background: #FFF9EC;
     }
     .kx-lbl-cod-paid {
-      border-style: double;
-      border-width: 4px;
+      border-color: #0F766E;
+      border-left: 6px solid #0F766E;
+      background: #E6F4F1;
+    }
+    .kx-lbl-cod-tag {
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #0F766E;
+      margin-bottom: 2px;
     }
     .kx-lbl-cod-val {
-      font-size: 28px;
+      font-size: 25px;
       font-weight: 900;
       line-height: 1.15;
-      color: #000000;
+      color: #111827;
       font-variant-numeric: tabular-nums;
     }
     .kx-lbl-cod-sub {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
+      color: #0F766E;
       margin-top: 2px;
     }
     .kx-lbl-sender {
       padding: 7px 12px;
-      border-top: 1.5px dashed #000000;
+      border-top: 1.5px solid #E5E7EB;
+      background: #FAFAFA;
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      font-size: 10.5px;
-      color: #1e293b;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 10px;
+      color: #374151;
+      text-align: center;
+    }
+    .kx-lbl-sender-name strong { color: #0F766E; }
+    .kx-lbl-sender-contact {
+      font-size: 9.4px;
+      color: #6B7280;
     }
 
     /* 5. THERMAL RECEIPT (80mm PLAIN B&W MONO) */
@@ -1674,6 +1658,13 @@ export function getUnifiedPrintCss(documentType: OrderPrintDocumentType): string
     .kx-th-center { text-align: center; }
     .kx-th-store { font-size: 16px; font-weight: 900; color: #000000; }
     .kx-th-sub { font-size: 10.5px; color: #000000; }
+    .kx-th-doc-title {
+      font-size: 11.5px;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      margin-top: 4px;
+      color: #000000;
+    }
     .kx-th-rule {
       border-top: 1px dashed #000000;
       margin: 7px 0;
@@ -1831,12 +1822,19 @@ export function getUnifiedPrintCss(documentType: OrderPrintDocumentType): string
  * Used identically inside the React Preview Modal AND inside the Print Iframe.
  */
 export function buildUnifiedPrintBodyHtml(options: PrintBuildOptions): string {
-  const { documentType, orders, settings, templateOverride, handoverGroups, handoverDateIso, staffName } = options;
+  const {
+    documentType,
+    orders,
+    settings,
+    products,
+    handoverGroups,
+    handoverDateIso,
+    staffName,
+    embeddedImages,
+  } = options;
   const lang = resolveActivePrintLanguage(options.language);
   const isBn = lang === 'bn';
   const store = getLiveStoreIdentity(settings);
-  const template = getActivePrintTemplate(settings, templateOverride);
-  const returnPolicyLine = getLiveReturnPolicyOneLiner(settings);
 
   if (documentType === 'handover_manifest') {
     const groups =
@@ -1877,15 +1875,24 @@ export function buildUnifiedPrintBodyHtml(options: PrintBuildOptions): string {
     for (let i = 0; i < orders.length; i += 2) {
       const topOrder = orders[i];
       const bottomOrder = orders[i + 1];
-      const topHtml = renderCustomerInvoiceUnit(topOrder, store, returnPolicyLine, template, true, lang);
+      const topHtml = renderCustomerInvoiceUnit(
+        topOrder,
+        settings,
+        products,
+        'invoice',
+        true,
+        lang,
+        embeddedImages
+      );
       const bottomHtml = bottomOrder
         ? `<div class="kx-cut-line">✂ ${isBn ? 'কাটার দাগ' : 'Cut Line'}</div>${renderCustomerInvoiceUnit(
             bottomOrder,
-            store,
-            returnPolicyLine,
-            template,
+            settings,
+            products,
+            'invoice',
             true,
-            lang
+            lang,
+            embeddedImages
           )}`
         : '';
       sheets.push(
@@ -1895,17 +1902,19 @@ export function buildUnifiedPrintBodyHtml(options: PrintBuildOptions): string {
     return `<div class="kx-print-root">${sheets.join('')}</div>`;
   }
 
-  if (documentType === 'invoice') {
+  if (documentType === 'invoice' || documentType === 'order_receipt') {
+    const kind = documentType === 'order_receipt' ? 'receipt' : 'invoice';
     const sheets = orders
       .map(
         (ord) =>
           `<div class="kx-page-sheet kx-page-a4">${renderCustomerInvoiceUnit(
             ord,
-            store,
-            returnPolicyLine,
-            template,
+            settings,
+            products,
+            kind,
             false,
-            lang
+            lang,
+            embeddedImages
           )}</div>`
       )
       .join('');
@@ -1916,7 +1925,12 @@ export function buildUnifiedPrintBodyHtml(options: PrintBuildOptions): string {
     const sheets = orders
       .map(
         (ord) =>
-          `<div class="kx-page-sheet kx-page-a4">${renderPackingSlipUnit(ord, store, lang)}</div>`
+          `<div class="kx-page-sheet kx-page-a4">${renderPackingSlipUnit(
+            ord,
+            settings,
+            lang,
+            embeddedImages
+          )}</div>`
       )
       .join('');
     return `<div class="kx-print-root">${sheets}</div>`;
@@ -1926,7 +1940,12 @@ export function buildUnifiedPrintBodyHtml(options: PrintBuildOptions): string {
     const sheets = orders
       .map(
         (ord) =>
-          `<div class="kx-page-sheet kx-page-a6">${renderShippingLabelUnit(ord, store, lang)}</div>`
+          `<div class="kx-page-sheet kx-page-a6">${renderShippingLabelUnit(
+            ord,
+            settings,
+            lang,
+            embeddedImages
+          )}</div>`
       )
       .join('');
     return `<div class="kx-print-root">${sheets}</div>`;
@@ -1950,12 +1969,13 @@ export function buildStandalonePrintDocument(
   options: PrintBuildOptions,
   documentTitle?: string
 ): string {
+  const lang = resolveActivePrintLanguage(options.language);
   const css = getUnifiedPrintCss(options.documentType);
   const bodyHtml = buildUnifiedPrintBodyHtml(options);
   const title = documentTitle || `KenaX-Print-${options.documentType}`;
 
   return `<!DOCTYPE html>
-<html lang="bn">
+<html lang="${lang === 'en' ? 'en' : 'bn'}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -1976,47 +1996,22 @@ export function buildStandalonePrintDocument(
 
 /**
  * Prints the unified document cleanly via a hidden iframe (sandbox-safe, no window.open).
+ * Embeds all product & store logo images into base64 data URIs first, then waits for
+ * Bangla fonts & images before triggering the print/PDF dialog.
  */
-export function executeUnifiedPrint(options: PrintBuildOptions, documentTitle?: string): void {
+export async function executeUnifiedPrint(
+  options: PrintBuildOptions,
+  documentTitle?: string
+): Promise<void> {
   if (typeof document === 'undefined') return;
-  const html = buildStandalonePrintDocument(options, documentTitle);
-
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  iframe.setAttribute('aria-hidden', 'true');
-  document.body.appendChild(iframe);
-
-  const frameDoc = iframe.contentWindow?.document;
-  if (!frameDoc || !iframe.contentWindow) {
-    document.body.removeChild(iframe);
-    return;
+  let embeddedImages = options.embeddedImages;
+  if (!embeddedImages && options.documentType !== 'thermal_receipt') {
+    embeddedImages = await embedDocumentImagesForOrders(
+      options.orders || [],
+      options.products,
+      options.settings
+    );
   }
-
-  frameDoc.open();
-  frameDoc.write(html);
-  frameDoc.close();
-
-  const prevTitle = document.title;
-  if (documentTitle) document.title = documentTitle;
-
-  const cleanup = () => {
-    if (documentTitle) document.title = prevTitle;
-    window.setTimeout(() => {
-      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-    }, 900);
-  };
-
-  window.setTimeout(() => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } finally {
-      cleanup();
-    }
-  }, 320);
+  const html = buildStandalonePrintDocument({ ...options, embeddedImages }, documentTitle);
+  printHtmlInHiddenIframe(html, documentTitle);
 }

@@ -29,6 +29,12 @@ import { generateMuseApiKey, readMuseIntegrationConfig, verifyMuseApiKey } from 
 import { getAllProductsFromSQL } from '../db/products.ts';
 import { fetchProviderRealBalance, saveStoredSmsBalanceSnapshot } from '../db/sms.ts';
 import { getSmsProviderMeta } from '../lib/smsAutomationHelpers.ts';
+import {
+  getPayVerifyRecordKeyForEnv,
+  prefixAlertMessageForEnv,
+  resolveServerRequestEnv,
+  type AppEnv,
+} from '../lib/appEnv.ts';
 
 export interface ConnectorTestResult {
   ok: boolean;
@@ -484,6 +490,7 @@ export async function runConnectorTest(params: {
           headers: {
             'x-store-key': storeKey,
             Authorization: `Bearer ${storeKey}`,
+            'X-PayVerify-Env': String(publicConfig.environment || 'test'),
             Accept: 'application/json',
           },
           signal: AbortSignal.timeout(8000),
@@ -733,7 +740,10 @@ export async function runConnectorTest(params: {
     // §C যোগাযোগ (Messaging & Alerts)
     // =====================================================================
     if (id === 'whatsapp') {
-      const { phoneNumberId, wabaId } = publicConfig;
+      const rawPhoneNumberId = String(publicConfig.phoneNumberId || '').trim();
+      const phoneNumberId =
+        rawPhoneNumberId === '1210741798791176' ? '1282711991587859' : rawPhoneNumberId;
+      const { wabaId } = publicConfig;
       const { accessToken } = secrets;
       if (!phoneNumberId || !wabaId || !accessToken) {
         return {
@@ -742,7 +752,7 @@ export async function runConnectorTest(params: {
           messageBn: 'Phone Number ID, WABA ID এবং Permanent Access Token প্রয়োজন।',
         };
       }
-      const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(String(phoneNumberId))}?fields=display_phone_number,verified_name`;
+      const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name`;
       const resp = await doFetch(url, {
         method: 'GET',
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -1005,7 +1015,7 @@ export async function runConnectorTest(params: {
       }
 
       const senderEmail = String(publicConfig.senderEmail || '').trim();
-      const smtpPass = String(secrets.smtpPass || '').trim();
+      const smtpPass = String(secrets.smtpPass || '').trim().replace(/\s+/g, '');
       if (!senderEmail || !smtpPass) {
         return { ok: false, status: 'error', messageBn: 'প্রেরকের Gmail ও ১৬-অক্ষরের App Password দিন।' };
       }
@@ -1997,13 +2007,24 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     });
   });
 
+  const getReqAppEnv = (req?: any): AppEnv =>
+    resolveServerRequestEnv({
+      headers: req?.headers,
+      queryEnv: req?.query?.env,
+    });
+
+  const resolveRecordStorageId = (id: string, appEnv: AppEnv): string =>
+    id === 'payverify' ? getPayVerifyRecordKeyForEnv(appEnv) : id;
+
   // =========================================================================
   // SUPER ADMIN ONLY INTEGRATION HUB ROUTES
   // =========================================================================
-  app.get('/api/admin/integrations', deps.requireSuperAdminStaff, (_req, res) => {
-    const snapshot = store.getAllPublicStates();
+  app.get('/api/admin/integrations', deps.requireSuperAdminStaff, (req, res) => {
+    const appEnv = getReqAppEnv(req);
+    const snapshot = store.getAllPublicStates(appEnv);
     res.json({
       ok: true,
+      appEnv,
       ...snapshot,
       museWorkerSnippet: MUSE_OWNER_ACTION_WORKER_SNIPPET,
     });
@@ -2060,7 +2081,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         last4: apiKey.slice(-4),
         revealable: true,
       },
-      snapshot: store.getAllPublicStates(),
+      snapshot: store.getAllPublicStates(getReqAppEnv(req)),
     });
   });
 
@@ -2111,13 +2132,15 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     );
     return res.json({
       ok: true,
-      snapshot: store.getAllPublicStates(),
+      snapshot: store.getAllPublicStates(getReqAppEnv(req)),
     });
   });
 
   // Connect & Verify built-in §A–§G connector (tests first — NEVER marks connected on failure)
   app.post('/api/admin/integrations/:id/connect', deps.requireSuperAdminStaff, async (req: any, res) => {
     const id = String(req.params.id || '').trim();
+    const appEnv = getReqAppEnv(req);
+    const storageId = resolveRecordStorageId(id, appEnv);
     const cat = CATALOGUE_BY_ID[id];
     const reg = store.readRegistry();
     const customConn = reg.customConnectors.find((c) => c.id === id);
@@ -2131,17 +2154,21 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     const incomingSecrets = req.body?.secrets && typeof req.body.secrets === 'object' ? req.body.secrets : {};
 
     const existingPublic = cat
-      ? reg.records[id]?.publicConfig || {}
+      ? reg.records[storageId]?.publicConfig || {}
       : customConn
       ? customConn.publicConfig
       : { mode: customCourier!.mode, baseUrl: customCourier!.baseUrl, webhookUrl: customCourier!.webhookUrl };
 
-    const mergedPublic = { ...existingPublic, ...incomingPublic };
+    const mergedPublic = {
+      ...existingPublic,
+      ...incomingPublic,
+      ...(id === 'payverify' ? { environment: appEnv } : {}),
+    };
     if (cat?.autoVerifyTokenField && !mergedPublic[cat.autoVerifyTokenField]) {
       mergedPublic[cat.autoVerifyTokenField] = `knx_verify_${crypto.randomBytes(8).toString('hex')}`;
     }
 
-    const existingSecrets = store.getSecretsMap(id);
+    const existingSecrets = store.getSecretsMap(storageId);
     const candidateSecrets: Record<string, string> = { ...existingSecrets };
     for (const [k, v] of Object.entries(incomingSecrets)) {
       if (typeof v === 'string' && v.trim()) {
@@ -2185,17 +2212,21 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
 
     // Passed real test -> persist secrets securely in server vault ONLY & update masked registry
-    const secretMeta = store.setSecrets(id, candidateSecrets);
-    const finalPublic = { ...mergedPublic, ...(testRes.publicPatch || {}) };
+    const secretMeta = store.setSecrets(storageId, candidateSecrets);
+    const finalPublic = {
+      ...mergedPublic,
+      ...(testRes.publicPatch || {}),
+      ...(id === 'payverify' ? { environment: appEnv } : {}),
+    };
 
     if (cat) {
-      const prevRec = reg.records[id];
+      const prevRec = reg.records[storageId];
       const prevPayverifyMethods: Partial<Record<PayVerifyMethodKey, string>> =
         id === 'payverify' && prevRec?.publicConfig?.methods && typeof prevRec.publicConfig.methods === 'object'
           ? { ...prevRec.publicConfig.methods }
           : {};
       const rec: StoredIntegrationRecord = {
-        id,
+        id: storageId,
         status: testRes.status,
         disconnected: false,
         lastTestedAt: now,
@@ -2206,14 +2237,17 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         lastActivitySummary: prevRec?.lastActivitySummary || null,
         publicConfig: finalPublic,
         secretMeta,
-        extraMetrics: testRes.extraMetrics,
+        extraMetrics: {
+          ...(testRes.extraMetrics || {}),
+          ...(id === 'payverify' ? { environment: appEnv } : {}),
+        },
         updatedAt: now,
       };
       store.upsertRecord(rec);
       await syncPermissionSectionToFirestore(cat.permissionsSectionKey, true, actorName);
       if (id === 'payverify' && finalPublic.methods) {
         const nextMethods = finalPublic.methods as Partial<Record<PayVerifyMethodKey, string>>;
-        const isEnvPreview = deps.checkIsEnvPreview(req);
+        const isEnvPreview = appEnv === 'test';
         for (const key of PAYVERIFY_METHOD_KEYS) {
           const prevVal = String(prevPayverifyMethods[key] || '').trim();
           const nextVal = String(nextMethods[key] || '').trim();
@@ -2226,7 +2260,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
                   staffName: req.verifiedStaff?.name || 'Super Admin',
                   staffEmail: req.verifiedStaff?.email || undefined,
                   staffRole: req.verifiedStaff?.role || 'super_admin',
-                  action: `PayVerify সিঙ্ক: ${labelBn} নম্বর আপডেট হয়েছে`,
+                  action: `PayVerify (${appEnv.toUpperCase()}) সিঙ্ক: ${labelBn} নম্বর আপডেট হয়েছে`,
                   module: 'Payment Gateways',
                   targetId: key,
                   entityType: 'integration',
@@ -2266,22 +2300,25 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
 
     store.resolveWarningsForIntegration(id);
-    logAction(req, 'Integration Connected', id, `${displayName} যাচাইকৃত ও সংযুক্ত হয়েছে: ${testRes.messageBn}`);
+    logAction(req, 'Integration Connected', id, `${displayName} (${appEnv.toUpperCase()}) যাচাইকৃত ও সংযুক্ত হয়েছে: ${testRes.messageBn}`);
 
     return res.json({
       ok: true,
       tested: true,
+      appEnv,
       result: testRes,
-      snapshot: store.getAllPublicStates(),
+      snapshot: store.getAllPublicStates(appEnv),
     });
   });
 
   // Real non-destructive test on demand ("পরীক্ষা করুন")
   app.post('/api/admin/integrations/:id/test', deps.requireSuperAdminStaff, async (req: any, res) => {
     const id = String(req.params.id || '').trim();
+    const appEnv = getReqAppEnv(req);
+    const storageId = resolveRecordStorageId(id, appEnv);
     const cat = CATALOGUE_BY_ID[id];
     const reg = store.readRegistry();
-    const rec = reg.records[id];
+    const rec = reg.records[storageId];
     const customConn = reg.customConnectors.find((c) => c.id === id);
     const customCourier = reg.customCouriers.find((c) => c.id === id);
 
@@ -2294,7 +2331,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       ...(req.body?.publicConfig && typeof req.body.publicConfig === 'object' ? req.body.publicConfig : {}),
     };
     const draftSecrets = {
-      ...store.getSecretsMap(id),
+      ...store.getSecretsMap(storageId),
       ...(req.body?.secrets && typeof req.body.secrets === 'object' ? req.body.secrets : {}),
     };
 
@@ -2377,13 +2414,15 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     return res.json({
       ok: testRes.ok,
       result: testRes,
-      snapshot: store.getAllPublicStates(),
+      snapshot: store.getAllPublicStates(appEnv),
     });
   });
 
   // Disconnect (deletes NO templates/logs/settings; sets server flag + updates Permissions + returns Muse OWNER ACTION)
   app.post('/api/admin/integrations/:id/disconnect', deps.requireSuperAdminStaff, async (req: any, res) => {
     const id = String(req.params.id || '').trim();
+    const appEnv = getReqAppEnv(req);
+    const storageId = resolveRecordStorageId(id, appEnv);
     const cat = CATALOGUE_BY_ID[id];
     const reg = store.readRegistry();
     const now = new Date().toISOString();
@@ -2392,36 +2431,36 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     let displayName = cat?.name || id;
     let permissionsKey = cat?.permissionsSectionKey || '';
 
-    if (reg.records[id]) {
-      reg.records[id].disconnected = true;
-      reg.records[id].status = 'disconnected';
-      reg.records[id].updatedAt = now;
+    if (reg.records[storageId]) {
+      reg.records[storageId].disconnected = true;
+      reg.records[storageId].status = 'disconnected';
+      reg.records[storageId].updatedAt = now;
       if (id === 'payverify') {
-        store.revokeSecrets('payverify');
-        reg.records[id].secretMeta = {};
-        if (reg.records[id].publicConfig) {
-          delete reg.records[id].publicConfig.methods;
-          delete reg.records[id].publicConfig.emptyMethods;
-          delete reg.records[id].publicConfig.storeName;
-          delete reg.records[id].publicConfig.accountUrl;
-          delete reg.records[id].publicConfig.lastSyncedAt;
-          delete reg.records[id].publicConfig.syncStale;
-          delete reg.records[id].publicConfig.lastSyncError;
+        store.revokeSecrets(storageId);
+        reg.records[storageId].secretMeta = {};
+        if (reg.records[storageId].publicConfig) {
+          delete reg.records[storageId].publicConfig.methods;
+          delete reg.records[storageId].publicConfig.emptyMethods;
+          delete reg.records[storageId].publicConfig.storeName;
+          delete reg.records[storageId].publicConfig.accountUrl;
+          delete reg.records[storageId].publicConfig.lastSyncedAt;
+          delete reg.records[storageId].publicConfig.syncStale;
+          delete reg.records[storageId].publicConfig.lastSyncError;
         }
-        if (reg.records[id].extraMetrics) {
-          delete reg.records[id].extraMetrics.methods;
-          delete reg.records[id].extraMetrics.emptyMethods;
-          delete reg.records[id].extraMetrics.storeName;
+        if (reg.records[storageId].extraMetrics) {
+          delete reg.records[storageId].extraMetrics.methods;
+          delete reg.records[storageId].extraMetrics.emptyMethods;
+          delete reg.records[storageId].extraMetrics.storeName;
         }
-        reg.records[id].lastTestMessageBn = 'সংযোগ বিচ্ছিন্ন করা হয়েছে এবং Store Key মুছে ফেলা হয়েছে';
+        reg.records[storageId].lastTestMessageBn = 'সংযোগ বিচ্ছিন্ন করা হয়েছে এবং Store Key মুছে ফেলা হয়েছে';
       }
       store.writeRegistry(reg);
     } else if (cat) {
       if (id === 'payverify') {
-        store.revokeSecrets('payverify');
+        store.revokeSecrets(storageId);
       }
       store.upsertRecord({
-        id,
+        id: storageId,
         status: 'disconnected',
         disconnected: true,
         lastTestedAt: null,
@@ -2429,7 +2468,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         lastTestMessageBn: 'সংযোগ বিচ্ছিন্ন করা হয়েছে',
         lastActivityAt: null,
         lastActivitySummary: null,
-        publicConfig: {},
+        publicConfig: id === 'payverify' ? { environment: appEnv } : {},
         secretMeta: {},
         updatedAt: now,
       });
@@ -2462,19 +2501,21 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     return res.json({
       ok: true,
       ownerAction: id === 'muse' ? MUSE_OWNER_ACTION_WORKER_SNIPPET : null,
-      snapshot: store.getAllPublicStates(),
+      snapshot: store.getAllPublicStates(appEnv),
     });
   });
 
   // Reconnect (restores preserved data and re-tests)
   app.post('/api/admin/integrations/:id/reconnect', deps.requireSuperAdminStaff, async (req: any, res) => {
     const id = String(req.params.id || '').trim();
+    const appEnv = getReqAppEnv(req);
+    const storageId = resolveRecordStorageId(id, appEnv);
     const cat = CATALOGUE_BY_ID[id];
     const reg = store.readRegistry();
     const actorName = String(req.verifiedStaff?.name || 'Super Admin');
     const now = new Date().toISOString();
 
-    const rec = reg.records[id];
+    const rec = reg.records[storageId];
     const customConn = reg.customConnectors.find((c) => c.id === id);
     const customCourier = reg.customCouriers.find((c) => c.id === id);
     if (!rec && !customConn && !customCourier) {
@@ -2482,7 +2523,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
 
     const displayName = cat?.name || customConn?.name || customCourier?.name || id;
-    const secrets = store.getSecretsMap(id);
+    const secrets = store.getSecretsMap(storageId);
     const pub = rec?.publicConfig || customConn?.publicConfig || (customCourier ? { mode: customCourier.mode, baseUrl: customCourier.baseUrl, webhookUrl: customCourier.webhookUrl } : {});
 
     const testRes = await runConnectorTest({
@@ -2542,15 +2583,17 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     store.resolveWarningsForIntegration(id);
     logAction(req, 'Integration Reconnected', id, `${displayName} পুনরায় সংযুক্ত হয়েছে।`);
 
-    return res.json({ ok: true, result: testRes, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, result: testRes, snapshot: store.getAllPublicStates(appEnv) });
   });
 
   // Deliberate Separate Step: Replace Key ("key বদলান") — tests new key before accepting!
   app.post('/api/admin/integrations/:id/replace-key', deps.requireSuperAdminStaff, async (req: any, res) => {
     const id = String(req.params.id || '').trim();
+    const appEnv = getReqAppEnv(req);
+    const storageId = resolveRecordStorageId(id, appEnv);
     const cat = CATALOGUE_BY_ID[id];
     const reg = store.readRegistry();
-    const rec = reg.records[id];
+    const rec = reg.records[storageId];
     const customConn = reg.customConnectors.find((c) => c.id === id);
     const customCourier = reg.customCouriers.find((c) => c.id === id);
     if (!cat && !customConn && !customCourier) {
@@ -2558,7 +2601,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
 
     const incomingSecrets = req.body?.secrets && typeof req.body.secrets === 'object' ? req.body.secrets : {};
-    const mergedSecrets = { ...store.getSecretsMap(id) };
+    const mergedSecrets = { ...store.getSecretsMap(storageId) };
     for (const [k, v] of Object.entries(incomingSecrets)) {
       if (typeof v === 'string' && v.trim()) mergedSecrets[k] = v.trim();
     }
@@ -2591,7 +2634,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       return res.status(400).json({ ok: false, result: testRes, error: testRes.messageBn });
     }
 
-    const secretMeta = store.setSecrets(id, mergedSecrets);
+    const secretMeta = store.setSecrets(storageId, mergedSecrets);
     if (rec) {
       rec.secretMeta = secretMeta;
       rec.status = testRes.status;
@@ -2626,28 +2669,30 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
 
     store.resolveWarningsForIntegration(id);
     logAction(req, 'Integration Key Replaced', id, `${displayName}-এর নতুন Key যাচাই করে বদলানো হয়েছে।`);
-    return res.json({ ok: true, result: testRes, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, result: testRes, snapshot: store.getAllPublicStates(appEnv) });
   });
 
   // Revoke & Delete Key ("key মুছে ফেলুন") — permanently removes secret from server vault
   app.delete('/api/admin/integrations/:id/revoke-key', deps.requireSuperAdminStaff, async (req: any, res) => {
     const id = String(req.params.id || '').trim();
+    const appEnv = getReqAppEnv(req);
+    const storageId = resolveRecordStorageId(id, appEnv);
     const cat = CATALOGUE_BY_ID[id];
     const reg = store.readRegistry();
     const actorName = String(req.verifiedStaff?.name || 'Super Admin');
     const now = new Date().toISOString();
 
-    store.revokeSecrets(id);
+    store.revokeSecrets(storageId);
 
     let displayName = cat?.name || id;
     let permKey = cat?.permissionsSectionKey || '';
 
-    if (reg.records[id]) {
-      reg.records[id].secretMeta = {};
-      reg.records[id].status = 'not_connected';
-      reg.records[id].disconnected = true;
-      reg.records[id].lastTestMessageBn = 'Key সার্ভার থেকে মুছে ফেলা হয়েছে';
-      reg.records[id].updatedAt = now;
+    if (reg.records[storageId]) {
+      reg.records[storageId].secretMeta = {};
+      reg.records[storageId].status = 'not_connected';
+      reg.records[storageId].disconnected = true;
+      reg.records[storageId].lastTestMessageBn = 'Key সার্ভার থেকে মুছে ফেলা হয়েছে';
+      reg.records[storageId].updatedAt = now;
       store.writeRegistry(reg);
     } else {
       const customConn = reg.customConnectors.find((c) => c.id === id);
@@ -2674,7 +2719,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
 
     logAction(req, 'Integration Key Revoked', id, `${displayName}-এর সংরক্ষিত গোপন Key সার্ভার থেকে সম্পূর্ণ মুছে ফেলা হয়েছে।`);
-    return res.json({ ok: true, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, snapshot: store.getAllPublicStates(appEnv) });
   });
 
   // =========================================================================
@@ -2708,7 +2753,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       reg.manualCouriers.push(manualEntry);
       store.writeRegistry(reg);
       logAction(req, 'Manual Courier Added', manualEntry.id, `ম্যানুয়াল কুরিয়ার যুক্ত হয়েছে (API নেই): ${name}`);
-      return res.json({ ok: true, manualCourier: manualEntry, snapshot: store.getAllPublicStates() });
+      return res.json({ ok: true, manualCourier: manualEntry, snapshot: store.getAllPublicStates(getReqAppEnv(req)) });
     }
 
     const mode: 'api_key' | 'client_credentials' | 'webhook' =
@@ -2770,7 +2815,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     store.writeRegistry(reg);
     logAction(req, 'Custom Courier Connected', courierId, `নতুন কুরিয়ার "${name}" সংযুক্ত হয়েছে।`);
 
-    return res.json({ ok: true, result: testRes, courier: entry, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, result: testRes, courier: entry, snapshot: store.getAllPublicStates(getReqAppEnv(req)) });
   });
 
   app.delete('/api/admin/couriers/manual/:id', deps.requireSuperAdminStaff, (req: any, res) => {
@@ -2779,7 +2824,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     reg.manualCouriers = reg.manualCouriers.filter((m) => m.id !== id);
     store.writeRegistry(reg);
     logAction(req, 'Manual Courier Removed', id, `ম্যানুয়াল কুরিয়ার অপসারণ করা হয়েছে (${id})`);
-    return res.json({ ok: true, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, snapshot: store.getAllPublicStates(getReqAppEnv(req)) });
   });
 
   // =========================================================================
@@ -2904,7 +2949,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       result: testRes,
       integration: entry,
       permissions: store.getIntegrationPermissions(id),
-      snapshot: store.getAllPublicStates(),
+      snapshot: store.getAllPublicStates(getReqAppEnv(req)),
     });
   });
 
@@ -2917,7 +2962,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     reg.customCouriers = reg.customCouriers.filter((c) => c.id !== id);
     store.writeRegistry(reg);
     logAction(req, 'Custom Integration Removed', id, `কাস্টম ইন্টিগ্রেশন ও তার কী মুছে ফেলা হয়েছে (${id})।`);
-    return res.json({ ok: true, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, snapshot: store.getAllPublicStates(getReqAppEnv(req)) });
   });
 
   // =========================================================================
@@ -3220,7 +3265,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     rec.lastActivitySummary = `${syncedCount} জন সাবস্ক্রাইবার Mailchimp-এ সিঙ্ক হয়েছে`;
     store.upsertRecord(rec);
     logAction(req, 'Mailchimp Subscribers Synced', 'mailchimp', `${subscribers.length} জন স্টোর সাবস্ক্রাইবারের মধ্যে ${syncedCount} জন সিঙ্ক হয়েছে।`);
-    return res.json({ ok: true, syncedCount, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, syncedCount, snapshot: store.getAllPublicStates(getReqAppEnv(req)) });
   });
 
   app.post('/api/admin/integrations/mailchimp/send-offer', deps.requireSuperAdminStaff, async (req: any, res) => {
@@ -3283,7 +3328,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
 
     store.recordActivity('mailchimp', `বাল্ক অফার ক্যাম্পেইন পাঠানো হয়েছে (${subject})`);
     logAction(req, 'Mailchimp Bulk Offer Sent', 'mailchimp', `Mailchimp-এ অফার ক্যাম্পেইন পাঠানো হয়েছে: ${subject}`);
-    return res.json({ ok: true, campaignId: campJson.id, snapshot: store.getAllPublicStates() });
+    return res.json({ ok: true, campaignId: campJson.id, snapshot: store.getAllPublicStates(getReqAppEnv(req)) });
   });
 
   // =========================================================================
@@ -3418,6 +3463,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         status: emailStatus,
         publicConfig: {
           recipientEmail: emailCfg?.publicConfig?.recipientEmail || '',
+          testRecipientEmail: emailCfg?.publicConfig?.testRecipientEmail || '',
           fromEmail: emailCfg?.publicConfig?.fromEmail || resendInt?.publicConfig?.fromEmail || gmailInt?.publicConfig?.senderEmail || '',
           workerUrl: emailCfg?.publicConfig?.workerUrl || '',
         },
@@ -3451,6 +3497,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
           templateName: waTemplateName,
           templateLanguage: waCfg?.publicConfig?.templateLanguage || 'en_US',
           recipientPhone: waCfg?.publicConfig?.recipientPhone || '',
+          testRecipientPhone: waCfg?.publicConfig?.testRecipientPhone || '',
         },
         secretMeta: {
           accessToken: computeSecretMeta(waAccessToken),
@@ -3471,6 +3518,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         status: !tgConnected ? 'not_connected' : tgLastFailed ? 'error' : 'connected',
         publicConfig: {
           chatId: tgChatId,
+          testChatId: tgCfg?.publicConfig?.testChatId || '',
         },
         secretMeta: {
           botToken: computeSecretMeta(tgBotToken),
@@ -3493,6 +3541,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
           senderId: smsSenderId,
           customEndpoint: smsCfg?.publicConfig?.customEndpoint || smsInt?.publicConfig?.customEndpoint || '',
           recipientPhone: smsCfg?.publicConfig?.recipientPhone || '',
+          testRecipientPhone: smsCfg?.publicConfig?.testRecipientPhone || '',
         },
         secretMeta: {
           apiKey: computeSecretMeta(smsApiKey),
@@ -3520,9 +3569,13 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     subject: string;
     bodyText: string;
     actorName: string;
+    appEnv?: AppEnv;
   }): Promise<{ ok: boolean; messageBn: string; detail?: string; ownerAction?: string | null }> => {
     const doFetch = deps.fetchImpl || fetch;
-    const { channel, subject, bodyText, actorName } = params;
+    const effectiveEnv: AppEnv = params.appEnv === 'production' ? 'production' : 'test';
+    const { channel, actorName } = params;
+    const subject = prefixAlertMessageForEnv(params.subject, effectiveEnv);
+    const bodyText = prefixAlertMessageForEnv(params.bodyText, effectiveEnv);
     const now = new Date().toISOString();
 
     const recordFailure = (messageBn: string, detail?: string, ownerAction?: string | null) => {
@@ -3545,9 +3598,29 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     try {
       if (channel === 'Email') {
         const cfg = store.getAlertChannelConfig('Email');
-        const toEmail = String(params.recipient || cfg?.publicConfig?.recipientEmail || '').trim();
+        const prodEmail = String(cfg?.publicConfig?.recipientEmail || '').trim().toLowerCase();
+        const configuredTestEmail = String(
+          cfg?.publicConfig?.testRecipientEmail || process.env.TEST_ALERT_EMAIL || ''
+        ).trim();
+        let toEmail = '';
+        if (effectiveEnv === 'test') {
+          if (configuredTestEmail) {
+            toEmail = configuredTestEmail;
+          } else {
+            const candidate = String(params.recipient || '').trim();
+            if (candidate && candidate.toLowerCase() !== prodEmail) {
+              toEmail = candidate;
+            } else {
+              return recordFailure(
+                '[TEST] টেস্ট মোডে প্রোডাকশন ইমেইলে অ্যালার্ট পাঠানো যাবে না — Email সেটআপে "টেস্ট অ্যালার্ট ইমেইল" সেট করুন।'
+              );
+            }
+          }
+        } else {
+          toEmail = String(params.recipient || cfg?.publicConfig?.recipientEmail || '').trim();
+        }
         if (!toEmail || !toEmail.includes('@')) {
-          return recordFailure('টেস্ট ইমেইল পাঠানোর জন্য সঠিক প্রাপক ইমেইল ঠিকানা (স্টোর প্রোফাইল ইমেইল) দিন।');
+          return recordFailure('টেস্ট ইমেইল পাঠানোর জন্য সঠিক প্রাপক ইমেইল ঠিকানা দিন।');
         }
         const resendKey =
           store.getSecret('alert_channel_email', 'resendApiKey') ||
@@ -3616,16 +3689,38 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       if (channel === 'WhatsApp') {
         const waInt = store.readRegistry().records?.whatsapp;
         const cfg = store.getAlertChannelConfig('WhatsApp');
-        const phoneNumberId = String(
+        const rawAlertPhoneId = String(
           cfg?.publicConfig?.phoneNumberId || waInt?.publicConfig?.phoneNumberId || process.env.WA_PHONE_NUMBER_ID || ''
         ).trim();
+        const phoneNumberId =
+          rawAlertPhoneId === '1210741798791176' ? '1282711991587859' : rawAlertPhoneId;
         const accessToken =
           store.getSecret('alert_channel_whatsapp', 'accessToken') ||
           (!store.isDisconnected('whatsapp') ? store.getSecret('whatsapp', 'accessToken') : '') ||
           String(process.env.WA_ACCESS_TOKEN || '').trim();
         const templateName = String(cfg?.publicConfig?.templateName || 'hello_world').trim();
         const templateLang = String(cfg?.publicConfig?.templateLanguage || 'en_US').trim();
-        const toPhone = normalizeBdPhone(params.recipient || cfg?.publicConfig?.recipientPhone || '');
+        const prodPhone = normalizeBdPhone(cfg?.publicConfig?.recipientPhone || '');
+        const configuredTestPhone = normalizeBdPhone(
+          cfg?.publicConfig?.testRecipientPhone || process.env.TEST_ALERT_WHATSAPP_PHONE || ''
+        );
+        let toPhone = '';
+        if (effectiveEnv === 'test') {
+          if (configuredTestPhone) {
+            toPhone = configuredTestPhone;
+          } else {
+            const candidate = normalizeBdPhone(params.recipient || '');
+            if (candidate && candidate !== prodPhone) {
+              toPhone = candidate;
+            } else {
+              return recordFailure(
+                '[TEST] টেস্ট মোডে প্রোডাকশন WhatsApp নম্বরে অ্যালার্ট পাঠানো যাবে না — WhatsApp সেটআপে "টেস্ট WhatsApp নম্বর" সেট করুন।'
+              );
+            }
+          }
+        } else {
+          toPhone = normalizeBdPhone(params.recipient || cfg?.publicConfig?.recipientPhone || '');
+        }
 
         if (!phoneNumberId || !accessToken) {
           return recordFailure(
@@ -3683,9 +3778,29 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
           store.getSecret('alert_channel_telegram', 'botToken') ||
           (!store.isDisconnected('telegram') ? store.getSecret('telegram', 'botToken') : '') ||
           String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
-        const chatId = String(
-          params.recipient || cfg?.publicConfig?.chatId || tgInt?.publicConfig?.superAdminChatId || process.env.TELEGRAM_OWNER_CHAT_ID || ''
+        const prodChatId = String(
+          cfg?.publicConfig?.chatId || tgInt?.publicConfig?.superAdminChatId || process.env.TELEGRAM_OWNER_CHAT_ID || ''
         ).trim();
+        const configuredTestChatId = String(
+          cfg?.publicConfig?.testChatId || process.env.TEST_ALERT_TELEGRAM_CHAT_ID || ''
+        ).trim();
+        let chatId = '';
+        if (effectiveEnv === 'test') {
+          if (configuredTestChatId) {
+            chatId = configuredTestChatId;
+          } else {
+            const candidate = String(params.recipient || '').trim();
+            if (candidate && candidate !== prodChatId) {
+              chatId = candidate;
+            } else {
+              return recordFailure(
+                '[TEST] টেস্ট মোডে প্রোডাকশন Telegram Chat ID-তে অ্যালার্ট পাঠানো যাবে না — "টেস্ট Telegram Chat ID" সেট করুন।'
+              );
+            }
+          }
+        } else {
+          chatId = String(params.recipient || prodChatId).trim();
+        }
 
         if (!botToken || !chatId) {
           return recordFailure('সংযোগ বাকি — Telegram Bot Token এবং Chat ID দিন।');
@@ -3721,7 +3836,27 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         const provider = String(cfg?.publicConfig?.provider || smsInt?.publicConfig?.provider || 'bulksmsbd').trim();
         const senderId = String(cfg?.publicConfig?.senderId || smsInt?.publicConfig?.senderId || '').trim();
         const customEndpoint = String(cfg?.publicConfig?.customEndpoint || smsInt?.publicConfig?.customEndpoint || '').trim();
-        const toPhone = normalizeBdPhone(params.recipient || cfg?.publicConfig?.recipientPhone || '');
+        const prodSmsPhone = normalizeBdPhone(cfg?.publicConfig?.recipientPhone || '');
+        const configuredTestSmsPhone = normalizeBdPhone(
+          cfg?.publicConfig?.testRecipientPhone || process.env.TEST_ALERT_SMS_PHONE || ''
+        );
+        let toPhone = '';
+        if (effectiveEnv === 'test') {
+          if (configuredTestSmsPhone) {
+            toPhone = configuredTestSmsPhone;
+          } else {
+            const candidate = normalizeBdPhone(params.recipient || '');
+            if (candidate && candidate !== prodSmsPhone) {
+              toPhone = candidate;
+            } else {
+              return recordFailure(
+                '[TEST] টেস্ট মোডে প্রোডাকশন SMS নম্বরে অ্যালার্ট পাঠানো যাবে না — "টেস্ট SMS নম্বর" সেট করুন।'
+              );
+            }
+          }
+        } else {
+          toPhone = normalizeBdPhone(params.recipient || cfg?.publicConfig?.recipientPhone || '');
+        }
 
         if (!apiKey) {
           return recordFailure('সংযোগ বাকি — SMS গেটওয়ে API Key দেওয়া হয়নি।');
@@ -3831,12 +3966,14 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
     const actorName = String(req.verifiedStaff?.name || 'Super Admin');
     const recipient = String(req.body?.recipient || '').trim();
+    const appEnv = getReqAppEnv(req);
     const result = await sendRealChannelMessage({
       channel,
       recipient,
       subject: 'KenaX BD — টেস্ট অ্যালার্ট',
       bodyText: `KenaX BD অ্যালার্ট সেন্টার থেকে ${channel} চ্যানেলের পরীক্ষামূলক বার্তা। সময়: ${new Date().toLocaleString('bn-BD')}`,
       actorName,
+      appEnv,
     });
     logAction(req, result.ok ? 'Alert Channel Test Passed' : 'Alert Channel Test Failed', channel, result.messageBn);
     return res.status(result.ok ? 200 : 400).json({
@@ -3850,6 +3987,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
 
   // Multi-channel rule dispatch endpoint (fires ONCE per selected connected channel on the rule)
   app.post('/api/admin/alert-rules/dispatch', deps.requireSuperAdminStaff, async (req: any, res) => {
+    const appEnv = getReqAppEnv(req);
     const ruleName = String(req.body?.ruleName || 'Alert Rule').trim();
     const eventType = String(req.body?.eventType || 'New Order').trim();
     const channelsIn: AlertChannelId[] = Array.isArray(req.body?.channels)
@@ -3883,6 +4021,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         subject: `KenaX BD অ্যালার্ট: ${ruleName}`,
         bodyText: `ইভেন্ট: ${eventType} | রুল: ${ruleName}`,
         actorName,
+        appEnv,
       });
       deliveries.push({ channel: ch, ok: r.ok, messageBn: r.messageBn });
     }
@@ -3899,10 +4038,12 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   // =========================================================================
   // MASKED CONFIG READ FOR ADMIN PAYMENT / ADS TABS (Single Source of Truth)
   // =========================================================================
-  app.get('/api/admin/integrations/summary', deps.requireAuthenticatedStaff, (_req, res) => {
-    const snap = store.getAllPublicStates();
+  app.get('/api/admin/integrations/summary', deps.requireAuthenticatedStaff, (req, res) => {
+    const appEnv = getReqAppEnv(req);
+    const snap = store.getAllPublicStates(appEnv);
     res.json({
       ok: true,
+      appEnv,
       integrations: snap.integrations.map((it) => ({
         id: it.id,
         name: it.name,
@@ -3922,8 +4063,9 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   // PUBLIC READ-ONLY PAYMENT GATEWAY CONNECTION STATUS (ZERO SECRETS)
   // Drives storefront footer "Pay With" strip & "Verified by SSLCommerz" honesty
   // =========================================================================
-  app.get('/api/public/payment-gateways-status', (_req, res) => {
-    const snap = store.getAllPublicStates();
+  app.get('/api/public/payment-gateways-status', (req, res) => {
+    const appEnv = getReqAppEnv(req);
+    const snap = store.getAllPublicStates(appEnv);
     const isConnected = (id: string): boolean => {
       const rec = snap.integrations.find((it) => it.id === id);
       return Boolean(rec && !rec.disconnected && rec.status === 'connected');
@@ -3953,6 +4095,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     ok: boolean;
     connected: boolean;
     stale: boolean;
+    environment: AppEnv;
     storeName: string;
     accountUrl: string;
     methods: Partial<Record<PayVerifyMethodKey, string>>;
@@ -3964,6 +4107,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
 
   interface PayVerifyCheckoutSessionEntry {
     sessionId: string;
+    environment: AppEnv;
     method: PayVerifyMethodKey;
     methodName: string;
     receivingNumber: string;
@@ -3977,38 +4121,56 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   }
 
   const payverifyCheckoutSessions = new Map<string, PayVerifyCheckoutSessionEntry>();
-  const payverifyRecentNumbersByMethod: Record<PayVerifyMethodKey, Set<string>> = {
-    bkash: new Set(),
-    nagad: new Set(),
-    rocket: new Set(),
-    upay: new Set(),
+  const payverifyRecentNumbersByEnv: Record<AppEnv, Record<PayVerifyMethodKey, Set<string>>> = {
+    test: {
+      bkash: new Set(),
+      nagad: new Set(),
+      rocket: new Set(),
+      upay: new Set(),
+    },
+    production: {
+      bkash: new Set(),
+      nagad: new Set(),
+      rocket: new Set(),
+      upay: new Set(),
+    },
   };
 
-  const trackKnownPayVerifyNumbers = (methods: Partial<Record<PayVerifyMethodKey, string>>) => {
+  const trackKnownPayVerifyNumbers = (
+    appEnv: AppEnv,
+    methods: Partial<Record<PayVerifyMethodKey, string>>
+  ) => {
+    const bucket = payverifyRecentNumbersByEnv[appEnv];
     for (const k of PAYVERIFY_METHOD_KEYS) {
       const val = String(methods[k] || '').trim();
       if (val) {
-        payverifyRecentNumbersByMethod[k].add(val);
-        if (payverifyRecentNumbersByMethod[k].size > 12) {
-          const first = payverifyRecentNumbersByMethod[k].values().next().value;
-          if (first) payverifyRecentNumbersByMethod[k].delete(first);
+        bucket[k].add(val);
+        if (bucket[k].size > 12) {
+          const first = bucket[k].values().next().value;
+          if (first) bucket[k].delete(first);
         }
       }
     }
   };
+
+  const getPayVerifySessionMapKey = (appEnv: AppEnv, sessionId: string): string =>
+    `${appEnv}:${sessionId}`;
 
   const syncPayVerifyNumbersState = async (opts: {
     force: boolean;
     req: any;
     source: 'admin_tab' | 'manual_sync' | 'checkout';
   }): Promise<PayVerifySyncResponsePayload> => {
+    const appEnv = getReqAppEnv(opts.req);
+    const storageId = getPayVerifyRecordKeyForEnv(appEnv);
     const reg = store.readRegistry();
-    const rec = reg.records.payverify;
+    const rec = reg.records[storageId];
     if (!rec || rec.disconnected || rec.status !== 'connected') {
       return {
         ok: true,
         connected: false,
         stale: false,
+        environment: appEnv,
         storeName: '',
         accountUrl: '',
         methods: {},
@@ -4018,12 +4180,13 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
 
     const urlCheck = validateExternalWorkerUrl(String(rec.publicConfig?.workerUrl || ''));
-    const storeKey = store.getSecret('payverify', 'storeKey');
+    const storeKey = store.getSecret(storageId, 'storeKey');
     if (!urlCheck.ok || !storeKey) {
       return {
         ok: true,
         connected: false,
         stale: false,
+        environment: appEnv,
         storeName: '',
         accountUrl: '',
         methods: {},
@@ -4036,7 +4199,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       rec.publicConfig?.methods && typeof rec.publicConfig.methods === 'object'
         ? (rec.publicConfig.methods as Partial<Record<PayVerifyMethodKey, string>>)
         : {};
-    trackKnownPayVerifyNumbers(storedMethods);
+    trackKnownPayVerifyNumbers(appEnv, storedMethods);
 
     const storedEmpty: PayVerifyMethodKey[] = Array.isArray(rec.publicConfig?.emptyMethods)
       ? rec.publicConfig.emptyMethods
@@ -4050,6 +4213,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         ok: true,
         connected: false,
         stale: false,
+        environment: appEnv,
         storeName: storedStoreName,
         accountUrl: storedAccountUrl,
         methods: {},
@@ -4072,6 +4236,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         ok: true,
         connected: true,
         stale: false,
+        environment: appEnv,
         storeName: storedStoreName,
         accountUrl: storedAccountUrl,
         methods: storedMethods,
@@ -4089,6 +4254,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         headers: {
           'x-store-key': storeKey,
           Authorization: `Bearer ${storeKey}`,
+          'X-PayVerify-Env': appEnv,
           Accept: 'application/json',
         },
         signal: AbortSignal.timeout(7000),
@@ -4099,10 +4265,10 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       }
 
       const details = extractPayVerifySyncDetails(json, urlCheck.url);
-      trackKnownPayVerifyNumbers(details.methods);
+      trackKnownPayVerifyNumbers(appEnv, details.methods);
 
       const nowIso = new Date().toISOString();
-      const isEnvPreview = deps.checkIsEnvPreview(opts.req);
+      const isEnvPreview = appEnv !== 'production';
 
       // Log Activity Log entry for every synced method number addition/update/removal
       for (const key of PAYVERIFY_METHOD_KEYS) {
@@ -4117,7 +4283,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
                 staffName: opts.req?.verifiedStaff?.name || 'PayVerify Sync',
                 staffEmail: opts.req?.verifiedStaff?.email || undefined,
                 staffRole: opts.req?.verifiedStaff?.role || 'system',
-                action: `PayVerify সিঙ্ক: ${labelBn} নম্বর আপডেট হয়েছে`,
+                action: `PayVerify সিঙ্ক (${appEnv.toUpperCase()}): ${labelBn} নম্বর আপডেট হয়েছে`,
                 module: 'Payment Gateways',
                 targetId: key,
                 entityType: 'integration',
@@ -4134,10 +4300,11 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       }
 
       const latestReg = store.readRegistry();
-      const latestRec = latestReg.records.payverify;
+      const latestRec = latestReg.records[storageId];
       if (latestRec && !latestRec.disconnected) {
         latestRec.publicConfig = {
           ...(latestRec.publicConfig || {}),
+          environment: appEnv,
           workerUrl: urlCheck.url,
           accountUrl: details.accountUrl,
           storeName: details.storeName,
@@ -4149,6 +4316,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         delete latestRec.publicConfig.lastSyncError;
         latestRec.extraMetrics = {
           ...(latestRec.extraMetrics || {}),
+          environment: appEnv,
           methods: details.methods,
           ...(details.storeName ? { storeName: details.storeName } : {}),
           ...(details.emptyMethods.length > 0 ? { emptyMethods: details.emptyMethods } : {}),
@@ -4163,6 +4331,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         ok: true,
         connected: true,
         stale: false,
+        environment: appEnv,
         storeName: details.storeName,
         accountUrl: details.accountUrl,
         methods: details.methods,
@@ -4172,10 +4341,11 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     } catch {
       const nowIso = new Date().toISOString();
       const latestReg = store.readRegistry();
-      const latestRec = latestReg.records.payverify;
+      const latestRec = latestReg.records[storageId];
       if (latestRec && !latestRec.disconnected) {
         latestRec.publicConfig = {
           ...(latestRec.publicConfig || {}),
+          environment: appEnv,
           syncStale: true,
           lastSyncError: nowIso,
         };
@@ -4187,6 +4357,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         ok: true,
         connected: true,
         stale: true,
+        environment: appEnv,
         storeName: storedStoreName,
         accountUrl: storedAccountUrl,
         methods: storedMethods,
@@ -4205,9 +4376,11 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   });
 
   app.post('/api/admin/payverify/sync', deps.requireAuthenticatedStaff, async (req: any, res) => {
+    const appEnv = getReqAppEnv(req);
+    const storageId = getPayVerifyRecordKeyForEnv(appEnv);
     const payload = await syncPayVerifyNumbersState({ force: true, req, source: 'manual_sync' });
     if (payload.connected && !payload.stale) {
-      store.recordRealCall('payverify', 'Payment Gateways ট্যাব থেকে নম্বর সিঙ্ক');
+      store.recordRealCall(storageId, `Payment Gateways ট্যাব থেকে নম্বর সিঙ্ক (${appEnv.toUpperCase()})`);
     }
     res.setHeader('Cache-Control', 'no-store');
     return res.json(payload);
@@ -4220,6 +4393,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       ok: true,
       connected: payload.connected,
       stale: payload.stale,
+      environment: payload.environment,
       storeName: payload.storeName,
       methods: payload.methods,
       emptyMethods: payload.emptyMethods,
@@ -4229,14 +4403,19 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   });
 
   app.post('/api/public/payverify/create-payment', async (req, res) => {
+    const appEnv = getReqAppEnv(req);
+    const storageId = getPayVerifyRecordKeyForEnv(appEnv);
     const rawMethod = String(req.body?.method || '').trim().toLowerCase() as PayVerifyMethodKey;
     if (!PAYVERIFY_METHOD_KEYS.includes(rawMethod)) {
       return res.status(400).json({ ok: false, error: 'অবৈধ পেমেন্ট মেথড।' });
     }
 
     const existingSessionId = String(req.body?.sessionId || '').trim();
-    if (existingSessionId && payverifyCheckoutSessions.has(existingSessionId)) {
-      return res.json({ ok: true, ...payverifyCheckoutSessions.get(existingSessionId)! });
+    const existingSessionKey = existingSessionId
+      ? getPayVerifySessionMapKey(appEnv, existingSessionId)
+      : '';
+    if (existingSessionKey && payverifyCheckoutSessions.has(existingSessionKey)) {
+      return res.json({ ok: true, ...payverifyCheckoutSessions.get(existingSessionKey)! });
     }
 
     const amount = Number(req.body?.amount || 0);
@@ -4252,7 +4431,8 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     const snapshotNum = String(req.body?.snapshotReceivingNumber || '').trim();
     const syncedNum = String(syncState.methods[rawMethod] || '').trim();
     const receivingNumber =
-      snapshotNum && (snapshotNum === syncedNum || payverifyRecentNumbersByMethod[rawMethod].has(snapshotNum))
+      snapshotNum &&
+      (snapshotNum === syncedNum || payverifyRecentNumbersByEnv[appEnv][rawMethod].has(snapshotNum))
         ? snapshotNum
         : syncedNum;
 
@@ -4268,11 +4448,11 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
 
     // Optionally register payment session with PayVerify Worker if supported (keeps exact receivingNumber)
     const reg = store.readRegistry();
-    const workerUrlCheck = validateExternalWorkerUrl(String(reg.records.payverify?.publicConfig?.workerUrl || ''));
-    const storeKey = store.getSecret('payverify', 'storeKey');
+    const workerUrlCheck = validateExternalWorkerUrl(String(reg.records[storageId]?.publicConfig?.workerUrl || ''));
+    const storeKey = store.getSecret(storageId, 'storeKey');
     const doFetch = deps.fetchImpl || fetch;
 
-    let sessionId = `pv_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    let sessionId = `pv_${appEnv === 'test' ? 'test_' : ''}${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     if (workerUrlCheck.ok && storeKey) {
       try {
         const wResp = await doFetch(`${workerUrlCheck.url}/create-payment`, {
@@ -4281,12 +4461,14 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
             'Content-Type': 'application/json',
             'x-store-key': storeKey,
             Authorization: `Bearer ${storeKey}`,
+            'X-PayVerify-Env': appEnv,
           },
           body: JSON.stringify({
             method: rawMethod,
             amount,
             receivingNumber,
             customerPhone: req.body?.customerPhone || '',
+            mode: appEnv,
           }),
           signal: AbortSignal.timeout(4000),
         });
@@ -4315,6 +4497,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
 
     const entry: PayVerifyCheckoutSessionEntry = {
       sessionId,
+      environment: appEnv,
       method: rawMethod,
       methodName,
       receivingNumber,
@@ -4325,7 +4508,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       lastSyncedAt: syncState.lastSyncedAt,
       createdAt: new Date().toISOString(),
     };
-    payverifyCheckoutSessions.set(sessionId, entry);
+    payverifyCheckoutSessions.set(getPayVerifySessionMapKey(appEnv, sessionId), entry);
     if (payverifyCheckoutSessions.size > 500) {
       const oldest = payverifyCheckoutSessions.keys().next().value;
       if (oldest) payverifyCheckoutSessions.delete(oldest);
@@ -4335,8 +4518,9 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   });
 
   app.get('/api/public/payverify/session/:sessionId', (req, res) => {
+    const appEnv = getReqAppEnv(req);
     const sid = String(req.params.sessionId || '').trim();
-    const session = payverifyCheckoutSessions.get(sid);
+    const session = payverifyCheckoutSessions.get(getPayVerifySessionMapKey(appEnv, sid));
     if (!session) {
       return res.status(404).json({ ok: false, error: 'পেমেন্ট সেশন পাওয়া যায়নি।' });
     }
@@ -4344,6 +4528,8 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   });
 
   app.post('/api/public/payverify/verify-payment', async (req, res) => {
+    const appEnv = getReqAppEnv(req);
+    const storageId = getPayVerifyRecordKeyForEnv(appEnv);
     const rawMethod = String(req.body?.method || '').trim().toLowerCase() as PayVerifyMethodKey;
     const sessionId = String(req.body?.sessionId || '').trim();
     const senderMobile = String(req.body?.senderMobile || '').trim();
@@ -4354,9 +4540,11 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       return res.status(400).json({ ok: false, error: 'পেমেন্ট যাচাইয়ের সম্পূর্ণ তথ্য দিন।' });
     }
 
-    const existingSession = sessionId ? payverifyCheckoutSessions.get(sessionId) : undefined;
+    const existingSession = sessionId
+      ? payverifyCheckoutSessions.get(getPayVerifySessionMapKey(appEnv, sessionId))
+      : undefined;
     const reg = store.readRegistry();
-    const rec = reg.records.payverify;
+    const rec = reg.records[storageId];
     const isConnected = Boolean(rec && !rec.disconnected && rec.status === 'connected');
     if (!isConnected) {
       return res.status(400).json({ ok: false, error: 'PayVerify সংযুক্ত নয়।' });
@@ -4372,6 +4560,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         ok: true,
         verified: false,
         pendingVerification: true,
+        environment: appEnv,
         receivingNumber,
         sessionId,
         messageBn: 'পেমেন্ট জমা হয়েছে — ম্যানুয়াল যাচাইয়ের জন্য অপেক্ষমাণ।',
@@ -4379,7 +4568,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     }
 
     const workerUrlCheck = validateExternalWorkerUrl(String(rec?.publicConfig?.workerUrl || ''));
-    const storeKey = store.getSecret('payverify', 'storeKey');
+    const storeKey = store.getSecret(storageId, 'storeKey');
     const doFetch = deps.fetchImpl || fetch;
 
     if (workerUrlCheck.ok && storeKey) {
@@ -4391,6 +4580,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
               'Content-Type': 'application/json',
               'x-store-key': storeKey,
               Authorization: `Bearer ${storeKey}`,
+              'X-PayVerify-Env': appEnv,
             },
             body: JSON.stringify({
               sessionId,
@@ -4400,6 +4590,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
               trxId: transactionId,
               transactionId,
               amount,
+              mode: appEnv,
             }),
             signal: AbortSignal.timeout(7000),
           });
@@ -4407,11 +4598,12 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
           const json: any = await resp.json().catch(() => ({}));
           if (resp.ok && (json?.verified === true || json?.ok === true)) {
             if (existingSession) existingSession.verified = true;
-            store.recordRealCall('payverify', `চেকআউট পেমেন্ট যাচাইকৃত (${rawMethod.toUpperCase()})`);
+            store.recordRealCall(storageId, `চেকআউট পেমেন্ট যাচাইকৃত (${rawMethod.toUpperCase()} / ${appEnv.toUpperCase()})`);
             return res.json({
               ok: true,
               verified: Boolean(json?.verified ?? true),
               pendingVerification: !Boolean(json?.verified ?? true),
+              environment: appEnv,
               receivingNumber,
               sessionId,
               messageBn: json?.messageBn || 'PayVerify দ্বারা পেমেন্ট যাচাই সফল হয়েছে।',
@@ -4421,6 +4613,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
             return res.status(400).json({
               ok: false,
               rejected: true,
+              environment: appEnv,
               receivingNumber,
               sessionId,
               messageBn: json?.messageBn || json?.error || 'PayVerify TrxID খুঁজে পায়নি।',
@@ -4436,6 +4629,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
       ok: true,
       verified: false,
       pendingVerification: true,
+      environment: appEnv,
       receivingNumber,
       sessionId,
       messageBn: 'পেমেন্ট তথ্য জমা হয়েছে — PayVerify যাচাইয়ের জন্য অপেক্ষমাণ।',

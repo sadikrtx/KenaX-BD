@@ -10,6 +10,7 @@ import {
   logActivityToDB,
   updateOrderInDB,
 } from './firebase.ts';
+import { assertOrderLockOwnershipInDB } from './orderPresenceService.ts';
 import { hasPermission } from './permissions.ts';
 import {
   createAccountingId,
@@ -158,6 +159,9 @@ export async function executeSingleCodCollect(params: {
     throw new Error(check.errorBn || 'COD আদায় অনুমোদিত নয়।');
   }
 
+  // 1b. Enforce active order lock ownership at data layer before COD collection
+  await assertOrderLockOwnershipInDB(order.id, actor.id);
+
   // 2. Server-side authoritative validation & canonical stamp
   const serverRes = await callServerCodEndpoint<{
     ok: true;
@@ -257,6 +261,11 @@ export async function executeBulkCodCollect(params: {
   });
   if (!check.ok) {
     throw new Error(check.errorBn || 'একসাথে আদায় অনুমোদিত নয়।');
+  }
+
+  // 1b. Enforce active order lock ownership on every order in batch
+  for (const item of check.items) {
+    await assertOrderLockOwnershipInDB(item.order.id, actor.id);
   }
 
   // 2. Server-side validation & batch stamp
@@ -367,6 +376,9 @@ export async function executeCodReversal(params: {
   if (!check.ok || !check.targetEntryId || !check.reverseAmount) {
     throw new Error(check.errorBn || 'আদায় বাতিল অনুমোদিত নয়।');
   }
+
+  // 1b. Enforce active order lock ownership before reversing COD collection
+  await assertOrderLockOwnershipInDB(order.id, actor.id);
 
   // 2. Server-side validation & canonical reversal stamp
   const serverRes = await callServerCodEndpoint<{

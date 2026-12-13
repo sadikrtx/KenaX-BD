@@ -949,7 +949,7 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
   );
 
   return (
-    <div className="min-h-[calc(100vh-72px)] bg-[#FFF9EC] py-6 sm:py-10 px-3.5 sm:px-6 overflow-x-hidden">
+    <div className="min-h-[calc(100vh-72px)] bg-[#FFF9EC] py-6 sm:py-10 px-3.5 sm:px-6 overflow-x-clip">
       <div className="w-full max-w-[640px] mx-auto space-y-5">
         {trackBlocks.map((block) => {
           if (block.type === 'track_heading') {

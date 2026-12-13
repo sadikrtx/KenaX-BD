@@ -1,11 +1,9 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, setLogLevel, collection, doc, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
+import { setLogLevel, collection, doc, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
+import { getSharedFirestoreClient } from '../lib/firebaseClient.ts';
 
 try {
   setLogLevel('silent');
 } catch {}
-import fs from 'fs';
-import path from 'path';
 import { saveCustomerToStore, getAllCustomersFromStore, deleteCustomerFromStore } from './customers.ts';
 import { saveOrderToStore, getAllOrdersFromStore } from './orders.ts';
 import { saveStaffToStore, getAllStaffFromStore, deleteStaffFromStore } from './staff.ts';
@@ -54,16 +52,9 @@ function getDb() {
   if (quotaExceededLogged) return null;
   if (dbInstance) return dbInstance;
   try {
-    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(configPath)) {
-      console.info('[Firestore Sync] firebase-applet-config.json not found');
-      return null;
-    }
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-    const app = !getApps().length ? initializeApp(config) : getApp();
-    dbInstance = getFirestore(app, config.firestoreDatabaseId || '(default)');
+    dbInstance = getSharedFirestoreClient();
     return dbInstance;
-  } catch (err) {
+  } catch {
     console.info('[Firestore Sync] Operating with local server store.');
     return null;
   }

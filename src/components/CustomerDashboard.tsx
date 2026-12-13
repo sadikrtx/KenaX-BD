@@ -17,6 +17,7 @@ import {
   ArrowRight,
   AlertCircle,
   LogOut,
+  Globe,
 } from 'lucide-react';
 import { Order, DeliveryAddress, Product, CustomerRecord, OrderItem } from '../types';
 import { normalizePhoneNumber, fetchCustomerOrdersFromDB } from '../lib/firebase';
@@ -83,7 +84,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
   initialTab,
   onTabChange,
 }) => {
-  const { language, t } = useLanguage();
+  const { language, setLanguage, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'orders' | 'cart' | 'addresses' | 'wishlist'>(
     initialTab || 'orders'
   );
@@ -417,41 +418,6 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                   </div>
                 </div>
               </div>
-
-              {/* Account Action Row (Teal-Outline Pills) */}
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleOpenAddModal()}
-                  className="px-4 py-2 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  {t('প্রোফাইল / ঠিকানা যোগ', 'Edit Profile')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleTabSwitch('addresses')}
-                  className="px-4 py-2 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  {t('সংরক্ষিত ঠিকানা', 'Saved Addresses')} ({savedAddresses.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleTabSwitch('wishlist')}
-                  className="px-4 py-2 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3] text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  {t('উইশলিস্ট', 'Wishlist')} ({wishlist.length})
-                </button>
-                {onLogout && (
-                  <button
-                    type="button"
-                    onClick={onLogout}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border-[1.5px] border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>{t('লগ আউট', 'Log Out')}</span>
-                  </button>
-                )}
-              </div>
             </div>
 
             {/* Your Recent Activity Line */}
@@ -643,7 +609,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                 {customerOrders.map((order) => (
                   <div
                     key={order.id}
-                    className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] p-5 sm:p-6 space-y-4"
+                    className="bg-white rounded-xl border border-[#EDE7DD] hover:border-[#0E6B5C]/45 hover:bg-[#F5FBF9]/70 shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] hover:shadow-[0_8px_24px_-6px_rgba(14,107,92,0.14)] transition-all duration-150 p-5 sm:p-6 space-y-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EDE7DD]">
                       <div className="flex items-center gap-3 flex-wrap">
@@ -946,6 +912,61 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
             )}
           </div>
         )}
+        {/* 4. Account Preferences & Session Footer (Language Switcher + Safe Bottom Logout) */}
+        <div
+          data-testid="profile-account-footer"
+          className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+        >
+          <div className="flex items-center justify-between sm:justify-start gap-3">
+            <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#1B1B1B]">
+              <Globe className="w-4 h-4 text-[#0E6B5C] shrink-0" />
+              <span>{t('ভাষা পরিবর্তন', 'Language')}</span>
+            </span>
+            <div
+              data-testid="profile-language-switcher"
+              role="group"
+              aria-label={t('ভাষা পরিবর্তন করুন', 'Switch language')}
+              className="inline-flex items-center p-1 rounded-xl bg-[#FAF6F0] border border-[#EDE7DD]"
+            >
+              <button
+                type="button"
+                onClick={() => setLanguage('bn')}
+                aria-pressed={language === 'bn'}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  language === 'bn'
+                    ? 'bg-[#0E6B5C] text-white'
+                    : 'text-[#5C5A57] hover:text-[#1B1B1B]'
+                }`}
+              >
+                বাংলা
+              </button>
+              <button
+                type="button"
+                onClick={() => setLanguage('en')}
+                aria-pressed={language === 'en'}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  language === 'en'
+                    ? 'bg-[#0E6B5C] text-white'
+                    : 'text-[#5C5A57] hover:text-[#1B1B1B]'
+                }`}
+              >
+                English
+              </button>
+            </div>
+          </div>
+
+          {currentCustomer && onLogout && (
+            <button
+              type="button"
+              data-testid="profile-logout-btn"
+              onClick={onLogout}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white border-[1.5px] border-red-200 text-red-600 hover:bg-red-50 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>{t('লগ আউট', 'Log Out')}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Add / Edit Address Modal */}

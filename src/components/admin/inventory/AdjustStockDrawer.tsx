@@ -561,29 +561,35 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
                   <Layers className="h-4 w-4 text-[#0F766E]" />
                   <span>{isBn ? 'ভ্যারিয়েন্ট অনুযায়ী স্টক' : 'Per-Variant Stock'}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (useVariantMode) {
-                      setUseVariantMode(false);
-                    } else {
-                      handleEnableVariantSplit();
-                    }
-                  }}
-                  className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
-                    useVariantMode
-                      ? 'bg-[#0F766E] text-white'
-                      : 'border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  {useVariantMode
-                    ? isBn
-                      ? 'চালু আছে'
-                      : 'Enabled'
-                    : isBn
-                    ? 'ভ্যারিয়েন্ট ভাগ করুন'
-                    : 'Split Variants'}
-                </button>
+                {Array.isArray(product.variants) && product.variants.length > 0 ? (
+                  <span className="rounded-md bg-[#0F766E] px-2.5 py-1 text-xs font-bold text-white">
+                    {isBn ? 'চালু আছে' : 'Enabled'}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (useVariantMode) {
+                        setUseVariantMode(false);
+                      } else {
+                        handleEnableVariantSplit();
+                      }
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                      useVariantMode
+                        ? 'bg-[#0F766E] text-white'
+                        : 'border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {useVariantMode
+                      ? isBn
+                        ? 'চালু আছে'
+                        : 'Enabled'
+                      : isBn
+                      ? 'ভ্যারিয়েন্ট ভাগ করুন'
+                      : 'Split Variants'}
+                  </button>
+                )}
               </div>
             )}
 

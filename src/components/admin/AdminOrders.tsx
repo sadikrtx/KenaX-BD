@@ -41,7 +41,22 @@ import type {
   StockLog,
   IncompleteOrderRecord,
   CartActivity,
+  OrderPresenceRecord,
 } from '../../types/index.ts';
+import {
+  computeSuggestedModerator,
+  type LiveTeamMemberStatus,
+} from '../../lib/staffPresenceService';
+import {
+  acquireOrderLock,
+  buildOrderLockedErrorMessage,
+  createPresenceSessionId,
+  forceOrExpiredTakeoverOrderLock,
+  getOrderActiveLock,
+  joinOrderWaitQueue,
+  sendTakeoverRequest,
+  type PresenceActor,
+} from '../../lib/orderPresenceService';
 import { buildOrderIdGapReport } from '../../utils/orderIntegrityAudit';
 import { getOptimizedImageUrl, handleImageError } from '../../utils/imageOptimizer';
 import {
@@ -106,6 +121,8 @@ import { OrderStatusTabs } from './orders/OrderStatusTabs';
 import { OrderFilterToolbar } from './orders/OrderFilterToolbar';
 import { OrderBulkActionBar } from './orders/OrderBulkActionBar';
 import { OrderTable } from './orders/OrderTable';
+import { OrderTeamStrip } from './orders/OrderTeamStrip';
+import { OrderLockedModal } from './orders/OrderLockedModal';
 import { CourierCheckDetailsModal } from './orders/CourierCheckDonut';
 import { CourierSelectorModal } from './orders/CourierSelectorModal';
 import {
@@ -210,6 +227,11 @@ interface AdminOrdersProps {
   onClearInitialOpenCreateModal?: () => void;
   cacheScope?: string;
   isLoading?: boolean;
+  liveTeamPresence?: LiveTeamMemberStatus[];
+  allOrderPresencesMap?: Record<string, OrderPresenceRecord>;
+  presenceNowTick?: number;
+  liveNewOrdersCount?: number;
+  onDismissLiveNewOrders?: () => void;
 }
 
 const COLUMNS_LAYOUT_STORAGE_PREFIX = 'kenax_admin_order_columns_v4';
@@ -381,7 +403,35 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   onClearInitialOpenCreateModal,
   cacheScope,
   isLoading = false,
+  liveTeamPresence = [],
+  allOrderPresencesMap = {},
+  presenceNowTick = Date.now(),
+  liveNewOrdersCount = 0,
+  onDismissLiveNewOrders,
 }) => {
+  const [myOrdersOnly, setMyOrdersOnly] = useState<boolean>(initialScope === 'my_orders');
+  const [lockedModalOrderId, setLockedModalOrderId] = useState<string | null>(null);
+  const [lockedModalBusyAction, setLockedModalBusyAction] = useState<'wait' | 'takeover' | 'force' | null>(null);
+  const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
+  const [openOrderReadOnly, setOpenOrderReadOnly] = useState<boolean>(false);
+  const listSessionIdRef = useRef<string>(createPresenceSessionId());
+
+  const currentPresenceActor: PresenceActor | null = useMemo(() => {
+    if (!currentStaff?.id) return null;
+    return {
+      staffId: currentStaff.id,
+      staffName: currentStaff.name || currentStaff.email || 'স্টাফ',
+      staffRole: String(currentStaff.role || currentRole || 'moderator'),
+      avatar: currentStaff.avatar,
+      sessionId: listSessionIdRef.current,
+    };
+  }, [currentStaff?.id, currentStaff?.name, currentStaff?.email, currentStaff?.role, currentStaff?.avatar, currentRole]);
+
+  const suggestedModerator = useMemo(
+    () => computeSuggestedModerator(liveTeamPresence),
+    [liveTeamPresence]
+  );
+
   const [isGapReportOpen, setIsGapReportOpen] = useState(false);
   const gapReport = useMemo(
     () =>
@@ -854,8 +904,20 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     [dateFilteredOrders]
   );
 
+  const myOrdersCount = useMemo(() => {
+    if (!currentStaff?.id) return 0;
+    return dateFilteredOrders.filter(
+      (o) =>
+        o.handledByStaffId === currentStaff.id ||
+        o.lockByStaffId === currentStaff.id ||
+        (currentStaff.name &&
+          o.handledByStaffName &&
+          o.handledByStaffName.trim().toLowerCase() === currentStaff.name.trim().toLowerCase())
+    ).length;
+  }, [dateFilteredOrders, currentStaff?.id, currentStaff?.name]);
+
   const filteredOrders = useMemo(() => {
-    const list = applyOrderFilters(
+    let list = applyOrderFilters(
       dateFilteredOrders,
       activeTab,
       searchQuery,
@@ -866,6 +928,17 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       fraudReportsByPhone,
       blockedIps
     );
+
+    if (myOrdersOnly && currentStaff?.id) {
+      list = list.filter(
+        (o) =>
+          o.handledByStaffId === currentStaff.id ||
+          o.lockByStaffId === currentStaff.id ||
+          (currentStaff.name &&
+            o.handledByStaffName &&
+            o.handledByStaffName.trim().toLowerCase() === currentStaff.name.trim().toLowerCase())
+      );
+    }
 
     const sorted = [...list].sort((a, b) => {
       const dir = sortDir === 'asc' ? 1 : -1;
@@ -892,6 +965,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     ipFilterOverride,
     fraudReportsByPhone,
     blockedIps,
+    myOrdersOnly,
+    currentStaff?.id,
+    currentStaff?.name,
     sortBy,
     sortDir,
   ]);
@@ -1292,30 +1368,96 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     if (latest && latest !== drawerOrder) setDrawerOrder(latest);
   }, [orders, drawerOrder]);
 
-  const handleOpenOrderDrawer = (
-    order: Order,
-    _focus: 'overview' | 'notes' | 'timeline' = 'overview'
-  ) => {
-    markOrderSeen(order.id);
-    const nextUrl = buildAdminUrlWithDestination(window.location.href, {
-      tab: targetOrdersTab,
-      extraParams: { orderId: order.id, orderMode: 'view' },
-    });
-    pushNavHistory(nextUrl, {
-      routeKey: 'admin:order-detail',
-      snapshotBeforeLeave: {
-        view: 'admin-dashboard',
+  const enterOrderWorkspace = useCallback(
+    (order: Order, mode: OrderWorkspaceMode, readOnly: boolean) => {
+      markOrderSeen(order.id);
+      const nextUrl = buildAdminUrlWithDestination(window.location.href, {
         tab: targetOrdersTab,
-        ordersState: ordersListStateRef.current,
-      },
-    });
-    setIsWorkspaceCreateOpen(false);
-    setWorkspaceMode('view');
-    setDrawerOrder(order);
+        extraParams: { orderId: order.id, orderMode: readOnly ? 'view' : mode },
+      });
+      pushNavHistory(nextUrl, {
+        routeKey: 'admin:order-detail',
+        snapshotBeforeLeave: {
+          view: 'admin-dashboard',
+          tab: targetOrdersTab,
+          ordersState: ordersListStateRef.current,
+        },
+      });
+      setIsWorkspaceCreateOpen(false);
+      setOpenOrderReadOnly(readOnly);
+      setWorkspaceMode(readOnly ? 'view' : mode);
+      setDrawerOrder(order);
+    },
+    [markOrderSeen, targetOrdersTab]
+  );
+
+  // If the current staff has the OrderLockedModal open and a takeover request is accepted, auto-enter the order!
+  useEffect(() => {
+    if (!lockedModalOrderId || !currentStaff?.id) return;
+    const ord = orders.find((o) => o.id === lockedModalOrderId);
+    if (!ord) {
+      setLockedModalOrderId(null);
+      return;
+    }
+    const activeLock = getOrderActiveLock(ord, presenceNowTick);
+    if (activeLock && activeLock.staffId === currentStaff.id) {
+      setLockedModalOrderId(null);
+      enterOrderWorkspace(ord, 'view', false);
+    }
+  }, [lockedModalOrderId, orders, currentStaff?.id, presenceNowTick, enterOrderWorkspace]);
+
+  const handleOpenOrderDrawer = async (
+    order: Order,
+    _focus: 'overview' | 'notes' | 'timeline' = 'overview',
+    requestedMode: OrderWorkspaceMode = 'view'
+  ) => {
+    const activeLock = getOrderActiveLock(order, presenceNowTick);
+    if (activeLock && currentStaff?.id && activeLock.staffId !== currentStaff.id) {
+      setLockedModalOrderId(order.id);
+      return;
+    }
+
+    if (currentPresenceActor) {
+      const lockRes = await acquireOrderLock(order.id, currentPresenceActor, {
+        inEditMode: requestedMode === 'edit',
+        claimHandledBy: true,
+      });
+      if (!lockRes.acquired && lockRes.holder && lockRes.holder.staffId !== currentPresenceActor.staffId) {
+        setLockedModalOrderId(order.id);
+        return;
+      }
+    }
+
+    enterOrderWorkspace(order, requestedMode, false);
+  };
+
+  // Part 3.1: "আমি নিচ্ছি" claim button on free orders without opening page
+  const handleClaimOrder = async (order: Order) => {
+    if (!currentPresenceActor) return;
+    setClaimingOrderId(order.id);
+    try {
+      const res = await acquireOrderLock(order.id, currentPresenceActor, {
+        claimHandledBy: true,
+        inEditMode: false,
+      });
+      if (res.acquired) {
+        showSaveNotification(`অর্ডার #${order.siteOrderNumber || order.id} আপনার হাতে নেওয়া হয়েছে।`);
+      } else if (res.holder) {
+        showSaveNotification(buildOrderLockedErrorMessage(res.holder.staffName), 'error');
+        setLockedModalOrderId(order.id);
+      }
+    } finally {
+      setClaimingOrderId(null);
+    }
   };
 
   // Handlers for Staff Assignment, Status Change, Fulfillment Change, Internal Notes
   const handleAssignStaff = async (order: Order, staff: StaffUser | null) => {
+    const activeLock = getOrderActiveLock(order, presenceNowTick);
+    if (activeLock && currentStaff?.id && activeLock.staffId !== currentStaff.id) {
+      showSaveNotification(buildOrderLockedErrorMessage(activeLock.staffName), 'error');
+      return;
+    }
     const staffId = staff?.id || '';
     const staffName = staff?.name || '';
     const staffRole = staff?.role || '';
@@ -1383,6 +1525,12 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   };
 
   const handleChangeStatus = (order: Order, nextStatus: OrderStatus) => {
+    const activeLock = getOrderActiveLock(order, presenceNowTick);
+    if (activeLock && currentStaff?.id && activeLock.staffId !== currentStaff.id) {
+      showSaveNotification(buildOrderLockedErrorMessage(activeLock.staffName), 'error');
+      return;
+    }
+
     if (!canChangeStatus) {
       showSaveNotification('You do not have permission to change order status.', 'error');
       return;
@@ -2257,6 +2405,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     setDateFrom('');
     setDateTo('');
     setIpFilterOverride('all');
+    setMyOrdersOnly(false);
     setCurrentPage(1);
   };
 
@@ -2314,6 +2463,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       {drawerOrder || isWorkspaceCreateOpen ? (
         <OrderDetailWorkspace
           initialMode={isWorkspaceCreateOpen ? 'create' : workspaceMode}
+          initialReadOnlyMode={isWorkspaceCreateOpen ? false : openOrderReadOnly}
+          presenceRecord={drawerOrder ? allOrderPresencesMap[drawerOrder.id] || null : null}
+          presenceNowTick={presenceNowTick}
           order={isWorkspaceCreateOpen ? null : drawerOrder}
           prefillOrder={isWorkspaceCreateOpen ? createPrefillOrder : null}
           allOrders={orders}
@@ -2406,6 +2558,16 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         />
       ) : (
         <>
+          {/* Part 1.3: Live Online Team Strip at top of Orders page */}
+          <OrderTeamStrip
+            teamMembers={liveTeamPresence}
+            currentStaffId={currentStaff?.id}
+            onClickLockedOrder={(ordId) => {
+              const target = orders.find((o) => o.id === ordId || o.siteOrderNumber === ordId);
+              if (target) handleOpenOrderDrawer(target, 'overview');
+            }}
+          />
+
           {/* Clean Page Top Header Bar outside the table card */}
           <div
             data-testid="orders-page-header"
@@ -2421,6 +2583,24 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                   ? 'অর্ডার ম্যানেজমেন্ট'
                   : 'Orders Management'}
               </h1>
+
+              {/* Part 3.8: Live Newly Arrived Orders Badge */}
+              {liveNewOrdersCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="live-new-orders-badge"
+                  onClick={() => {
+                    setSortBy('createdAt');
+                    setSortDir('desc');
+                    setCurrentPage(1);
+                    onDismissLiveNewOrders?.();
+                  }}
+                  className="h-7 px-2.5 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer shrink-0"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#F2A007] animate-pulse" />
+                  <span>+{toBanglaDigits(liveNewOrdersCount)} নতুন অর্ডার</span>
+                </button>
+              )}
 
               {/* Unseen / New Orders Summary Chip */}
               <span
@@ -2762,6 +2942,12 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
               onToggleColumn={handleToggleColumn}
               onReorderColumns={handleReorderColumns}
               onResetColumns={handleResetColumns}
+              myOrdersOnly={myOrdersOnly}
+              onToggleMyOrdersOnly={() => {
+                setMyOrdersOnly((prev) => !prev);
+                setCurrentPage(1);
+              }}
+              myOrdersCount={myOrdersCount}
               isBn={isBn}
             />
 
@@ -2864,22 +3050,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             isBn={isBn}
             onOpenOrderDrawer={handleOpenOrderDrawer}
             onEditOrder={(order) => {
-              markOrderSeen(order.id);
-              const nextUrl = buildAdminUrlWithDestination(window.location.href, {
-                tab: targetOrdersTab,
-                extraParams: { orderId: order.id, orderMode: 'edit' },
-              });
-              pushNavHistory(nextUrl, {
-                routeKey: 'admin:order-detail',
-                snapshotBeforeLeave: {
-                  view: 'admin-dashboard',
-                  tab: targetOrdersTab,
-                  ordersState: ordersListStateRef.current,
-                },
-              });
-              setIsWorkspaceCreateOpen(false);
-              setWorkspaceMode('edit');
-              setDrawerOrder(order);
+              handleOpenOrderDrawer(order, 'overview', 'edit');
             }}
             onAssignStaff={handleAssignStaff}
             onChangeStatus={handleChangeStatus}
@@ -2892,6 +3063,11 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             onUnfakeOrder={handleUnfakeOrder}
             onQuickCompleteOrder={handleOpenQuickComplete}
             onRequestReview={handleOpenReviewRequest}
+            currentStaffId={currentStaff?.id}
+            presenceNowTick={presenceNowTick}
+            suggestedModerator={suggestedModerator}
+            claimingOrderId={claimingOrderId}
+            onClaimOrder={handleClaimOrder}
           />
         )}
 
@@ -3170,6 +3346,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       {batchPrintOrders.length > 0 && (
         <BatchInvoiceModal
           orders={batchPrintOrders}
+          products={products}
           settings={settings}
           initialDocumentType={batchPrintDocType}
           onClose={() => setBatchPrintOrders([])}
@@ -4082,6 +4259,66 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
           </div>
         </div>
       )}
+      {/* Part 2B: Locked Order Popup (centered desktop / mobile bottom sheet) */}
+      {lockedModalOrderId && (() => {
+        const modalOrder = orders.find((o) => o.id === lockedModalOrderId);
+        if (!modalOrder) return null;
+        const activeLock = getOrderActiveLock(modalOrder, presenceNowTick);
+        if (!activeLock || activeLock.staffId === currentStaff?.id) return null;
+        return (
+          <OrderLockedModal
+            order={modalOrder}
+            lock={activeLock}
+            presenceRecord={allOrderPresencesMap[modalOrder.id] || null}
+            currentStaffId={currentStaff?.id}
+            isSuperAdmin={isSuperAdmin}
+            nowMs={presenceNowTick}
+            busyAction={lockedModalBusyAction}
+            onClose={() => setLockedModalOrderId(null)}
+            onViewReadOnly={() => {
+              setLockedModalOrderId(null);
+              enterOrderWorkspace(modalOrder, 'view', true);
+            }}
+            onJoinWaitQueue={async () => {
+              if (!currentPresenceActor) return;
+              setLockedModalBusyAction('wait');
+              try {
+                await joinOrderWaitQueue(modalOrder.id, currentPresenceActor);
+                showSaveNotification('অপেক্ষা তালিকায় যুক্ত হয়েছেন।');
+              } finally {
+                setLockedModalBusyAction(null);
+              }
+            }}
+            onRequestTakeover={async () => {
+              if (!currentPresenceActor) return;
+              setLockedModalBusyAction('takeover');
+              try {
+                await sendTakeoverRequest(modalOrder.id, currentPresenceActor, activeLock);
+                showSaveNotification(`${activeLock.staffName}-কে টেকওভার অনুরোধ পাঠানো হয়েছে।`);
+              } finally {
+                setLockedModalBusyAction(null);
+              }
+            }}
+            onForceTakeover={async () => {
+              if (!currentPresenceActor || !isSuperAdmin) return;
+              setLockedModalBusyAction('force');
+              try {
+                const res = await forceOrExpiredTakeoverOrderLock(
+                  modalOrder.id,
+                  currentPresenceActor,
+                  { allowForceAsSuperAdmin: true }
+                );
+                if (res.success) {
+                  setLockedModalOrderId(null);
+                  enterOrderWorkspace(modalOrder, 'view', false);
+                }
+              } finally {
+                setLockedModalBusyAction(null);
+              }
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

@@ -553,8 +553,19 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
               {item.name}
             </span>
             {item.id === 'payverify' && isConnected && payverifyKeyLast4 && (
-              <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-300 block">
-                Key: set ••••{payverifyKeyLast4}
+              <span className="inline-flex items-center gap-1.5 flex-wrap mt-0.5">
+                <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-300">
+                  সেট করা আছে ••••{payverifyKeyLast4}
+                </span>
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider leading-none ${
+                    item.extraMetrics?.environment === 'production'
+                      ? 'bg-[#0F766E] text-white'
+                      : 'bg-amber-100 text-amber-900 border border-amber-300'
+                  }`}
+                >
+                  {item.extraMetrics?.environment === 'production' ? 'LIVE' : 'TEST'}
+                </span>
               </span>
             )}
             {(isConnected || isPartial) && (

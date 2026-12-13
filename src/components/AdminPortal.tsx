@@ -26,6 +26,7 @@ import {
 } from '../utils/navigationHistory';
 
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { reconcileProductStockFields } from '../utils/stockUtils';
 
 // Lazy-loaded Admin Sub-Modules (Zero overhead until opened)
 const AdminOrderSettingsProtectionHub = lazyWithRetry(() =>
@@ -40,7 +41,6 @@ import {
   resolveOrderSecurityTargetSection,
   type OrderSecuritySectionKey,
 } from '../utils/orderSecurityHub';
-const AdminSalesPop = lazyWithRetry(() => import('./admin/AdminSalesPop').then(m => ({ default: m.AdminSalesPop })));
 const AdminOverview = lazyWithRetry(() => import('./admin/AdminOverview').then(m => ({ default: m.AdminOverview })));
 const AdminOrders = lazyWithRetry(() => import('./admin/AdminOrders').then(m => ({ default: m.AdminOrders })));
 const AdminProducts = lazyWithRetry(() => import('./admin/AdminProducts').then(m => ({ default: m.AdminProducts })));
@@ -178,7 +178,28 @@ import {
   IpBlockingRule,
   LandingPageRecord,
   IncompleteOrderRecord,
+  StaffPresenceRecord,
+  OrderPresenceRecord,
 } from '../types';
+import {
+  buildLiveTeamPresenceList,
+  markStaffOfflineNow,
+  sendStaffPresenceHeartbeat,
+  STAFF_HEARTBEAT_INTERVAL_MS,
+  subscribeToStaffPresence,
+  type LiveTeamMemberStatus,
+} from '../lib/staffPresenceService';
+import {
+  advanceExpiredWaitQueueTurn,
+  getOrderActiveLock,
+  isTakeoverRequestPending,
+  leaveOrderWaitQueue,
+  respondToTakeoverRequest,
+  subscribeToAllOrderPresences,
+  WAIT_QUEUE_TURN_TTL_MS,
+} from '../lib/orderPresenceService';
+import { playNewOrderSoftChime } from '../lib/newOrderSound';
+import { toBanglaDigits } from '../utils/orderStatusMachine';
 import {
   findMatchingConvertedOrderForIncomplete,
   isIncompleteOrderExpired,
@@ -227,6 +248,7 @@ import {
   resolveAdminTabAlias,
 } from '../utils/adminRoutingGuard';
 import { recordAdminTabVisit } from '../utils/adminGlobalSearch';
+import { resolveAdminTabDataNeeds } from '../utils/adminListenerPermissions';
 
 import {
   INITIAL_COUPONS,
@@ -357,6 +379,9 @@ interface AdminPortalProps {
   currentRole: UserRole;
   currentStaff?: StaffUser | null;
   onNavigateToStore?: () => void;
+  onLandingPageSaved?: (page: LandingPageRecord) => void;
+  onLandingPageDeleted?: (pageId: string) => void;
+  onOpenLandingPageInStore?: (page: LandingPageRecord) => void;
   onLogout?: () => void;
   initialTab?: AdminTab;
   initialSettingsSubTab?: SettingsSubTab | 'footer';
@@ -393,6 +418,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   currentRole,
   currentStaff: externalStaff,
   onNavigateToStore,
+  onLandingPageSaved,
+  onLandingPageDeleted,
+  onOpenLandingPageInStore,
   onLogout,
   initialTab = 'overview',
   initialSettingsSubTab,
@@ -949,8 +977,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setInternalCartActivities(items || []);
   };
 
-  // Scope Cart Activities subscription strictly to the Cart Activities tab (never wastes reads on Overview/Orders/COD)
-  const needsCartActivitiesSync = currentTab === 'cart-activities';
+  // Scope Cart Activities subscription strictly to the Cart Activities tab & permitted staff
+  const cartGuardRole: UserRole =
+    externalStaff?.role || loadStaffSession()?.role || currentRole || 'customer';
+  const needsCartActivitiesSync =
+    currentTab === 'cart-activities' &&
+    cartGuardRole !== 'customer' &&
+    hasPermission(
+      cartGuardRole,
+      getEffectiveRolePermissions(cartGuardRole),
+      'orders.cart_activities'
+    );
   useEffect(() => {
     if (!needsCartActivitiesSync) return;
 
@@ -1170,6 +1207,176 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   // Effective Role — NEVER defaults to 'super_admin' when unauthenticated
   const activeRole: UserRole = currentStaff?.role || currentRole || 'customer';
+
+  // ============================================================================
+  // LIVE STAFF PRESENCE, ORDER LOCK COORDINATION & NEW ORDER ARRIVAL ALERTS
+  // ============================================================================
+  const [staffPresenceMap, setStaffPresenceMap] = useState<Record<string, StaffPresenceRecord>>({});
+  const [allOrderPresencesMap, setAllOrderPresencesMap] = useState<Record<string, OrderPresenceRecord>>({});
+  const [presenceNowTick, setPresenceNowTick] = useState<number>(() => Date.now());
+  const [lockErrorToast, setLockErrorToast] = useState<string | null>(null);
+  const [liveNewOrdersCount, setLiveNewOrdersCount] = useState<number>(0);
+  const [takeoverRespondingOrderId, setTakeoverRespondingOrderId] = useState<string | null>(null);
+
+  // 30-second staff online presence heartbeat
+  useEffect(() => {
+    if (!currentStaff?.id) return;
+    let isMounted = true;
+    const ping = () => {
+      if (!isMounted) return;
+      sendStaffPresenceHeartbeat(currentStaff).catch(() => {});
+    };
+    ping();
+    const timer = window.setInterval(ping, STAFF_HEARTBEAT_INTERVAL_MS);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') ping();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      isMounted = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [currentStaff?.id, currentStaff?.name, currentStaff?.role, currentStaff?.avatar]);
+
+  // Live Firestore subscriptions for team presence and order lock coordination
+  useEffect(() => {
+    if (!currentStaff?.id) return;
+    const unsubStaff = subscribeToStaffPresence((map) => {
+      setStaffPresenceMap(map);
+    });
+    const unsubOrders = subscribeToAllOrderPresences((map) => {
+      setAllOrderPresencesMap(map);
+    });
+    return () => {
+      unsubStaff();
+      unsubOrders();
+    };
+  }, [currentStaff?.id]);
+
+  // Listen for data-layer OrderLockedError events across any order mutation
+  useEffect(() => {
+    const onLockErr = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.message) {
+        setLockErrorToast(String(detail.message));
+      }
+    };
+    window.addEventListener('kenax:order-locked-error', onLockErr as EventListener);
+    return () => window.removeEventListener('kenax:order-locked-error', onLockErr as EventListener);
+  }, []);
+
+  useEffect(() => {
+    if (!lockErrorToast) return;
+    const t = window.setTimeout(() => setLockErrorToast(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [lockErrorToast]);
+
+  // Live new-order detection (fires badge + soft chime only for newly arriving orders after initial load)
+  const knownOrderIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!ordersLoaded) return;
+    const realOrders = orders.filter((o) => o && o.id && !o.isIncompleteOrder);
+    if (knownOrderIdsRef.current === null) {
+      knownOrderIdsRef.current = new Set(realOrders.map((o) => o.id));
+      return;
+    }
+    let newlyArrived = 0;
+    for (const o of realOrders) {
+      if (!knownOrderIdsRef.current.has(o.id)) {
+        knownOrderIdsRef.current.add(o.id);
+        newlyArrived += 1;
+      }
+    }
+    if (newlyArrived > 0) {
+      setLiveNewOrdersCount((prev) => prev + newlyArrived);
+      if (settings.orderSecuritySettings?.newOrderSoundEnabled !== false) {
+        playNewOrderSoftChime();
+      }
+    }
+  }, [orders, ordersLoaded, settings.orderSecuritySettings?.newOrderSoundEnabled]);
+
+  const liveTeamPresence: LiveTeamMemberStatus[] = useMemo(
+    () =>
+      buildLiveTeamPresenceList({
+        staffList,
+        presenceMap: staffPresenceMap,
+        orders,
+        currentStaff,
+        nowMs: presenceNowTick,
+      }),
+    [staffList, staffPresenceMap, orders, currentStaff, presenceNowTick]
+  );
+
+  // Incoming takeover request targeted at the currently logged-in staff member
+  const activeIncomingTakeover = useMemo(() => {
+    if (!currentStaff?.id) return null;
+    for (const rec of Object.values(allOrderPresencesMap)) {
+      const req = rec?.takeoverRequest;
+      if (!req || req.toStaffId !== currentStaff.id) continue;
+      if (!isTakeoverRequestPending(req, presenceNowTick)) continue;
+      const ord = orders.find((o) => o.id === rec.orderId);
+      const activeLock = ord ? getOrderActiveLock(ord, presenceNowTick) : null;
+      if (!activeLock || activeLock.staffId !== currentStaff.id) continue;
+      return {
+        orderId: rec.orderId,
+        orderLabel: ord?.siteOrderNumber || rec.orderId,
+        request: req,
+      };
+    }
+    return null;
+  }, [allOrderPresencesMap, currentStaff?.id, orders, presenceNowTick]);
+
+  // First-in-line wait queue notification when an order becomes free (30s entry window)
+  const activeWaitQueueTurn = useMemo(() => {
+    if (!currentStaff?.id) return null;
+    for (const rec of Object.values(allOrderPresencesMap)) {
+      const queue = Array.isArray(rec?.waitQueue) ? rec.waitQueue : [];
+      if (queue.length === 0) continue;
+      const head = queue[0];
+      if (!head || head.staffId !== currentStaff.id) continue;
+      const ord = orders.find((o) => o.id === rec.orderId);
+      if (!ord) continue;
+      const activeLock = getOrderActiveLock(ord, presenceNowTick);
+      if (activeLock) continue; // Still locked
+      const notifiedMs = head.notifiedAt ? Date.parse(head.notifiedAt) : presenceNowTick;
+      const remainingMs = Math.max(0, WAIT_QUEUE_TURN_TTL_MS - (presenceNowTick - notifiedMs));
+      if (head.notifiedAt && remainingMs <= 0) continue;
+      return {
+        orderId: rec.orderId,
+        orderLabel: ord.siteOrderNumber || rec.orderId,
+        remainingSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+      };
+    }
+    return null;
+  }, [allOrderPresencesMap, currentStaff?.id, orders, presenceNowTick]);
+
+  // Auto-advance expired 30s wait-queue turns on free orders
+  useEffect(() => {
+    if (!currentStaff?.id) return;
+    for (const rec of Object.values(allOrderPresencesMap)) {
+      const queue = Array.isArray(rec?.waitQueue) ? rec.waitQueue : [];
+      if (queue.length === 0) continue;
+      const head = queue[0];
+      if (!head?.notifiedAt) continue;
+      const ord = orders.find((o) => o.id === rec.orderId);
+      if (!ord || getOrderActiveLock(ord, presenceNowTick)) continue;
+      const notifiedMs = Date.parse(head.notifiedAt);
+      if (Number.isFinite(notifiedMs) && presenceNowTick - notifiedMs >= WAIT_QUEUE_TURN_TTL_MS) {
+        advanceExpiredWaitQueueTurn(rec.orderId).catch(() => {});
+      }
+    }
+  }, [allOrderPresencesMap, currentStaff?.id, orders, presenceNowTick]);
+
+  // Periodic live clock tick (1s when takeover/wait-queue countdown active, otherwise 15s)
+  const hasLiveCountdown = Boolean(activeIncomingTakeover || activeWaitQueueTurn);
+  useEffect(() => {
+    const intervalMs = hasLiveCountdown ? 1000 : 15_000;
+    const timer = window.setInterval(() => {
+      setPresenceNowTick(Date.now());
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [hasLiveCountdown]);
 
   // Sub-entity states (hydrated from Cloud Firestore, never stale browser localStorage caches)
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -1405,10 +1612,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const syncedConvertedLeadKeysRef = useRef<Set<string>>(new Set());
 
   const needsIncompleteOrdersSync =
-    currentTab === 'incomplete-orders' ||
-    currentTab === 'landing-pages' ||
-    currentTab === 'orders' ||
-    currentTab === 'confirmed-orders';
+    activeRole !== 'customer' &&
+    hasPermission(activeRole, getEffectiveRolePermissions(activeRole), 'orders.view') &&
+    (currentTab === 'incomplete-orders' ||
+      currentTab === 'landing-pages' ||
+      currentTab === 'orders' ||
+      currentTab === 'confirmed-orders');
   useEffect(() => {
     if (!currentStaff) {
       setInternalLandingPages([]);
@@ -1728,51 +1937,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     adminDataCache.enforceScope(cacheScope);
   }, [cacheScope]);
 
-  // Tab requirement flags for demand-driven data loading & scoped Firestore listeners
-  const needsLiveCustomers =
-    currentTab === 'customers' ||
-    currentTab === 'customer-performance' ||
-    currentTab === 'wishlist-activities' ||
-    currentTab === 'gmail-alerts' ||
-    currentTab === 'product-performance' ||
-    currentTab === 'reviews' ||
-    currentTab === 'reports';
-  const needsOverviewSummaryCache = currentTab === 'overview';
-  const needsLiveExpenses = currentTab === 'reports';
-  const needsLiveOtherProfits = currentTab === 'reports';
-  const needsLiveSuppliers =
-    currentTab === 'products' ||
-    currentTab === 'product-edit' ||
-    currentTab === 'dropshipping' ||
-    currentTab === 'inventory' ||
-    currentTab === 'product-performance';
-  const needsLiveSourcing =
-    currentTab === 'products' ||
-    currentTab === 'product-edit' ||
-    currentTab === 'dropshipping' ||
-    currentTab === 'product-performance';
-  const needsLiveReviews =
-    currentTab === 'reviews' ||
-    currentTab === 'performance' ||
-    currentTab === 'product-performance' ||
-    currentTab === 'customer-performance';
-  const needsLiveActivityLogs =
-    currentTab === 'logs' ||
-    currentTab === 'roles' ||
-    currentTab === 'performance' ||
-    currentTab === 'my-dashboard' ||
-    currentTab === 'orders' ||
-    currentTab === 'confirmed-orders' ||
-    currentTab === 'reviews';
-  const needsStockLogs =
-    currentTab === 'inventory' ||
-    currentTab === 'product-performance' ||
-    currentTab === 'customer-performance' ||
-    currentTab === 'reports';
-  const needsCustomerStaffNotes = currentTab === 'customer-performance';
-  const needsStaffFallback =
-    (currentTab === 'staff' || currentTab === 'roles' || currentTab === 'reports') &&
-    (!passedStaffList || passedStaffList.length === 0);
+  // Tab requirement flags for demand-driven data loading & permission-scoped Firestore listeners
+  const tabDataNeeds = resolveAdminTabDataNeeds({
+    currentTab,
+    activeRole,
+    effectivePermissions: getEffectiveRolePermissions(activeRole),
+    hasPassedStaffList: Boolean(passedStaffList && passedStaffList.length > 0),
+  });
+  const {
+    canViewCustomersPerm,
+    canViewSuppliersPerm,
+    canViewFinancialDocsPerm,
+    canViewStockLogsPerm,
+    needsLiveCustomers,
+    needsOverviewSummaryCache,
+    needsOverviewCustomerCache,
+    needsOverviewFinancialCache,
+    needsLiveExpenses,
+    needsLiveOtherProfits,
+    needsLiveSuppliers,
+    needsLiveSourcing,
+    needsLiveReviews,
+    needsLiveActivityLogs,
+    needsStockLogs,
+    needsCustomerStaffNotes,
+    needsStaffFallback,
+  } = tabDataNeeds;
 
   // 1. Deferred non-blocking header notifications (never blocks initial Dashboard render)
   useEffect(() => {
@@ -1810,28 +2000,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     };
   }, [cacheScope, needsStaffFallback]);
 
-  // 3. Overview non-blocking cached KPI hydration (server customer count via getCountFromServer, expenses, otherProfits)
-  // Avoids downloading the entire customers collection or opening 7+ heavy real-time listeners on initial Dashboard login
+  // 3. Overview non-blocking cached KPI hydration (permission-scoped: customers/expenses/otherProfits only if role permits)
+  // Avoids downloading unauthorized collections or opening unnecessary real-time listeners on initial Dashboard login
   useEffect(() => {
     if (!needsOverviewSummaryCache) return;
     let isMounted = true;
 
-    const cachedCust = adminDataCache.get<CustomerRecord[]>(cacheScope, 'customers');
-    if (cachedCust?.data) setCustomers(cachedCust.data);
-    const cachedExp = adminDataCache.get<ExpenseRecord[]>(cacheScope, 'expenses');
-    if (cachedExp?.data) setExpenses(cachedExp.data);
-    const cachedProfits = adminDataCache.get<OtherProfitRecord[]>(cacheScope, 'otherProfits');
-    if (cachedProfits?.data) setOtherProfits(cachedProfits.data);
+    const cachedCust = needsOverviewCustomerCache
+      ? adminDataCache.get<CustomerRecord[]>(cacheScope, 'customers')
+      : null;
+    if (needsOverviewCustomerCache && cachedCust?.data) {
+      setCustomers(cachedCust.data);
+    } else if (!canViewCustomersPerm) {
+      setCustomers([]);
+      setTotalCustomersCount(null);
+    }
+
+    const cachedExp = needsOverviewFinancialCache
+      ? adminDataCache.get<ExpenseRecord[]>(cacheScope, 'expenses')
+      : null;
+    if (needsOverviewFinancialCache && cachedExp?.data) {
+      setExpenses(cachedExp.data);
+    } else if (!canViewFinancialDocsPerm) {
+      setExpenses([]);
+    }
+
+    const cachedProfits = needsOverviewFinancialCache
+      ? adminDataCache.get<OtherProfitRecord[]>(cacheScope, 'otherProfits')
+      : null;
+    if (needsOverviewFinancialCache && cachedProfits?.data) {
+      setOtherProfits(cachedProfits.data);
+    } else if (!canViewFinancialDocsPerm) {
+      setOtherProfits([]);
+    }
 
     const timer = window.setTimeout(() => {
-      Promise.all([
-        getCollectionTotalCount(getEnvCollectionName('customers'), 'customers', cacheScope, 120_000)
-          .then((count) => {
-            if (isMounted && count !== null) setTotalCustomersCount(count);
-          })
-          .catch(() => {}),
-        !cachedCust?.data
-          ? adminDataCache
+      const tasks: Promise<unknown>[] = [];
+      if (needsOverviewCustomerCache) {
+        tasks.push(
+          getCollectionTotalCount(getEnvCollectionName('customers'), 'customers', cacheScope, 120_000)
+            .then((count) => {
+              if (isMounted && count !== null) setTotalCustomersCount(count);
+            })
+            .catch(() => {})
+        );
+        if (!cachedCust?.data) {
+          tasks.push(
+            adminDataCache
               .getOrFetch(cacheScope, 'customers', () => getCustomersFromDB(), 120_000)
               .then((dbCustomers) => {
                 if (isMounted && dbCustomers && dbCustomers.length > 0) {
@@ -1839,41 +2054,56 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 }
               })
               .catch(() => {})
-          : Promise.resolve(),
-        adminDataCache
-          .getOrFetch(
-            cacheScope,
-            'expenses',
-            async () => (await getExpensesFromDB()).filter((e) => !isDemoExpense(e)),
-            90_000
-          )
-          .then((validExpenses) => {
-            if (isMounted && validExpenses) {
-              setExpenses(validExpenses);
-            }
-          })
-          .catch(() => {}),
-        adminDataCache
-          .getOrFetch(
-            cacheScope,
-            'otherProfits',
-            async () => (await getOtherProfitsFromDB()).filter((p) => !isDemoOtherProfit(p)),
-            90_000
-          )
-          .then((validProfits) => {
-            if (isMounted && validProfits) {
-              setOtherProfits(validProfits);
-            }
-          })
-          .catch(() => {}),
-      ]);
+          );
+        }
+      }
+      if (needsOverviewFinancialCache) {
+        tasks.push(
+          adminDataCache
+            .getOrFetch(
+              cacheScope,
+              'expenses',
+              async () => (await getExpensesFromDB()).filter((e) => !isDemoExpense(e)),
+              90_000
+            )
+            .then((validExpenses) => {
+              if (isMounted && validExpenses) {
+                setExpenses(validExpenses);
+              }
+            })
+            .catch(() => {}),
+          adminDataCache
+            .getOrFetch(
+              cacheScope,
+              'otherProfits',
+              async () => (await getOtherProfitsFromDB()).filter((p) => !isDemoOtherProfit(p)),
+              90_000
+            )
+            .then((validProfits) => {
+              if (isMounted && validProfits) {
+                setOtherProfits(validProfits);
+              }
+            })
+            .catch(() => {})
+        );
+      }
+      if (tasks.length > 0) {
+        Promise.all(tasks);
+      }
     }, 250);
 
     return () => {
       isMounted = false;
       window.clearTimeout(timer);
     };
-  }, [cacheScope, needsOverviewSummaryCache]);
+  }, [
+    cacheScope,
+    needsOverviewSummaryCache,
+    needsOverviewCustomerCache,
+    needsOverviewFinancialCache,
+    canViewCustomersPerm,
+    canViewFinancialDocsPerm,
+  ]);
 
   // 4. Tab-Demand Live Customers Listener (customers, wishlist-activities, gmail-alerts)
   const phoneIdentityMigrationRanRef = useRef<string | null>(null);
@@ -1957,7 +2187,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   // 5. Tab-Demand Live Expenses Listener (costs, reports)
   useEffect(() => {
-    if (!needsLiveExpenses) return;
+    if (!needsLiveExpenses) {
+      if (!canViewFinancialDocsPerm) setExpenses([]);
+      return;
+    }
     let isMounted = true;
     let snapshotReceived = false;
 
@@ -1996,11 +2229,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.clearTimeout(fallbackTimer);
       unsubscribe();
     };
-  }, [cacheScope, needsLiveExpenses]);
+  }, [cacheScope, needsLiveExpenses, canViewFinancialDocsPerm]);
 
   // 6. Tab-Demand Live Other Profits Listener (costs)
   useEffect(() => {
-    if (!needsLiveOtherProfits) return;
+    if (!needsLiveOtherProfits) {
+      if (!canViewFinancialDocsPerm) setOtherProfits([]);
+      return;
+    }
     let isMounted = true;
     let snapshotReceived = false;
 
@@ -2039,11 +2275,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.clearTimeout(fallbackTimer);
       unsubscribe();
     };
-  }, [cacheScope, needsLiveOtherProfits]);
+  }, [cacheScope, needsLiveOtherProfits, canViewFinancialDocsPerm]);
 
   // 7. Tab-Demand Live Suppliers Listener (products, dropshipping)
   useEffect(() => {
-    if (!needsLiveSuppliers) return;
+    if (!needsLiveSuppliers) {
+      if (!canViewSuppliersPerm) setSuppliers([]);
+      return;
+    }
     let isMounted = true;
     let snapshotReceived = false;
 
@@ -2076,11 +2315,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.clearTimeout(fallbackTimer);
       unsubscribe();
     };
-  }, [cacheScope, needsLiveSuppliers]);
+  }, [cacheScope, needsLiveSuppliers, canViewSuppliersPerm]);
 
   // 8. Tab-Demand Live Sourcing Locations Listener (dropshipping only)
   useEffect(() => {
-    if (!needsLiveSourcing) return;
+    if (!needsLiveSourcing) {
+      if (!canViewSuppliersPerm) setSourcingLocations([]);
+      return;
+    }
     let isMounted = true;
     let snapshotReceived = false;
 
@@ -2113,7 +2355,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.clearTimeout(fallbackTimer);
       unsubscribe();
     };
-  }, [cacheScope, needsLiveSourcing]);
+  }, [cacheScope, needsLiveSourcing, canViewSuppliersPerm]);
 
   // 9. Tab-Demand Live Reviews Listener (reviews, performance)
   useEffect(() => {
@@ -2276,6 +2518,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   useEffect(() => {
     let isMounted = true;
     const handleStockLogsUpdated = () => {
+      if (!canViewStockLogsPerm) return;
       adminDataCache.invalidateCollection(cacheScope, 'stockLogs');
       getStockLogsFromDB()
         .then((dbStockLogs) => {
@@ -2302,7 +2545,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       isMounted = false;
       window.removeEventListener('kenax_stock_logs_updated', handleStockLogsUpdated);
     };
-  }, [cacheScope, needsStockLogs]);
+  }, [cacheScope, needsStockLogs, canViewStockLogsPerm]);
 
   // Centralized Audit Logger
   const recordAuditLog = (
@@ -2719,7 +2962,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
     }
 
-    const updatedProduct: Product = {
+    const updatedProduct: Product = reconcileProductStockFields({
       ...prod,
       stock: newStock,
       lastStockUpdatedAt: nowISO,
@@ -2748,7 +2991,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             lostStock: (Number(prod.lostStock) || 0) + details.lostDelta,
           }
         : {}),
-    };
+    });
 
     onUpdateProduct(updatedProduct);
 
@@ -3579,12 +3822,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   // Direct Logout Handler - Clears Firebase Auth, session tokens, history trail, and in-memory admin cache completely
   const handleDirectLogout = () => {
+    const leavingStaff = currentStaff;
     adminDataCache.clearAll();
     setCurrentStaff(null);
     setAuthenticatedStaff(null);
-    signOutStaffAuth().catch(() => {
-      clearStaffSession();
-    });
+    markStaffOfflineNow(leavingStaff)
+      .catch(() => {})
+      .finally(() => {
+        signOutStaffAuth().catch(() => {
+          clearStaffSession();
+        });
+      });
     setIsLoginModalOpen(false);
     clearAdminSessionHistoryTrail('/');
 
@@ -3738,6 +3986,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           onOpenCustomer={(customerKey) => {
             openCustomerPerformancePage(customerKey);
           }}
+          liveTeamPresence={liveTeamPresence}
         />
 
         {/* Tab Body (extra bottom padding on mobile so fixed bottom nav never covers content) */}
@@ -3822,6 +4071,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 orders={orders}
                 products={products}
                 staffList={staffList}
+                liveTeamPresence={liveTeamPresence}
+                allOrderPresencesMap={allOrderPresencesMap}
+                presenceNowTick={presenceNowTick}
+                liveNewOrdersCount={liveNewOrdersCount}
+                onDismissLiveNewOrders={() => setLiveNewOrdersCount(0)}
                 isLoading={ordersLoaded === false}
               initialScope={currentTab === 'confirmed-orders' ? 'confirmed' : 'pending'}
               isConfirmedOrdersTab={currentTab === 'confirmed-orders'}
@@ -3981,14 +4235,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 setPendingOpenOrderId(orderId);
                 navigateAdminTab('orders', { extraParams: { orderId, orderMode: 'view' } });
               }}
-            />
-          )}
-
-          {currentTab === 'sales-pop' && (
-            <AdminSalesPop
-              products={products}
-              orders={orders}
-              onRecordAudit={recordAuditLog}
             />
           )}
 
@@ -4339,6 +4585,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               currentStaff={currentStaff}
               onSaveLandingPage={async (page) => {
                 const saved = await saveLandingPageToDB(page);
+                if (onLandingPageSaved) {
+                  onLandingPageSaved(saved);
+                } else if (!hasParentLandingPagesSync) {
+                  setInternalLandingPages((prev) =>
+                    prev.some((p) => p.id === saved.id)
+                      ? prev.map((p) => (p.id === saved.id ? saved : p))
+                      : [saved, ...prev]
+                  );
+                }
                 recordAuditLog(
                   'Landing Page Saved',
                   'landing_pages',
@@ -4349,6 +4604,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               }}
               onDeleteLandingPage={async (pageId) => {
                 await deleteLandingPageFromDB(pageId);
+                if (onLandingPageDeleted) {
+                  onLandingPageDeleted(pageId);
+                } else if (!hasParentLandingPagesSync) {
+                  setInternalLandingPages((prev) => prev.filter((p) => p.id !== pageId));
+                }
                 recordAuditLog(
                   'Landing Page Deleted',
                   'landing_pages',
@@ -4356,6 +4616,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   `Deleted landing page ${pageId}`
                 );
               }}
+              onOpenInStore={onOpenLandingPageInStore}
               onCreateStoreProduct={async (prod) => {
                 await Promise.resolve(onAddProduct(prod));
                 recordAuditLog(
@@ -4558,6 +4819,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   'settings',
                   'Categories',
                   `Set hideEmptyCategoriesInStorefront=${next}`
+                );
+              }}
+              categoryAutoMoveEnabled={Boolean(settings.categoryAutoMoveEnabled)}
+              categoryAutoMoveDurationSec={settings.categoryAutoMoveDurationSec}
+              onToggleCategoryAutoMove={(enabled) => {
+                onUpdateSettings({
+                  ...settings,
+                  categoryAutoMoveEnabled: enabled,
+                });
+                recordAuditLog(
+                  'Category Auto-Move Toggle',
+                  'settings',
+                  'Storefront Categories',
+                  `Set categoryAutoMoveEnabled=${enabled}`
+                );
+              }}
+              onChangeCategoryAutoMoveDuration={(durationSec) => {
+                onUpdateSettings({
+                  ...settings,
+                  categoryAutoMoveDurationSec: durationSec,
+                });
+                recordAuditLog(
+                  'Category Auto-Move Duration Updated',
+                  'settings',
+                  'Storefront Categories',
+                  `Set categoryAutoMoveDurationSec=${durationSec}s`
                 );
               }}
               currentRole={activeRole}
@@ -4904,6 +5191,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   recordAuditLog('Coupon Deleted', 'coupons', cpn.code, `Deleted promo coupon ${cpn.code}`);
                 }
               }}
+              onRecordAudit={recordAuditLog}
             />
           )}
 
@@ -5042,6 +5330,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               activityLogs={activityLogs}
               currentRole={activeRole}
               currentStaff={currentStaff}
+              liveTeamPresence={liveTeamPresence}
+              presenceNowTick={presenceNowTick}
             />
           )}
 
@@ -5538,6 +5828,144 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {currentTab === 'delivery' || currentTab === 'courier-khata'
                   ? 'ছেড়ে যান'
                   : 'বেরিয়ে যান'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global Data-Layer Order Lock Error Notice */}
+      {lockErrorToast && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[75] w-[calc(100%-24px)] max-w-md pointer-events-auto">
+          <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#FFF9EC] border border-[#F2A007] shadow-lg text-slate-900">
+            <span className="text-xs sm:text-sm font-bold leading-snug">{lockErrorToast}</span>
+            <button
+              type="button"
+              onClick={() => setLockErrorToast(null)}
+              className="shrink-0 text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
+            >
+              বন্ধ
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Global Waiting Queue Notification ("অর্ডার #KB-XXXXXX এখন ফাঁকা" + one-tap "ঢুকুন") */}
+      {activeWaitQueueTurn && (
+        <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-[72] w-[calc(100%-24px)] max-w-sm">
+          <div className="bg-white rounded-2xl border border-[#0F766E]/30 shadow-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-extrabold text-slate-900">
+                অর্ডার #{activeWaitQueueTurn.orderLabel} এখন ফাঁকা
+              </div>
+              <span className="shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#FFF9EC] text-[#0F766E] border border-[#F2A007]/40">
+                {toBanglaDigits(activeWaitQueueTurn.remainingSec)} সে.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = activeWaitQueueTurn.orderId;
+                  setPendingOpenOrderId(targetId);
+                  navigateAdminTab('orders', {
+                    extraParams: { orderId: targetId, orderMode: 'view' },
+                  });
+                }}
+                className="flex-1 min-h-[40px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white text-xs font-bold shadow-xs transition cursor-pointer"
+              >
+                ঢুকুন
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentStaff?.id) {
+                    leaveOrderWaitQueue(activeWaitQueueTurn.orderId, currentStaff.id).catch(() => {});
+                  }
+                }}
+                className="min-h-[40px] px-3 rounded-xl bg-[#FFF9EC] hover:bg-amber-50 border border-[#0F766E]/40 text-[#0F766E] text-xs font-bold transition cursor-pointer"
+              >
+                বাদ দিন
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global Incoming Takeover Request Popup ("<নাম> টেকওভার চাইছেন") */}
+      {activeIncomingTakeover && currentStaff && (
+        <div className="fixed inset-0 z-[80] bg-slate-950/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h4 className="text-base font-extrabold text-slate-900">
+                  {activeIncomingTakeover.request.fromStaffName} টেকওভার চাইছেন
+                </h4>
+                <div className="mt-1 text-xs font-semibold text-slate-600">
+                  #{activeIncomingTakeover.orderLabel} •{' '}
+                  {toBanglaDigits(
+                    Math.max(
+                      1,
+                      Math.ceil(
+                        (Date.parse(activeIncomingTakeover.request.expiresAt) - presenceNowTick) /
+                          1000
+                      )
+                    )
+                  )}{' '}
+                  সে.
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2.5">
+              <button
+                type="button"
+                disabled={takeoverRespondingOrderId === activeIncomingTakeover.orderId}
+                onClick={async () => {
+                  setTakeoverRespondingOrderId(activeIncomingTakeover.orderId);
+                  try {
+                    await respondToTakeoverRequest(
+                      activeIncomingTakeover.orderId,
+                      {
+                        staffId: currentStaff.id,
+                        staffName: currentStaff.name || currentStaff.email || 'Staff',
+                        staffRole: String(currentStaff.role || currentRole || 'moderator'),
+                        avatar: currentStaff.avatar,
+                        sessionId: `portal-${currentStaff.id}`,
+                      },
+                      'accept'
+                    );
+                  } finally {
+                    setTakeoverRespondingOrderId(null);
+                  }
+                }}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white text-sm font-bold shadow-xs transition disabled:opacity-50 cursor-pointer"
+              >
+                ছেড়ে দিন
+              </button>
+              <button
+                type="button"
+                disabled={takeoverRespondingOrderId === activeIncomingTakeover.orderId}
+                onClick={async () => {
+                  setTakeoverRespondingOrderId(activeIncomingTakeover.orderId);
+                  try {
+                    await respondToTakeoverRequest(
+                      activeIncomingTakeover.orderId,
+                      {
+                        staffId: currentStaff.id,
+                        staffName: currentStaff.name || currentStaff.email || 'Staff',
+                        staffRole: String(currentStaff.role || currentRole || 'moderator'),
+                        avatar: currentStaff.avatar,
+                        sessionId: `portal-${currentStaff.id}`,
+                      },
+                      'decline'
+                    );
+                  } finally {
+                    setTakeoverRespondingOrderId(null);
+                  }
+                }}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[#FFF9EC] hover:bg-amber-50 border border-[#0F766E] text-[#0F766E] text-sm font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                আরেকটু সময় দিন
               </button>
             </div>
           </div>

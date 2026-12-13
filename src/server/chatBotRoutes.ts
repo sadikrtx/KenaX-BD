@@ -17,6 +17,7 @@ import {
   resolveStoreProfileChannels,
 } from '../lib/chatBotBrainEngine.ts';
 import { evaluateChatBotRules } from '../lib/chatBotRuleMatcher.ts';
+import { getProductTotalStock } from '../utils/stockUtils.ts';
 import { DEFAULT_CHATBOT_RULES } from '../data/defaultChatBotRules.ts';
 import type {
   AiBrainConfig,
@@ -825,13 +826,14 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           const catalogContext = liveCatalog
             .slice(0, 40)
             .map((p) => {
+              const liveQty = getProductTotalStock(p);
               const stockInfo = showExactStock
-                ? `${p.stock} pcs`
-                : Number(p.stock || 0) <= 0
-                  ? 'শেষ'
-                  : Number(p.stock || 0) <= Number(p.lowStockThreshold || 5)
+                ? `${liveQty} pcs`
+                : liveQty <= 0
+                  ? 'স্টকে নেই'
+                  : liveQty <= Number(p.lowStockThreshold || 5)
                     ? 'কম আছে'
-                    : 'আছে';
+                    : 'ইন স্টক';
               return `- ${p.name}${p.banglaName ? ` (${p.banglaName})` : ''} | ৳${p.price} | স্টক: ${stockInfo} | ক্যাটাগরি: ${p.category}`;
             })
             .join('\n');

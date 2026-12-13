@@ -1,5 +1,20 @@
 [
   {
+    "staffId": "staff-super-2",
+    "staffName": "Super Admin",
+    "staffEmail": "sadikrtx3060@gmail.com",
+    "staffRole": "super_admin",
+    "action": "Integration Test Failed",
+    "module": "Integration",
+    "targetId": "whatsapp",
+    "entityType": "integration",
+    "entityId": "whatsapp",
+    "source": "admin",
+    "details": "WhatsApp পরীক্ষা ব্যর্থ: Phone Number ID, WABA ID এবং Permanent Access Token প্রয়োজন।",
+    "id": "act-1797078491427-03x87",
+    "timestamp": "2026-12-12T12:28:11.427Z"
+  },
+  {
     "staffId": "staff-1",
     "staffName": "Test Super Admin",
     "staffRole": "super_admin",

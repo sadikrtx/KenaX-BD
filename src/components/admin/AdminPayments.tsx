@@ -16,6 +16,7 @@ import {
   Lock,
   MapPin,
   Package,
+  Receipt,
   RotateCcw,
   Search,
   TrendingUp,
@@ -55,6 +56,8 @@ import {
   executeSingleCodCollect,
 } from '../../lib/codCollectionService';
 import { CodPaymentsSkeleton } from '../PageSkeletons';
+import { useLanguage } from '../../context/LanguageContext';
+import { printCodCollectionReceipt } from '../../utils/premiumPdfTemplate';
 
 export interface AdminPaymentsProps {
   orders: Order[];
@@ -217,11 +220,28 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
   currentRole = 'moderator',
   currentStaff = null,
   effectivePermissions,
+  settings,
   onSelectTab,
   onOpenCourierKhata,
   isLoading = false,
 }) => {
+  const { language } = useLanguage();
+  const pdfLang = language === 'en' ? 'en' : 'bn';
   const todayYmd = useMemo(() => getTodayDhakaKey(), []);
+
+  const handleDownloadCodReceipt = useCallback(
+    (order: Order, ledger: OrderCodLedger, entry?: CodCollectionEntry | null) => {
+      printCodCollectionReceipt({
+        order,
+        ledger,
+        entry,
+        settings,
+        products,
+        language: pdfLang,
+      });
+    },
+    [settings, products, pdfLang]
+  );
 
   const handleOpenCourierKhata = useCallback(
     (courierKey?: string) => {
@@ -1798,6 +1818,20 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
                               <Eye className="w-3.5 h-3.5" />
                             </button>
 
+                            {ledger.collectedAmount > 0 && (
+                              <button
+                                type="button"
+                                data-testid={`cod-receipt-btn-${order.id}`}
+                                onClick={() => handleDownloadCodReceipt(order, ledger)}
+                                title={pdfLang === 'en' ? 'Download COD Receipt' : 'COD রসিদ ডাউনলোড'}
+                                aria-label={`অর্ডার #${order.id} রসিদ ডাউনলোড`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-[#0F766E]/30 bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-300 hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                                <span>{pdfLang === 'en' ? 'Receipt' : 'রসিদ'}</span>
+                              </button>
+                            )}
+
                             {canCollectCod && ledger.isCollectable && (
                               <button
                                 type="button"
@@ -1968,6 +2002,16 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
                         <Eye className="w-3.5 h-3.5" />
                         বিস্তারিত
                       </button>
+                      {ledger.collectedAmount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadCodReceipt(order, ledger)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-[#0F766E]/30 bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-300"
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          <span>{pdfLang === 'en' ? 'Receipt' : 'রসিদ'}</span>
+                        </button>
+                      )}
                       {canCollectCod && ledger.isCollectable && (
                         <button
                           type="button"
@@ -2656,19 +2700,31 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
                             </div>
                           )}
 
-                          {!isRev && !wasReversed && canCollectCod && (
-                            <div className="pt-1 flex justify-end">
+                          {!isRev && !wasReversed && (
+                            <div className="pt-1 flex items-center justify-end gap-1.5 flex-wrap">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setDetailOrderId(null);
-                                  openReversalDialog(detailRow, entry);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-rose-700 border border-rose-300 hover:bg-rose-50 cursor-pointer"
+                                onClick={() =>
+                                  handleDownloadCodReceipt(detailRow.order, detailRow.ledger, entry)
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-[#0F766E] border border-[#0F766E]/30 bg-[#FFF9EC] hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
                               >
-                                <RotateCcw className="w-3 h-3" />
-                                আদায় বাতিল করুন
+                                <Receipt className="w-3 h-3" />
+                                {pdfLang === 'en' ? 'Download Receipt' : 'রসিদ ডাউনলোড'}
                               </button>
+                              {canCollectCod && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDetailOrderId(null);
+                                    openReversalDialog(detailRow, entry);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-rose-700 border border-rose-300 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  আদায় বাতিল করুন
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -2697,7 +2753,19 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
                 <span />
               )}
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {detailRow.ledger.collectedAmount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadCodReceipt(detailRow.order, detailRow.ledger)
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold border border-[#0F766E]/30 bg-[#FFF9EC] text-[#0F766E] hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>{pdfLang === 'en' ? 'Download Receipt' : 'রসিদ ডাউনলোড'}</span>
+                  </button>
+                )}
                 {canCollectCod && detailRow.ledger.isCollectable && (
                   <button
                     type="button"

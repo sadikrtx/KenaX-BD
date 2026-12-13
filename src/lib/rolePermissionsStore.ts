@@ -202,5 +202,5 @@ export function subscribeToRolePermissions(
     } catch {
       return () => {};
     }
-  });
+  }, { minStaffLevel: 'moderator' });
 }

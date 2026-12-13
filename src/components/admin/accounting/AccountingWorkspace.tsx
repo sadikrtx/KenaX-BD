@@ -474,6 +474,7 @@ export const AccountingWorkspace: React.FC<AccountingWorkspaceProps> = ({
   const handlePrintSummary = () => {
     printAccountingPeriodSummary({
       storeName: settings?.siteName || 'KenaX BD',
+      settings,
       range,
       activeRuleName: activeRule.name,
       totalInvestment: totalNetInvestment,
@@ -490,6 +491,7 @@ export const AccountingWorkspace: React.FC<AccountingWorkspaceProps> = ({
   const handlePrintMonthlyStatement = () => {
     printAccountingMonthlyStatement({
       storeName: settings?.siteName || 'KenaX BD',
+      settings,
       range,
       statement: monthlyStatement,
     });

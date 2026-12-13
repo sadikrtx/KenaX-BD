@@ -63,6 +63,13 @@ import { useHistoryModal } from '../../../utils/navigationHistory';
 import { CategoryModalContext, CategoryNodeModal } from './CategoryNodeModal';
 import { CategoryDeleteDialog } from './CategoryDeleteDialog';
 import { useTouchSiblingDrag } from './useTouchSiblingDrag';
+import {
+  CATEGORY_AUTO_MOVE_PRESETS,
+  DEFAULT_CATEGORY_AUTO_MOVE_DURATION_SEC,
+  MAX_CATEGORY_AUTO_MOVE_DURATION_SEC,
+  MIN_CATEGORY_AUTO_MOVE_DURATION_SEC,
+  normalizeCategoryAutoMoveDuration,
+} from '../../../utils/categoryCarouselSettings';
 
 const SESSION_VIEW_KEY = 'kenax_admin_categories_view_mode';
 const EXPANDED_NODES_STORAGE_KEY = 'kenax_admin_categories_expanded_ids_v1';
@@ -84,6 +91,10 @@ export interface CategoriesWorkspaceProps {
   ) => void;
   hideEmptyCategoriesInStorefront?: boolean;
   onToggleHideEmptyInStorefront?: (next: boolean) => void;
+  categoryAutoMoveEnabled?: boolean;
+  categoryAutoMoveDurationSec?: number;
+  onToggleCategoryAutoMove?: (enabled: boolean) => void;
+  onChangeCategoryAutoMoveDuration?: (durationSec: number) => void;
   currentRole: UserRole;
   currentStaff: StaffUser | null;
 }
@@ -328,6 +339,10 @@ export const CategoriesWorkspace: React.FC<CategoriesWorkspaceProps> = ({
   onReassignProductsCategory,
   hideEmptyCategoriesInStorefront = false,
   onToggleHideEmptyInStorefront,
+  categoryAutoMoveEnabled = false,
+  categoryAutoMoveDurationSec = DEFAULT_CATEGORY_AUTO_MOVE_DURATION_SEC,
+  onToggleCategoryAutoMove,
+  onChangeCategoryAutoMoveDuration,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
@@ -350,6 +365,15 @@ export const CategoriesWorkspace: React.FC<CategoriesWorkspaceProps> = ({
   useEffect(() => {
     setGlobalDisplayStyle(categoryDisplayStyle);
   }, [categoryDisplayStyle]);
+
+  const normalizedAutoMoveDuration = normalizeCategoryAutoMoveDuration(categoryAutoMoveDurationSec);
+  const [draftAutoMoveDuration, setDraftAutoMoveDuration] = useState<number>(
+    normalizedAutoMoveDuration
+  );
+
+  useEffect(() => {
+    setDraftAutoMoveDuration(normalizedAutoMoveDuration);
+  }, [normalizedAutoMoveDuration]);
 
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -489,6 +513,38 @@ export const CategoriesWorkspace: React.FC<CategoriesWorkspaceProps> = ({
       );
     },
     [onChangeCategoryDisplayStyle, isBn, showToast]
+  );
+
+  const handleToggleAutoMove = useCallback(
+    (nextEnabled: boolean) => {
+      if (!onToggleCategoryAutoMove) return;
+      onToggleCategoryAutoMove(nextEnabled);
+      showToast(
+        nextEnabled
+          ? isBn
+            ? 'স্টোরফ্রন্ট ক্যাটাগরি অটো মুভিং চালু হয়েছে'
+            : 'Category auto-move enabled'
+          : isBn
+          ? 'স্টোরফ্রন্ট ক্যাটাগরি অটো মুভিং বন্ধ করা হয়েছে'
+          : 'Category auto-move disabled'
+      );
+    },
+    [onToggleCategoryAutoMove, isBn, showToast]
+  );
+
+  const commitAutoMoveDuration = useCallback(
+    (nextDuration: number) => {
+      const safe = normalizeCategoryAutoMoveDuration(nextDuration);
+      setDraftAutoMoveDuration(safe);
+      if (!onChangeCategoryAutoMoveDuration || safe === normalizedAutoMoveDuration) return;
+      onChangeCategoryAutoMoveDuration(safe);
+      showToast(
+        isBn
+          ? `অটো মুভিং ডিউরেশন ${formatCount(safe, true)} সেকেন্ড সেট হয়েছে`
+          : `Auto-move duration set to ${safe}s`
+      );
+    },
+    [onChangeCategoryAutoMoveDuration, normalizedAutoMoveDuration, isBn, showToast]
   );
 
   // Single-source-of-truth recursive taxonomy tree + counts + orphan check
@@ -1805,31 +1861,151 @@ export const CategoriesWorkspace: React.FC<CategoriesWorkspaceProps> = ({
               </div>
             </div>
 
-            {onToggleHideEmptyInStorefront && (
-              <div className="pt-2.5 border-t border-[#EFE9DC] dark:border-[#2A2620] flex items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  {isBn
-                    ? 'খালি ক্যাটাগরি স্টোরফ্রন্টে লুকান'
-                    : 'Hide empty categories on storefront'}
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={Boolean(hideEmptyCategoriesInStorefront)}
-                  data-testid="toggle-hide-empty-categories"
-                  onClick={() => onToggleHideEmptyInStorefront(!hideEmptyCategoriesInStorefront)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-                    hideEmptyCategoriesInStorefront
-                      ? 'bg-[#0F766E] border-[#0F766E]'
-                      : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
-                  }`}
+            {(onToggleHideEmptyInStorefront || onToggleCategoryAutoMove) && (
+              <div className="pt-2.5 border-t border-[#EFE9DC] dark:border-[#2A2620] space-y-2.5">
+                <div
+                  className={`grid grid-cols-1 ${
+                    onToggleHideEmptyInStorefront && onToggleCategoryAutoMove
+                      ? 'md:grid-cols-2 md:divide-x md:divide-[#EFE9DC] dark:md:divide-[#2A2620]'
+                      : ''
+                  } gap-2.5 md:gap-0`}
                 >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                      hideEmptyCategoriesInStorefront ? 'translate-x-5.5' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
+                  {onToggleHideEmptyInStorefront && (
+                    <div
+                      className={`flex items-center justify-between gap-3 ${
+                        onToggleCategoryAutoMove ? 'md:pr-4' : ''
+                      }`}
+                    >
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        {isBn
+                          ? 'খালি ক্যাটাগরি স্টোরফ্রন্টে লুকান'
+                          : 'Hide empty categories on storefront'}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(hideEmptyCategoriesInStorefront)}
+                        data-testid="toggle-hide-empty-categories"
+                        onClick={() =>
+                          onToggleHideEmptyInStorefront(!hideEmptyCategoriesInStorefront)
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                          hideEmptyCategoriesInStorefront
+                            ? 'bg-[#0F766E] border-[#0F766E]'
+                            : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                            hideEmptyCategoriesInStorefront ? 'translate-x-5.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
+
+                  {onToggleCategoryAutoMove && (
+                    <div
+                      className={`flex items-center justify-between gap-3 ${
+                        onToggleHideEmptyInStorefront ? 'md:pl-4' : ''
+                      }`}
+                    >
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        {isBn ? 'ক্যাটাগরি অটো মুভিং' : 'Category auto-moving'}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(categoryAutoMoveEnabled)}
+                        data-testid="toggle-category-auto-move"
+                        onClick={() => handleToggleAutoMove(!categoryAutoMoveEnabled)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                          categoryAutoMoveEnabled
+                            ? 'bg-[#0F766E] border-[#0F766E]'
+                            : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                            categoryAutoMoveEnabled ? 'translate-x-5.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {categoryAutoMoveEnabled && onChangeCategoryAutoMoveDuration && (
+                  <div
+                    data-testid="category-auto-move-duration-controls"
+                    className="pt-2.5 border-t border-[#EFE9DC] dark:border-[#2A2620] flex flex-col lg:flex-row lg:items-center gap-2.5 lg:gap-4"
+                  >
+                    <div className="flex items-center justify-between lg:justify-start gap-2.5 shrink-0">
+                      <label
+                        htmlFor="category-auto-move-duration-range"
+                        className="text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                      >
+                        {isBn ? 'মুভিং ডিউরেশন' : 'Move duration'}
+                      </label>
+                      <span
+                        data-testid="category-auto-move-duration-value"
+                        className="text-xs font-bold text-[#0F766E] dark:text-[#5EEAD4] tabular-nums whitespace-nowrap"
+                      >
+                        {isBn
+                          ? `${formatCount(draftAutoMoveDuration, true)} সেকেন্ড`
+                          : `${draftAutoMoveDuration}s`}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {isBn ? 'দ্রুত' : 'Fast'}
+                      </span>
+                      <input
+                        id="category-auto-move-duration-range"
+                        type="range"
+                        min={MIN_CATEGORY_AUTO_MOVE_DURATION_SEC}
+                        max={MAX_CATEGORY_AUTO_MOVE_DURATION_SEC}
+                        step={2}
+                        value={draftAutoMoveDuration}
+                        onChange={(e) => setDraftAutoMoveDuration(Number(e.target.value))}
+                        onPointerUp={(e) => commitAutoMoveDuration(Number(e.currentTarget.value))}
+                        onKeyUp={(e) => commitAutoMoveDuration(Number(e.currentTarget.value))}
+                        onBlur={(e) => commitAutoMoveDuration(Number(e.currentTarget.value))}
+                        aria-label={isBn ? 'অটো মুভিং ডিউরেশন সেকেন্ড' : 'Auto-move duration seconds'}
+                        className="flex-1 h-1.5 rounded-lg bg-[#E6DFD1] dark:bg-[#342F28] accent-[#0F766E] cursor-pointer"
+                      />
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {isBn ? 'ধীর' : 'Slow'}
+                      </span>
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label={isBn ? 'গতি প্রিসেট' : 'Speed presets'}
+                      className="grid grid-cols-4 sm:inline-flex items-center p-1 rounded-xl bg-[#F5F0E4] dark:bg-[#26221C] border border-[#E5DEC9] dark:border-[#342F28] w-full lg:w-auto shrink-0"
+                    >
+                      {CATEGORY_AUTO_MOVE_PRESETS.map((preset) => {
+                        const active = draftAutoMoveDuration === preset.durationSec;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => commitAutoMoveDuration(preset.durationSec)}
+                            aria-pressed={active}
+                            className={`min-h-[34px] md:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              active
+                                ? 'bg-[#0F766E] text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {isBn ? preset.labelBn : preset.labelEn}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

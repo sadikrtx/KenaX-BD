@@ -1198,13 +1198,19 @@ export function computeOrderListAgeDisplay(
     textEn = hours > 0 ? `${days}d ${hours}h ago` : `${days}d ago`;
   }
 
-  // Pending escalation >24h amber, >48h red (plus Hold amber/red matching detail page)
+  // Pending escalation: > 6h yellow/amber badge, > 24h red "দেরি হচ্ছে" badge (Hold >= 24h red, else amber)
   let severity: 'normal' | 'amber' | 'red' = 'normal';
-  if (stage === 'Pending' || stage === 'Hold') {
-    const checkHours = Math.max(hoursOld, ageInfo.hoursInStage);
-    if (checkHours >= 48) {
+  if (stage === 'Pending') {
+    if (hoursOld > 24) {
       severity = 'red';
-    } else if (checkHours >= 24 || stage === 'Hold') {
+    } else if (hoursOld > 6) {
+      severity = 'amber';
+    }
+  } else if (stage === 'Hold') {
+    const checkHours = Math.max(hoursOld, ageInfo.hoursInStage);
+    if (checkHours > 24) {
+      severity = 'red';
+    } else {
       severity = 'amber';
     }
   }

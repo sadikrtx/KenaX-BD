@@ -639,7 +639,7 @@ export const Footer: React.FC<FooterProps> = React.memo(({
   return (
     <footer
       data-storefront-footer="true"
-      className="bg-white text-[#5C5A57] border-t border-[#EDE7DD] pt-8 sm:pt-12 pb-24 md:pb-10 overflow-x-hidden"
+      className="bg-white text-[#5C5A57] border-t border-[#EDE7DD] pt-8 sm:pt-12 pb-24 md:pb-10 overflow-x-clip"
     >
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">{footerNodes}</div>
     </footer>

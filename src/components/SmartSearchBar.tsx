@@ -125,7 +125,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     };
 
     document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('touchstart', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside, { passive: true });
     if (variant === 'desktop') {
       document.addEventListener('keydown', handleGlobalKeyDown);
     }

@@ -37,6 +37,8 @@ import {
 } from '../../utils/adminTabCatalog';
 import { resolveSettingsAreaPermissions } from '../../utils/settingsRelocation';
 import { toBanglaDigits } from '../../utils/orderStatusMachine';
+import { IS_TEST_ENV } from '../../lib/appEnv.ts';
+import { EnvironmentBadge } from '../TestEnvironmentBanner.tsx';
 
 export type AdminTab =
   | 'overview'
@@ -468,7 +470,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
 
       {/* Sidebar Container: Fixed 3-zone column (Top fixed, Middle scrollable, Bottom pinned) */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 h-[100dvh] z-50 bg-slate-950 border-r border-slate-800 text-slate-300 flex flex-col overflow-hidden transition-[transform,width] duration-300 ease-in-out lg:translate-x-0 ${
+        className={`fixed ${IS_TEST_ENV ? 'top-9 md:top-8 h-[calc(100dvh-2.25rem)] md:h-[calc(100dvh-2rem)]' : 'top-0 h-[100dvh]'} bottom-0 left-0 z-50 bg-slate-950 border-r border-slate-800 text-slate-300 flex flex-col overflow-hidden transition-[transform,width] duration-300 ease-in-out lg:translate-x-0 ${
           isMobileOpen
             ? 'translate-x-0 w-[280px] sm:w-80 max-w-[85vw] shadow-2xl'
             : '-translate-x-full lg:translate-x-0'
@@ -484,11 +486,14 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                 : 'px-4 justify-between'
             }`}
           >
-            <div className="flex items-center justify-center min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               {isCollapsed && !isMobileOpen ? (
                 <KenaXLogo size="sm" variant="emblem" theme="dark" className="w-8 h-8" />
               ) : (
-                <KenaXLogo size="sm" variant="horizontal" theme="dark" className="h-7" />
+                <>
+                  <KenaXLogo size="sm" variant="horizontal" theme="dark" className="h-7" />
+                  <EnvironmentBadge testId="admin-sidebar-env-badge" />
+                </>
               )}
             </div>
 

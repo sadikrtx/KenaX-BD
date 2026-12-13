@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import { getFirestore, collection, doc, setDoc, getDocs, getDoc } from 'firebase/firestore';
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { collection, doc, setDoc, getDocs, getDoc } from 'firebase/firestore';
+import { getSharedFirestoreClient } from '../lib/firebaseClient.ts';
 
 export interface WhatsAppMessageRecord {
   id: string; // Meta message ID (wamid) or generated ID
@@ -604,11 +604,7 @@ function getFirestoreInstance() {
   if (whatsappFirestoreUnavailable) return null;
   if (firestoreDb) return firestoreDb;
   try {
-    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(configPath)) return null;
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-    const app = !getApps().length ? initializeApp(config) : getApp();
-    firestoreDb = getFirestore(app, config.firestoreDatabaseId || '(default)');
+    firestoreDb = getSharedFirestoreClient();
     return firestoreDb;
   } catch {
     return null;

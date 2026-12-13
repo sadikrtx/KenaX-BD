@@ -550,6 +550,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const isTouchPausedRef = useRef(false);
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const mouseDragStartXRef = useRef<number | null>(null);
@@ -618,14 +619,16 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
         : 5;
 
     const timer = window.setTimeout(() => {
-      goToNext();
+      if (!isTouchPausedRef.current) {
+        goToNext();
+      }
     }, durationSec * 1000);
 
     return () => window.clearTimeout(timer);
   }, [activeSlides.length, isPaused, currentSlide, heroRotationSeconds, goToNext]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    setIsPaused(true);
+    isTouchPausedRef.current = true;
     touchStartXRef.current = e.touches[0]?.clientX ?? null;
     touchStartYRef.current = e.touches[0]?.clientY ?? null;
   };
@@ -645,13 +648,13 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     }
     touchStartXRef.current = null;
     touchStartYRef.current = null;
-    setIsPaused(false);
+    isTouchPausedRef.current = false;
   };
 
   const handleTouchCancel = () => {
     touchStartXRef.current = null;
     touchStartYRef.current = null;
-    setIsPaused(false);
+    isTouchPausedRef.current = false;
   };
 
   const finishMouseDrag = (endX: number, endY: number) => {

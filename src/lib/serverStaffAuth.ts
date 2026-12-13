@@ -19,9 +19,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type express from 'express';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import { getAdminAuthSafe } from './firebase-admin.ts';
 import type { StaffUser, UserRole } from '../types/index.ts';
 
 const SCRYPT_PREFIX = 'scrypt:';
@@ -359,14 +357,7 @@ export function verifyServerStaffToken(token: string): SignedStaffTokenPayload |
 }
 
 function getFirebaseAdminAuthSafe() {
-  try {
-    const app = getApps().length
-      ? getApp()
-      : initializeApp({ projectId: firebaseConfig.projectId });
-    return getAuth(app);
-  } catch {
-    return null;
-  }
+  return getAdminAuthSafe();
 }
 
 export async function verifyFirebaseIdTokenSafe(

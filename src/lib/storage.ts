@@ -1,6 +1,8 @@
 /**
- * Utility for safe browser storage operations with automatic quota management.
+ * Utility for safe browser storage operations with automatic quota management
+ * and strict APP_ENV namespacing (`test:` vs `production:`).
  */
+import { APP_ENV, getEnvStorageKey } from './appEnv.ts';
 
 export function sanitizeForCache<T>(data: T, maxItems = 40): T {
   if (!data) return data;
@@ -26,8 +28,9 @@ export function sanitizeForCache<T>(data: T, maxItems = 40): T {
 }
 
 export function safeSetLocalStorage(key: string, value: string): void {
+  const namespacedKey = getEnvStorageKey(key);
   try {
-    localStorage.setItem(key, value);
+    localStorage.setItem(namespacedKey, value);
   } catch (err: any) {
     const isQuota =
       err &&
@@ -37,35 +40,35 @@ export function safeSetLocalStorage(key: string, value: string): void {
         err.code === 1014 ||
         (err as any).number === -2147024882);
 
-    console.warn(`[Storage] localStorage.setItem failed for key "${key}" (QuotaExceeded: ${Boolean(isQuota)}). Recovering...`);
+    console.warn(`[Storage] localStorage.setItem failed for key "${namespacedKey}" (QuotaExceeded: ${Boolean(isQuota)}). Recovering...`);
 
     try {
       // 1. Clear volatile non-critical caches to instantly free up space
-      localStorage.removeItem('kenax_cart_activities_cache');
-      localStorage.removeItem('kenax_activity_logs_cache');
-      localStorage.removeItem('kenax_stock_logs_cache');
-      localStorage.removeItem('kenax_notifs_cache');
+      localStorage.removeItem(getEnvStorageKey('kenax_cart_activities_cache'));
+      localStorage.removeItem(getEnvStorageKey('kenax_activity_logs_cache'));
+      localStorage.removeItem(getEnvStorageKey('kenax_stock_logs_cache'));
+      localStorage.removeItem(getEnvStorageKey('kenax_notifs_cache'));
 
       // Try re-saving
-      localStorage.setItem(key, value);
+      localStorage.setItem(namespacedKey, value);
       return;
-    } catch (e2) {
+    } catch {
       // 2. If it still fails, sanitize the value by stripping large base64 strings and truncating long arrays
       try {
         const parsed = JSON.parse(value);
         const sanitized = sanitizeForCache(parsed, 30);
-        localStorage.setItem(key, JSON.stringify(sanitized));
+        localStorage.setItem(namespacedKey, JSON.stringify(sanitized));
         return;
-      } catch (e3) {
+      } catch {
         // 3. If still failing, also clear older caches
         try {
-          localStorage.removeItem('kenax_orders_cache');
-          localStorage.removeItem('kenax_customers_cache');
+          localStorage.removeItem(getEnvStorageKey('kenax_orders_cache'));
+          localStorage.removeItem(getEnvStorageKey('kenax_customers_cache'));
           const parsed = JSON.parse(value);
           const sanitized = sanitizeForCache(parsed, 15);
-          localStorage.setItem(key, JSON.stringify(sanitized));
+          localStorage.setItem(namespacedKey, JSON.stringify(sanitized));
         } catch {
-          console.warn(`[Storage] Could not persist "${key}" in localStorage. State remains active in memory.`);
+          console.warn(`[Storage] Could not persist "${namespacedKey}" in localStorage. State remains active in memory.`);
         }
       }
     }
@@ -83,7 +86,7 @@ export function safeSetCartActivitiesCache(_activities: any[]): void {
 // ----------------------------------------------------
 // INDEXEDDB MULTI-GIGABYTE MEDIA & IMAGE STORE
 // ----------------------------------------------------
-const IDB_NAME = 'kenax_db_store';
+const IDB_NAME = `kenax_db_store_${APP_ENV}`;
 const IDB_VERSION = 1;
 const IDB_STORE_NAME = 'media_keyval';
 

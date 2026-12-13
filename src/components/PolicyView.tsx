@@ -340,7 +340,7 @@ export const PolicyView: React.FC<PolicyViewProps> = ({
   return (
     <div
       data-testid={`storefront-policy-page-${activePolicy.slug}`}
-      className="min-h-screen bg-slate-50 pb-20 overflow-x-hidden"
+      className="min-h-screen bg-slate-50 pb-20 overflow-x-clip"
     >
       {/* Clean Page Header: Policy Title + Top Policy Switcher Row */}
       <div className="bg-white border-b border-slate-200 py-5 sm:py-8">

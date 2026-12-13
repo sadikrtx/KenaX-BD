@@ -23,6 +23,7 @@ import {
   Package,
   Phone,
   Plus,
+  Receipt,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -38,6 +39,7 @@ import type {
   AdvanceGateway,
   AdvanceSource,
   Order,
+  Product,
   SiteSettings,
   StaffUser,
   UserRole,
@@ -74,9 +76,11 @@ import {
   type AdvanceDisplayStatus,
   type NormalizedAdvanceRecord,
 } from '../../utils/advancePaymentEngine';
+import { printAdvancePaymentReceipt } from '../../utils/premiumPdfTemplate';
 
 interface AdminDeliveryAdvanceProps {
   orders: Order[];
+  products?: Product[];
   onVerifyPayment: (orderId: string) => void;
   onUpdateOrderStatus?: (
     orderId: string,
@@ -718,6 +722,7 @@ const DailyAdvanceTrendChart: React.FC<{
  * ========================================================================== */
 export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
   orders,
+  products = [],
   onUpdateOrder,
   onOpenOrderDetails,
   onOpenInvoice,
@@ -731,6 +736,15 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
+
+  const handleDownloadAdvanceReceipt = (record: NormalizedAdvanceRecord) => {
+    printAdvancePaymentReceipt({
+      record,
+      settings,
+      products,
+      language: isBn ? 'bn' : 'en',
+    });
+  };
 
   const canVerifyAdvance = useMemo(
     () =>
@@ -2373,6 +2387,17 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
 
                               <button
                                 type="button"
+                                data-testid={`advance-receipt-btn-${r.order.id}`}
+                                onClick={() => handleDownloadAdvanceReceipt(r)}
+                                title={isBn ? 'অগ্রিম রসিদ ডাউনলোড' : 'Download Advance Receipt'}
+                                className="px-2.5 py-1.5 rounded-lg border border-[#0F766E]/30 bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-300 hover:bg-[#0F766E] hover:text-white font-semibold text-xs transition-colors cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                                <span>{isBn ? 'রসিদ' : 'Receipt'}</span>
+                              </button>
+
+                              <button
+                                type="button"
                                 onClick={() => setSelectedRecordKey(r.key)}
                                 title={isBn ? 'বিস্তারিত দেখুন' : 'View details'}
                                 className="p-1.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#0F766E] hover:text-[#0F766E] cursor-pointer"
@@ -2564,6 +2589,14 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
                                 {isBn ? 'বাতিল করুন' : 'Cancel'}
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadAdvanceReceipt(r)}
+                              className="py-1.5 px-3 rounded-lg border border-[#0F766E]/30 bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-300 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Receipt className="w-3.5 h-3.5" />
+                              <span>{isBn ? 'রসিদ' : 'Receipt'}</span>
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -3467,7 +3500,15 @@ export const AdminDeliveryAdvance: React.FC<AdminDeliveryAdvanceProps> = ({
               </div>
 
               <div className="px-5 py-3.5 border-t border-[#EAE0C8] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadAdvanceReceipt(selectedRecord)}
+                    className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'অগ্রিম রসিদ ডাউনলোড' : 'Download Advance Receipt'}</span>
+                  </button>
                   {onOpenInvoice && (
                     <button
                       type="button"

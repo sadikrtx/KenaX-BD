@@ -7,6 +7,7 @@ import {
 } from './salesAnalytics.ts';
 import type { Dealer } from '../types/dealer.ts';
 import { formatVariantValueDisplay, resolveProductVariantSchema } from './variantSystem.ts';
+import { getProductTotalStock, isPlaceholderStock999 } from './stockUtils.ts';
 
 // ============================================================================
 // Unified Inventory Threshold & Status Engine (Fix 3)
@@ -138,8 +139,8 @@ export function formatInvShortDate(iso: string | null | undefined, isBn: boolean
  * Existing 999 placeholders remain flagged until explicitly verified (`stockVerified === true`).
  */
 export function isUnverifiedStock(product: Product): boolean {
-  if (product.stockVerified === true) return false;
-  return product.stock === 999 || product.stock === null || product.stock === undefined;
+  if (!product) return false;
+  return isPlaceholderStock999(product) || product.stock === null || product.stock === undefined;
 }
 
 /**
@@ -209,10 +210,7 @@ export function extractProductVariantOptions(product: Product): string[] {
 }
 
 export function getEffectivePhysicalStock(product: Product): number {
-  if (Array.isArray(product.variants) && product.variants.length > 0) {
-    return product.variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0);
-  }
-  return Math.max(0, Number(product.stock) || 0);
+  return getProductTotalStock(product);
 }
 
 // ============================================================================
@@ -392,7 +390,9 @@ export function buildInventoryDataset(
     const bucket = getCanonicalOrderBucket(order);
     const isDelivered = bucket === 'delivered';
     const isCancelledOrReturned = isNonRevenueOrder(order);
-    const isReserved = !isDelivered && !isCancelledOrReturned;
+    const alreadyDeductedOnPlacement =
+      Boolean(order.stockDeducted) || order.stockLifecycleState === 'deducted';
+    const isReserved = !isDelivered && !isCancelledOrReturned && !alreadyDeductedOnPlacement;
 
     const orderDateIso = order.stockDeductedAt || order.updatedAt || order.createdAt || null;
     const orderTimeMs = orderDateIso ? new Date(orderDateIso).getTime() : NaN;
@@ -478,7 +478,7 @@ export function buildInventoryDataset(
     };
     const unverified = isUnverifiedStock(product);
     const physical = getEffectivePhysicalStock(product);
-    const available = unverified ? 0 : Math.max(0, physical - om.reserved);
+    const available = Math.max(0, physical - om.reserved);
     const { threshold, hasOverride } = resolveProductThreshold(product);
     const status = classifyStockStatus(available, threshold, unverified);
 

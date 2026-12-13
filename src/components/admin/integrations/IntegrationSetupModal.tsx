@@ -8,6 +8,9 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Lock,
+  Pencil,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   CATALOGUE_BY_ID,
@@ -16,6 +19,7 @@ import {
 } from '../../../lib/integrationCatalogue.ts';
 import { connectIntegration } from '../../../lib/integrationsApiClient.ts';
 import { signInWithGoogleDrive } from '../../../lib/googleDriveService.ts';
+import { APP_ENV, ENV_BADGE_LABEL, IS_PRODUCTION_ENV } from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 
 interface IntegrationSetupModalProps {
@@ -50,9 +54,20 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
 }) => {
   const item: IntegrationCatalogueItem | undefined = CATALOGUE_BY_ID[integrationId];
 
+  const secretMeta = currentState?.secretMeta || {};
+  const hasSavedSecrets = useMemo(() => {
+    return Object.values(secretMeta).some((m) => Boolean(m?.configured));
+  }, [secretMeta]);
+
+  const isAlreadySaved = Boolean(
+    hasSavedSecrets ||
+      (currentState && !currentState.disconnected && currentState.status === 'connected')
+  );
+
   const [publicValues, setPublicValues] = useState<Record<string, any>>({});
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [isEditingSaved, setIsEditingSaved] = useState<boolean>(() => !isAlreadySaved);
   const [submitting, setSubmitting] = useState(false);
   const [driveLoading, setDriveLoading] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -67,7 +82,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
       initialPub[item.modeSelector.field] = item.modeSelector.defaultValue;
     }
     if (item.supportsSandboxToggle && !initialPub.environment) {
-      initialPub.environment = 'sandbox';
+      initialPub.environment = IS_PRODUCTION_ENV ? 'live' : 'sandbox';
     }
     if (item.autoVerifyTokenField && !initialPub[item.autoVerifyTokenField]) {
       initialPub[item.autoVerifyTokenField] = generateVerifyTokenValue();
@@ -81,8 +96,9 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
     setPublicValues(initialPub);
     setSecretValues({});
     setRevealedSecrets({});
+    setIsEditingSaved(!isAlreadySaved);
     setErrorMsg(null);
-  }, [integrationId, item, currentState?.publicConfig]);
+  }, [integrationId, item, currentState?.publicConfig, isAlreadySaved]);
 
   const activeModeValue = useMemo(() => {
     if (!item?.modeSelector) return '';
@@ -100,7 +116,15 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
 
   if (!item) return null;
 
-  const secretMeta = currentState?.secretMeta || {};
+  const isLockedView = isAlreadySaved && !isEditingSaved;
+  const credEnvLabel =
+    currentState?.extraMetrics?.environment === 'production'
+      ? 'LIVE'
+      : currentState?.extraMetrics?.environment === 'test'
+        ? 'TEST'
+        : ENV_BADGE_LABEL;
+  const isLiveCredEnv = credEnvLabel === 'LIVE';
+
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
@@ -120,6 +144,22 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
     navigator.clipboard.writeText(val).catch(() => {});
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
+  };
+
+  const handleStartEditSaved = () => {
+    setSecretValues({});
+    setRevealedSecrets({});
+    setErrorMsg(null);
+    setIsEditingSaved(true);
+  };
+
+  const handleCancelEditSaved = () => {
+    const savedPub = currentState?.publicConfig || {};
+    setPublicValues({ ...savedPub });
+    setSecretValues({});
+    setRevealedSecrets({});
+    setErrorMsg(null);
+    setIsEditingSaved(false);
   };
 
   const handleGoogleDriveOAuth = async () => {
@@ -158,9 +198,12 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || isLockedView) return;
 
-    const cleanPublic: Record<string, any> = { ...publicValues };
+    const cleanPublic: Record<string, any> = {
+      ...publicValues,
+      ...(item.id === 'payverify' ? { environment: APP_ENV } : {}),
+    };
     const cleanSecrets: Record<string, string> = {};
 
     for (const f of visibleFields) {
@@ -178,6 +221,8 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
       const res = await connectIntegration(item.id, cleanPublic, cleanSecrets);
       const ok = Boolean(res.ok && res.result?.ok);
       if (ok) {
+        setSecretValues({});
+        setIsEditingSaved(false);
         onConnected?.();
         onClose();
       } else {
@@ -206,13 +251,23 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
           <span className="w-10 h-1.5 rounded-full bg-[#D9CCA8]" />
         </div>
 
-        {/* Minimal Header: Official Logo + Name + Close */}
+        {/* Minimal Header: Official Logo + Name + Environment Pill + Close */}
         <div className="px-4 sm:px-5 pt-3.5 pb-3.5 border-b border-[#EAE0C8] bg-white sm:rounded-t-2xl flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <IntegrationLogo id={item.id} size="sm" />
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
               {item.name}
             </h3>
+            <span
+              data-testid="integration-modal-env-badge"
+              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none shrink-0 ${
+                isLiveCredEnv
+                  ? 'bg-[#0F766E] text-white'
+                  : 'bg-amber-100 text-amber-900 border border-amber-300'
+              }`}
+            >
+              {credEnvLabel}
+            </span>
           </div>
           <button
             type="button"
@@ -226,11 +281,68 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
+          {/* Saved & Locked Status Bar */}
+          {isAlreadySaved && (
+            <div
+              data-testid="saved-credentials-status-bar"
+              className="rounded-xl border border-teal-200 bg-teal-50/80 px-3.5 py-2.5 flex items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {isLockedView ? (
+                  <Lock className="w-4 h-4 text-[#0F766E] shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-extrabold text-[#0F766E]">
+                      সেট করা আছে
+                    </span>
+                    <span
+                      className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider leading-none ${
+                        isLiveCredEnv
+                          ? 'bg-[#0F766E] text-white'
+                          : 'bg-amber-100 text-amber-900 border border-amber-300'
+                      }`}
+                    >
+                      {credEnvLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-tight mt-0.5">
+                    {isLockedView
+                      ? 'ক্রেডেনশিয়াল সুরক্ষিতভাবে সংরক্ষিত ও লক করা আছে।'
+                      : 'নতুন তথ্য লিখে সংরক্ষণ করলে পুরোনো মান প্রতিস্থাপিত হবে।'}
+                  </p>
+                </div>
+              </div>
+
+              {isLockedView ? (
+                <button
+                  type="button"
+                  data-testid="edit-saved-credentials-btn"
+                  onClick={handleStartEditSaved}
+                  className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-teal-100/60 border border-[#0F766E]/30 text-[#0F766E] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>পরিবর্তন করুন</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCancelEditSaved}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 text-xs font-bold cursor-pointer shrink-0"
+                >
+                  বাতিল
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Google Drive 1-Click OAuth */}
           {item.id === 'google_drive' && (
             <button
               type="button"
-              disabled={driveLoading || submitting}
+              disabled={driveLoading || submitting || isLockedView}
               onClick={handleGoogleDriveOAuth}
               className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
@@ -258,13 +370,16 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                     <button
                       key={opt.value}
                       type="button"
+                      disabled={isLockedView}
                       onClick={() =>
                         setPublicValues((prev) => ({
                           ...prev,
                           [item.modeSelector!.field]: opt.value,
                         }))
                       }
-                      className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-bold transition-colors cursor-pointer ${
+                      className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-bold transition-colors disabled:opacity-60 ${
+                        isLockedView ? 'cursor-not-allowed' : 'cursor-pointer'
+                      } ${
                         active
                           ? 'bg-teal-50 border-[#0F766E] text-[#0F766E]'
                           : 'bg-white border-[#EAE0C8] text-slate-700 hover:bg-slate-50'
@@ -285,11 +400,14 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                 return (
                   <label
                     key={field.key}
-                    className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer min-h-[44px]"
+                    className={`flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70 min-h-[44px] ${
+                      isLockedView ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'
+                    }`}
                   >
                     <span className="text-xs font-bold text-slate-800">{field.labelBn}</span>
                     <input
                       type="checkbox"
+                      disabled={isLockedView}
                       checked={Boolean(publicValues[field.key])}
                       onChange={(e) =>
                         setPublicValues((prev) => ({
@@ -297,7 +415,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                           [field.key]: e.target.checked,
                         }))
                       }
-                      className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                      className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer disabled:cursor-not-allowed"
                     />
                   </label>
                 );
@@ -311,6 +429,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                       {field.required && <span className="text-rose-600 ml-0.5">*</span>}
                     </label>
                     <select
+                      disabled={isLockedView}
                       value={String(publicValues[field.key] || field.options?.[0]?.value || '')}
                       onChange={(e) =>
                         setPublicValues((prev) => ({
@@ -318,7 +437,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                           [field.key]: e.target.value,
                         }))
                       }
-                      className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E] font-semibold"
+                      className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E] font-semibold disabled:opacity-70 disabled:cursor-not-allowed"
                     >
                       {(field.options || []).map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -334,8 +453,11 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
               const isRevealed = Boolean(revealedSecrets[field.key]);
               const existingMeta = secretMeta[field.key];
               const isStored = Boolean(isSecret && existingMeta?.configured);
+              const maskedDisplay = isStored ? `••••••••${existingMeta.last4}` : '';
               const val = isSecret
-                ? secretValues[field.key] ?? ''
+                ? isLockedView && isStored
+                  ? maskedDisplay
+                  : secretValues[field.key] ?? ''
                 : String(publicValues[field.key] ?? '');
 
               return (
@@ -346,20 +468,40 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                       {field.required && !isStored && <span className="text-rose-600 ml-0.5">*</span>}
                     </label>
                     {isStored && (
-                      <span className="text-[11px] font-mono font-bold text-[#0F766E] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
-                        set ••••{existingMeta.last4}
+                      <span
+                        data-testid={`secret-saved-badge-${field.key}`}
+                        className="text-[11px] font-mono font-bold text-[#0F766E] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded"
+                      >
+                        সেট করা আছে ••••{existingMeta.last4}
                       </span>
                     )}
                   </div>
 
                   <div className="relative flex items-center gap-2">
                     <input
-                      type={isSecret ? (isRevealed ? 'text' : 'password') : field.type}
+                      type={
+                        isSecret
+                          ? isLockedView && isStored
+                            ? 'text'
+                            : isRevealed
+                              ? 'text'
+                              : 'password'
+                          : field.type
+                      }
                       value={val}
+                      readOnly={isLockedView}
+                      disabled={isLockedView}
                       autoComplete="off"
-                      required={Boolean(field.required && !isStored)}
-                      placeholder={isStored ? `set ••••${existingMeta.last4}` : field.placeholder || ''}
+                      required={Boolean(field.required && !isStored && !isLockedView)}
+                      placeholder={
+                        isStored
+                          ? isLockedView
+                            ? maskedDisplay
+                            : `নতুন মান লিখুন (বর্তমান: ••••${existingMeta.last4})`
+                          : field.placeholder || ''
+                      }
                       onChange={(e) => {
+                        if (isLockedView) return;
                         const nextVal = e.target.value;
                         if (isSecret) {
                           setSecretValues((prev) => ({ ...prev, [field.key]: nextVal }));
@@ -367,11 +509,13 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                           setPublicValues((prev) => ({ ...prev, [field.key]: nextVal }));
                         }
                       }}
-                      className={`w-full min-h-[44px] px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E] ${
-                        isSecret ? 'pr-10' : ''
-                      }`}
+                      className={`w-full min-h-[44px] px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 focus:outline-none focus:border-[#0F766E] ${
+                        isLockedView
+                          ? 'bg-slate-100/90 text-slate-600 cursor-not-allowed'
+                          : 'bg-slate-50 focus:bg-white'
+                      } ${isSecret && !isLockedView ? 'pr-10' : ''}`}
                     />
-                    {isSecret && (
+                    {isSecret && !isLockedView && (
                       <button
                         type="button"
                         onClick={() =>
@@ -446,15 +590,32 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
             </div>
           )}
 
-          {/* ONE Primary Button */}
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full min-h-[44px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {submitting && <RefreshCw className="w-4 h-4 animate-spin" />}
-            <span>{submitting ? 'সংযোগ হচ্ছে...' : 'সংযোগ করুন'}</span>
-          </button>
+          {/* Primary Action: Locked view shows Edit / পরিবর্তন করুন; Editable view shows Save & Connect */}
+          {isLockedView ? (
+            <button
+              type="button"
+              onClick={handleStartEditSaved}
+              className="w-full min-h-[44px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Pencil className="w-4 h-4" />
+              <span>পরিবর্তন করুন</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full min-h-[44px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {submitting && <RefreshCw className="w-4 h-4 animate-spin" />}
+              <span>
+                {submitting
+                  ? 'সংযোগ হচ্ছে...'
+                  : isAlreadySaved
+                    ? 'সংরক্ষণ ও আপডেট করুন'
+                    : 'সংযোগ করুন'}
+              </span>
+            </button>
+          )}
         </form>
       </div>
     </div>

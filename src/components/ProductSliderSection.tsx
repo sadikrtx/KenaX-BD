@@ -51,6 +51,9 @@ export const ProductSliderSection: React.FC<ProductSliderSectionProps> = React.m
     );
 
     const updateScrollArrows = useCallback(() => {
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        return;
+      }
       const el = scrollTrackRef.current;
       if (!el) {
         setCanScrollLeft(false);
@@ -58,8 +61,10 @@ export const ProductSliderSection: React.FC<ProductSliderSectionProps> = React.m
         return;
       }
       const maxScrollLeft = el.scrollWidth - el.clientWidth;
-      setCanScrollLeft(el.scrollLeft > 4);
-      setCanScrollRight(maxScrollLeft - el.scrollLeft > 4);
+      const nextLeft = el.scrollLeft > 4;
+      const nextRight = maxScrollLeft - el.scrollLeft > 4;
+      setCanScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+      setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
     }, []);
 
     useEffect(() => {
@@ -158,13 +163,12 @@ export const ProductSliderSection: React.FC<ProductSliderSectionProps> = React.m
               ref={scrollTrackRef}
               onScroll={updateScrollArrows}
               data-testid={`home-product-slider-track-${section.id}`}
-              className="flex items-stretch gap-3 sm:gap-5 overflow-x-auto scrollbar-none snap-x snap-mandatory pb-2 overscroll-x-contain touch-pan-x"
-              style={{ WebkitOverflowScrolling: 'touch' }}
+              className="flex items-stretch gap-3 sm:gap-5 overflow-x-auto scrollbar-none pb-2"
             >
               {items.map((product, index) => (
                 <div
                   key={`${section.id}_${product.id}_${index}`}
-                  className="w-[46.5%] min-w-[164px] sm:w-[calc(33.333%-13.5px)] lg:w-[calc(25%-15px)] shrink-0 snap-start"
+                  className="w-[46.5%] min-w-[164px] sm:w-[calc(33.333%-13.5px)] lg:w-[calc(25%-15px)] shrink-0"
                 >
                   <ProductCard
                     product={product}

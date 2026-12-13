@@ -13,19 +13,22 @@ import {
   Check,
 } from 'lucide-react';
 import type {
-  InvoicePrintTemplate,
   Order,
   OrderPrintDocumentType,
+  Product,
   SiteSettings,
 } from '../../types/index.ts';
 import {
   buildUnifiedPrintBodyHtml,
   executeUnifiedPrint,
   formatBanglaInt,
-  getActivePrintTemplate,
   getUnifiedPrintCss,
   type HandoverManifestGroup,
 } from '../../utils/orderPrintSystem.ts';
+import {
+  embedDocumentImagesForOrders,
+  type EmbeddedDocumentImages,
+} from '../../utils/pdfImageEmbedder.ts';
 import { useHistoryModal } from '../../utils/navigationHistory.ts';
 import { useLanguage } from '../../context/LanguageContext.tsx';
 
@@ -33,6 +36,7 @@ export interface SharedPrintModalProps {
   isOpen: boolean;
   initialDocumentType: OrderPrintDocumentType;
   orders: Order[];
+  products?: Product[];
   settings?: SiteSettings;
   handoverGroups?: HandoverManifestGroup[];
   handoverDateIso?: string;
@@ -49,25 +53,22 @@ const ORDER_DOC_TABS: Array<{
   shortEn: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'invoice', labelBn: 'চালান (A4)', labelEn: 'Invoice (A4)', shortBn: 'চালান (A4)', shortEn: 'Invoice (A4)', icon: FileText },
-  { id: 'half_invoice', labelBn: 'হাফ চালান', labelEn: 'Half Invoice', shortBn: 'হাফ চালান', shortEn: 'Half Invoice', icon: Layers },
+  { id: 'invoice', labelBn: 'ইনভয়েস (A4)', labelEn: 'Invoice (A4)', shortBn: 'ইনভয়েস (A4)', shortEn: 'Invoice (A4)', icon: FileText },
+  { id: 'order_receipt', labelBn: 'রসিদ (A4)', labelEn: 'Receipt (A4)', shortBn: 'রসিদ (A4)', shortEn: 'Receipt (A4)', icon: Receipt },
+  { id: 'half_invoice', labelBn: 'হাফ ইনভয়েস', labelEn: 'Half Invoice', shortBn: 'হাফ ইনভয়েস', shortEn: 'Half Invoice', icon: Layers },
   { id: 'packing_slip', labelBn: 'প্যাকিং স্লিপ', labelEn: 'Packing Slip', shortBn: 'প্যাকিং স্লিপ', shortEn: 'Packing Slip', icon: PackageCheck },
   { id: 'shipping_label', labelBn: 'শিপিং লেবেল', labelEn: 'Shipping Label', shortBn: 'শিপিং লেবেল', shortEn: 'Shipping Label', icon: Tag },
-  { id: 'thermal_receipt', labelBn: 'রসিদ (80mm)', labelEn: 'Receipt (80mm)', shortBn: 'রসিদ (80mm)', shortEn: 'Receipt (80mm)', icon: Receipt },
+  { id: 'thermal_receipt', labelBn: 'থার্মাল রসিদ (80mm)', labelEn: 'Thermal (80mm)', shortBn: 'থার্মাল (80mm)', shortEn: 'Thermal (80mm)', icon: Receipt },
 ];
-
-const TEMPLATE_META: Record<InvoicePrintTemplate, { labelBn: string; labelEn: string }> = {
-  classic: { labelBn: 'ক্লাসিক', labelEn: 'Classic' },
-  brand: { labelBn: 'ব্র্যান্ড', labelEn: 'Brand' },
-  minimal: { labelBn: 'মিনিমাল', labelEn: 'Minimal' },
-};
 
 function getDocumentHeaderTitle(docType: OrderPrintDocumentType, isBn: boolean): string {
   switch (docType) {
     case 'invoice':
-      return isBn ? 'কাস্টমার চালান (A4)' : 'Customer Invoice (A4)';
+      return isBn ? 'ইনভয়েস (A4)' : 'Invoice (A4)';
+    case 'order_receipt':
+      return isBn ? 'অর্ডার রসিদ (A4)' : 'Order Receipt (A4)';
     case 'half_invoice':
-      return isBn ? 'হাফ চালান (২টি/A4)' : 'Half Invoice (2 per A4)';
+      return isBn ? 'হাফ ইনভয়েস (২টি/A4)' : 'Half Invoice (2 per A4)';
     case 'packing_slip':
       return isBn ? 'প্যাকিং স্লিপ' : 'Packing Slip';
     case 'shipping_label':
@@ -83,6 +84,7 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
   isOpen,
   initialDocumentType,
   orders,
+  products,
   settings,
   handoverGroups,
   handoverDateIso,
@@ -93,11 +95,11 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
   const { language, t } = useLanguage();
   const isBn = language === 'bn';
   const [activeDocType, setActiveDocType] = useState<OrderPrintDocumentType>(initialDocumentType);
-  const [templateOverride, setTemplateOverride] = useState<InvoicePrintTemplate | undefined>(
-    undefined
-  );
   const [isExportingPng, setIsExportingPng] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
   const [pngExported, setPngExported] = useState(false);
+  const [embeddedImages, setEmbeddedImages] = useState<EmbeddedDocumentImages | undefined>(undefined);
+  const [isEmbeddingImages, setIsEmbeddingImages] = useState(false);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
 
   useHistoryModal(isOpen, onClose, 'shared-print-preview-modal');
@@ -105,10 +107,37 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setActiveDocType(initialDocumentType);
-      setTemplateOverride(undefined);
       setPngExported(false);
     }
   }, [isOpen, initialDocumentType]);
+
+  // Embed all product thumbnails + store logo into base64 data URIs so preview & PDF match 100%
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    setIsEmbeddingImages(true);
+
+    void embedDocumentImagesForOrders(orders, products, settings)
+      .then((result) => {
+        if (!cancelled) {
+          setEmbeddedImages(result);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEmbeddedImages({ logoDataUri: null, itemImages: {} });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsEmbeddingImages(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, orders, products, settings]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -121,14 +150,6 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
-  const activeTemplate = useMemo(
-    () => getActivePrintTemplate(settings, templateOverride),
-    [settings, templateOverride]
-  );
-
-  const supportsTemplateChoice =
-    activeDocType === 'invoice' || activeDocType === 'half_invoice';
-
   const canSwitchTypes =
     allowTypeSwitch !== undefined
       ? allowTypeSwitch
@@ -138,23 +159,24 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
     () => ({
       documentType: activeDocType,
       orders,
+      products,
       settings,
-      templateOverride: supportsTemplateChoice ? activeTemplate : undefined,
       handoverGroups,
       handoverDateIso,
       staffName,
       language,
+      embeddedImages,
     }),
     [
       activeDocType,
       orders,
+      products,
       settings,
-      supportsTemplateChoice,
-      activeTemplate,
       handoverGroups,
       handoverDateIso,
       staffName,
       language,
+      embeddedImages,
     ]
   );
 
@@ -206,8 +228,14 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
     return `KenaX-${activeDocType}${activeDocType === 'handover_manifest' ? '' : singleId}`;
   };
 
-  const handlePrint = () => {
-    executeUnifiedPrint(printOptions, buildDocumentTitle());
+  const handlePrint = async () => {
+    if (isPrinting) return;
+    setIsPrinting(true);
+    try {
+      await executeUnifiedPrint(printOptions, buildDocumentTitle());
+    } finally {
+      setIsPrinting(false);
+    }
   };
 
   const handleDownloadPng = async () => {
@@ -300,11 +328,16 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
 
             <button
               type="button"
+              disabled={isPrinting || isEmbeddingImages}
               onClick={handlePrint}
-              className="h-9 px-3.5 sm:px-4 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+              className="h-9 px-3.5 sm:px-4 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-60"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>{t('প্রিন্ট', 'Print')}</span>
+              {isPrinting || isEmbeddingImages ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Printer className="w-3.5 h-3.5" />
+              )}
+              <span>{t('PDF / প্রিন্ট', 'PDF / Print')}</span>
             </button>
 
             <button
@@ -318,59 +351,30 @@ export const SharedPrintModal: React.FC<SharedPrintModalProps> = ({
           </div>
         </div>
 
-        {/* Document Type Switcher + Template Preview Selector */}
-        {(canSwitchTypes || supportsTemplateChoice) && (
+        {/* Document Type Switcher */}
+        {canSwitchTypes && (
           <div className="px-3.5 sm:px-5 py-2.5 border-b border-slate-200 dark:border-[#24324A] bg-slate-50/90 dark:bg-[#162033] flex flex-wrap items-center justify-between gap-2 shrink-0">
-            {canSwitchTypes && (
-              <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5 sm:pb-0">
-                {ORDER_DOC_TABS.map((tab) => {
-                  const Icon = tab.icon;
-                  const isActive = activeDocType === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveDocType(tab.id)}
-                      className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                        isActive
-                          ? 'bg-[#0F766E] text-white shadow-xs'
-                          : 'bg-white dark:bg-[#1A253A] border border-slate-200 dark:border-[#334461] text-slate-700 dark:text-slate-200 hover:border-[#0F766E]/50 dark:hover:border-teal-400/50'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isBn ? tab.shortBn : tab.shortEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {supportsTemplateChoice && (
-              <div className="flex items-center gap-1.5 text-xs">
-                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 hidden sm:inline">
-                  {t('ডিজাইন:', 'Design:')}
-                </span>
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-[#334461] bg-white dark:bg-[#1A253A] p-0.5">
-                  {(['classic', 'brand', 'minimal'] as InvoicePrintTemplate[]).map((tpl) => {
-                    const selected = activeTemplate === tpl;
-                    return (
-                      <button
-                        key={tpl}
-                        type="button"
-                        onClick={() => setTemplateOverride(tpl)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
-                          selected
-                            ? 'bg-slate-900 dark:bg-[#0F766E] text-white'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {isBn ? TEMPLATE_META[tpl].labelBn : TEMPLATE_META[tpl].labelEn}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5 sm:pb-0">
+              {ORDER_DOC_TABS.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeDocType === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveDocType(tab.id)}
+                    className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                      isActive
+                        ? 'bg-[#0F766E] text-white shadow-xs'
+                        : 'bg-white dark:bg-[#1A253A] border border-slate-200 dark:border-[#334461] text-slate-700 dark:text-slate-200 hover:border-[#0F766E]/50 dark:hover:border-teal-400/50'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isBn ? tab.shortBn : tab.shortEn}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 

@@ -9,7 +9,9 @@
     <script>
       (function() {
         try {
-          var saved = localStorage.getItem('kenax_theme');
+          var host = String((window.location && window.location.hostname) || '').trim().toLowerCase().replace(/\.+$/, '');
+          var envPrefix = host === 'kenaxbd.web.app' ? 'production:' : 'test:';
+          var saved = localStorage.getItem(envPrefix + 'kenax_theme');
           var isDark = saved === 'dark';
           if (isDark) {
             document.documentElement.classList.add('dark');
@@ -22,7 +24,56 @@
     </script>
     <script>
       (function() {
-        function isBenignFirestoreMsg(args) {
+        try {
+          var host = window.location && window.location.hostname ? window.location.hostname : '';
+          var isHostedPreview =
+            host.indexOf('ais-dev-') !== -1 ||
+            host.indexOf('ais-pre-') !== -1 ||
+            host.slice(-8) === '.run.app';
+
+          if (isHostedPreview && typeof window.WebSocket === 'function') {
+            var NativeWebSocket = window.WebSocket;
+            var WrappedWebSocket = function(url, protocols) {
+              var isViteHmr =
+                protocols === 'vite-hmr' ||
+                (Array.isArray(protocols) && protocols.indexOf('vite-hmr') !== -1);
+              if (isViteHmr) {
+                return {
+                  url: String(url || ''),
+                  protocol: 'vite-hmr',
+                  readyState: 1,
+                  CONNECTING: 0,
+                  OPEN: 1,
+                  CLOSING: 2,
+                  CLOSED: 3,
+                  bufferedAmount: 0,
+                  extensions: '',
+                  binaryType: 'blob',
+                  onopen: null,
+                  onmessage: null,
+                  onerror: null,
+                  onclose: null,
+                  addEventListener: function() {},
+                  removeEventListener: function() {},
+                  dispatchEvent: function() { return true; },
+                  send: function() {},
+                  close: function() {}
+                };
+              }
+              return arguments.length > 1
+                ? new NativeWebSocket(url, protocols)
+                : new NativeWebSocket(url);
+            };
+            WrappedWebSocket.prototype = NativeWebSocket.prototype;
+            WrappedWebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+            WrappedWebSocket.OPEN = NativeWebSocket.OPEN;
+            WrappedWebSocket.CLOSING = NativeWebSocket.CLOSING;
+            WrappedWebSocket.CLOSED = NativeWebSocket.CLOSED;
+            window.WebSocket = WrappedWebSocket;
+          }
+        } catch (e) {}
+
+        function isBenignRuntimeNoise(args) {
           if (!args || !args.length) return false;
           try {
             var full = Array.prototype.slice.call(args).map(function(item) {
@@ -36,7 +87,9 @@
               full.indexOf('Timed out waiting for new targets') !== -1 ||
               full.indexOf("RPC 'Listen' stream") !== -1 ||
               full.indexOf('GrpcConnection RPC') !== -1 ||
-              full.indexOf('@firebase/firestore') !== -1 && full.indexOf('CANCELLED') !== -1
+              (full.indexOf('@firebase/firestore') !== -1 && full.indexOf('CANCELLED') !== -1) ||
+              full.indexOf('WebSocket closed without opened.') !== -1 ||
+              full.indexOf('failed to connect to websocket') !== -1
             );
           } catch (err) {
             return false;
@@ -45,30 +98,30 @@
 
         var origErr = console.error;
         console.error = function() {
-          if (isBenignFirestoreMsg(arguments)) return;
+          if (isBenignRuntimeNoise(arguments)) return;
           origErr.apply(console, arguments);
         };
 
         var origWarn = console.warn;
         console.warn = function() {
-          if (isBenignFirestoreMsg(arguments)) return;
+          if (isBenignRuntimeNoise(arguments)) return;
           origWarn.apply(console, arguments);
         };
 
         var origLog = console.log;
         console.log = function() {
-          if (isBenignFirestoreMsg(arguments)) return;
+          if (isBenignRuntimeNoise(arguments)) return;
           origLog.apply(console, arguments);
         };
 
         var origInfo = console.info;
         console.info = function() {
-          if (isBenignFirestoreMsg(arguments)) return;
+          if (isBenignRuntimeNoise(arguments)) return;
           origInfo.apply(console, arguments);
         };
 
         window.addEventListener('unhandledrejection', function(event) {
-          if (event && event.reason && isBenignFirestoreMsg([event.reason])) {
+          if (event && event.reason && isBenignRuntimeNoise([event.reason])) {
             event.preventDefault();
           }
         });
@@ -94,6 +147,18 @@
     
     <!-- Primary Title & Site Identity -->
     <title>KenaX BD - Fashion & Lifestyle Shopping in Bangladesh</title>
+    <script>
+      (function() {
+        try {
+          var host = String((window.location && window.location.hostname) || '').trim().toLowerCase().replace(/\.+$/, '');
+          var isProd = host === 'kenaxbd.web.app';
+          document.documentElement.setAttribute('data-app-env', isProd ? 'production' : 'test');
+          if (!isProd && document.title && !/^\[TEST\]\s*/i.test(document.title)) {
+            document.title = '[TEST] ' + document.title;
+          }
+        } catch (e) {}
+      })();
+    </script>
     <meta name="description" content="Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD." />
     <meta name="keywords" content="KenaX BD, kenaxbd, কেনা এক্স বিডি, fashion bangladesh, lifestyle shopping bd, online shopping bangladesh, cash on delivery bd" />
     <meta name="robots" content="index, follow" />

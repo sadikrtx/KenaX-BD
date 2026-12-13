@@ -15,6 +15,7 @@ interface InvoiceModalProps {
  */
 export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   order,
+  products,
   settings,
   onClose,
 }) => {
@@ -25,6 +26,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       isOpen={Boolean(order)}
       initialDocumentType="invoice"
       orders={[order]}
+      products={products}
       settings={settings}
       allowTypeSwitch={true}
       onClose={onClose}

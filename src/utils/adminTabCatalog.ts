@@ -192,14 +192,6 @@ export const ADMIN_NAV_SECTION_DEFS: CanonicalSectionDef[] = [
         requiredPermission: 'orders.view',
       },
       {
-        id: 'sales-pop',
-        labelBn: 'ক্রয় নোটিফিকেশন',
-        labelEn: 'Sales Pop',
-        searchKeywords: 'ক্রয় নোটিফিকেশন সেলস পপ sales pop purchase notification',
-        icon: Bell,
-        requiredPermission: 'orders.view',
-      },
-      {
         id: 'cart-activities',
         labelBn: 'কার্ট অ্যাক্টিভিটি',
         labelEn: 'Cart Activities',
@@ -285,7 +277,7 @@ export const ADMIN_NAV_SECTION_DEFS: CanonicalSectionDef[] = [
         labelBn: 'অফার ও কুপন',
         labelEn: 'Offers & Coupons',
         searchKeywords:
-          'অফার ও কুপন পপআপ ডিসকাউন্ট স্লাইড কুপন প্রোমো offers coupons popup promo discount',
+          'অফার ও কুপন পপআপ ডিসকাউন্ট স্লাইড কুপন প্রোমো ক্রয় নোটিফিকেশন সেলস নোটিফিকেশন সেলস পপ offers coupons popup promo discount sales pop purchase notification',
         icon: Gift,
         requiredPermission: 'coupons.view',
       },

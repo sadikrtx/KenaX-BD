@@ -10,6 +10,7 @@ import {
   resolveProductThreshold,
 } from './inventoryEngine';
 import { findMatchingVariantIndexForOrderItem } from './variantSystem';
+import { reconcileProductStockFields } from './stockUtils';
 
 // ============================================================================
 // N3: Pure Order -> Stock Lifecycle Transition Engine (Idempotent, Zero Double Counting)
@@ -20,6 +21,7 @@ export type ReturnStockDisposition = 'restock' | 'damaged';
 export interface OrderStockTransitionResult {
   action:
     | 'none'
+    | 'deduct_on_order'
     | 'deduct_on_delivery'
     | 'release_reserved_on_cancel'
     | 'restore_on_return'
@@ -75,16 +77,17 @@ function applyQuantityDeltaToProduct(
       const nextVarStock = Math.max(0, (Number(target.stock) || 0) + delta);
       variants[idx] = { ...target, stock: nextVarStock };
       const nextTotal = variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0);
+      const reconciled = reconcileProductStockFields({
+        ...product,
+        variants,
+        stock: nextTotal,
+        lastStockUpdatedAt: nowISO,
+        updatedAt: nowISO,
+      });
       return {
-        updatedProduct: {
-          ...product,
-          variants,
-          stock: nextTotal,
-          lastStockUpdatedAt: nowISO,
-          updatedAt: nowISO,
-        },
+        updatedProduct: reconciled,
         previousStock: prevTotal,
-        newStock: nextTotal,
+        newStock: reconciled.stock,
         variantId: target.id,
         variantName: target.name,
       };
@@ -92,15 +95,129 @@ function applyQuantityDeltaToProduct(
   }
 
   const nextStock = Math.max(0, prevTotal + delta);
+  const reconciled = reconcileProductStockFields({
+    ...product,
+    stock: nextStock,
+    lastStockUpdatedAt: nowISO,
+    updatedAt: nowISO,
+  });
   return {
-    updatedProduct: {
-      ...product,
-      stock: nextStock,
-      lastStockUpdatedAt: nowISO,
-      updatedAt: nowISO,
-    },
+    updatedProduct: reconciled,
     previousStock: prevTotal,
-    newStock: nextStock,
+    newStock: reconciled.stock,
+  };
+}
+
+/**
+ * Pure idempotent stock deduction on Order Placement.
+ * Deducts exact variant (or product) stock immediately when an order is placed,
+ * clamped to >= 0, reconciling `product.stock` and `product.stockStatus` in lockstep.
+ * Subsequent delivery transition checks `stockDeducted` so stock is NEVER double-deducted,
+ * and cancellation/return restores the exact same variant's stock cleanly.
+ */
+export function applyOrderPlacementStockDeduction(params: {
+  order: Order | undefined;
+  products: Product[];
+  staffId?: string;
+  staffName?: string;
+  staffRole?: string;
+  nowISO: string;
+}): OrderStockTransitionResult {
+  const {
+    order,
+    products,
+    staffId = 'storefront-order',
+    staffName = 'অর্ডার প্লেসমেন্ট',
+    staffRole = 'System',
+    nowISO,
+  } = params;
+
+  const empty: OrderStockTransitionResult = {
+    action: 'none',
+    orderStockUpdates: {},
+    updatedProducts: [],
+    stockLogsToWrite: [],
+    lowStockCrossings: [],
+  };
+
+  if (!order) return empty;
+  if (order.isIncompleteOrder) return empty;
+  if (order.stockDeducted || order.stockLifecycleState === 'deducted') return empty;
+
+  const statusLower = String(order.orderStatus || order.status || '').trim().toLowerCase();
+  if (CANCELLED_PRE_DELIVERY_STATUSES.has(statusLower) || RETURNED_STATUSES.has(statusLower)) {
+    return empty;
+  }
+
+  const orderItems = getNormalizedOrderItems(order);
+  if (orderItems.length === 0) return empty;
+
+  const workingProducts = new Map<string, Product>();
+  products.forEach((p) => workingProducts.set(p.id, p));
+
+  const touchedProductIds = new Set<string>();
+  const stockLogsToWrite: Array<Omit<StockLog, 'id' | 'timestamp'>> = [];
+  const lowStockCrossings: OrderStockTransitionResult['lowStockCrossings'] = [];
+
+  for (const item of orderItems) {
+    const matched = matchProductForOrderItem(Array.from(workingProducts.values()), item);
+    if (!matched) continue;
+    if (matched.isPreOrder) continue;
+
+    const qty = Math.max(1, item.quantity);
+    const prevStock = getEffectivePhysicalStock(matched);
+    const applied = applyQuantityDeltaToProduct(matched, -qty, item, nowISO);
+    workingProducts.set(matched.id, applied.updatedProduct);
+    touchedProductIds.add(matched.id);
+
+    stockLogsToWrite.push({
+      productId: matched.id,
+      productName: matched.name,
+      sku: matched.sku,
+      variantId: applied.variantId,
+      variantName: applied.variantName,
+      movementType: 'sale_delivery',
+      staffId,
+      staffName,
+      staffRole,
+      previousStock: applied.previousStock,
+      newStock: applied.newStock,
+      quantityChanged: -qty,
+      reason: `অর্ডার প্লেস: #${order.id} (${qty}টি পণ্য স্টক থেকে কর্তন)`,
+      orderId: order.id,
+    });
+
+    const { threshold } = resolveProductThreshold(applied.updatedProduct);
+    if (!isUnverifiedStock(applied.updatedProduct)) {
+      const prevStatus = classifyStockStatus(prevStock, threshold, false);
+      const nextStatusClass = classifyStockStatus(applied.newStock, threshold, false);
+      if (
+        (prevStatus === 'healthy' && (nextStatusClass === 'low' || nextStatusClass === 'out')) ||
+        (prevStatus === 'low' && nextStatusClass === 'out') ||
+        (applied.newStock <= threshold && prevStock > threshold)
+      ) {
+        lowStockCrossings.push({
+          product: applied.updatedProduct,
+          previousAvailable: prevStock,
+          newAvailable: applied.newStock,
+          threshold,
+        });
+      }
+    }
+  }
+
+  if (touchedProductIds.size === 0) return empty;
+
+  return {
+    action: 'deduct_on_order',
+    orderStockUpdates: {
+      stockDeducted: true,
+      stockDeductedAt: nowISO,
+      stockLifecycleState: 'deducted',
+    },
+    updatedProducts: Array.from(touchedProductIds).map((id) => workingProducts.get(id)!),
+    stockLogsToWrite,
+    lowStockCrossings,
   };
 }
 

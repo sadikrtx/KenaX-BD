@@ -1178,34 +1178,37 @@ function doesVariantMatchSelections(
   const activeSelections = Object.entries(selections).filter(([, val]) => Boolean(val && val.trim()));
   if (activeSelections.length === 0) return false;
 
+  const normToken = (raw?: string) =>
+    canonicalizeColorKey(sanitizeProductTextTypos(String(raw || '')).trim().toLowerCase());
+
   const vAttrs = variant.attributes || {};
-  const vNameLower = String(variant.name || '').trim().toLowerCase();
-  const vTokens = vNameLower
+  const vNameLower = normToken(variant.name);
+  const vTokens = String(variant.name || '')
     .split(/\s*[·\/|]\s*/)
-    .map((t) => t.trim())
+    .map((t) => normToken(t))
     .filter(Boolean);
 
   return activeSelections.every(([axisName, selectedVal]) => {
-    const selLower = selectedVal.trim().toLowerCase();
+    const selLower = normToken(selectedVal);
 
     // 1. Check structured attributes map (supporting alias match on key)
     if (vAttrs[axisName] !== undefined) {
-      return vAttrs[axisName].trim().toLowerCase() === selLower;
+      return normToken(vAttrs[axisName]) === selLower;
     }
     const targetAlias = normalizeTypeAliasKey(axisName);
     for (const [attrKey, attrVal] of Object.entries(vAttrs)) {
       if (normalizeTypeAliasKey(attrKey) === targetAlias) {
-        return String(attrVal || '').trim().toLowerCase() === selLower;
+        return normToken(String(attrVal || '')) === selLower;
       }
     }
 
     // 2. Check legacy size / color fields
     const axisObj = axes.find((a) => a.typeName === axisName);
     if ((axisObj ? isColorAxis(axisObj) : isColorAxis(axisName)) && variant.color) {
-      return variant.color.trim().toLowerCase() === selLower;
+      return normToken(variant.color) === selLower;
     }
     if ((axisObj ? isSizeAxis(axisObj) : isSizeAxis(axisName)) && variant.size) {
-      return variant.size.trim().toLowerCase() === selLower;
+      return normToken(variant.size) === selLower;
     }
 
     // 3. Fallback token match on variant name
@@ -1395,9 +1398,10 @@ export function findMatchingVariantIndexForOrderItem(
   const norm = (s?: string) =>
     String(s || '')
       .trim()
-      .toLowerCase()
-      .replace(/\s*[·\/|]\s*/g, ' · ')
-      .replace(/\s+/g, ' ');
+      .split(/\s*[·\/|]\s*/)
+      .map((part) => canonicalizeColorKey(sanitizeProductTextTypos(part).trim().toLowerCase()))
+      .filter(Boolean)
+      .join(' · ');
 
   const candidates = [
     item.variant,
@@ -1415,14 +1419,21 @@ export function findMatchingVariantIndexForOrderItem(
   // Exact normalized match first
   const exactIdx = variants.findIndex((v) => {
     const vn = norm(v.name);
-    const vsku = norm(v.sku);
+    const vsku = String(v.sku || '').trim().toLowerCase();
     return candidates.some((c) => vn === c || vsku === c);
   });
   if (exactIdx !== -1) return exactIdx;
 
-  // Fallback token-order-insensitive match (e.g. "XL · লাল" vs "লাল / XL")
+  // Fallback token-order-insensitive match (e.g. "XL · লাল" vs "লাল / XL" or "Light Purple" vs "Lite perple")
   return variants.findIndex((v) => {
-    const vTokens = new Set(norm(v.name).split(' · ').filter(Boolean));
+    const vTokens = new Set(
+      [
+        ...norm(v.name).split(' · '),
+        norm(v.color),
+        norm(v.size),
+        ...Object.values(v.attributes || {}).map((val) => norm(val)),
+      ].filter(Boolean)
+    );
     return candidates.some((c) => {
       const cTokens = c.split(' · ').filter(Boolean);
       return cTokens.length > 0 && cTokens.every((t) => vTokens.has(t));

@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "migratedAt": "2026-12-12T07:40:46.547Z",
+  "records": {
+    "muse": {
+      "id": "muse",
+      "status": "connected",
+      "disconnected": false,
+      "lastTestedAt": "2026-11-20T16:07:47.380Z",
+      "lastTestOk": true,
+      "lastTestMessageBn": "সংযুক্ত আছে (Cloudflare Worker / Server Key)",
+      "lastActivityAt": "2026-11-20T16:07:47.380Z",
+      "lastActivitySummary": "Muse Integration API Key সক্রিয়",
+      "publicConfig": {
+        "workerUrl": "",
+        "lowStockThreshold": 5
+      },
+      "secretMeta": {
+        "apiKey": {
+          "configured": true,
+          "last4": "36ec",
+          "updatedAt": "2026-11-20T16:07:47.380Z"
+        }
+      },
+      "updatedAt": "2026-12-12T07:40:46.547Z"
+    },
+    "steadfast": {
+      "id": "steadfast",
+      "status": "connected",
+      "disconnected": false,
+      "lastTestedAt": null,
+      "lastTestOk": null,
+      "lastTestMessageBn": "লিগ্যাসি সেটিংস থেকে মাইগ্রেট হয়েছে — পরীক্ষা করুন",
+      "lastActivityAt": null,
+      "lastActivitySummary": null,
+      "publicConfig": {
+        "baseUrl": "https://portal.packzy.com/api/v1"
+      },
+      "secretMeta": {
+        "apiKey": {
+          "configured": true,
+          "last4": "mjff",
+          "updatedAt": "2026-12-12T07:40:46.559Z"
+        },
+        "secretKey": {
+          "configured": true,
+          "last4": "by7r",
+          "updatedAt": "2026-12-12T07:40:46.559Z"
+        }
+      },
+      "updatedAt": "2026-12-12T07:40:46.547Z"
+    },
+    "meta_ads": {
+      "id": "meta_ads",
+      "status": "connected",
+      "disconnected": false,
+      "lastTestedAt": null,
+      "lastTestOk": true,
+      "lastTestMessageBn": "Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)",
+      "lastActivityAt": null,
+      "lastActivitySummary": null,
+      "publicConfig": {
+        "pixelId": "666689477545450",
+        "testEventCode": ""
+      },
+      "secretMeta": {},
+      "updatedAt": "2026-12-12T07:40:46.547Z"
+    },
+    "gemini": {
+      "id": "gemini",
+      "status": "connected",
+      "disconnected": false,
+      "lastTestedAt": "2026-12-12T07:40:46.547Z",
+      "lastTestOk": true,
+      "lastTestMessageBn": "সংযুক্ত (Server Environment GEMINI_API_KEY)",
+      "lastActivityAt": null,
+      "lastActivitySummary": null,
+      "publicConfig": {
+        "model": "gemini-2.5-flash"
+      },
+      "secretMeta": {
+        "apiKey": {
+          "configured": true,
+          "last4": "QE__",
+          "updatedAt": "2026-12-12T07:40:46.572Z"
+        }
+      },
+      "updatedAt": "2026-12-12T07:40:46.547Z"
+    },
+    "gmail": {
+      "id": "gmail",
+      "status": "connected",
+      "disconnected": false,
+      "lastTestedAt": "2026-12-12T07:40:46.547Z",
+      "lastTestOk": true,
+      "lastTestMessageBn": "সংযুক্ত (SMTP)",
+      "lastActivityAt": null,
+      "lastActivitySummary": null,
+      "publicConfig": {
+        "method": "smtp",
+        "senderEmail": "sadikrtx3060@gmail.com",
+        "senderName": "KenaX BD Official"
+      },
+      "secretMeta": {
+        "smtpPass": {
+          "configured": true,
+          "last4": "izri",
+          "updatedAt": "2026-12-12T07:40:46.573Z"
+        }
+      },
+      "updatedAt": "2026-12-12T07:40:46.547Z"
+    },
+    "whatsapp": {
+      "id": "whatsapp",
+      "status": "error",
+      "disconnected": false,
+      "lastTestedAt": "2026-12-12T12:28:11.420Z",
+      "lastTestOk": false,
+      "lastTestMessageBn": "Phone Number ID, WABA ID এবং Permanent Access Token প্রয়োজন।",
+      "lastActivityAt": "2026-09-16T15:04:29.527Z",
+      "lastActivitySummary": "মেসেজ লগে সক্রিয় কার্যক্রম আছে",
+      "publicConfig": {
+        "phoneNumberId": "1282711991587859",
+        "wabaId": "",
+        "businessPhone": "+8801719143897"
+      },
+      "secretMeta": {
+        "accessToken": {
+          "configured": true,
+          "last4": "ZDZD",
+          "updatedAt": "2026-12-12T07:40:46.574Z"
+        },
+        "verifyToken": {
+          "configured": true,
+          "last4": "9x7P",
+          "updatedAt": "2026-12-12T07:40:46.574Z"
+        },
+        "appSecret": {
+          "configured": true,
+          "last4": "6fce",
+          "updatedAt": "2026-12-12T07:40:46.574Z"
+        }
+      },
+      "updatedAt": "2026-12-12T12:28:11.420Z"
+    }
+  },
+  "customConnectors": [],
+  "customCouriers": [],
+  "manualCouriers": [],
+  "alertWarnings": [
+    {
+      "integrationId": "whatsapp",
+      "integrationName": "WhatsApp",
+      "kind": "communication",
+      "messageBn": "Phone Number ID, WABA ID এবং Permanent Access Token প্রয়োজন।",
+      "details": "লাইভ পরীক্ষা ব্যর্থ (2026-12-12T12:28:11.420Z)",
+      "actor": "Super Admin",
+      "id": "warn_1797078491422_7qcd",
+      "createdAt": "2026-12-12T12:28:11.422Z",
+      "resolved": false,
+      "resolvedAt": null
+    }
+  ],
+  "pushTokens": [],
+  "newsletterSubscribers": [],
+  "integrationPermissions": {},
+  "customPermissionFolders": {},
+  "customPermissionItems": {},
+  "customPermissionSections": [],
+  "alertChannels": {}
+}

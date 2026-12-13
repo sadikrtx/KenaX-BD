@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Copy,
   Check,
@@ -13,6 +13,7 @@ import {
   Lock,
   CheckCircle,
   AlertCircle,
+  FileDown,
 } from 'lucide-react';
 import { CustomerRecord, Order, SiteSettings, Product, CategoryItem } from '../types';
 import { CartItemImage } from './CartItemImage';
@@ -23,6 +24,8 @@ import { resolvePageBlocks, type SuccessButtonDestinationType } from '../utils/s
 import { StorefrontContentBlock } from './StorefrontContentBlock';
 import { formatDeduplicatedAddress } from '../utils/catalogueSanitizer';
 import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
+import { printPremiumOrderReceipt } from '../utils/premiumPdfTemplate';
+import { OrderSuccessCelebrationBurst } from './OrderSuccessCelebrationBurst';
 
 export interface OrderSuccessPageViewProps {
   order: Order | null;
@@ -55,98 +58,6 @@ const ROTATING_MESSAGES_EN = [
   'Need help? Call 01887-713212',
   'Welcome back to KenaX BD',
 ] as const;
-
-interface FireworkSpark {
-  id: string;
-  wave: 0 | 1;
-  kind: 'dot' | 'streak';
-  tx: number;
-  ty: number;
-  droop: number;
-  angleDeg: number;
-  delayMs: number;
-  durationMs: number;
-  twinkleMs: number;
-  sizePx: number;
-  lengthPx: number;
-  color: 'gold' | 'teal' | 'ivory';
-  bright: boolean;
-}
-
-const FIREWORK_TOTAL_CLEANUP_MS = 1780;
-
-// Deterministic two-wave firework burst: 22 sparks per wave, ~0.35s apart, ~1.6s total lifetime
-const FIREWORK_SPARKS: readonly FireworkSpark[] = (() => {
-  const sparks: FireworkSpark[] = [];
-  const sparksPerWave = 22;
-
-  // Deterministic pseudo-random helper (0..1) so sparks look organic without re-render jitter
-  const prng = (seed: number) => {
-    const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-    return x - Math.floor(x);
-  };
-
-  for (let wave = 0 as 0 | 1; wave <= 1; wave = (wave + 1) as 0 | 1) {
-    const waveDelayBase = wave === 0 ? 50 : 400; // ~0.35s apart
-    const angleOffset = wave === 0 ? 0 : Math.PI / sparksPerWave;
-
-    for (let i = 0; i < sparksPerWave; i++) {
-      const seed = wave * 100 + i + 1;
-      const r1 = prng(seed * 1.3);
-      const r2 = prng(seed * 2.7);
-      const r3 = prng(seed * 4.1);
-      const r4 = prng(seed * 5.9);
-
-      // Spread 360° around the check circle, slightly wider horizontally to fit the card cleanly
-      const baseAngle = (i / sparksPerWave) * Math.PI * 2 + angleOffset;
-      const angle = baseAngle + (r1 - 0.5) * 0.22;
-
-      const distScale = wave === 0 ? 0.65 + r2 * 0.55 : 0.48 + r2 * 0.62;
-      const rx = 215 * distScale; // stays within the 600px success card
-      const ry = 128 * distScale;
-
-      const tx = Math.round(Math.cos(angle) * rx);
-      const ty = Math.round(Math.sin(angle) * ry - (wave === 0 ? 8 : 4));
-      const droop = Math.round(14 + r3 * 14); // gentle firework gravity droop at end
-      const angleDeg = Math.round((Math.atan2(ty, tx) * 180) / Math.PI);
-
-      // Brand-only palette: Marigold gold main (~64%), Deep Teal (~20%), Warm Ivory glitter (~16%)
-      const colorBucket = i % 11;
-      const color: FireworkSpark['color'] =
-        colorBucket === 2 || colorBucket === 8
-          ? 'teal'
-          : colorBucket === 5 || colorBucket === 10
-            ? 'ivory'
-            : 'gold';
-
-      const kind: FireworkSpark['kind'] = (i + wave) % 2 === 0 ? 'streak' : 'dot';
-      const delayMs = Math.round(waveDelayBase + r4 * 65);
-      const durationMs = Math.round(1040 + r2 * 140); // wave 1 finishes ~1.25s, wave 2 finishes ~1.60s
-      const twinkleMs = Math.round(170 + r3 * 95);
-      const sizePx = kind === 'dot' ? Number((3.4 + r1 * 2.4).toFixed(1)) : Number((2.1 + r1 * 0.9).toFixed(1));
-      const lengthPx = Math.round(11 + r3 * 9);
-      const bright = color === 'gold' ? r4 > 0.25 : color === 'ivory';
-
-      sparks.push({
-        id: `fw-${wave}-${i}`,
-        wave,
-        kind,
-        tx,
-        ty,
-        droop,
-        angleDeg,
-        delayMs,
-        durationMs,
-        twinkleMs,
-        sizePx,
-        lengthPx,
-        color,
-        bright,
-      });
-    }
-  }
-  return sparks;
-})();
 
 export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
   order,
@@ -238,18 +149,13 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
         onContinueShopping();
     }
   };
+  const successCardRef = useRef<HTMLDivElement | null>(null);
+  const checkCircleOriginRef = useRef<HTMLDivElement | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  });
-  const [showFireworkBurst, setShowFireworkBurst] = useState<boolean>(() => {
-    if (!order?.id) return false;
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      return !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    }
-    return true;
   });
   const [activeMsgIndex, setActiveMsgIndex] = useState(0);
   const [msgPhase, setMsgPhase] = useState<'in' | 'out'>('in');
@@ -261,13 +167,9 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     setPrefersReducedMotion(mq.matches);
-    if (mq.matches) {
-      setShowFireworkBurst(false);
-    }
 
     const listener = (e: MediaQueryListEvent) => {
       setPrefersReducedMotion(e.matches);
-      if (e.matches) setShowFireworkBurst(false);
     };
     if (mq.addEventListener) {
       mq.addEventListener('change', listener);
@@ -276,19 +178,6 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
   }, []);
 
   const activeOrderId = order?.id || null;
-
-  // One-time firework burst on mount/order load — unmounts every spark node cleanly after ~1.78s (zero ongoing loop/cost)
-  useEffect(() => {
-    if (!activeOrderId || prefersReducedMotion) {
-      setShowFireworkBurst(false);
-      return;
-    }
-    setShowFireworkBurst(true);
-    const cleanupTimer = window.setTimeout(() => {
-      setShowFireworkBurst(false);
-    }, FIREWORK_TOTAL_CLEANUP_MS);
-    return () => window.clearTimeout(cleanupTimer);
-  }, [activeOrderId, prefersReducedMotion]);
 
   useEffect(() => {
     if (!activeOrderId || !showRotatingMessages || configuredRotatingMessages.length <= 1) return;
@@ -406,6 +295,15 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
     } catch {}
   };
 
+  const handleDownloadOrderReceipt = () => {
+    printPremiumOrderReceipt({
+      order,
+      settings: siteSettings,
+      products,
+      language: language === 'en' ? 'en' : 'bn',
+    });
+  };
+
   const rotatingMessages = configuredRotatingMessages;
   const safeMsgIndex = rotatingMessages.length > 0 ? activeMsgIndex % rotatingMessages.length : 0;
   const activeMessage = rotatingMessages[safeMsgIndex] || rotatingMessages[0];
@@ -471,46 +369,6 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
             opacity: 0;
           }
         }
-        @keyframes kenaxSparkFly {
-          0% {
-            opacity: 0;
-            transform: translate3d(0, 0, 0) scale(0.35);
-          }
-          8% {
-            opacity: 1;
-            transform: translate3d(calc(var(--kx-tx) * 0.28), calc(var(--kx-ty) * 0.28), 0) scale(1.05);
-          }
-          52% {
-            opacity: 1;
-            transform: translate3d(calc(var(--kx-tx) * 0.84), calc(var(--kx-ty) * 0.84), 0) scale(0.95);
-          }
-          80% {
-            opacity: 0.88;
-            transform: translate3d(calc(var(--kx-tx) * 0.96), calc(var(--kx-ty) * 0.96 + var(--kx-droop) * 0.45), 0) scale(0.68);
-          }
-          100% {
-            opacity: 0;
-            transform: translate3d(var(--kx-tx), calc(var(--kx-ty) + var(--kx-droop)), 0) scale(0.15);
-          }
-        }
-        @keyframes kenaxSparkTwinkle {
-          0%, 100% {
-            opacity: 1;
-            filter: brightness(1.35);
-          }
-          28% {
-            opacity: 0.16;
-            filter: brightness(0.75);
-          }
-          55% {
-            opacity: 1;
-            filter: brightness(1.45);
-          }
-          78% {
-            opacity: 0.22;
-            filter: brightness(0.8);
-          }
-        }
         @media (prefers-reduced-motion: reduce) {
           .kenax-rotating-msg-in {
             animation: kenaxMsgFadeIn 0.45s ease forwards !important;
@@ -523,70 +381,23 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
 
       <div className="relative z-10 max-w-[600px] mx-auto space-y-4 sm:space-y-5">
         {/* 1. Top Celebration & Order ID Card */}
-        <div className="relative overflow-hidden bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.08)] p-6 sm:p-8 text-center">
-          {/* Deep Teal Circle + Checkmark (with one-time firework sparkle burst anchored at circle centre behind text) */}
-          <div className="relative w-24 h-24 mx-auto flex items-center justify-center mb-4">
-            {showFireworkBurst && !prefersReducedMotion && (
-              <div
-                data-testid="order-success-firework-burst"
-                aria-hidden="true"
-                className="pointer-events-none absolute left-1/2 top-1/2 z-0 w-0 h-0 overflow-visible"
-              >
-                {FIREWORK_SPARKS.map((spark) => {
-                  const isGold = spark.color === 'gold';
-                  const isTeal = spark.color === 'teal';
-                  const dotBg = isGold
-                    ? 'radial-gradient(circle, #FFFBEB 0%, #FCD34D 38%, #F2A007 78%, rgba(242,160,7,0) 100%)'
-                    : isTeal
-                      ? 'radial-gradient(circle, #CCFBF1 0%, #14B8A6 45%, #0F766E 85%, rgba(15,118,110,0) 100%)'
-                      : 'radial-gradient(circle, #FFFFFF 0%, #FFF9EC 52%, #F2A007 90%, rgba(242,160,7,0) 100%)';
-                  const streakBg = isGold
-                    ? 'linear-gradient(90deg, rgba(242,160,7,0) 0%, rgba(242,160,7,0.75) 55%, #FDE68A 88%, #FFFBEB 100%)'
-                    : isTeal
-                      ? 'linear-gradient(90deg, rgba(15,118,110,0) 0%, rgba(15,118,110,0.7) 58%, #5EEAD4 90%, #CCFBF1 100%)'
-                      : 'linear-gradient(90deg, rgba(255,249,236,0) 0%, rgba(242,160,7,0.55) 55%, #FFF9EC 90%, #FFFFFF 100%)';
-                  const glowShadow = isGold
-                    ? spark.bright
-                      ? '0 0 8px 2px rgba(242,160,7,0.78), 0 0 14px 2px rgba(253,224,71,0.45)'
-                      : '0 0 5px 1px rgba(242,160,7,0.55)'
-                    : isTeal
-                      ? '0 0 6px 1px rgba(15,118,110,0.48)'
-                      : '0 0 7px 1.5px rgba(242,160,7,0.62)';
+        <div
+          ref={successCardRef}
+          className="relative overflow-hidden bg-white rounded-2xl border border-[#EDE5D5] shadow-[0_6px_24px_-6px_rgba(15,118,110,0.08)] p-6 sm:p-8 text-center"
+        >
+          {/* Looping luminous firework glitter burst anchored at the check circle centre, strictly behind text */}
+          <OrderSuccessCelebrationBurst
+            originRef={checkCircleOriginRef}
+            containerRef={successCardRef}
+            prefersReducedMotion={prefersReducedMotion}
+            triggerKey={order.id}
+          />
 
-                  return (
-                    <span
-                      key={spark.id}
-                      data-wave={spark.wave}
-                      className="absolute left-0 top-0 block will-change-transform"
-                      style={
-                        {
-                          '--kx-tx': `${spark.tx}px`,
-                          '--kx-ty': `${spark.ty}px`,
-                          '--kx-droop': `${spark.droop}px`,
-                          opacity: 0,
-                          animation: `kenaxSparkFly ${spark.durationMs}ms cubic-bezier(0.14, 0.78, 0.28, 1) ${spark.delayMs}ms 1 forwards`,
-                        } as React.CSSProperties
-                      }
-                    >
-                      <span
-                        className="block rounded-full"
-                        style={{
-                          width: spark.kind === 'streak' ? `${spark.lengthPx}px` : `${spark.sizePx}px`,
-                          height: `${spark.sizePx}px`,
-                          marginLeft:
-                            spark.kind === 'streak' ? `${-spark.lengthPx / 2}px` : `${-spark.sizePx / 2}px`,
-                          marginTop: `${-spark.sizePx / 2}px`,
-                          background: spark.kind === 'streak' ? streakBg : dotBg,
-                          boxShadow: glowShadow,
-                          transform: spark.kind === 'streak' ? `rotate(${spark.angleDeg}deg)` : undefined,
-                          animation: `kenaxSparkTwinkle ${spark.twinkleMs}ms ease-in-out ${spark.delayMs}ms 7`,
-                        }}
-                      />
-                    </span>
-                  );
-                })}
-              </div>
-            )}
+          {/* Deep Teal Circle + Checkmark */}
+          <div
+            ref={checkCircleOriginRef}
+            className="relative z-10 w-24 h-24 mx-auto flex items-center justify-center mb-4"
+          >
 
             <div
               className="w-20 h-20 rounded-full bg-[#0F766E] shadow-[0_8px_20px_-4px_rgba(15,118,110,0.35)] ring-8 ring-[#0F766E]/10 flex items-center justify-center relative z-10"
@@ -713,6 +524,15 @@ export const OrderSuccessPageView: React.FC<OrderSuccessPageViewProps> = ({
                     <span>{t('কপি', 'Copy')}</span>
                   </>
                 )}
+              </button>
+              <button
+                type="button"
+                data-testid="order-success-download-receipt"
+                onClick={handleDownloadOrderReceipt}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>{t('রসিদ ডাউনলোড', 'Download Receipt')}</span>
               </button>
               {Boolean(order.isPreOrder || items.some((i) => i?.isPreOrder)) && (
                 <span

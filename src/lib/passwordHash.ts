@@ -1,8 +1,9 @@
 import type { Auth } from 'firebase/auth';
 import type { StaffUser, UserRole } from '../types/index.ts';
+import { getEnvStorageKey } from './appEnv.ts';
 
-export const STAFF_SESSION_KEY = 'kenax_staff_session';
-export const SERVER_STAFF_TOKEN_KEY = 'kenax_staff_server_token';
+export const STAFF_SESSION_KEY = getEnvStorageKey('kenax_staff_session');
+export const SERVER_STAFF_TOKEN_KEY = getEnvStorageKey('kenax_staff_server_token');
 export const ADMIN_SESSION_TTL_MS = 3 * 24 * 60 * 60 * 1000; // Fixed 3 days (259,200,000 ms)
 const DEFAULT_SESSION_TTL_MS = ADMIN_SESSION_TTL_MS;
 
@@ -183,7 +184,7 @@ export function saveStaffSession(
     try {
       const serialized = JSON.stringify(session);
       localStorage.setItem(STAFF_SESSION_KEY, serialized);
-      localStorage.setItem('kenax_authenticated_role', session.role);
+      localStorage.setItem(getEnvStorageKey('kenax_authenticated_role'), session.role);
       // Remove legacy password-containing session keys so secrets never linger in browser storage
       localStorage.removeItem('kenax_current_staff');
       localStorage.removeItem('kenax_authenticated_staff');
@@ -272,6 +273,7 @@ export function clearStaffSession(): void {
     [
       STAFF_SESSION_KEY,
       SERVER_STAFF_TOKEN_KEY,
+      getEnvStorageKey('kenax_authenticated_role'),
       'kenax_current_staff',
       'kenax_authenticated_staff',
       'preview_kenax_current_staff',

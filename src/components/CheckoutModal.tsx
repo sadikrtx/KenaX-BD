@@ -100,6 +100,7 @@ import {
   computeUnifiedDeliveryCharge,
   resolveCartItemMaxStock,
 } from '../utils/deliveryZoneHelper';
+import { formatInsufficientStockMessage } from '../utils/stockUtils';
 import {
   evaluateMaintenanceRuntime,
   migrateMaintenanceSettings,
@@ -1374,6 +1375,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (itemsList.length === 0) {
       setErrors({ general: 'Cart is empty. Please add items to checkout.' });
       return;
+    }
+
+    // Single-source-of-truth stock validation before submitting checkout
+    for (const item of itemsList) {
+      const maxStock = resolveCartItemMaxStock(item, products);
+      if (maxStock !== null && item.quantity > maxStock) {
+        setErrors({
+          general: maxStock <= 0 ? 'স্টকে নেই' : formatInsufficientStockMessage(maxStock),
+        });
+        return;
+      }
     }
 
     if (turnstileRequired) {
@@ -3142,7 +3154,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                                             }
                                             title={
                                               outOfStock
-                                                ? `${valDisplay} (${t('স্টক নেই', 'Out of stock')})`
+                                                ? `${valDisplay} (${t('স্টকে নেই', 'Out of stock')})`
                                                 : valDisplay
                                             }
                                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-all border ${

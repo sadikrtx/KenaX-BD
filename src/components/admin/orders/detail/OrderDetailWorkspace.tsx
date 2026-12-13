@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Lock,
   Phone,
   RefreshCw,
   ShieldAlert,
+  Unlock,
   UserCheck,
   X,
   ArrowRight,
@@ -13,6 +15,13 @@ import {
   ClipboardCheck,
   ChevronRight,
   Truck,
+  FileText,
+  Receipt,
+  Download,
+  PackageCheck,
+  Tag,
+  Printer,
+  Loader2,
 } from 'lucide-react';
 import { WhatsAppIcon as SiWhatsapp } from '../../../common/BrandSocialIcons';
 import type {
@@ -20,6 +29,7 @@ import type {
   CourierFraudReport,
   DeliveryZone,
   Order,
+  OrderCallLogEntry,
   OrderPaymentRecord,
   OrderPresenceRecord,
   OrderPrintDocumentType,
@@ -36,7 +46,6 @@ import {
   computeOrderCompleteness,
   computeOrderFinancials,
   createTimelineEvent,
-  formatBanglaOrderDateTime,
   formatMoney,
   getAllowedOrderTransitions,
   getNormalizedPaymentRecords,
@@ -44,6 +53,7 @@ import {
   isOrderEditLocked,
   normalizeCanonicalStage,
   resolveHoldResumeStage,
+  toBanglaDigits,
   validateOrderStatusTransition,
 } from '../../../../utils/orderStatusMachine.ts';
 import {
@@ -54,14 +64,20 @@ import { useCourierIntegrationStatus } from '../../../../hooks/useCourierIntegra
 import { buildStaffAuthHeaders } from '../../../../lib/firebase.ts';
 import { SharedPrintModal } from '../../SharedPrintModal.tsx';
 import {
+  printPremiumOrderInvoice,
+  printPremiumOrderReceipt,
+} from '../../../../utils/premiumPdfTemplate.ts';
+import {
+  ORDER_IDLE_GRACE_MS,
+  ORDER_IDLE_WARNING_MS,
+  OrderLockedError,
   PRESENCE_HEARTBEAT_INTERVAL_MS,
-  acquireOrRefreshOrderPresence,
+  acquireOrderLock,
   checkOrderConcurrencyConflict,
   createPresenceSessionId,
-  isPresenceExpired,
-  releaseOrderPresence,
-  subscribeToOrderPresence,
-  takeOverOrderPresence,
+  forceOrExpiredTakeoverOrderLock,
+  getOrderActiveLock,
+  releaseOrderLock,
   type PresenceActor,
 } from '../../../../lib/orderPresenceService.ts';
 import { normalizeBDPhoneNumber } from '../../../../utils/phoneUtils.ts';
@@ -107,6 +123,9 @@ export type OrderWorkspaceMode = 'view' | 'edit' | 'create';
 
 export interface OrderDetailWorkspaceProps {
   initialMode?: OrderWorkspaceMode;
+  initialReadOnlyMode?: boolean;
+  presenceRecord?: OrderPresenceRecord | null;
+  presenceNowTick?: number;
   order: Order | null;
   prefillOrder?: Order | null;
   allOrders: Order[];
@@ -162,6 +181,9 @@ export interface OrderDetailWorkspaceProps {
  */
 export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
   initialMode = 'view',
+  initialReadOnlyMode = false,
+  presenceRecord = null,
+  presenceNowTick,
   order,
   prefillOrder = null,
   allOrders,
@@ -206,6 +228,7 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
   const [inlineAdjustKind, setInlineAdjustKind] = useState<InlineAdjustKind | null>(null);
   // Unified Print Preview Modal state
   const [printPreviewType, setPrintPreviewType] = useState<OrderPrintDocumentType | null>(null);
+  const [downloadingDoc, setDownloadingDoc] = useState<'invoice' | 'receipt' | null>(null);
 
   // Toast feedback & R14 conflict banner
   const [bannerFeedback, setBannerFeedback] = useState<{
@@ -214,36 +237,67 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
   } | null>(null);
   const [conflictDetected, setConflictDetected] = useState(false);
 
-  // Section 14: Presence lock state
+  // Order Lock, Heartbeat, Eviction & Idle Auto-Release State
   const sessionIdRef = useRef<string>(createPresenceSessionId());
   const wasHolderRef = useRef<boolean>(false);
-  const [presenceDoc, setPresenceDoc] = useState<OrderPresenceRecord | null>(null);
+  const isLockedByMeRef = useRef<boolean>(false);
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const showIdleModalRef = useRef<boolean>(false);
+  const [localTick, setLocalTick] = useState<number>(() => Date.now());
+  const [manualReadOnly, setManualReadOnly] = useState<boolean>(Boolean(initialReadOnlyMode));
   const [evictedByName, setEvictedByName] = useState<string | null>(null);
   const [takeOverStep, setTakeOverStep] = useState<0 | 1 | 2>(0);
   const [isTakingOver, setIsTakingOver] = useState(false);
+  const [isReleasingLock, setIsReleasingLock] = useState(false);
+  const [showIdleModal, setShowIdleModal] = useState(false);
+  const [idleCountdownSec, setIdleCountdownSec] = useState<number>(
+    Math.round(ORDER_IDLE_GRACE_MS / 1000)
+  );
 
   const actor: PresenceActor = useMemo(
     () => ({
       staffId: currentStaff?.id || currentStaff?.email || `role-${currentRole}`,
       staffName: currentStaff?.name || (isSuperAdmin ? 'Super Admin' : 'Admin Staff'),
-      staffRole: currentStaff?.role || currentRole || 'admin',
+      staffRole: String(currentStaff?.role || currentRole || 'moderator'),
+      avatar: currentStaff?.avatar,
       sessionId: sessionIdRef.current,
     }),
-    [currentStaff?.id, currentStaff?.email, currentStaff?.name, currentStaff?.role, currentRole, isSuperAdmin]
+    [
+      currentStaff?.id,
+      currentStaff?.email,
+      currentStaff?.name,
+      currentStaff?.role,
+      currentStaff?.avatar,
+      currentRole,
+      isSuperAdmin,
+    ]
   );
 
   const autoFraudCheckedRef = useRef<Set<string>>(new Set());
 
-  // Sync mode when parent explicitly changes initialMode or switches orders
+  // Fallback tick if parent doesn't supply presenceNowTick
   useEffect(() => {
-    setMode(initialMode);
+    if (presenceNowTick) return;
+    const id = window.setInterval(() => setLocalTick(Date.now()), 5_000);
+    return () => window.clearInterval(id);
+  }, [presenceNowTick]);
+
+  const effectiveNowMs = presenceNowTick || localTick;
+
+  // Sync mode when parent explicitly changes initialMode, initialReadOnlyMode, or switches orders
+  useEffect(() => {
+    setMode(initialReadOnlyMode ? 'view' : initialMode);
+    setManualReadOnly(Boolean(initialReadOnlyMode));
     setReorderSource(prefillOrder);
     setIsEditDirty(false);
     setInlineAdjustKind(null);
     setConflictDetected(false);
     setEvictedByName(null);
     setTakeOverStep(0);
-  }, [initialMode, order?.id, prefillOrder]);
+    setShowIdleModal(false);
+    showIdleModalRef.current = false;
+    lastActivityAtRef.current = Date.now();
+  }, [initialMode, initialReadOnlyMode, order?.id, prefillOrder]);
 
   // A6: Auto-run inline Fraud Check on Order Details open (NO popup, NO timeline write)
   useEffect(() => {
@@ -268,167 +322,239 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
   );
 
   // --------------------------------------------------------------------------
-  // Section 14: Presence Lock Subscription, Acquire, 25s Heartbeat, Release
+  // Part 2: Atomic Order Lock, 30s Heartbeat, Instant Release & 5-Min Idle Auto-Release
   // --------------------------------------------------------------------------
   const activeOrderId = mode !== 'create' ? order?.id || '' : '';
 
-  const isHeldByOther = useMemo(() => {
-    if (!presenceDoc || !activeOrderId) return false;
-    if (presenceDoc.sessionId === actor.sessionId) return false;
-    return !isPresenceExpired(presenceDoc);
-  }, [presenceDoc, activeOrderId, actor.sessionId]);
+  const activeLock = useMemo(
+    () => (activeOrderId ? getOrderActiveLock(order, effectiveNowMs) : null),
+    [activeOrderId, order, effectiveNowMs]
+  );
 
-  const isHolder = useMemo(() => {
-    if (!activeOrderId) return true;
-    if (!presenceDoc) return true;
-    if (presenceDoc.sessionId === actor.sessionId) return true;
-    return isPresenceExpired(presenceDoc);
-  }, [presenceDoc, activeOrderId, actor.sessionId]);
-
-  const isReadOnly = Boolean(activeOrderId && isHeldByOther);
+  const isHeldByOther = Boolean(activeOrderId && activeLock && activeLock.staffId !== actor.staffId);
+  const isLockedByMe = Boolean(activeOrderId && activeLock && activeLock.staffId === actor.staffId);
+  const isReadOnly = Boolean(
+    activeOrderId && (isHeldByOther || manualReadOnly || Boolean(evictedByName))
+  );
 
   useEffect(() => {
+    isLockedByMeRef.current = isLockedByMe;
+    if (isLockedByMe) {
+      wasHolderRef.current = true;
+      setManualReadOnly(false);
+      setEvictedByName(null);
+    } else if (wasHolderRef.current && activeLock && activeLock.staffId !== actor.staffId) {
+      // Lock was taken over by another staff member while we held it!
+      wasHolderRef.current = false;
+      setShowIdleModal(false);
+      showIdleModalRef.current = false;
+      setMode('view');
+      setInlineAdjustKind(null);
+      setIsEditDirty(false);
+      setEvictedByName(activeLock.staffName || 'অন্য স্টাফ');
+    }
+  }, [isLockedByMe, activeLock, actor.staffId]);
+
+  // Acquire lock on entry (unless explicitly opened in read-only mode) & release on leave/pagehide
+  useEffect(() => {
     if (!activeOrderId) {
-      setPresenceDoc(null);
       wasHolderRef.current = false;
       return;
     }
 
     let unmounted = false;
-    wasHolderRef.current = false;
-    setEvictedByName(null);
+    wasHolderRef.current = Boolean(isLockedByMeRef.current);
 
-    const unsubscribe = subscribeToOrderPresence(
-      activeOrderId,
-      (docRecord) => {
-        if (unmounted) return;
-        setPresenceDoc(docRecord);
-
-        if (
-          docRecord &&
-          docRecord.sessionId === actor.sessionId &&
-          !isPresenceExpired(docRecord)
-        ) {
-          wasHolderRef.current = true;
-          setEvictedByName(null);
-        } else if (
-          docRecord &&
-          docRecord.sessionId !== actor.sessionId &&
-          !isPresenceExpired(docRecord) &&
-          wasHolderRef.current
-        ) {
-          // Lock was taken over by another staff member!
-          wasHolderRef.current = false;
-          setMode('view');
-          setInlineAdjustKind(null);
-          setIsEditDirty(false);
-          setEvictedByName(docRecord.staffName || (isBn ? 'অন্য একজন স্টাফ' : 'Another staff'));
-        }
-      },
-      () => {
-        // Non-fatal fallback if offline / rules pending
-      }
-    );
-
-    // Attempt initial acquire
-    acquireOrRefreshOrderPresence(activeOrderId, actor, {
-      inEditMode: mode === 'edit',
-      hasUnsavedChanges: isEditDirty,
-    })
-      .then((res) => {
-        if (unmounted) return;
-        if (res.acquired) {
-          wasHolderRef.current = true;
-        }
-        if (res.holder) {
-          setPresenceDoc(res.holder);
-        }
+    if (!initialReadOnlyMode) {
+      acquireOrderLock(activeOrderId, actor, {
+        inEditMode: mode === 'edit',
+        hasUnsavedChanges: isEditDirty,
+        isHeartbeatRefresh: false,
       })
-      .catch(() => {});
+        .then((res) => {
+          if (unmounted) return;
+          if (res.acquired) {
+            wasHolderRef.current = true;
+            setManualReadOnly(false);
+            lastActivityAtRef.current = Date.now();
+          } else if (res.holder && res.holder.staffId !== actor.staffId) {
+            wasHolderRef.current = false;
+            setMode('view');
+          }
+        })
+        .catch(() => {});
+    }
 
-    const handlePageHide = () => {
-      releaseOrderPresence(activeOrderId, actor.sessionId).catch(() => {});
+    const handleLeaveRelease = () => {
+      if (wasHolderRef.current || isLockedByMeRef.current) {
+        wasHolderRef.current = false;
+        isLockedByMeRef.current = false;
+        releaseOrderLock(activeOrderId, actor, 'leave').catch(() => {});
+      }
     };
-    window.addEventListener('pagehide', handlePageHide);
+
+    window.addEventListener('pagehide', handleLeaveRelease);
+    window.addEventListener('beforeunload', handleLeaveRelease);
 
     return () => {
       unmounted = true;
-      window.removeEventListener('pagehide', handlePageHide);
-      unsubscribe();
-      releaseOrderPresence(activeOrderId, actor.sessionId).catch(() => {});
+      window.removeEventListener('pagehide', handleLeaveRelease);
+      window.removeEventListener('beforeunload', handleLeaveRelease);
+      handleLeaveRelease();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeOrderId, actor.sessionId]);
+  }, [activeOrderId, actor.staffId, initialReadOnlyMode]);
 
-  // 25s heartbeat & immediate presence state sync when edit/dirty toggles
+  // 30s heartbeat while holding lock (extends lockExpiresAt by +2 min)
   useEffect(() => {
-    if (!activeOrderId || !isHolder) return;
+    if (!activeOrderId || !isLockedByMe || showIdleModal) return;
 
     const refresh = () => {
-      acquireOrRefreshOrderPresence(activeOrderId, actor, {
+      if (showIdleModalRef.current) return;
+      acquireOrderLock(activeOrderId, actor, {
         inEditMode: mode === 'edit',
         hasUnsavedChanges: isEditDirty,
+        isHeartbeatRefresh: true,
       }).catch(() => {});
     };
 
-    // Sync immediately when edit/dirty changes
-    refresh();
-
     const timer = window.setInterval(refresh, PRESENCE_HEARTBEAT_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [activeOrderId, isHolder, actor, mode, isEditDirty]);
+  }, [activeOrderId, isLockedByMe, showIdleModal, actor, mode, isEditDirty]);
 
-  // Take Over handler (Section 14)
-  const handleInitiateTakeOver = () => {
-    if (!isHeldByOther || !presenceDoc) return;
-    setTakeOverStep(1);
+  // 5-minute idle detector with 60-second confirmation popup -> auto-release lock
+  useEffect(() => {
+    if (!activeOrderId || !isLockedByMe) {
+      setShowIdleModal(false);
+      showIdleModalRef.current = false;
+      return;
+    }
+
+    lastActivityAtRef.current = Date.now();
+
+    const markActivity = () => {
+      if (!showIdleModalRef.current) {
+        lastActivityAtRef.current = Date.now();
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'keydown',
+      'click',
+      'touchstart',
+      'input',
+    ];
+    events.forEach((evt) => window.addEventListener(evt, markActivity, { passive: true }));
+
+    const intervalId = window.setInterval(() => {
+      const elapsed = Date.now() - lastActivityAtRef.current;
+      if (elapsed >= ORDER_IDLE_WARNING_MS) {
+        const remainingMs = ORDER_IDLE_WARNING_MS + ORDER_IDLE_GRACE_MS - elapsed;
+        if (remainingMs <= 0) {
+          showIdleModalRef.current = false;
+          setShowIdleModal(false);
+          wasHolderRef.current = false;
+          isLockedByMeRef.current = false;
+          setManualReadOnly(true);
+          setMode('view');
+          setInlineAdjustKind(null);
+          setIsEditDirty(false);
+          releaseOrderLock(activeOrderId, actor, 'idle_auto').catch(() => {});
+        } else {
+          showIdleModalRef.current = true;
+          setShowIdleModal(true);
+          setIdleCountdownSec(Math.max(1, Math.ceil(remainingMs / 1000)));
+        }
+      }
+    }, 1_000);
+
+    return () => {
+      events.forEach((evt) => window.removeEventListener(evt, markActivity));
+      window.clearInterval(intervalId);
+    };
+  }, [activeOrderId, isLockedByMe, actor]);
+
+  const handleStayWorking = async () => {
+    lastActivityAtRef.current = Date.now();
+    showIdleModalRef.current = false;
+    setShowIdleModal(false);
+    setIdleCountdownSec(Math.round(ORDER_IDLE_GRACE_MS / 1000));
+    if (activeOrderId) {
+      await acquireOrderLock(activeOrderId, actor, {
+        inEditMode: mode === 'edit',
+        hasUnsavedChanges: isEditDirty,
+        isHeartbeatRefresh: true,
+      }).catch(() => {});
+    }
   };
 
-  const handleConfirmTakeOver = async () => {
-    if (!order || !presenceDoc) return;
-    // If holder is in edit mode with unsaved changes, require second explicit confirmation
-    if (takeOverStep === 1 && presenceDoc.inEditMode && presenceDoc.hasUnsavedChanges) {
+  const handleReleaseMyLock = async () => {
+    if (!activeOrderId || isReleasingLock) return;
+    setIsReleasingLock(true);
+    try {
+      wasHolderRef.current = false;
+      isLockedByMeRef.current = false;
+      showIdleModalRef.current = false;
+      setShowIdleModal(false);
+      await releaseOrderLock(activeOrderId, actor, 'manual');
+      onBack();
+    } finally {
+      setIsReleasingLock(false);
+    }
+  };
+
+  const handleTakeOverExpiredOrForce = async (allowForce: boolean) => {
+    if (!order) return;
+    if (
+      allowForce &&
+      takeOverStep === 1 &&
+      presenceRecord?.inEditMode &&
+      presenceRecord?.hasUnsavedChanges
+    ) {
       setTakeOverStep(2);
       return;
     }
 
     setIsTakingOver(true);
     try {
-      const { previousHolder, newHolder } = await takeOverOrderPresence(order.id, actor);
+      const res = await forceOrExpiredTakeoverOrderLock(order.id, actor, {
+        allowForceAsSuperAdmin: allowForce && isSuperAdmin,
+      });
+      if (!res.success) {
+        showNotice(res.errorBn || 'টেকওভার করা যায়নি', 'error');
+        return;
+      }
+
       wasHolderRef.current = true;
-      setPresenceDoc(newHolder);
+      isLockedByMeRef.current = true;
+      lastActivityAtRef.current = Date.now();
+      setManualReadOnly(false);
       setEvictedByName(null);
       setTakeOverStep(0);
 
-      // Log Take Over in Order Timeline (Section 14)
-      const prevName = previousHolder?.staffName || presenceDoc.staffName || 'Staff';
-      const event = createTimelineEvent({
-        status: order.orderStatus || 'Pending',
-        eventType: 'takeover',
-        note: isBn
-          ? `দায়িত্ব গ্রহণ: ${prevName} → ${actor.staffName}`
-          : `Take over: ${prevName} → ${actor.staffName}`,
-        staffName: actor.staffName,
-        staffId: actor.staffId,
-        staffRole: actor.staffRole,
-      });
+      if (res.previousHolder?.staffName) {
+        const event = createTimelineEvent({
+          status: order.orderStatus || 'Pending',
+          eventType: 'takeover',
+          note: `টেকওভার: ${res.previousHolder.staffName} → ${actor.staffName}`,
+          staffName: actor.staffName,
+          staffId: actor.staffId,
+          staffRole: actor.staffRole,
+        });
+        await onUpdateOrder(order.id, {
+          timeline: [...(order.timeline || []), event],
+          orderVersion: (order.orderVersion || 0) + 1,
+        });
+      }
 
-      await onUpdateOrder(order.id, {
-        timeline: [...(order.timeline || []), event],
-        orderVersion: (order.orderVersion || 0) + 1,
-      });
-
-      showNotice(
-        isBn
-          ? `আপনি এখন #${order.id} অর্ডারের দায়িত্ব নিয়েছেন।`
-          : `You have taken over order #${order.id}.`,
-        'success'
-      );
-    } catch {
-      showNotice(
-        isBn ? 'দায়িত্ব নিতে ব্যর্থ হয়েছে। আবার চেষ্টা করুন।' : 'Failed to take over lock. Please retry.',
-        'error'
-      );
+      showNotice('আপনি ম্যানেজ করছেন', 'success');
+    } catch (err) {
+      if (err instanceof OrderLockedError) {
+        showNotice(err.message, 'error');
+      } else {
+        showNotice('টেকওভার করতে সমস্যা হয়েছে', 'error');
+      }
     } finally {
       setIsTakingOver(false);
     }
@@ -905,34 +1031,61 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
     }
   };
 
-  // 5. Quick Call Log (Section 12)
+  // 5. Shared Call Log (Part 3.1)
   const handleQuickCallOutcome = async (outcome: QuickCallOutcome) => {
     if (!order || isReadOnly) return;
-    const labelMap: Record<QuickCallOutcome, string> = {
-      called_confirmed: isBn ? 'কল করা হয়েছে — কাস্টমার কনফার্ম করেছেন' : 'Called — Confirmed',
-      no_answer: isBn ? 'কল করা হয়েছে — রিসিভ করেননি' : 'Called — No Answer',
-      switched_off: isBn ? 'কল করা হয়েছে — ফোন বন্ধ' : 'Called — Switched Off',
+    const outcomeLabelBn: Record<QuickCallOutcome, string> = {
+      called_confirmed: 'কনফার্ম হয়েছে',
+      no_answer: 'ধরেনি',
+      switched_off: 'ফোন বন্ধ',
+      wrong_number: 'ভুল নম্বর',
     };
-    const labelText = labelMap[outcome];
+    const labelText = outcomeLabelBn[outcome];
+    const nowISO = new Date().toISOString();
     setIsBusy(true);
     try {
       const ok = await assertNoConcurrencyConflict(order);
       if (!ok) return;
 
+      const existingLogs: OrderCallLogEntry[] = Array.isArray(order.callLogs)
+        ? [...order.callLogs]
+        : [];
+      const newEntry: OrderCallLogEntry = {
+        id: `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        staffId: actor.staffId,
+        staffName: actor.staffName,
+        staffRole: actor.staffRole,
+        outcome,
+        outcomeLabelBn: labelText,
+        timestamp: nowISO,
+      };
+      const nextLogs = [...existingLogs, newEntry].slice(-50);
+      const nextNoAnswerCount = nextLogs.filter((c) => c.outcome === 'no_answer').length;
+
       const event = createTimelineEvent({
         status: order.orderStatus || 'Pending',
         eventType: 'call_log',
-        note: labelText,
+        note: `কল লগ: ${labelText}`,
         staffName: actor.staffName,
         staffId: actor.staffId,
         staffRole: actor.staffRole,
       });
 
       await onUpdateOrder(order.id, {
+        callLogs: nextLogs,
+        lastCallByStaffId: actor.staffId,
+        lastCallByStaffName: actor.staffName,
+        lastCallAt: nowISO,
+        lastCallOutcome: outcome,
+        noAnswerCount: nextNoAnswerCount,
         timeline: [...(order.timeline || []), event],
         orderVersion: (order.orderVersion || 0) + 1,
       });
-      showNotice(isBn ? `কল লগ যুক্ত হয়েছে: ${labelText}` : `Call logged: ${labelText}`, 'success');
+      showNotice(`কল লগ: ${labelText}`, 'success');
+    } catch (err) {
+      if (err instanceof OrderLockedError) {
+        showNotice(err.message, 'error');
+      }
     } finally {
       setIsBusy(false);
     }
@@ -1573,6 +1726,7 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
             }}
             onOpenCourierBooking={() => onOpenCourierBooking(order)}
             onPrintInvoice={() => setPrintPreviewType('invoice')}
+            onPrintOrderReceipt={() => setPrintPreviewType('order_receipt')}
             onPrintHalfInvoice={() => setPrintPreviewType('half_invoice')}
             onPrintPackingSlip={() => setPrintPreviewType('packing_slip')}
             onPrintShippingLabel={() => setPrintPreviewType('shipping_label')}
@@ -1585,106 +1739,112 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
 
       {/* MAIN BODY CONTAINER (max-w-1440px, zero empty valleys on desktop, 2-col rail on tablet, exact §3 order on mobile) */}
       <div className="px-3 sm:px-5 lg:px-6 pt-4 sm:pt-5 space-y-4 sm:space-y-5 max-w-[1440px] mx-auto">
-        {/* SECTION 14: PRESENCE EVICTION BANNER */}
+        {/* OWN ACTIVE LOCK BAR: Green pill + Release button */}
+        {isLockedByMe && !isReadOnly && (
+          <div className="rounded-2xl bg-emerald-50/90 border border-emerald-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 print:hidden">
+            <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-extrabold shadow-2xs">
+              <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+              <span>আপনি ম্যানেজ করছেন</span>
+            </span>
+            <button
+              type="button"
+              disabled={isReleasingLock}
+              onClick={handleReleaseMyLock}
+              className="min-h-[36px] px-3.5 rounded-full bg-white hover:bg-[#FFF9EC] text-[#0F766E] border border-[#0F766E]/40 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>লক ছাড়ুন</span>
+            </button>
+          </div>
+        )}
+
+        {/* EVICTION BANNER */}
         {evictedByName && (
-          <div className="rounded-[18px] bg-amber-50 border border-amber-300 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-900 print:hidden">
+          <div className="rounded-2xl bg-rose-50 border border-rose-300 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold text-rose-900 print:hidden">
             <span className="inline-flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
-              {isBn
-                ? `${evictedByName} এই অর্ডারের দায়িত্ব নিয়েছেন — আপনার পেজটি এখন শুধু দেখার মোডে`
-                : `${evictedByName} has taken over this order — your page is now read-only`}
+              <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{`অর্ডারটি ${evictedByName} টেকওভার করেছেন`}</span>
             </span>
             <button
               type="button"
               onClick={() => setEvictedByName(null)}
-              className="p-1 rounded-lg hover:bg-amber-100 cursor-pointer"
-              aria-label="Dismiss"
+              className="p-1 rounded-lg hover:bg-rose-100 cursor-pointer"
+              aria-label="বন্ধ করুন"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        {/* SECTION 14: LOCKED BY ANOTHER STAFF BANNER + TAKE OVER */}
-        {isHeldByOther && presenceDoc && (
-          <div className="rounded-[18px] bg-amber-50 border-2 border-[#F2A007] p-4 space-y-3 print:hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-amber-100 text-amber-900 flex items-center justify-center shrink-0">
+        {/* READ-ONLY LOCKED BY ANOTHER STAFF BANNER */}
+        {isHeldByOther && activeLock && (
+          <div className="rounded-2xl bg-[#FFF9EC] border-2 border-[#F2A007] p-3.5 sm:p-4 space-y-3 print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-[#F2A007]/20 text-amber-900 flex items-center justify-center shrink-0">
                   <Lock className="w-4 h-4" />
                 </span>
-                <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 break-words">
-                    {isBn
-                      ? `এই অর্ডারটি এখন ${presenceDoc.staffName} কাজ করছেন (${formatBanglaOrderDateTime(
-                          presenceDoc.openedAt,
-                          true
-                        )} থেকে) — আপনি শুধু দেখতে পারবেন`
-                      : `${presenceDoc.staffName} is currently working on this order (since ${formatBanglaOrderDateTime(
-                          presenceDoc.openedAt,
-                          false
-                        )}) — you are in read-only mode`}
-                  </p>
-                </div>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 break-words">
+                  {`🔒 ${activeLock.staffName} ম্যানেজ করছেন — আপনি শুধু দেখছেন`}
+                </p>
               </div>
 
-              {takeOverStep === 0 && (
+              {isSuperAdmin && takeOverStep === 0 && (
                 <button
                   type="button"
-                  onClick={handleInitiateTakeOver}
-                  className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  onClick={() => setTakeOverStep(1)}
+                  className="min-h-[38px] px-3.5 rounded-full bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                 >
                   <UserCheck className="w-3.5 h-3.5" />
-                  <span>{isBn ? 'দায়িত্ব নিন' : 'Take Over'}</span>
+                  <span>জোর করে টেকওভার</span>
                 </button>
               )}
             </div>
 
-            {/* Take Over Step 1 / Step 2 Confirmation */}
-            {takeOverStep > 0 && (
-              <div className="rounded-xl bg-white border border-amber-300 p-3.5 space-y-2.5">
+            {isSuperAdmin && takeOverStep > 0 && (
+              <div className="rounded-xl bg-white border border-rose-200 p-3 space-y-2.5">
                 <p className="text-xs font-bold text-slate-900">
                   {takeOverStep === 1
-                    ? isBn
-                      ? `আপনি কি ${presenceDoc.staffName}-এর কাছ থেকে এই অর্ডারের দায়িত্ব নিতে চান?`
-                      : `Take over this order from ${presenceDoc.staffName}?`
-                    : isBn
-                    ? `সতর্কতা: ${presenceDoc.staffName} এখন এডিট মোডে অসংরক্ষিত পরিবর্তন নিয়ে কাজ করছেন। তবুও দায়িত্ব নিতে চান?`
-                    : `Warning: ${presenceDoc.staffName} has unsaved edits open. Still take over?`}
+                    ? `${activeLock.staffName}-এর কাছ থেকে জোর করে টেকওভার করবেন?`
+                    : `${activeLock.staffName} এডিট মোডে আছেন — তবুও জোর করে টেকওভার করবেন?`}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={isTakingOver}
-                    onClick={handleConfirmTakeOver}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer disabled:opacity-50 ${
-                      takeOverStep === 2
-                        ? 'bg-rose-700 hover:bg-rose-800'
-                        : 'bg-[#0F766E] hover:bg-[#0D655E]'
-                    }`}
+                    onClick={() => handleTakeOverExpiredOrForce(true)}
+                    className="min-h-[36px] px-3.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
-                    {isTakingOver
-                      ? isBn
-                        ? 'অপেক্ষা করুন...'
-                        : 'Please wait...'
-                      : takeOverStep === 2
-                      ? isBn
-                        ? 'হ্যাঁ, নিশ্চিতভাবে দায়িত্ব নিন'
-                        : 'Yes, Force Take Over'
-                      : isBn
-                      ? 'নিশ্চিত করুন'
-                      : 'Confirm'}
+                    {isTakingOver ? '...' : 'নিশ্চিত করুন'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setTakeOverStep(0)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    className="min-h-[36px] px-3.5 rounded-full border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
-                    {isBn ? 'বাতিল' : 'Cancel'}
+                    বাতিল
                   </button>
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* EXPIRED / FREE LOCK TAKEOVER BAR (when viewer opened read-only and holder went offline > 2m or released) */}
+        {manualReadOnly && !activeLock && !evictedByName && (
+          <div className="rounded-2xl bg-[#FFF9EC] border border-[#EAE0C8] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 print:hidden">
+            <span className="text-xs sm:text-sm font-bold text-slate-800">
+              অর্ডারটি এখন ফাঁকা আছে
+            </span>
+            <button
+              type="button"
+              disabled={isTakingOver}
+              onClick={() => handleTakeOverExpiredOrForce(false)}
+              className="min-h-[38px] px-4 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>টেকওভার করুন</span>
+            </button>
           </div>
         )}
 
@@ -1738,6 +1898,124 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
             ))}
           </div>
         )}
+
+        {/* ORDER DOCUMENTS CARD — Smart, uncluttered row of Invoice, Receipt, Packing Slip, Shipping Label & Thermal actions */}
+        <section
+          aria-label={isBn ? 'অর্ডার ডকুমেন্ট ও প্রিন্ট' : 'Order Documents'}
+          className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-[#24324A] shadow-xs px-4 py-3.5 print:hidden"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-[#0F766E]/10 dark:bg-teal-500/15 text-[#0F766E] dark:text-teal-300 flex items-center justify-center shrink-0">
+                <FileText className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {isBn ? 'অর্ডার ডকুমেন্ট ও রসিদ' : 'Order Documents & Receipts'}
+                </h2>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPrintPreviewType('invoice')}
+                className="min-h-[40px] sm:min-h-[36px] px-3.5 py-2 sm:py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>{isBn ? 'ইনভয়েস দেখুন' : 'View Invoice'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={downloadingDoc !== null}
+                onClick={async () => {
+                  setDownloadingDoc('invoice');
+                  try {
+                    await printPremiumOrderInvoice({
+                      order,
+                      settings,
+                      products,
+                      language: isBn ? 'bn' : 'en',
+                    });
+                  } finally {
+                    setDownloadingDoc(null);
+                  }
+                }}
+                className="min-h-[40px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 rounded-xl bg-white dark:bg-[#1A253A] hover:bg-slate-50 dark:hover:bg-[#22304A] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-[#334461] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {downloadingDoc === 'invoice' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E] shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                )}
+                <span>{isBn ? 'ইনভয়েস ডাউনলোড' : 'Download Invoice'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPrintPreviewType('order_receipt')}
+                className="min-h-[40px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 rounded-xl bg-white dark:bg-[#1A253A] hover:bg-slate-50 dark:hover:bg-[#22304A] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-[#334461] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Receipt className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                <span>{isBn ? 'রসিদ দেখুন' : 'View Receipt'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={downloadingDoc !== null}
+                onClick={async () => {
+                  setDownloadingDoc('receipt');
+                  try {
+                    await printPremiumOrderReceipt({
+                      order,
+                      settings,
+                      products,
+                      language: isBn ? 'bn' : 'en',
+                    });
+                  } finally {
+                    setDownloadingDoc(null);
+                  }
+                }}
+                className="min-h-[40px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 rounded-xl bg-white dark:bg-[#1A253A] hover:bg-slate-50 dark:hover:bg-[#22304A] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-[#334461] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {downloadingDoc === 'receipt' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E] shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                )}
+                <span>{isBn ? 'রসিদ ডাউনলোড' : 'Download Receipt'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPrintPreviewType('packing_slip')}
+                className="min-h-[40px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 rounded-xl bg-white dark:bg-[#1A253A] hover:bg-slate-50 dark:hover:bg-[#22304A] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#334461] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <PackageCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span>{isBn ? 'প্যাকিং স্লিপ' : 'Packing Slip'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPrintPreviewType('shipping_label')}
+                className="min-h-[40px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 rounded-xl bg-white dark:bg-[#1A253A] hover:bg-slate-50 dark:hover:bg-[#22304A] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#334461] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Tag className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span>{isBn ? 'শিপিং লেবেল' : 'Shipping Label'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPrintPreviewType('thermal_receipt')}
+                className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 rounded-xl bg-white dark:bg-[#1A253A] hover:bg-slate-50 dark:hover:bg-[#22304A] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#334461] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span>{isBn ? 'থার্মাল (80mm)' : 'Thermal (80mm)'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
         {/* TWO-ZONE RESPONSIVE LAYOUT:
             - Desktop (≥1024px): 2fr Main Column (Items+Totals → Delivery → Timeline) + 1fr Sticky Right Rail (Customer → Payment → Fraud → Profit), ZERO row valleys
@@ -1815,6 +2093,7 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
                 canEditCustomer={canEditOrder && !editLocked}
                 isSuperAdmin={isSuperAdmin}
                 isBn={isBn}
+                nowMs={effectiveNowMs}
                 blockedIps={blockedIps}
                 onSaveCustomerInfo={handleSaveInlineCustomerInfo}
                 onBlockIp={onBlockIp}
@@ -1967,15 +2246,59 @@ export const OrderDetailWorkspace: React.FC<OrderDetailWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Unified Print Preview Modal (Invoice, Half Invoice, Packing Slip, Shipping Label, Thermal Receipt) */}
+      {/* Unified Print Preview Modal (Invoice, Receipt, Half Invoice, Packing Slip, Shipping Label, Thermal Receipt) */}
       <SharedPrintModal
         isOpen={Boolean(printPreviewType)}
         initialDocumentType={printPreviewType || 'invoice'}
         orders={[order]}
+        products={products}
         settings={settings}
         allowTypeSwitch={true}
         onClose={() => setPrintPreviewType(null)}
       />
+
+      {/* 5-Minute Idle Lock Auto-Release Confirmation Popup */}
+      {showIdleModal && isLockedByMe && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[150] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 print:hidden"
+        >
+          <div className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-2xl border border-[#EAE0C8] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/50 text-[#F2A007] flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4" />
+                </span>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  আপনি কি এখনো কাজ করছেন?
+                </h3>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-[#FFF9EC] border border-[#F2A007]/40 text-xs font-extrabold text-amber-900 tabular-nums shrink-0">
+                {toBanglaDigits(idleCountdownSec)} সেকেন্ড
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                onClick={handleStayWorking}
+                className="flex-1 min-h-[44px] px-4 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-extrabold shadow-xs cursor-pointer transition-colors"
+              >
+                হ্যাঁ, কাজ করছি
+              </button>
+              <button
+                type="button"
+                disabled={isReleasingLock}
+                onClick={handleReleaseMyLock}
+                className="min-h-[44px] px-4 rounded-full bg-white hover:bg-[#FFF9EC] text-[#0F766E] border border-[#0F766E]/40 text-xs sm:text-sm font-bold cursor-pointer transition-colors disabled:opacity-50"
+              >
+                লক ছাড়ুন
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -4,17 +4,19 @@ import type { AdminTab } from '../components/admin/AdminSidebar.tsx';
 
 export const MERGED_OFFERS_COUPONS_TAB_ID: AdminTab = 'offers-coupons';
 
-export type OffersCouponsSubTab = 'slides' | 'coupons';
+export type OffersCouponsSubTab = 'slides' | 'coupons' | 'sales-pop';
 
 export const ORDERED_OFFERS_COUPONS_SUBTABS: readonly OffersCouponsSubTab[] = [
   'slides',
   'coupons',
+  'sales-pop',
 ] as const;
 
 export const LEGACY_OFFERS_COUPONS_TABS: ReadonlySet<string> = new Set([
   'offers-coupons',
   'get-offers',
   'coupons',
+  'sales-pop',
 ]);
 
 export function isMergedOffersCouponsTab(tab: string | null | undefined): boolean {
@@ -32,6 +34,9 @@ export function normalizeOffersCouponsSubTab(
   if (cleaned === 'coupons') {
     return 'coupons';
   }
+  if (cleaned === 'sales-pop' || cleaned === 'salespop' || cleaned === 'sales-notifications') {
+    return 'sales-pop';
+  }
   return null;
 }
 
@@ -39,7 +44,8 @@ export function normalizeOffersCouponsSubTab(
  * Resolves the target sub-tab from a legacy sidebar tab ID or explicit subtab query param:
  * - `get-offers` -> `'slides'`
  * - `coupons` -> `'coupons'`
- * - `offers-coupons` + `?subtab=coupons` -> `'coupons'`
+ * - `sales-pop` -> `'sales-pop'`
+ * - `offers-coupons` + `?subtab=coupons|sales-pop` -> target sub-tab
  * - Default when opening `offers-coupons`: `'slides'`
  */
 export function resolveOffersCouponsSubTabFromRoute(
@@ -48,6 +54,7 @@ export function resolveOffersCouponsSubTabFromRoute(
 ): OffersCouponsSubTab | null {
   if (tab === 'coupons') return 'coupons';
   if (tab === 'get-offers') return 'slides';
+  if (tab === 'sales-pop') return 'sales-pop';
   if (tab === 'offers-coupons') {
     return normalizeOffersCouponsSubTab(explicitSubTab) || 'slides';
   }
@@ -57,6 +64,7 @@ export function resolveOffersCouponsSubTabFromRoute(
 export interface OffersCouponsPermissionMatrix {
   canViewPopupSlides: boolean;
   canViewCoupons: boolean;
+  canViewSalesPop: boolean;
   canCreateCoupon: boolean;
   canEditCoupon: boolean;
   canDeleteCoupon: boolean;
@@ -74,10 +82,11 @@ function hasAnyPermissionWithPrefix(
 }
 
 /**
- * Preserves each sub-tab's existing permission gate:
- * - পপআপ স্লাইড: popup tab's existing `coupons.view` gate (or `offer_popup.*` / `get_offers.*` if present)
- * - কুপনসমূহ: `coupons.*` keys (`coupons.view`, `coupons.create`, `coupons.edit`, `coupons.delete`)
- * - Merged tab itself: visible if the user has EITHER permission
+ * Preserves each sub-tab's permission gate:
+ * - পপআপ স্লাইড: `coupons.view` or `offer_popup.*` / `get_offers.*`
+ * - কুপনসমূহ: `coupons.*`
+ * - ক্রয় নোটিফিকেশন: `coupons.view` / `coupons.*` / `offer_popup.*` / `sales_pop.*`
+ * - Merged tab itself: visible if the user has ANY sub-tab permission
  */
 export function resolveOffersCouponsPermissions(
   currentRole: UserRole,
@@ -92,6 +101,12 @@ export function resolveOffersCouponsPermissions(
     hasPermission(currentRole, staffPermissions, 'coupons.view') ||
     hasAnyPermissionWithPrefix(currentRole, staffPermissions, 'coupons.');
 
+  const canViewSalesPop =
+    hasPermission(currentRole, staffPermissions, 'coupons.view') ||
+    hasAnyPermissionWithPrefix(currentRole, staffPermissions, 'coupons.') ||
+    hasAnyPermissionWithPrefix(currentRole, staffPermissions, 'offer_popup.') ||
+    hasAnyPermissionWithPrefix(currentRole, staffPermissions, 'sales_pop.');
+
   const canCreateCoupon = hasPermission(currentRole, staffPermissions, 'coupons.create');
   const canEditCoupon = hasPermission(currentRole, staffPermissions, 'coupons.edit');
   const canDeleteCoupon = hasPermission(currentRole, staffPermissions, 'coupons.delete');
@@ -99,10 +114,11 @@ export function resolveOffersCouponsPermissions(
   return {
     canViewPopupSlides,
     canViewCoupons,
+    canViewSalesPop,
     canCreateCoupon,
     canEditCoupon,
     canDeleteCoupon,
-    canViewMergedTab: canViewPopupSlides || canViewCoupons,
+    canViewMergedTab: canViewPopupSlides || canViewCoupons || canViewSalesPop,
   };
 }
 
@@ -112,6 +128,7 @@ export function isOffersCouponsSubTabAllowed(
 ): boolean {
   if (subTab === 'slides') return perms.canViewPopupSlides;
   if (subTab === 'coupons') return perms.canViewCoupons;
+  if (subTab === 'sales-pop') return perms.canViewSalesPop;
   return false;
 }
 

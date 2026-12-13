@@ -45,6 +45,7 @@ interface AdminSalesPopProps {
     targetId?: string,
     details?: string
   ) => void;
+  embeddedInHub?: boolean;
 }
 
 const SOURCE_MODES: Array<{ id: SalesPopSourceMode; label: string }> = [
@@ -69,6 +70,7 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
   products,
   orders,
   onRecordAudit,
+  embeddedInHub = false,
 }) => {
   const [rawConfig, setConfigState] = useState<SalesPopConfig>(() =>
     sanitizeSalesPopConfig(DEFAULT_SALES_POP_CONFIG)
@@ -365,30 +367,53 @@ export const AdminSalesPop: React.FC<AdminSalesPopProps> = ({
     config.sourceMode === 'curated' || config.sourceMode === 'both';
 
   return (
-    <div className="space-y-5 max-w-5xl mx-auto pb-8">
+    <div className={`space-y-5 pb-8 ${embeddedInHub ? 'w-full' : 'max-w-5xl mx-auto'}`}>
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-[#8B0000]/10 text-[#8B0000] flex items-center justify-center shrink-0">
-            <Bell className="w-5 h-5" />
+      {embeddedInHub ? (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight truncate">
+              ক্রয় নোটিফিকেশন
+            </h2>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-            ক্রয় নোটিফিকেশন
-          </h1>
-        </div>
 
-        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => loadConfig(true)}
             disabled={loading}
-            className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>রিফ্রেশ</span>
           </button>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+              <Bell className="w-5 h-5" />
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+              ক্রয় নোটিফিকেশন
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => loadConfig(true)}
+              disabled={loading}
+              className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>রিফ্রেশ</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Feedback */}
       {toastMsg && (

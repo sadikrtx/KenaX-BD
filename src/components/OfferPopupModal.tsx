@@ -618,7 +618,9 @@ export const OfferPopupModal: React.FC<OfferPopupModalProps> = ({
       }
     }, delayMs);
 
-    const handleScroll = () => {
+    let scrollRafId: number | null = null;
+    const runScrollCheck = () => {
+      scrollRafId = null;
       if (!minDelayPassed || triggered) return;
       const scrollTop = window.scrollY || document.documentElement.scrollTop;
       const docHeight =
@@ -627,9 +629,15 @@ export const OfferPopupModal: React.FC<OfferPopupModalProps> = ({
         triggerPopupOpen();
       }
     };
+    const handleScroll = () => {
+      if (!minDelayPassed || triggered || scrollRafId !== null) return;
+      scrollRafId = window.requestAnimationFrame(runScrollCheck);
+    };
 
     let lastScrollY = window.scrollY;
-    const handleExitIntentScroll = () => {
+    let exitRafId: number | null = null;
+    const runExitIntentCheck = () => {
+      exitRafId = null;
       if (!minDelayPassed || triggered) return;
       const currentY = window.scrollY;
       // Rapid scroll-up on mobile as exit intent
@@ -637,6 +645,10 @@ export const OfferPopupModal: React.FC<OfferPopupModalProps> = ({
         triggerPopupOpen();
       }
       lastScrollY = currentY;
+    };
+    const handleExitIntentScroll = () => {
+      if (!minDelayPassed || triggered || exitRafId !== null) return;
+      exitRafId = window.requestAnimationFrame(runExitIntentCheck);
     };
 
     const handleMouseLeave = (e: MouseEvent) => {
@@ -655,6 +667,8 @@ export const OfferPopupModal: React.FC<OfferPopupModalProps> = ({
 
     return () => {
       clearTimeout(delayTimer);
+      if (scrollRafId !== null) window.cancelAnimationFrame(scrollRafId);
+      if (exitRafId !== null) window.cancelAnimationFrame(exitRafId);
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('scroll', handleExitIntentScroll);
       document.removeEventListener('mouseleave', handleMouseLeave);

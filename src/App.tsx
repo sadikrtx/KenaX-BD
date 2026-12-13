@@ -4,6 +4,7 @@ import {
   ProductReviewStatsContext,
   ProductCardDesignContext,
   STOREFRONT_TOAST_EVENT,
+  emitStorefrontToast,
   type ProductReviewStats,
 } from './components/ProductCard';
 import { StorefrontContentBlock } from './components/StorefrontContentBlock';
@@ -24,6 +25,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { resolveCartItemMaxStock } from './utils/deliveryZoneHelper';
 import {
+  formatInsufficientStockMessage,
+  runCatalogStockSingleSourceRepair,
+} from './utils/stockUtils';
+import { applyOrderPlacementStockDeduction } from './utils/inventoryLifecycle';
+import { hasPermission } from './lib/permissions';
+import {
   AdminShellSkeleton,
   LandingPageSkeleton,
   ProductPageSkeleton,
@@ -42,6 +49,8 @@ import {
   writeCachedSiteSettings,
   writeCachedStaffOrders,
 } from './lib/storefrontCache';
+import { markStaffOfflineNow } from './lib/staffPresenceService';
+import { prefixTitleForEnv } from './lib/appEnv.ts';
 
 const ShopCatalogView = lazyWithRetry(() =>
   import('./components/ShopCatalogView').then((m) => ({ default: m.ShopCatalogView }))
@@ -176,6 +185,7 @@ import {
   saveOrderToDB,
   createOrderTransactionallyInDB,
   saveProductToDB,
+  updateProductStockInDB,
   deleteProductFromDB,
   logStockAdjustmentToDB,
   logActivityToDB,
@@ -790,9 +800,11 @@ export default function App() {
       return '';
     }
   });
+  const [adminStorefrontLandingPageId, setAdminStorefrontLandingPageId] = useState<string | null>(null);
   const migratedLandingPageSlugIdsRef = useRef<Set<string>>(new Set());
   const applyNormalizedLandingPages = useCallback((rawPages: LandingPageRecord[]) => {
     const normalized = ensureUniqueLandingPageSlugs(rawPages);
+    landingPagesRef.current = normalized.pages;
     setLandingPages(normalized.pages);
     writeCachedLandingPages(normalized.pages);
     if (normalized.changedPages.length > 0) {
@@ -803,6 +815,30 @@ export default function App() {
         }
       }
     }
+  }, []);
+  const handleLandingPageSaved = useCallback((saved: LandingPageRecord) => {
+    if (!saved || !saved.id) return;
+    setLandingPages((prev) => {
+      const exists = prev.some((p) => p.id === saved.id);
+      const next = exists
+        ? prev.map((p) => (p.id === saved.id ? saved : p))
+        : [saved, ...prev];
+      const normalized = ensureUniqueLandingPageSlugs(next).pages;
+      landingPagesRef.current = normalized;
+      writeCachedLandingPages(normalized);
+      return normalized;
+    });
+    setLandingPagesLoaded(true);
+    landingPagesLoadedRef.current = true;
+  }, []);
+  const handleLandingPageDeleted = useCallback((pageId: string) => {
+    if (!pageId) return;
+    setLandingPages((prev) => {
+      const next = prev.filter((p) => p.id !== pageId);
+      landingPagesRef.current = next;
+      writeCachedLandingPages(next);
+      return next;
+    });
   }, []);
   const storefrontProducts = useMemo(
     () => stripPrivateProductSupplierFieldsList(products),
@@ -1684,6 +1720,7 @@ export default function App() {
 
     if (cleanTarget !== 'product' && cleanTarget !== 'landing-page' && cleanTarget !== 'lp') {
       saveProductNavHistory([]);
+      setAdminStorefrontLandingPageId(null);
     }
 
     if (cleanTarget === 'order-success') {
@@ -2622,7 +2659,9 @@ export default function App() {
     try {
       localStorage.setItem('kenax_current_view', currentView);
       if (currentView === 'admin-dashboard' || currentView === 'admin' || currentView === 'moderator-dashboard') {
-        document.title = 'Admin Portal - KenaX BD Management';
+        document.title = prefixTitleForEnv('Admin Portal - KenaX BD Management');
+      } else if (document.title) {
+        document.title = prefixTitleForEnv(document.title);
       }
       trackPixelPageView(document.title, window.location.href, siteSettingsRef.current);
     } catch {}
@@ -3224,10 +3263,27 @@ export default function App() {
       ...(product.isPreOrder ? { isPreOrder: true } : {}),
     };
 
+    const itemMaxStock = resolveCartItemMaxStock(newItem, products);
+    if (itemMaxStock !== null) {
+      if (itemMaxStock <= 0) {
+        emitStorefrontToast('স্টকে নেই');
+        return;
+      }
+      const existingQty = cartRef.current
+        .filter((it) => it.productId === newItem.productId && (it.variant || '') === (newItem.variant || ''))
+        .reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+      if (existingQty + safeQty > itemMaxStock) {
+        emitStorefrontToast(formatInsufficientStockMessage(itemMaxStock));
+        if (existingQty >= itemMaxStock) {
+          return;
+        }
+      }
+    }
+
     const clampCartItemStock = (items: OrderItem[]): OrderItem[] =>
       items.map((it) => {
         const maxStock = resolveCartItemMaxStock(it, products);
-        if (maxStock > 0 && it.quantity > maxStock) {
+        if (maxStock !== null && maxStock > 0 && it.quantity > maxStock) {
           return { ...it, quantity: maxStock, total: it.price * maxStock };
         }
         return it;
@@ -3299,9 +3355,16 @@ export default function App() {
     };
 
     const maxStock = resolveCartItemMaxStock(singleItem, products);
-    if (maxStock > 0 && singleItem.quantity > maxStock) {
-      singleItem.quantity = maxStock;
-      singleItem.total = resolvedPrice * maxStock;
+    if (maxStock !== null) {
+      if (maxStock <= 0) {
+        emitStorefrontToast('স্টকে নেই');
+        return;
+      }
+      if (singleItem.quantity > maxStock) {
+        emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+        singleItem.quantity = maxStock;
+        singleItem.total = resolvedPrice * maxStock;
+      }
     }
 
     checkoutItemsRef.current = [singleItem];
@@ -3326,17 +3389,22 @@ export default function App() {
         ? item.productId === productId && (item.variant || '') === (targetVariant || '')
         : item.productId === productId;
 
-    const applyQty = (list: OrderItem[]) =>
+    const applyQty = (list: OrderItem[], notifyOverflow = false) =>
       list.map((item) => {
         if (!matchesTarget(item)) return item;
         const maxStock = resolveCartItemMaxStock(item, products);
-        const clampedQty = maxStock > 0 ? Math.min(quantity, maxStock) : quantity;
-        return { ...item, quantity: clampedQty, total: clampedQty * item.price };
+        if (maxStock !== null && maxStock > 0 && quantity > maxStock) {
+          if (notifyOverflow) {
+            emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+          }
+          return { ...item, quantity: maxStock, total: maxStock * item.price };
+        }
+        return { ...item, quantity, total: quantity * item.price };
       });
 
-    const computedNext = applyQty(cartRef.current);
+    const computedNext = applyQty(cartRef.current, true);
     cartRef.current = computedNext;
-    setCart((prev) => applyQty(prev));
+    setCart((prev) => applyQty(prev, false));
     syncCartActivity(computedNext);
   };
 
@@ -3596,12 +3664,28 @@ export default function App() {
 
   // Order Placement Handler — atomically allocates KB-###### & saves to (default) Firestore BEFORE showing success
   const handleOrderPlaced = async (incomingOrder: Order): Promise<Order> => {
+    const placementNowIso = new Date().toISOString();
+    const previewDeduction = incomingOrder.isIncompleteOrder
+      ? null
+      : applyOrderPlacementStockDeduction({
+          order: incomingOrder,
+          products,
+          staffId: incomingOrder.customerId || 'storefront-order',
+          staffName: incomingOrder.customerName || incomingOrder.deliveryName || 'অর্ডার প্লেসমেন্ট',
+          staffRole: 'Customer',
+          nowISO: placementNowIso,
+        });
+
     const preparedOrder: Order = {
       ...incomingOrder,
       attribution: incomingOrder.attribution || getAttributionForOrder(),
-      stockLifecycleState: incomingOrder.isIncompleteOrder
-        ? incomingOrder.stockLifecycleState
-        : 'reserved',
+      ...(previewDeduction && previewDeduction.action === 'deduct_on_order'
+        ? previewDeduction.orderStockUpdates
+        : {
+            stockLifecycleState: incomingOrder.isIncompleteOrder
+              ? incomingOrder.stockLifecycleState
+              : 'reserved',
+          }),
     };
 
     // Incomplete lead capture (never closes checkout or shows success modal)
@@ -3614,6 +3698,17 @@ export default function App() {
     // 1. CRITICAL: Atomically increment system/orderCounter & write orders/{KB-######} FIRST.
     //    If this fails, re-throw the real Firestore error — NEVER show order success or clear cart!
     const newOrder = await createOrderTransactionallyInDB(preparedOrder, 'KB');
+
+    // 1B. Immediately deduct ordered quantity from the exact variant's stock (single source of truth)
+    if (previewDeduction && previewDeduction.updatedProducts.length > 0) {
+      const updatedMap = new Map(previewDeduction.updatedProducts.map((p) => [p.id, p]));
+      setProducts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+      for (const updatedProd of previewDeduction.updatedProducts) {
+        updateProductStockInDB(updatedProd).catch((err) =>
+          console.warn('[Order Stock Deduction Warning]:', err)
+        );
+      }
+    }
 
     // 2. Order is now durably saved in (default) Firestore — close checkout & navigate to /order-success (except Landing Page funnels which show their dedicated Thank-You screen)
     checkoutItemsRef.current = [];
@@ -3822,7 +3917,47 @@ export default function App() {
       .catch(() => {});
   }, [isAdminPortalAuthenticated, currentStaff, firebaseAuthReady, firebaseAuthUser]);
 
+  // One-time safe idempotent single-source stock repair when an authorized Admin/Manager loads live products
+  const stockSingleSourceRepairRanRef = useRef(false);
+  useEffect(() => {
+    if (stockSingleSourceRepairRanRef.current) return;
+    if (!isAdminPortalAuthenticated || !firebaseAuthReady || !firebaseAuthUser) return;
+    if (!productsLoaded || products.length === 0) return;
+    if (
+      !currentStaff ||
+      currentStaff.isActive === false ||
+      currentStaff.status === 'suspended' ||
+      currentStaff.isRemoved
+    ) {
+      return;
+    }
+    if (!hasPermission(currentStaff.role, currentStaff.permissions, 'products.edit')) {
+      return;
+    }
+
+    stockSingleSourceRepairRanRef.current = true;
+    const { repairedProducts, changedReports } = runCatalogStockSingleSourceRepair(products, {
+      libraryTypes: variantTypes,
+    });
+    if (changedReports.length > 0) {
+      setProducts(repairedProducts);
+      writeCachedProducts(repairedProducts);
+      Promise.allSettled(
+        changedReports.map((r) => saveProductToDB(r.repairedProduct))
+      ).catch(() => {});
+    }
+  }, [
+    isAdminPortalAuthenticated,
+    currentStaff,
+    firebaseAuthReady,
+    firebaseAuthUser,
+    productsLoaded,
+    products,
+    variantTypes,
+  ]);
+
   const handleStaffLogout = () => {
+    const leavingStaff = currentStaffRef.current;
     currentStaffRef.current = null;
     clearStaffSession();
     clearAllCachedStaffOrders();
@@ -3831,7 +3966,11 @@ export default function App() {
     setIsAdminPortalAuthenticated(false);
     setCurrentStaff(null);
     setCurrentRole('customer');
-    signOutStaffAuth().catch(() => {});
+    markStaffOfflineNow(leavingStaff)
+      .catch(() => {})
+      .finally(() => {
+        signOutStaffAuth().catch(() => {});
+      });
     localStorage.removeItem('kenax_current_view');
     localStorage.removeItem('kenax_admin_active_tab');
     clearAdminSessionHistoryTrail('/');
@@ -4150,7 +4289,23 @@ export default function App() {
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, ...updates } : o))
     );
-    await updateOrderInDB(orderId, updates);
+    try {
+      await updateOrderInDB(orderId, updates);
+    } catch (err: any) {
+      if (existing) {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === orderId ? existing : o))
+        );
+      }
+      if (err?.name === 'OrderLockedError') {
+        window.dispatchEvent(
+          new CustomEvent('kenax:order-locked-error', {
+            detail: { message: err.message, orderId },
+          })
+        );
+      }
+      throw err;
+    }
 
     // Trigger Automated SMS & WhatsApp notification to Customer & Pinned Admin for status change
     if (existing) {
@@ -4258,7 +4413,23 @@ export default function App() {
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, ...finalUpdates } : o))
     );
-    await updateOrderInDB(orderId, finalUpdates);
+    try {
+      await updateOrderInDB(orderId, finalUpdates);
+    } catch (err: any) {
+      if (existing) {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === orderId ? existing : o))
+        );
+      }
+      if (err?.name === 'OrderLockedError') {
+        window.dispatchEvent(
+          new CustomEvent('kenax:order-locked-error', {
+            detail: { message: err.message, orderId },
+          })
+        );
+      }
+      throw err;
+    }
   };
 
   // Manual order creation by Staff (Admin, Moderator, Manager) or Customer Bot
@@ -4277,21 +4448,36 @@ export default function App() {
         : ((rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1)) as OrderStatus);
 
     const isBot = newOrder.orderSource === 'chatbot' || newOrder.orderSource === 'ai_bot';
-    const isInitialActiveReserve =
+    const placementNowIso = new Date().toISOString();
+    const isInitialActiveOrder =
       !newOrder.isIncompleteOrder &&
-      normalizedStatus !== 'Delivered' &&
-      normalizedStatus !== 'Completed' &&
       normalizedStatus !== 'Cancelled' &&
       normalizedStatus !== 'Rejected' &&
       normalizedStatus !== 'Returned' &&
       normalizedStatus !== 'Refunded';
+
+    const manualStockDeduction = isInitialActiveOrder
+      ? applyOrderPlacementStockDeduction({
+          order: newOrder,
+          products,
+          staffId: currentStaff?.id || (isBot ? 'kenax-bot' : 'staff-order'),
+          staffName: currentStaff?.name || (isBot ? 'KenaX Bot' : 'Admin'),
+          staffRole: currentStaff?.role || 'Staff',
+          nowISO: placementNowIso,
+        })
+      : null;
 
     const sanitizedOrder: Order = {
       ...newOrder,
       orderStatus: normalizedStatus,
       status: normalizedStatus as any,
       isV2Order: true,
-      stockLifecycleState: newOrder.stockLifecycleState || (isInitialActiveReserve ? 'reserved' : undefined),
+      ...(manualStockDeduction && manualStockDeduction.action === 'deduct_on_order'
+        ? manualStockDeduction.orderStockUpdates
+        : {
+            stockLifecycleState:
+              newOrder.stockLifecycleState || (isInitialActiveOrder ? 'reserved' : undefined),
+          }),
       orderSource: isBot ? 'chatbot' : (newOrder.orderSource || 'website_store'),
       isAiBotOrder: isBot,
       createdByStaffName: isBot
@@ -4324,6 +4510,29 @@ export default function App() {
 
     setOrders((prev) => [savedOrder, ...prev.filter((o) => o.id !== savedOrder.id)]);
 
+    // Immediately deduct ordered variant stock & persist to Firestore
+    if (manualStockDeduction && manualStockDeduction.updatedProducts.length > 0) {
+      const updatedMap = new Map(manualStockDeduction.updatedProducts.map((p) => [p.id, p]));
+      setProducts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+      for (const updatedProd of manualStockDeduction.updatedProducts) {
+        const persistPromise = currentStaff
+          ? saveProductToDB(updatedProd)
+          : updateProductStockInDB(updatedProd);
+        persistPromise.catch((err) =>
+          console.warn('[Inventory Lifecycle] Manual order stock deduct warning:', err)
+        );
+      }
+      if (currentStaff) {
+        for (const logEntry of manualStockDeduction.stockLogsToWrite) {
+          logStockAdjustmentToDB({
+            ...logEntry,
+            orderId: savedOrder.id,
+            reason: `অর্ডার প্লেস: #${savedOrder.id} (${Math.abs(logEntry.quantityChanged)}টি পণ্য স্টক থেকে কর্তন)`,
+          }).catch((err) => console.warn('[Inventory Lifecycle] Stock log warning:', err));
+        }
+      }
+    }
+
     // Auto-sync newly created order into Accounting Ledger if already in Confirmed/active stage
     if (
       !savedOrder.isIncompleteOrder &&
@@ -4343,32 +4552,6 @@ export default function App() {
         .catch((accErr) => {
           console.warn('[Accounting New Order Sync Warning]:', accErr);
         });
-    }
-
-    // N3: Log reservation in stock history when an authenticated staff member creates an active order
-    if (isInitialActiveReserve && currentStaff) {
-      const { getEffectivePhysicalStock, getNormalizedOrderItems, matchProductForOrderItem } =
-        await import('./utils/inventoryEngine');
-      const items = getNormalizedOrderItems(savedOrder);
-      for (const item of items) {
-        const matched = matchProductForOrderItem(products, item);
-        if (!matched) continue;
-        const physical = getEffectivePhysicalStock(matched);
-        logStockAdjustmentToDB({
-          productId: matched.id,
-          productName: matched.name,
-          sku: matched.sku,
-          movementType: 'order_reserved',
-          staffId: currentStaff.id || 'staff-order',
-          staffName: currentStaff.name || 'Admin',
-          staffRole: currentStaff.role || 'Staff',
-          previousStock: physical,
-          newStock: physical,
-          quantityChanged: 0,
-          reason: `অর্ডার রিজার্ভ: #${savedOrder.id} (${item.quantity}টি ইউনিট রিজার্ভ হয়েছে, ফিজিক্যাল স্টক অপরিবর্তিত)`,
-          orderId: savedOrder.id,
-        }).catch((err) => console.warn('[Inventory Lifecycle] Log order reserve warning:', err));
-      }
     }
 
     import('./lib/telegramBotService')
@@ -4418,7 +4601,53 @@ export default function App() {
       localStorage.setItem('kenax_current_customer', JSON.stringify(adminCustomerProfile));
     }
     localStorage.setItem('kenax_current_view', 'home');
+    setAdminStorefrontLandingPageId(null);
     navigateStorefront('home', { replace: true });
+  };
+
+  const handleOpenLandingPageInStore = (page: LandingPageRecord) => {
+    if (!page || !page.slug) return;
+    if (currentStaff) {
+      const adminCustomerProfile: CustomerRecord = {
+        id: `staff-cust-${currentStaff.id}`,
+        name: currentStaff.name,
+        email: currentStaff.email,
+        mobile: currentStaff.phone || '01700000000',
+        totalOrders: orders.filter(
+          (o) => o.customerId === `staff-cust-${currentStaff.id}` || o.customerEmail === currentStaff.email
+        ).length,
+        totalSpent: 0,
+        isBlocked: false,
+        status: 'active',
+        registeredAt: currentStaff.createdAt,
+        createdAt: currentStaff.createdAt,
+      };
+      setCurrentCustomer(adminCustomerProfile);
+      localStorage.setItem('kenax_current_customer', JSON.stringify(adminCustomerProfile));
+    }
+
+    handleLandingPageSaved(page);
+    setAdminStorefrontLandingPageId(page.status === 'active' ? null : page.id);
+    const effectiveProduct = resolveLandingPageEffectiveProduct(page, productsRef.current);
+    setActiveLandingPageSlug(page.slug);
+    activeLandingPageSlugRef.current = page.slug;
+    if (effectiveProduct) {
+      setSelectedProductForDetail(effectiveProduct);
+    }
+
+    const nextLpUrl = buildStorefrontUrl(window.location.href, 'landing-page', {
+      lpSlug: page.slug,
+    });
+    pushNavHistory(nextLpUrl, {
+      routeKey: 'landing-page',
+      snapshotBeforeLeave: captureLeavingSnapshot(),
+    });
+    currentViewRef.current = 'landing-page';
+    setCurrentView('landing-page');
+    safeSetLocalStorage('kenax_current_view', 'landing-page');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
   };
 
   const isAdminView =
@@ -4497,6 +4726,9 @@ export default function App() {
           settings={siteSettings}
           categories={categories}
           landingPages={landingPages}
+          onLandingPageSaved={handleLandingPageSaved}
+          onLandingPageDeleted={handleLandingPageDeleted}
+          onOpenLandingPageInStore={handleOpenLandingPageInStore}
           variantTypes={variantTypes}
           onSaveVariantType={handleSaveVariantType}
           onDeleteVariantType={handleDeleteVariantType}
@@ -4903,6 +5135,55 @@ export default function App() {
                 />
               </ErrorBoundary>
             );
+          }
+          if (
+            lpResolution.kind === 'unavailable' &&
+            isStaff &&
+            adminStorefrontLandingPageId === lpResolution.page.id
+          ) {
+            const adminPreviewProduct = resolveLandingPageEffectiveProduct(
+              lpResolution.page,
+              storefrontProducts
+            );
+            if (adminPreviewProduct) {
+              return (
+                <div>
+                  <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5">
+                    <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-amber-900">
+                        এই ল্যান্ডিং পেজটি এখনো {lpResolution.page.status === 'draft' ? 'খসড়া' : 'বন্ধ'} অবস্থায় আছে — পাবলিশ (চালু) করলে স্টোরের কাস্টমাররা দেখতে পারবে।
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdminStorefrontLandingPageId(null);
+                          setAdminInitialTab('landing-pages');
+                          navigateStorefront('admin-dashboard');
+                        }}
+                        className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white font-bold cursor-pointer shrink-0"
+                      >
+                        অ্যাডমিনে ফিরুন
+                      </button>
+                    </div>
+                  </div>
+                  <ProductLandingPageView
+                    landingPage={lpResolution.page}
+                    product={adminPreviewProduct}
+                    allProducts={publishedProducts}
+                    variantTypes={variantTypes}
+                    siteSettings={siteSettings}
+                    isPreviewMode
+                    onSelectProduct={(p) => handleOpenProductDetail(p)}
+                    onBackToStore={() => {
+                      setAdminStorefrontLandingPageId(null);
+                      setAdminInitialTab('landing-pages');
+                      navigateStorefront('admin-dashboard');
+                    }}
+                    onOpenPolicy={(slug) => handleOpenPolicy(slug)}
+                  />
+                </div>
+              );
+            }
           }
           return (
             <ErrorBoundary

@@ -115,7 +115,7 @@ export function findActiveLandingPageForProduct(
   landingPages: LandingPageRecord[],
   excludePageId?: string
 ): LandingPageRecord | null {
-  const targetId = String(productId || '').trim();
+  const targetId = String(productId || '').trim().toLowerCase();
   if (!targetId) return null;
 
   const matches = (landingPages || []).filter(
@@ -123,8 +123,8 @@ export function findActiveLandingPageForProduct(
       lp &&
       lp.status === 'active' &&
       !isLandingPageContentIncomplete(lp).incomplete &&
-      lp.productSource === 'store' &&
-      String(lp.productId || '').trim() === targetId &&
+      (lp.productSource === 'store' || (!lp.productSource && Boolean(lp.productId))) &&
+      String(lp.productId || '').trim().toLowerCase() === targetId &&
       (!excludePageId || lp.id !== excludePageId)
   );
 
@@ -228,8 +228,11 @@ export function resolveLandingPageEffectiveProduct(
   storeProducts: Product[]
 ): Product | null {
   if (!page) return null;
-  if (page.productSource === 'store') {
-    const matched = (storeProducts || []).find((p) => p.id === page.productId);
+  if (page.productSource === 'store' || (!page.productSource && Boolean(page.productId))) {
+    const targetPid = String(page.productId || '').trim().toLowerCase();
+    const matched = (storeProducts || []).find(
+      (p) => String(p.id || '').trim().toLowerCase() === targetPid
+    );
     if (!matched) return null;
     const overrideGallery =
       Array.isArray(page.hero?.galleryImages) && page.hero.galleryImages.length > 0

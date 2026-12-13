@@ -3,6 +3,8 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import zlib from "zlib";
+import dns from "dns";
+import net from "net";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import dotenv from "dotenv";
@@ -16,6 +18,12 @@ import { registerTelegramAutomationRoutes } from "./src/server/telegramRoutes.ts
 import { registerSmsAutomationRoutes } from "./src/server/smsRoutes.ts";
 import { integrationsStore, sanitizeSiteSettingsPayload } from "./src/db/integrationsStore.ts";
 import {
+  isCourierSandboxUrl,
+  prefixAlertMessageForEnv,
+  resolveServerRequestEnv,
+  type AppEnv,
+} from "./src/lib/appEnv.ts";
+import {
   buildGuardrailRefusalReply,
   detectGuardrailProbe,
   extractCustomerEntities,
@@ -23,6 +31,12 @@ import {
   matchSavedQA,
   resolveStoreProfileChannels,
 } from "./src/lib/chatBotBrainEngine.ts";
+import {
+  applyVariantStockDeltaToProduct,
+  getProductStockStatus,
+  getProductTotalStock,
+  resolveVariantStockForProduct,
+} from "./src/utils/stockUtils.ts";
 import {
   ACTION_LABELS_BN,
   computeFlaggedCustomersList,
@@ -443,13 +457,15 @@ async function startServer() {
     next();
   });
 
+  function resolveRequestAppEnv(req: express.Request): AppEnv {
+    return resolveServerRequestEnv({
+      headers: req.headers,
+      queryEnv: req.query?.env,
+    });
+  }
+
   function checkIsEnvPreview(req: express.Request): boolean {
-    const envHeader = req.headers['x-app-env'];
-    if (envHeader === 'preview') return true;
-    if (req.query.env === 'preview') return true;
-    const referer = String(req.headers.referer || '');
-    if (referer.includes('ais-dev-') || referer.includes('localhost') || referer.includes('127.0.0.1')) return true;
-    return false;
+    return resolveRequestAppEnv(req) === 'test';
   }
 
   // Zero-trust server-verified staff auth middleware (Bearer token ONLY — never trusts x-staff-* headers)
@@ -1804,8 +1820,8 @@ async function startServer() {
       const eligible = await getEligibleCatalogProducts(isEnvPreview);
       res.json({
         totalEligibleProducts: eligible.length,
-        inStockCount: eligible.filter((p) => p.stockStatus !== 'out_of_stock' && (p.stock || 0) > 0).length,
-        outOfStockCount: eligible.filter((p) => p.stockStatus === 'out_of_stock' || (p.stock || 0) <= 0).length,
+        inStockCount: eligible.filter((p) => getProductStockStatus(p) === 'in_stock').length,
+        outOfStockCount: eligible.filter((p) => getProductStockStatus(p) === 'out_of_stock').length,
         catalogXmlUrl: '/api/meta/catalog.xml',
         catalogJsonUrl: '/api/meta/catalog.json',
         currency: 'BDT',
@@ -1919,8 +1935,8 @@ async function startServer() {
       const eligible = await getEligibleTikTokCatalogProducts(isEnvPreview);
       res.json({
         totalEligibleProducts: eligible.length,
-        inStockCount: eligible.filter((p) => p.stockStatus !== 'out_of_stock' && (p.stock || 0) > 0).length,
-        outOfStockCount: eligible.filter((p) => p.stockStatus === 'out_of_stock' || (p.stock || 0) <= 0).length,
+        inStockCount: eligible.filter((p) => getProductStockStatus(p) === 'in_stock').length,
+        outOfStockCount: eligible.filter((p) => getProductStockStatus(p) === 'out_of_stock').length,
         catalogXmlUrl: '/api/tiktok/catalog.xml',
         catalogJsonUrl: '/api/tiktok/catalog.json',
         currency: 'BDT',
@@ -2033,8 +2049,8 @@ async function startServer() {
       const eligible = await getEligibleGoogleMerchantProducts(isEnvPreview);
       res.json({
         totalEligibleProducts: eligible.length,
-        inStockCount: eligible.filter((p) => p.stockStatus !== 'out_of_stock' && (p.stock || 0) > 0).length,
-        outOfStockCount: eligible.filter((p) => p.stockStatus === 'out_of_stock' || (p.stock || 0) <= 0).length,
+        inStockCount: eligible.filter((p) => getProductStockStatus(p) === 'in_stock').length,
+        outOfStockCount: eligible.filter((p) => getProductStockStatus(p) === 'out_of_stock').length,
         merchantXmlUrl: '/api/google/merchant.xml',
         merchantJsonUrl: '/api/google/merchant.json',
         currency: 'BDT',
@@ -2324,8 +2340,8 @@ async function startServer() {
           sourcePrice: p.price,
           resellerPrice: prices.resellerPrice,
           minResalePrice: prices.minResalePrice,
-          inStock: p.stockStatus !== 'out_of_stock' && (p.stock || 0) > 0,
-          stock: p.stock || 0,
+          inStock: getProductStockStatus(p) === 'in_stock',
+          stock: getProductTotalStock(p),
           status: perm?.status || 'draft',
           isEligible: isAuth,
           authorizedAt: perm?.authorizedAt,
@@ -2555,9 +2571,9 @@ async function startServer() {
         const perm = permissions[p.id];
         const prices = calculateResellerPrices(p.price, perm, config.pricingRule);
 
-        const rawStock = Number(p.stock) || 0;
+        const rawStock = getProductTotalStock(p);
         const effectiveStock = Math.max(0, rawStock - buffer);
-        const inStock = p.stockStatus !== 'out_of_stock' && effectiveStock > 0;
+        const inStock = getProductStockStatus(p) === 'in_stock' && effectiveStock > 0;
 
         const rawImages = Array.isArray(p.images) && p.images.length > 0 ? p.images : (p.image ? [p.image] : []);
         // Exclude videos from images list
@@ -2569,7 +2585,7 @@ async function startServer() {
               name: v.name || v.label,
               price: v.price ? Number(v.price) : prices.resellerPrice,
               sku: v.sku || `${p.sku || p.id}-${v.name}`,
-              stock: v.stock !== undefined ? Number(v.stock) : effectiveStock,
+              stock: Math.max(0, Number(v.stock ?? 0) - buffer),
             }))
           : undefined;
 
@@ -2676,9 +2692,9 @@ async function startServer() {
 
       const prices = calculateResellerPrices(product.price, perm, config.pricingRule);
       const buffer = config.inventorySync?.stockBuffer || 0;
-      const rawStock = Number(product.stock) || 0;
+      const rawStock = getProductTotalStock(product);
       const effectiveStock = Math.max(0, rawStock - buffer);
-      const inStock = product.stockStatus !== 'out_of_stock' && effectiveStock > 0;
+      const inStock = getProductStockStatus(product) === 'in_stock' && effectiveStock > 0;
 
       const rawImages = Array.isArray(product.images) && product.images.length > 0 ? product.images : (product.image ? [product.image] : []);
       const cleanImages = rawImages.filter(img => typeof img === 'string' && !img.includes('.mp4') && !img.includes('youtube'));
@@ -2748,8 +2764,8 @@ async function startServer() {
                 sourceRetailPrice: prod.price,
                 approvedResellerPrice: prices.resellerPrice,
                 minResalePrice: prices.minResalePrice,
-                inStock: prod.stockStatus !== 'out_of_stock' && (prod.stock || 0) > 0,
-                availableQuantity: Math.max(0, (prod.stock || 0) - (config.inventorySync?.stockBuffer || 0)),
+                inStock: getProductStockStatus(prod) === 'in_stock',
+                availableQuantity: Math.max(0, getProductTotalStock(prod) - (config.inventorySync?.stockBuffer || 0)),
                 updatedAt: (prod as any).updatedAt || new Date().toISOString(),
               });
             }
@@ -2855,8 +2871,15 @@ async function startServer() {
         }
 
         const reqQty = Math.max(1, parseInt(item.quantity) || 1);
-        const currentStock = Number(product.stock) || 0;
-        if (product.stockStatus === 'out_of_stock' || (currentStock < reqQty && !config.inventorySync?.allowBackorders)) {
+        const resolvedVariantStock = resolveVariantStockForProduct(product, {
+          variantId: item.variantId,
+          variant: item.variant,
+          selectedColor: item.selectedColor,
+          selectedSize: item.selectedSize,
+          variantAttributes: item.variantAttributes,
+        });
+        const currentStock = resolvedVariantStock !== null ? resolvedVariantStock : getProductTotalStock(product);
+        if (getProductStockStatus(product) === 'out_of_stock' || (currentStock < reqQty && !config.inventorySync?.allowBackorders)) {
           return res.status(422).json({
             error: `Insufficient stock for product '${product.name}'. Requested: ${reqQty}, Available: ${currentStock}`,
             code: "OUT_OF_STOCK",
@@ -2900,6 +2923,9 @@ async function startServer() {
         orderStatus: 'Pending',
         paymentMethod: paymentMethod || 'Cash on Delivery (Xig Marketplace)',
         orderSource: 'xig_marketplace',
+        stockDeducted: true,
+        stockDeductedAt: nowIso,
+        stockLifecycleState: 'deducted',
         createdAt: nowIso,
         updatedAt: nowIso,
         items: orderItems,
@@ -2910,6 +2936,28 @@ async function startServer() {
 
       saveOrderToStore(newOrder, isEnvPreview);
       writeOrderToFirestore(newOrder, isEnvPreview).catch(() => {});
+
+      // Deduct exact ordered variant stock across server SQL & Firestore
+      try {
+        const workingProductsMap = new Map(allProducts.map((p: any) => [p.id, p]));
+        const touchedIds = new Set<string>();
+        for (const oItem of orderItems) {
+          const targetProd = workingProductsMap.get(oItem.productId);
+          if (!targetProd || targetProd.isPreOrder) continue;
+          const nextProd = applyVariantStockDeltaToProduct(targetProd, -Math.max(1, Number(oItem.quantity) || 1), oItem, nowIso);
+          workingProductsMap.set(nextProd.id, nextProd);
+          touchedIds.add(nextProd.id);
+        }
+        for (const tid of touchedIds) {
+          const updatedProd = workingProductsMap.get(tid);
+          if (updatedProd) {
+            const savedProd = await saveProductToSQL(updatedProd, isEnvPreview);
+            writeProductToFirestore(savedProd, isEnvPreview).catch(() => {});
+          }
+        }
+      } catch (xigStockErr) {
+        console.warn('[Xig Order Stock Deduction Notice]:', xigStockErr);
+      }
 
       // 4. Save external mapping
       saveXigOrderMapping({
@@ -3544,28 +3592,90 @@ async function startServer() {
 // REAL-TIME ORDER NOTIFICATION DISPATCHERS
 // (Telegram, WhatsApp, Gmail / Email)
 // ==========================================
-async function sendOrderEmailNotification(order: any) {
-  try {
-    const adminEmail = process.env.SUPER_ADMIN_EMAIL || 'sadikrtx3060@gmail.com';
-    const smtpHost = process.env.SMTP_HOST || 'smtp.gmail.com';
-    const smtpPort = parseInt(process.env.SMTP_PORT || '587', 10);
-    const smtpUser = process.env.SMTP_USER || process.env.GMAIL_USER;
-    const smtpPass = process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD;
+const LEGACY_INVALID_WA_PHONE_ID = "1210741798791176";
+const REGISTERED_PANEL_WA_PHONE_ID = "1282711991587859";
 
-    if (!smtpUser || !smtpPass) {
-      console.log(`[Order Email Notification]: SMTP credentials not set. Order email ready for #${order.id}`);
+function resolveValidWhatsAppPhoneId(...candidates: Array<string | undefined | null>): string {
+  for (const raw of candidates) {
+    const cleaned = String(raw || "").trim();
+    if (cleaned && cleaned !== LEGACY_INVALID_WA_PHONE_ID) {
+      return cleaned;
+    }
+  }
+  return REGISTERED_PANEL_WA_PHONE_ID;
+}
+
+const rejectedSmtpCredentialKeys = new Set<string>();
+
+function normalizeSmtpCredentials(host: string, rawUser?: string | null, rawPass?: string | null) {
+  const user = String(rawUser || "").trim();
+  const trimmedPass = String(rawPass || "").trim();
+  const isMaskedPlaceholder = /^[•*]{4,}$/.test(trimmedPass) || trimmedPass.includes("••••");
+  const isGmail = String(host || "").toLowerCase().includes("gmail.com");
+  const pass = isMaskedPlaceholder
+    ? ""
+    : isGmail
+    ? trimmedPass.replace(/\s+/g, "")
+    : trimmedPass;
+  const credentialKey = user && pass ? `${user.toLowerCase()}|${pass}` : "";
+  return { user, pass, isGmail, credentialKey };
+}
+
+function isSmtpAuthError(err: any): boolean {
+  const code = String(err?.code || "").toUpperCase();
+  const responseCode = Number(err?.responseCode || 0);
+  const msg = String(err?.message || err?.response || "").toLowerCase();
+  return (
+    code === "EAUTH" ||
+    responseCode === 535 ||
+    msg.includes("535-5.7.8") ||
+    msg.includes("invalid login") ||
+    msg.includes("username and password not accepted") ||
+    msg.includes("badcredentials")
+  );
+}
+
+async function sendOrderEmailNotification(order: any, appEnv: AppEnv = 'test') {
+  try {
+    if (integrationsStore.isDisconnected("gmail")) {
       return;
     }
 
-    const transporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpPort === 465,
-      auth: {
-        user: smtpUser,
-        pass: smtpPass,
-      },
-    });
+    const vaultGmail = integrationsStore.getSecretsMap("gmail");
+    const pubGmail = integrationsStore.getRecord("gmail")?.publicConfig || {};
+    const alertEmailCfg = integrationsStore.getAlertChannelConfig("Email");
+
+    const adminEmail = (process.env.SUPER_ADMIN_EMAIL || 'sadikrtx3060@gmail.com').trim();
+    const testRecipientEmail = String(
+      alertEmailCfg?.publicConfig?.testRecipientEmail ||
+      pubGmail.testRecipientEmail ||
+      process.env.TEST_ALERT_EMAIL ||
+      ""
+    ).trim();
+
+    // STRICT ENVIRONMENT GUARD: In TEST mode, NEVER send order emails to production admin or real customers.
+    let recipients: string[] = [];
+    if (appEnv === 'test') {
+      if (!testRecipientEmail || !testRecipientEmail.includes('@') || testRecipientEmail.toLowerCase() === adminEmail.toLowerCase()) {
+        console.log(`[TEST Order Email Notification]: Skipped for #${order.id} — no separate test recipient email configured (production recipients protected).`);
+        return;
+      }
+      recipients = [testRecipientEmail];
+    } else {
+      recipients = [adminEmail];
+      if (order.customerEmail && order.customerEmail.includes('@') && !order.customerEmail.includes('guest@kenaxbd.com')) {
+        recipients.push(order.customerEmail);
+      }
+    }
+
+    const smtpHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+    const smtpPort = parseInt(process.env.SMTP_PORT || '587', 10);
+    const { user: smtpUser, pass: smtpPass, isGmail, credentialKey } = normalizeSmtpCredentials(
+      smtpHost,
+      pubGmail.senderEmail || process.env.SMTP_USER || process.env.GMAIL_USER,
+      vaultGmail.smtpPass || process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD
+    );
+    const resolvedWebhook = String(vaultGmail.webhookUrl || process.env.GMAIL_WEBHOOK_URL || "").trim();
 
     const itemsStr = (order.items || [])
       .map((i: any) => `• ${i.productName || i.name} (x${i.quantity || 1}) - ৳${i.price || 0}`)
@@ -3578,18 +3688,12 @@ async function sendOrderEmailNotification(order: any) {
       order.source === 'KenaX AI Bot';
     const sourceLabel = isBotOrder ? 'Ordered by KenaX Bot' : (order.source || 'Website Store');
 
-    const recipients = [adminEmail];
-    if (order.customerEmail && order.customerEmail.includes('@') && !order.customerEmail.includes('guest@kenaxbd.com')) {
-      recipients.push(order.customerEmail);
-    }
-
-    await transporter.sendMail({
-      from: `"KenaX BD" <${smtpUser}>`,
-      to: recipients.join(','),
-      subject: `[নতুন অর্ডার #${order.id}] ${sourceLabel} - ৳${order.totalAmount || order.total}`,
-      html: `
+    const rawSubject = `[নতুন অর্ডার #${order.id}] ${sourceLabel} - ৳${order.totalAmount || order.total}`;
+    const emailSubject = prefixAlertMessageForEnv(rawSubject, appEnv);
+    const emailHeading = prefixAlertMessageForEnv('🔔 নতুন অর্ডার প্রাপ্তি (KenaX BD)', appEnv);
+    const emailHtml = `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
-          <h2 style="color: #059669; margin-top: 0;">🔔 নতুন অর্ডার প্রাপ্তি (KenaX BD)</h2>
+          <h2 style="color: #059669; margin-top: 0;">${emailHeading}</h2>
           <div style="background: #ecfdf5; border-left: 4px solid #10b981; padding: 10px 14px; margin-bottom: 20px; border-radius: 4px;">
             <p style="margin: 0; font-weight: bold; color: #065f46;">
               ${isBotOrder ? '🤖' : '🌐'} অর্ডার উৎস: ${sourceLabel}
@@ -3626,22 +3730,112 @@ async function sendOrderEmailNotification(order: any) {
             </tr>
           </table>
         </div>
-      `,
-    });
-    console.log(`[Order Email Notification]: Email successfully sent for #${order.id}`);
+      `;
+
+    let sentViaSmtp = false;
+
+    if (smtpUser && smtpPass && !rejectedSmtpCredentialKeys.has(credentialKey)) {
+      try {
+        const transporter = isGmail
+          ? nodemailer.createTransport({
+              service: "gmail",
+              auth: { user: smtpUser, pass: smtpPass },
+              tls: { rejectUnauthorized: false },
+            })
+          : nodemailer.createTransport({
+              host: smtpHost,
+              port: smtpPort,
+              secure: smtpPort === 465,
+              auth: { user: smtpUser, pass: smtpPass },
+              tls: { rejectUnauthorized: false },
+            });
+
+        await transporter.sendMail({
+          from: `"${pubGmail.senderName || 'KenaX BD'}" <${smtpUser}>`,
+          to: recipients.join(','),
+          subject: emailSubject,
+          html: emailHtml,
+        });
+        rejectedSmtpCredentialKeys.delete(credentialKey);
+        integrationsStore.recordActivity("gmail", `অর্ডার ইমেইল পাঠানো হয়েছে (#${order.id})`);
+        console.log(`[Order Email Notification]: Email successfully sent for #${order.id}`);
+        sentViaSmtp = true;
+      } catch (smtpErr: any) {
+        if (isSmtpAuthError(smtpErr)) {
+          rejectedSmtpCredentialKeys.add(credentialKey);
+          integrationsStore.recordActivity("gmail", `SMTP লগইন ব্যর্থ (#${order.id}): Google App Password আপডেট করুন`);
+          console.log(`[Order Email Notification]: Skipped SMTP for #${order.id} — Gmail credentials rejected (update Google App Password in Admin → Gmail settings).`);
+        } else {
+          integrationsStore.recordActivity("gmail", `অর্ডার ইমেইল ব্যর্থ (#${order.id}): ${smtpErr?.message || "SMTP error"}`);
+          console.log(`[Order Email Notification]: SMTP delivery failed for #${order.id}: ${smtpErr?.message || "Unknown SMTP error"}`);
+        }
+      }
+    } else if (!smtpUser || !smtpPass) {
+      console.log(`[Order Email Notification]: SMTP credentials not set. Order email skipped for #${order.id}`);
+    }
+
+    if (!sentViaSmtp && resolvedWebhook && resolvedWebhook.includes("script.google.com")) {
+      try {
+        const gasRes = await fetch(resolvedWebhook, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "sendEmail",
+            to: recipients.join(","),
+            subject: emailSubject,
+            html: emailHtml,
+            text: emailSubject,
+            senderName: pubGmail.senderName || "KenaX BD",
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (gasRes.ok) {
+          integrationsStore.recordActivity("gmail", `Apps Script অর্ডার ইমেইল পাঠানো হয়েছে (#${order.id})`);
+          console.log(`[Order Email Notification]: Email sent via Apps Script fallback for #${order.id}`);
+        }
+      } catch {}
+    }
   } catch (err: any) {
-    console.warn(`[Order Email Notification Error]:`, err?.message);
+    console.log(`[Order Email Notification]: Unexpected failure for #${order?.id || "unknown"}: ${err?.message || "Unknown error"}`);
   }
 }
 
-async function sendOrderTelegramNotification(order: any) {
+async function sendOrderTelegramNotification(order: any, appEnv: AppEnv = 'test') {
   try {
-    const settings = await getServerTelegramSettings();
-    const botToken = (settings.botToken || "").trim();
-    const targets = [
-      settings.superAdminChatId,
-      ...(settings.adminChatIds || []),
-    ].filter(Boolean);
+    if (integrationsStore.isDisconnected("telegram")) {
+      return;
+    }
+
+    const settings = (await getServerTelegramSettings()) || {};
+    const alertTgCfg = integrationsStore.getAlertChannelConfig("Telegram");
+    const botToken = String(
+      integrationsStore.getSecret("telegram", "botToken") || settings.botToken || ""
+    ).trim();
+
+    let targets: string[] = [];
+    if (appEnv === 'test') {
+      const testChatId = String(
+        alertTgCfg?.publicConfig?.testChatId ||
+        settings.testChatId ||
+        process.env.TEST_ALERT_TELEGRAM_CHAT_ID ||
+        ""
+      ).trim();
+      const prodChatIds = new Set(
+        [settings.superAdminChatId, ...(Array.isArray(settings.adminChatIds) ? settings.adminChatIds : [])]
+          .filter(Boolean)
+          .map((x: any) => String(x).trim())
+      );
+      if (!testChatId || prodChatIds.has(testChatId)) {
+        console.log(`[TEST Order Telegram Notification]: Skipped for #${order.id} — no separate test Telegram Chat ID configured (production recipients protected).`);
+        return;
+      }
+      targets = [testChatId];
+    } else {
+      targets = [
+        settings.superAdminChatId,
+        ...(Array.isArray(settings.adminChatIds) ? settings.adminChatIds : []),
+      ].filter(Boolean);
+    }
 
     if (!botToken || targets.length === 0) {
       return;
@@ -3658,7 +3852,7 @@ async function sendOrderTelegramNotification(order: any) {
       order.source === 'KenaX AI Bot';
     const sourceLabel = isBotOrder ? 'Ordered by KenaX Bot' : (order.source || 'Website Store');
 
-    const text = `🔔 <b>[নতুন অর্ডার প্রাপ্তি - KenaX BD]</b>\n` +
+    const rawText = `🔔 <b>[নতুন অর্ডার প্রাপ্তি - KenaX BD]</b>\n` +
       `━━━━━━━━━━━━━━━━━━━━━━\n` +
       `${isBotOrder ? '🤖' : '🌐'} <b>উৎস:</b> <code>${sourceLabel}</code>\n` +
       `🆔 <b>অর্ডার আইডি:</b> <code>#${order.id}</code>\n` +
@@ -3670,6 +3864,7 @@ async function sendOrderTelegramNotification(order: any) {
       `💰 <b>মোট বিল:</b> <b>৳${order.totalAmount || order.total}</b>\n` +
       `━━━━━━━━━━━━━━━━━━━━━━\n` +
       `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}`;
+    const text = prefixAlertMessageForEnv(rawText, appEnv);
 
     for (const targetId of targets) {
       try {
@@ -3685,19 +3880,48 @@ async function sendOrderTelegramNotification(order: any) {
       } catch {}
     }
   } catch (err: any) {
-    console.warn(`[Order Telegram Notification Error]:`, err?.message);
+    console.log(`[Order Telegram Notification]: Failed for #${order?.id || "unknown"}: ${err?.message || "Unknown error"}`);
   }
 }
 
-async function sendOrderWhatsAppNotification(order: any) {
+async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test') {
   try {
+    if (integrationsStore.isDisconnected("whatsapp")) {
+      return;
+    }
+
+    const vaultWa = integrationsStore.getSecretsMap("whatsapp");
+    const pubWa = integrationsStore.getRecord("whatsapp")?.publicConfig || {};
+    const alertWaCfg = integrationsStore.getAlertChannelConfig("WhatsApp");
     const accessToken = (
+      vaultWa.accessToken ||
       process.env.WHATSAPP_ACCESS_TOKEN ||
       process.env.META_WHATSAPP_TOKEN ||
       ""
     ).trim();
-    const phoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "1282711991587859").trim();
-    const adminPhone = (process.env.WHATSAPP_SUPER_ADMIN_PHONE || "8801719143897").replace(/[^0-9]/g, '');
+    const phoneId = resolveValidWhatsAppPhoneId(
+      pubWa.phoneNumberId,
+      process.env.WHATSAPP_PHONE_NUMBER_ID
+    );
+    const prodAdminPhone = (process.env.WHATSAPP_SUPER_ADMIN_PHONE || alertWaCfg?.publicConfig?.recipientPhone || "8801719143897").replace(/[^0-9]/g, '');
+    const testAdminPhone = String(
+      alertWaCfg?.publicConfig?.testRecipientPhone ||
+      pubWa.testRecipientPhone ||
+      process.env.TEST_ALERT_WHATSAPP_PHONE ||
+      ""
+    ).replace(/[^0-9]/g, '');
+
+    // STRICT ENVIRONMENT GUARD: In TEST mode, ONLY send WhatsApp alerts to the configured test phone, NEVER production owner phone.
+    let targetPhone = '';
+    if (appEnv === 'test') {
+      if (!testAdminPhone || testAdminPhone.length < 10 || testAdminPhone === prodAdminPhone) {
+        console.log(`[TEST Order WhatsApp Notification]: Skipped for #${order.id} — no separate test WhatsApp phone configured (production recipients protected).`);
+        return;
+      }
+      targetPhone = testAdminPhone;
+    } else {
+      targetPhone = prodAdminPhone;
+    }
 
     const isBotOrder =
       order.isAiBotOrder === true ||
@@ -3706,7 +3930,7 @@ async function sendOrderWhatsAppNotification(order: any) {
       order.source === 'KenaX AI Bot';
     const sourceLabel = isBotOrder ? 'Ordered by KenaX Bot' : (order.source || 'Website Store');
 
-    const waText = `🔔 *[নতুন অর্ডার - KenaX BD]*\n\n` +
+    const rawWaText = `🔔 *[নতুন অর্ডার - KenaX BD]*\n\n` +
       `${isBotOrder ? '🤖' : '🌐'} *উৎস:* ${sourceLabel}\n` +
       `🆔 *অর্ডার আইডি:* #${order.id}\n` +
       `👤 *গ্রাহক:* ${order.customerName}\n` +
@@ -3716,8 +3940,9 @@ async function sendOrderWhatsAppNotification(order: any) {
       `💵 *মোট টাকা:* ৳${order.totalAmount || order.total}\n` +
       `💳 *পেমেন্ট:* ${order.paymentMethod}\n` +
       `⏰ ${new Date().toLocaleTimeString('bn-BD', { timeZone: 'Asia/Dhaka' })}`;
+    const waText = prefixAlertMessageForEnv(rawWaText, appEnv);
 
-    if (accessToken && phoneId && adminPhone) {
+    if (accessToken && phoneId && targetPhone) {
       await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
         method: "POST",
         headers: {
@@ -3726,14 +3951,14 @@ async function sendOrderWhatsAppNotification(order: any) {
         },
         body: JSON.stringify({
           messaging_product: "whatsapp",
-          to: adminPhone.startsWith('88') ? adminPhone : `88${adminPhone}`,
+          to: targetPhone.startsWith('88') ? targetPhone : `88${targetPhone}`,
           type: "text",
           text: { body: waText },
         }),
       });
     }
   } catch (err: any) {
-    console.warn(`[Order WhatsApp Notification Error]:`, err?.message);
+    console.log(`[Order WhatsApp Notification]: Failed for #${order?.id || "unknown"}: ${err?.message || "Unknown error"}`);
   }
 }
 
@@ -3936,6 +4161,48 @@ async function sendOrderWhatsAppNotification(order: any) {
       }
 
       const saved = saveOrderToStore(order, isEnvPreview);
+
+      // Sync single-source variant stock in server store if not already cancelled/returned
+      if (
+        !saved.isIncompleteOrder &&
+        !['cancelled', 'canceled', 'rejected', 'spam', 'fake order', 'failed delivery', 'returned', 'refunded'].includes(
+          String(saved.orderStatus || '').trim().toLowerCase()
+        )
+      ) {
+        try {
+          const serverProducts = await getAllProductsFromSQL(isEnvPreview);
+          const workingMap = new Map(serverProducts.map((p: any) => [p.id, p]));
+          const touched = new Set<string>();
+          const itemsForStock = getOrderItemsList(saved);
+          const stockNowIso = new Date().toISOString();
+          for (const it of itemsForStock) {
+            const matchedProd = serverProducts.find(
+              (p: any) =>
+                (it.productId && p.id === it.productId) ||
+                (it.sku && p.sku && p.sku.toLowerCase() === it.sku.toLowerCase()) ||
+                (it.productName && p.name && p.name.toLowerCase() === it.productName.toLowerCase())
+            );
+            if (!matchedProd || matchedProd.isPreOrder) continue;
+            const currentProd = workingMap.get(matchedProd.id) || matchedProd;
+            const nextProd = applyVariantStockDeltaToProduct(
+              currentProd,
+              -Math.max(1, Number(it.quantity) || 1),
+              it as any,
+              stockNowIso
+            );
+            workingMap.set(nextProd.id, nextProd);
+            touched.add(nextProd.id);
+          }
+          for (const tid of touched) {
+            const up = workingMap.get(tid);
+            if (up) {
+              await saveProductToSQL(up, isEnvPreview);
+            }
+          }
+        } catch (srvStockErr) {
+          console.warn(`[Order ${saved.id} Server Stock Sync Notice]:`, srvStockErr);
+        }
+      }
       
       // Record IP Activity in real-time IP Tracker database
       try {
@@ -3987,10 +4254,11 @@ async function sendOrderWhatsAppNotification(order: any) {
       // Synchronize to Firestore in background
       writeOrderToFirestore(saved, isEnvPreview).catch(() => {});
 
-      // Dispatch order alerts across all channels: Telegram, WhatsApp, and Gmail/Email
-      sendOrderTelegramNotification(saved).catch(() => {});
-      sendOrderWhatsAppNotification(saved).catch(() => {});
-      sendOrderEmailNotification(saved).catch(() => {});
+      // Dispatch order alerts strictly scoped by environment (test -> test recipients + [TEST] prefix ONLY)
+      const orderAppEnv: AppEnv = isEnvPreview ? 'test' : 'production';
+      sendOrderTelegramNotification(saved, orderAppEnv).catch(() => {});
+      sendOrderWhatsAppNotification(saved, orderAppEnv).catch(() => {});
+      sendOrderEmailNotification(saved, orderAppEnv).catch(() => {});
 
       // Trigger Server-Side Meta Purchase event (CAPI) with full idempotency & deduplication protection
       const clientUserAgent = req.headers['user-agent'];
@@ -4863,7 +5131,7 @@ async function sendOrderWhatsAppNotification(order: any) {
         category: (p.category || 'সাধারণ').trim(),
         subcategory: p.subcategory || '',
         description: p.description || p.longDescription || '',
-        stock: p.stock !== undefined ? Number(p.stock) : 100,
+        stock: getProductTotalStock(p),
         featuredImage: p.featuredImage || p.image || (Array.isArray(p.images) ? p.images[0] : '') || '',
         rating: Number(p.rating) || 4.8,
         tags: Array.isArray(p.tags) ? p.tags : [],
@@ -5509,7 +5777,7 @@ async function sendOrderWhatsAppNotification(order: any) {
           const pOldPrice = Number(p.originalPrice) || pPrice;
           const savedAmount = pOldPrice > pPrice ? pOldPrice - pPrice : 0;
           const discountPercent = pOldPrice > pPrice ? Math.round((savedAmount / pOldPrice) * 100) : 0;
-          const stockStatus = p.stock > 0 ? `✅ স্টকে আছে` : `⚠️ স্টক সীমিত`;
+          const stockStatus = getProductStockStatus(p) === 'in_stock' ? `✅ ইন স্টক` : `⚠️ স্টকে নেই`;
 
           const rawColors = (p.colors || []).map((c: any) => (typeof c === 'string' ? c : c.name || '')).filter(Boolean);
           const pColors = rawColors.length > 0 ? rawColors.map((c: string) => {
@@ -5637,12 +5905,12 @@ async function sendOrderWhatsAppNotification(order: any) {
           reply = `🚚 **KenaX BD ডেলিভারি চার্জ ও নিয়মাবলী, স্যার:**\n\n• 📍 **ঢাকা সিটি:** ৳৬০ (ডেলিভারি সময়: ২৪ থেকে ৪৮ ঘণ্টা)\n• 📍 **ঢাকার বাইরে (সমগ্র বাংলাদেশ):** ৳১২০ (ডেলিভারি সময়: ৩ থেকে ৫ দিন)\n• 🎁 **বিশেষ অফার:** ৳৫,০০০ বা তার বেশি মূল্যের অর্ডারে সম্পূর্ণ **ফ্রি ডেলিভারি!**\n• 💵 **ক্যাশ অন ডেলিভারি (Cash on Delivery)** সুবিধা রয়েছে।\n\nস্যার, আপনি কি কোনো পছন্দের পণ্য অর্ডার করতে চান?`;
         } else if (extractedBudget > 0 && budgetFilteredProducts.length > 0) {
           suggestedProducts = budgetFilteredProducts.slice(0, 6);
-          reply = `💰 **স্যার, আপনার ৳${extractedBudget.toLocaleString()} বাজেটের মধ্যে সেরা আকর্ষণীয় পণ্যসমূহ নিচে তুলে ধরা হলো:**\n\n${budgetFilteredProducts.slice(0, 3).map(p => `🔹 **${p.name}** - মাত্র ৳${p.price.toLocaleString()} (${p.stock > 0 ? 'স্টকে আছে' : 'স্টক শেষ'})`).join('\n')}\n\nস্যার, যেকোনো পণ্যের বিস্তারিত জানতে বা অর্ডার করতে নিচের কার্ডের বাটন ব্যবহার করতে পারেন!`;
+          reply = `💰 **স্যার, আপনার ৳${extractedBudget.toLocaleString()} বাজেটের মধ্যে সেরা আকর্ষণীয় পণ্যসমূহ নিচে তুলে ধরা হলো:**\n\n${budgetFilteredProducts.slice(0, 3).map(p => `🔹 **${p.name}** - মাত্র ৳${p.price.toLocaleString()} (${p.stock > 0 ? 'ইন স্টক' : 'স্টকে নেই'})`).join('\n')}\n\nস্যার, যেকোনো পণ্যের বিস্তারিত জানতে বা অর্ডার করতে নিচের কার্ডের বাটন ব্যবহার করতে পারেন!`;
         } else if (isBabyQuery) {
           const babyProds = findBabyProducts(cleanCatalog);
           if (babyProds.length > 0) {
             suggestedProducts = babyProds.slice(0, 6);
-            reply = `👶 **KenaX BD-এর আকর্ষণীয় বেবি ও বাচ্চাদের কালেকশন, স্যার:**\n\nসম্মানিত স্যার, আমাদের স্টোরে শিশুদের জন্য প্রিমিয়াম কোয়ালিটির কালেকশন রয়েছে। নিচে পছন্দের পণ্যসমূহ দেওয়া হলো:\n\n${babyProds.slice(0, 4).map(p => `🔹 **${p.name}** - মাত্র ৳${p.price} (${p.stock > 0 ? 'স্টকে আছে' : 'স্টক শেষ'})`).join('\n')}\n\nস্যার, যেকোনো পণ্যের নিচে **'🛍️ অর্ডার দিন'** বাটনে ক্লিক করে সহজেই অর্ডার করতে পারেন!`;
+            reply = `👶 **KenaX BD-এর আকর্ষণীয় বেবি ও বাচ্চাদের কালেকশন, স্যার:**\n\nসম্মানিত স্যার, আমাদের স্টোরে শিশুদের জন্য প্রিমিয়াম কোয়ালিটির কালেকশন রয়েছে। নিচে পছন্দের পণ্যসমূহ দেওয়া হলো:\n\n${babyProds.slice(0, 4).map(p => `🔹 **${p.name}** - মাত্র ৳${p.price} (${p.stock > 0 ? 'ইন স্টক' : 'স্টকে নেই'})`).join('\n')}\n\nস্যার, যেকোনো পণ্যের নিচে **'🛍️ অর্ডার দিন'** বাটনে ক্লিক করে সহজেই অর্ডার করতে পারেন!`;
           } else {
             suggestedProducts = cleanCatalog.slice(0, 6);
             reply = `👶 সম্মানিত স্যার, বর্তমানে আমাদের বেবি কালেকশনের নির্দিষ্ট পণ্যগুলোর স্টক শেষ রয়েছে। তবে আমাদের স্টোরে অন্যান্য আকর্ষণীয় কালেকশন রয়েছে (${storeCategoriesNames.join(', ')})। আপনি কি অন্যান্য কালেকশন দেখতে চান?`;
@@ -5661,7 +5929,7 @@ async function sendOrderWhatsAppNotification(order: any) {
             return (b.rating || 0) - (a.rating || 0);
           });
           suggestedProducts = sortedPopular.slice(0, 6);
-          reply = `🔥 **KenaX BD-এর শীর্ষ জনপ্রিয় ও কাস্টমারদের পছন্দের পণ্যসমূহ, স্যার:**\n\nসম্মানিত স্যার, আমাদের সম্মানিত কাস্টমারদের সবচেয়ে বেশি ফেভারিট করা, কার্টে যুক্ত করা ও সরাসরি অর্ডারকৃত শীর্ষ জনপ্রিয় পণ্যসমূহ নিচে তুলে ধরা হলো।\n\n${suggestedProducts.slice(0, 4).map(p => `🔹 **${p.name}** - মাত্র ৳${p.price.toLocaleString()} (${p.stock > 0 ? 'স্টকে আছে' : 'স্টক শেষ'})`).join('\n')}\n\nস্যার, যেকোনো পণ্যের নিচে **'🛍️ অর্ডার দিন'** বাটনে চাপ দিয়ে সরাসরি অর্ডার করতে পারেন!`;
+          reply = `🔥 **KenaX BD-এর শীর্ষ জনপ্রিয় ও কাস্টমারদের পছন্দের পণ্যসমূহ, স্যার:**\n\nসম্মানিত স্যার, আমাদের সম্মানিত কাস্টমারদের সবচেয়ে বেশি ফেভারিট করা, কার্টে যুক্ত করা ও সরাসরি অর্ডারকৃত শীর্ষ জনপ্রিয় পণ্যসমূহ নিচে তুলে ধরা হলো।\n\n${suggestedProducts.slice(0, 4).map(p => `🔹 **${p.name}** - মাত্র ৳${p.price.toLocaleString()} (${p.stock > 0 ? 'ইন স্টক' : 'স্টকে নেই'})`).join('\n')}\n\nস্যার, যেকোনো পণ্যের নিচে **'🛍️ অর্ডার দিন'** বাটনে চাপ দিয়ে সরাসরি অর্ডার করতে পারেন!`;
         } else if (isProductSuggestionQuery || isCategoryBrowsingQuery) {
           suggestedProducts = cleanCatalog.slice(0, 6);
           reply = `✨ **KenaX BD-এর ক্যাটাগরি ও পণ্য সমাহার, স্যার:**\n\nআমাদের স্টোরে বর্তমানে মোট **${cleanCatalog.length} টি প্রিমিয়াম পণ্য** রয়েছে নিচের ক্যাটাগরিগুলোতে:\n${dynamicCategoriesListStr}\n\nস্যার, আপনি কোন ক্যাটাগরির পণ্য দেখতে পছন্দ করবেন? নিচে উল্লেখিত ক্যাটাগরি বাটনে চাপ দিন অথবা সরাসরি যে পণ্যটি দেখতে চান তার নাম লিখে জানান!`;
@@ -5669,7 +5937,7 @@ async function sendOrderWhatsAppNotification(order: any) {
           const top = matchedProducts[0];
           suggestedProducts = matchedProducts.slice(0, 4);
           const discountInfo = (top.originalPrice > top.price) ? ` (মূল দাম: ৳${top.originalPrice}, ${Math.round(((top.originalPrice - top.price) / top.originalPrice) * 100)}% ছাড়!)` : '';
-          reply = `✨ **স্যার, আপনার পছন্দের সাথে মিল রয়েছে এমন প্রোডাক্ট:**\n\n🔹 **${top.name}**\n💵 মূল্য: ৳${top.price}${discountInfo}\n📦 ক্যাটাগরি: ${top.category} | স্টক: ${top.stock > 0 ? 'উপলব্ধ আছে' : 'স্টক শেষ'}\n\nস্যার, আপনি কি এই প্রোডাক্টটি সম্পর্কে আরও বিস্তারিত জানতে চান নাকি সরাসরি অর্ডার করতে চান? নিচে প্রোডাক্ট কার্ডের বাটনগুলো ব্যবহার করতে পারেন!`;
+          reply = `✨ **স্যার, আপনার পছন্দের সাথে মিল রয়েছে এমন প্রোডাক্ট:**\n\n🔹 **${top.name}**\n💵 মূল্য: ৳${top.price}${discountInfo}\n📦 ক্যাটাগরি: ${top.category} | স্টক: ${top.stock > 0 ? 'ইন স্টক' : 'স্টকে নেই'}\n\nস্যার, আপনি কি এই প্রোডাক্টটি সম্পর্কে আরও বিস্তারিত জানতে চান নাকি সরাসরি অর্ডার করতে চান? নিচে প্রোডাক্ট কার্ডের বাটনগুলো ব্যবহার করতে পারেন!`;
         } else if (isOrderIntent) {
           suggestedProducts = cleanCatalog.slice(0, 8);
           reply = `🛍️ **KenaX BD সহজ অর্ডার বুকিং:**\n\nসম্মানিত স্যার, আপনি কোন প্রোডাক্টটি অর্ডার করতে চান? নিচে আমাদের স্টোরের আকর্ষণীয় কালেকশন দেওয়া হয়েছে—আপনার পছন্দের প্রোডাক্টটির নিচে **'🛍️ অর্ডার দিন'** বাটনে চাপুন অথবা পণ্যের নাম লিখে জানান।\n\nবর্তমানে আমাদের স্টোরে মোট **${cleanCatalog.length}টি** প্রিমিয়াম পণ্য রয়েছে (${storeCategoriesNames.join(', ')})।\n\n🚚 **ডেলিভারি চার্জ:** ঢাকা সিটিতে মাত্র ৳৬০, ঢাকার বাইরে সারাদেশে ৳১২০।`;
@@ -5772,7 +6040,10 @@ async function sendOrderWhatsAppNotification(order: any) {
       const productsBrief = cleanCatalog.map((p: any) => {
         const colList = (p.colors || []).map((c: any) => (typeof c === 'string' ? c : c.name || '')).filter(Boolean).join(', ');
         const szList = (p.sizes || []).map((s: any) => (typeof s === 'string' ? s : s.name || '')).filter(Boolean).join(', ');
-        const hasVar = Boolean(colList || szList);
+        const varStocksList = Array.isArray(p.variants) && p.variants.length > 0
+          ? p.variants.map((v: any) => `${v.name || v.id}:${Math.max(0, Number(v.stock ?? 0))}`).join(', ')
+          : '';
+        const hasVar = Boolean(colList || szList || varStocksList);
         const includeDesc = detailedProductIds.has(String(p.id)) || cleanCatalog.length <= 12;
         const originalDesc = includeDesc ? (p.description || p.longDescription || '').trim().slice(0, 300) : '';
         const favs = p.favoritesCount || 0;
@@ -5780,7 +6051,7 @@ async function sendOrderWhatsAppNotification(order: any) {
         const buys = p.buyNowCount || 0;
         const popScore = p.popularityScore ?? ((buys * 3) + (carts * 2) + (favs * 1));
         const popMetrics = ` | [Pop: ${popScore} | Fav: ${favs} | Cart: ${carts} | Orders: ${buys}]`;
-        return `- [ID: ${p.id}] ${p.name}${p.banglaName ? ` (${p.banglaName})` : ''}: ${hasVar ? `Base Price ৳${p.price}` : `৳${p.price}`}${p.originalPrice > p.price ? ` (Old: ৳${p.originalPrice})` : ''} | Cat: ${p.category} | Stock: ${p.stock}${popMetrics}${colList ? ` | Colors: [${colList}]` : ''}${szList ? ` | Sizes: [${szList}]` : ''}${originalDesc ? ` | Original Description: "${originalDesc}"` : ''}`;
+        return `- [ID: ${p.id}] ${p.name}${p.banglaName ? ` (${p.banglaName})` : ''}: ${hasVar ? `Base Price ৳${p.price}` : `৳${p.price}`}${p.originalPrice > p.price ? ` (Old: ৳${p.originalPrice})` : ''} | Cat: ${p.category} | Total Stock: ${p.stock}${varStocksList ? ` | Variants: [${varStocksList}]` : ''}${popMetrics}${colList ? ` | Colors: [${colList}]` : ''}${szList ? ` | Sizes: [${szList}]` : ''}${originalDesc ? ` | Original Description: "${originalDesc}"` : ''}`;
       }).join("\n");
 
       const recentOrdersBrief = allStoreOrders.slice(0, 20).map((o: any) =>
@@ -6266,10 +6537,13 @@ DELIVERY & PRICING:
       const { smtpHost, smtpPort, smtpUser, smtpPass, senderEmail } = req.body || {};
       const vaultGmail = integrationsStore.getSecretsMap("gmail");
       const pubGmail = integrationsStore.getRecord("gmail")?.publicConfig || {};
-      const user = (smtpUser || senderEmail || pubGmail.senderEmail || process.env.GMAIL_USER || process.env.SMTP_USER || "").trim();
-      const pass = (smtpPass || vaultGmail.smtpPass || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || "").trim();
       const host = (smtpHost || process.env.SMTP_HOST || "smtp.gmail.com").trim();
       const port = Number(smtpPort || process.env.SMTP_PORT || 465);
+      const { user, pass, isGmail, credentialKey } = normalizeSmtpCredentials(
+        host,
+        smtpUser || senderEmail || pubGmail.senderEmail || process.env.GMAIL_USER || process.env.SMTP_USER,
+        smtpPass || vaultGmail.smtpPass || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS
+      );
 
       if (!user || !pass) {
         return res.status(400).json({
@@ -6279,7 +6553,6 @@ DELIVERY & PRICING:
         });
       }
 
-      const isGmail = host.toLowerCase().includes("gmail.com");
       const transporter = isGmail
         ? nodemailer.createTransport({
             service: "gmail",
@@ -6295,6 +6568,8 @@ DELIVERY & PRICING:
           });
 
       await transporter.verify();
+      rejectedSmtpCredentialKeys.clear();
+      if (credentialKey) rejectedSmtpCredentialKeys.delete(credentialKey);
       integrationsStore.recordActivity("gmail", "SMTP সংযোগ সফলভাবে যাচাই হয়েছে");
       return res.json({
         success: true,
@@ -6303,11 +6578,12 @@ DELIVERY & PRICING:
       });
     } catch (verifyErr: any) {
       const msg = verifyErr?.message || "SMTP যাচাই ব্যর্থ হয়েছে";
-      console.warn("[SMTP Verify Failed]:", msg);
+      console.log("[SMTP Verify]: Verification rejected:", msg);
       integrationsStore.recordActivity("gmail", `SMTP যাচাই ব্যর্থ: ${msg}`);
       return res.status(200).json({
         success: false,
         verified: false,
+        authFailed: isSmtpAuthError(verifyErr),
         error: msg,
       });
     }
@@ -6347,10 +6623,13 @@ DELIVERY & PRICING:
       const vaultGmail = integrationsStore.getSecretsMap("gmail");
       const pubGmail = integrationsStore.getRecord("gmail")?.publicConfig || {};
 
-      const user = smtpUser || senderEmail || pubGmail.senderEmail || process.env.GMAIL_USER || process.env.SMTP_USER;
-      const pass = smtpPass || vaultGmail.smtpPass || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
-      const host = smtpHost || process.env.SMTP_HOST || "smtp.gmail.com";
+      const host = String(smtpHost || process.env.SMTP_HOST || "smtp.gmail.com").trim();
       const port = Number(smtpPort || process.env.SMTP_PORT || 465);
+      const { user, pass, isGmail, credentialKey } = normalizeSmtpCredentials(
+        host,
+        smtpUser || senderEmail || pubGmail.senderEmail || process.env.GMAIL_USER || process.env.SMTP_USER,
+        smtpPass || vaultGmail.smtpPass || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS
+      );
       const resolvedWebhook = (webhookUrl || vaultGmail.webhookUrl || process.env.GMAIL_WEBHOOK_URL || "").trim();
 
       const superAdminEmail = (req.body.superAdminEmail || process.env.SUPER_ADMIN_EMAIL || "sadikrtx3060@gmail.com").trim();
@@ -6359,10 +6638,12 @@ DELIVERY & PRICING:
         bccList.push(superAdminEmail);
       }
 
+      let smtpFailureMessage = "";
+      let smtpAuthFailed = false;
+
       // If SMTP credentials configured, attempt real transmission via Google Gmail / SMTP
       if (user && pass) {
         try {
-          const isGmail = host.toLowerCase().includes("gmail.com");
           const transporter = isGmail
             ? nodemailer.createTransport({
                 service: "gmail",
@@ -6402,6 +6683,7 @@ DELIVERY & PRICING:
           }
 
           const info = await transporter.sendMail(mailPayload);
+          if (credentialKey) rejectedSmtpCredentialKeys.delete(credentialKey);
           integrationsStore.recordActivity("gmail", `ইমেইল পাঠানো হয়েছে (${to})`);
 
           return res.json({
@@ -6415,19 +6697,29 @@ DELIVERY & PRICING:
             mode: "live_smtp",
           });
         } catch (smtpErr: any) {
-          console.error(`[SMTP Transmission Failed]:`, smtpErr.message);
-          integrationsStore.recordActivity("gmail", `ইমেইল ব্যর্থ (${to}): ${smtpErr.message}`);
-          return res.status(200).json({
-            success: false,
-            status: "Failed",
-            error: smtpErr.message,
-            smtpError: smtpErr.message,
-            to,
-            superAdminBcc: bccList[0] || null,
-            subject,
-            timestamp,
-            mode: "smtp_failed",
-          });
+          smtpFailureMessage = smtpErr?.message || "SMTP delivery failed";
+          smtpAuthFailed = isSmtpAuthError(smtpErr);
+          if (smtpAuthFailed && credentialKey) {
+            rejectedSmtpCredentialKeys.add(credentialKey);
+          }
+          console.log(`[SMTP Delivery]: ${smtpAuthFailed ? "Auth rejected" : "Failed"} (${to}): ${smtpFailureMessage}`);
+          integrationsStore.recordActivity("gmail", `ইমেইল ব্যর্থ (${to}): ${smtpFailureMessage}`);
+
+          // If no Apps Script fallback is configured, return structured failure immediately so Admin UI displays the exact error
+          if (!resolvedWebhook || !resolvedWebhook.includes("script.google.com")) {
+            return res.status(200).json({
+              success: false,
+              status: "Failed",
+              authFailed: smtpAuthFailed,
+              error: smtpFailureMessage,
+              smtpError: smtpFailureMessage,
+              to,
+              superAdminBcc: bccList[0] || null,
+              subject,
+              timestamp,
+              mode: "smtp_failed",
+            });
+          }
         }
       }
 
@@ -6463,11 +6755,28 @@ DELIVERY & PRICING:
           return res.status(200).json({
             success: false,
             status: "Failed",
-            error: gasErr?.message || "Apps Script ডেলিভারি ব্যর্থ হয়েছে।",
+            authFailed: smtpAuthFailed,
+            error: smtpFailureMessage || gasErr?.message || "Apps Script delivery failed",
+            smtpError: smtpFailureMessage || undefined,
             to,
+            superAdminBcc: bccList[0] || null,
             subject,
             timestamp,
-            mode: "apps_script_failed",
+            mode: smtpFailureMessage ? "smtp_failed" : "apps_script_failed",
+          });
+        }
+        if (smtpFailureMessage) {
+          return res.status(200).json({
+            success: false,
+            status: "Failed",
+            authFailed: smtpAuthFailed,
+            error: smtpFailureMessage,
+            smtpError: smtpFailureMessage,
+            to,
+            superAdminBcc: bccList[0] || null,
+            subject,
+            timestamp,
+            mode: "smtp_failed",
           });
         }
       }
@@ -8019,17 +8328,11 @@ DELIVERY & PRICING:
         ""
       ).trim();
 
-      const REGISTERED_PANEL_PHONE_ID = "1282711991587859";
-      const rawEnvPhoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
-
-      let phoneNumberId = (req.body.phoneNumberId || pubWa.phoneNumberId || "").trim();
-      if (!phoneNumberId) {
-        if (!rawEnvPhoneId || rawEnvPhoneId === "1210741798791176") {
-          phoneNumberId = REGISTERED_PANEL_PHONE_ID;
-        } else {
-          phoneNumberId = rawEnvPhoneId;
-        }
-      }
+      const phoneNumberId = resolveValidWhatsAppPhoneId(
+        req.body.phoneNumberId,
+        pubWa.phoneNumberId,
+        process.env.WHATSAPP_PHONE_NUMBER_ID
+      );
 
       const cleanTo = String(to).replace(/[^0-9]/g, "");
       let formattedPhone = cleanTo;
@@ -8189,7 +8492,7 @@ DELIVERY & PRICING:
         const errorSubcode = metaError.error_subcode;
         const errorMsg = metaError.message || "Meta WhatsApp Cloud API rejected request";
 
-        console.warn(`[Meta Cloud API Error] HTTP ${response.status} | Code: ${errorCode} | Subcode: ${errorSubcode} | Msg: ${errorMsg}`);
+        console.log(`[Meta Cloud API Response] HTTP ${response.status} | Code: ${errorCode} | Subcode: ${errorSubcode} | PhoneId: ${phoneNumberId} | Msg: ${errorMsg}`);
 
         let friendlyError = errorMsg;
         let isWindowExpired = false;
@@ -8199,11 +8502,15 @@ DELIVERY & PRICING:
           friendlyError = "The 24-hour customer service window has expired. Meta policy requires an approved message template or an incoming customer message to send messages.";
         } else if (errorCode === 131026) {
           friendlyError = "Message undeliverable (Error 131026). The recipient phone may not have an active WhatsApp account, or if Meta App is in Development mode the number must be added to your Meta App's test recipient list, or an approved template is required.";
+        } else if (errorCode === 100 && errorSubcode === 33) {
+          friendlyError = "WhatsApp Phone Number ID অবৈধ অথবা Meta Access Token-এ এই নম্বরের অনুমতি নেই (Code 100 / Subcode 33)। WhatsApp সেটিংস থেকে সঠিক Phone Number ID ও Permanent Access Token আপডেট করুন।";
         } else if (errorCode === 100) {
           friendlyError = "Invalid media link or URI syntax. When sending media, ensure a valid public HTTP/HTTPS web link or attach a supported device file.";
         } else if (errorCode === 190) {
           friendlyError = "WhatsApp Access Token has expired or is invalid. Please refresh the token in your Meta App Dashboard.";
         }
+
+        integrationsStore.recordActivity("whatsapp", `মেসেজ ব্যর্থ (Code ${errorCode || response.status}): ${friendlyError.slice(0, 120)}`);
 
         return res.status(response.status).json({
           success: false,
@@ -8278,11 +8585,10 @@ DELIVERY & PRICING:
       const hasAppSecret = !isDisconnected && Boolean(vaultWa.appSecret || process.env.WHATSAPP_APP_SECRET);
       const hasVerifyToken = !isDisconnected && Boolean(vaultWa.verifyToken || process.env.WHATSAPP_VERIFY_TOKEN);
 
-      const registeredPhoneId = "1282711991587859";
-      const currentPhoneId =
-        String(waRecord?.publicConfig?.phoneNumberId || "").trim() ||
-        (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim() ||
-        registeredPhoneId;
+      const currentPhoneId = resolveValidWhatsAppPhoneId(
+        waRecord?.publicConfig?.phoneNumberId,
+        process.env.WHATSAPP_PHONE_NUMBER_ID
+      );
       const hasPhoneNumberId = Boolean(currentPhoneId);
       const isConfigured = !isDisconnected && hasAccessToken && hasPhoneNumberId;
 
@@ -8386,9 +8692,16 @@ DELIVERY & PRICING:
       const result = await markWhatsAppConversationAsReadInStore(phone || "", staffMember);
 
       // Notify Meta Cloud API if token is active so customer sees blue ticks
-      const registeredPhoneId = "1282711991587859";
-      const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim() || registeredPhoneId;
-      const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || "").trim();
+      const waPub = integrationsStore.getRecord("whatsapp")?.publicConfig || {};
+      const phoneNumberId = resolveValidWhatsAppPhoneId(
+        waPub.phoneNumberId,
+        process.env.WHATSAPP_PHONE_NUMBER_ID
+      );
+      const accessToken = (
+        integrationsStore.getSecret("whatsapp", "accessToken") ||
+        process.env.WHATSAPP_ACCESS_TOKEN ||
+        ""
+      ).trim();
 
       if (accessToken && phoneNumberId && result.messageIds.length > 0) {
         for (const mid of result.messageIds) {
@@ -8568,7 +8881,7 @@ DELIVERY & PRICING:
 
   app.get("/api/telegram/settings", async (_req, res) => {
     try {
-      const settings = await getServerTelegramSettings();
+      const settings = (await getServerTelegramSettings()) || {};
       const vaultToken = integrationsStore.getSecret("telegram", "botToken") || String(settings.botToken || "").trim();
       const isConnected = !integrationsStore.isDisconnected("telegram") && Boolean(vaultToken);
       const masked = {
@@ -8720,7 +9033,7 @@ DELIVERY & PRICING:
         return res.status(400).json({ success: false, error: "Message text is required" });
       }
 
-      const settings = await getServerTelegramSettings();
+      const settings = (await getServerTelegramSettings()) || {};
       const botToken = (integrationsStore.getSecret("telegram", "botToken") || settings.botToken || "").trim();
       const customerName = (senderName || "Website Visitor").trim();
       const customerPhone = (senderPhone || "Not provided").trim();
@@ -8740,7 +9053,7 @@ DELIVERY & PRICING:
 
       const targets = [
         settings.superAdminChatId,
-        ...(settings.adminChatIds || []),
+        ...(Array.isArray(settings.adminChatIds) ? settings.adminChatIds : []),
       ].filter(Boolean);
 
       if (botToken && targets.length > 0) {
@@ -8795,7 +9108,7 @@ DELIVERY & PRICING:
   // Public Telegram Bot Info for Client
   app.get("/api/telegram/public-info", async (_req, res) => {
     try {
-      const settings = await getServerTelegramSettings();
+      const settings = (await getServerTelegramSettings()) || {};
       const token = integrationsStore.getSecret("telegram", "botToken") || settings.botToken;
       return res.json({
         success: true,
@@ -9572,6 +9885,22 @@ DELIVERY & PRICING:
       const allowCustomerPhone = integrationsStore.isIntegrationPermissionAllowed(permKey, "send_customer_phone");
       const allowCustomerAddress = integrationsStore.isIntegrationPermissionAllowed(permKey, "send_customer_address");
       const allowOrderAmount = integrationsStore.isIntegrationPermissionAllowed(permKey, "send_order_amount");
+
+      // HARD ENVIRONMENT GUARD: NEVER create a real courier consignment from TEST mode.
+      // Only allow courier API calls in TEST mode if an explicit sandbox/staging API URL is configured.
+      const reqAppEnv = resolveRequestAppEnv(req);
+      if (reqAppEnv === 'test') {
+        const effectiveCourierUrl = String(baseUrl || '').trim();
+        if (!isCourierSandboxUrl(effectiveCourierUrl)) {
+          return res.status(403).json({
+            success: false,
+            blockedByTestEnv: true,
+            appEnv: 'test',
+            error: "test_mode_live_courier_blocked",
+            message: "[TEST] টেস্ট মোডে আসল কুরিয়ার কনসাইনমেন্ট তৈরি করা যাবে না। টেস্ট বুকিংয়ের জন্য Sandbox API URL সেট করুন।",
+          });
+        }
+      }
 
       if (courier === 'steadfast' || !courier) {
         const key = String(apiKey || process.env.STEADFAST_API_KEY || "").trim();
@@ -11421,15 +11750,38 @@ DELIVERY & PRICING:
         return res.status(500).json({ ok: false, error: "Failed to persist order update.", now: nowISO });
       }
 
-      // Synchronize product physical stock when crossing Delivered/Returned boundaries
+      // Synchronize product variant stock via single source of truth (never double-deduct already deducted orders)
       try {
-        const wasDelivered = previousStatus === "Delivered" || previousStatus === "Completed";
+        const alreadyDeducted = Boolean((existing as any).stockDeducted) || (existing as any).stockLifecycleState === 'deducted';
         const isNowDelivered = targetStatus === "Delivered" || targetStatus === "Completed";
-        const isNowReturned = targetStatus === "Returned" || targetStatus === "Refunded";
-        if ((!wasDelivered && isNowDelivered) || (wasDelivered && isNowReturned)) {
-          const deltaSign = !wasDelivered && isNowDelivered ? -1 : 1;
+        const isNowReturnedOrCancelled =
+          targetStatus === "Returned" ||
+          targetStatus === "Refunded" ||
+          targetStatus === "Cancelled" ||
+          targetStatus === "Spam" ||
+          targetStatus === "Fake Order";
+
+        let deltaSign = 0;
+        if (isNowDelivered && !alreadyDeducted) {
+          deltaSign = -1;
+          updateOrderInStore(orderId, { stockDeducted: true, stockDeductedAt: nowISO, stockLifecycleState: 'deducted' } as any, isEnvPreview);
+        } else if (isNowReturnedOrCancelled && alreadyDeducted) {
+          deltaSign = 1;
+          updateOrderInStore(
+            orderId,
+            {
+              stockDeducted: false,
+              stockLifecycleState: targetStatus === "Returned" || targetStatus === "Refunded" ? 'returned_to_stock' : 'released',
+            } as any,
+            isEnvPreview
+          );
+        }
+
+        if (deltaSign !== 0) {
           const allProducts = await getAllProductsFromSQL(isEnvPreview);
           const orderItems = getOrderItemsList(existing);
+          const workingMap = new Map(allProducts.map((p: any) => [p.id, p]));
+          const touchedIds = new Set<string>();
           for (const item of orderItems) {
             const prod = allProducts.find(
               (p: any) =>
@@ -11437,10 +11789,22 @@ DELIVERY & PRICING:
                 (item.sku && p.sku && p.sku.toLowerCase() === item.sku.toLowerCase()) ||
                 (item.productName && p.name && p.name.toLowerCase() === item.productName.toLowerCase())
             );
-            if (prod) {
-              const prevStock = Number(prod.stock || 0);
-              const nextStock = Math.max(0, prevStock + deltaSign * item.quantity);
-              const savedProd = await saveProductToSQL({ ...prod, stock: nextStock }, isEnvPreview);
+            if (prod && !prod.isPreOrder) {
+              const curr = workingMap.get(prod.id) || prod;
+              const nextProd = applyVariantStockDeltaToProduct(
+                curr,
+                deltaSign * Math.max(1, Number(item.quantity) || 1),
+                item as any,
+                nowISO
+              );
+              workingMap.set(nextProd.id, nextProd);
+              touchedIds.add(nextProd.id);
+            }
+          }
+          for (const tid of touchedIds) {
+            const up = workingMap.get(tid);
+            if (up) {
+              const savedProd = await saveProductToSQL(up, isEnvPreview);
               writeProductToFirestore(savedProd, isEnvPreview).catch(() => {});
             }
           }
@@ -11449,7 +11813,8 @@ DELIVERY & PRICING:
         console.warn("[Muse Integration] Stock sync notice:", stockErr);
       }
 
-      writeOrderToFirestore(updated, isEnvPreview).catch(() => {});
+      const finalUpdated = getAllOrdersFromStore(isEnvPreview).find((o: any) => o.id === orderId) || updated;
+      writeOrderToFirestore(finalUpdated, isEnvPreview).catch(() => {});
 
       appendActivityLogToStore(
         {
@@ -11495,15 +11860,197 @@ DELIVERY & PRICING:
     });
   });
 
+  // Safe image-to-base64 proxy for embedding product/logo images in printable PDFs & receipts
+  const ALLOWED_PRINT_IMAGE_MIMES = new Set([
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+    "image/bmp",
+  ]);
+
+  const isPrivateOrReservedIp = (ip: string): boolean => {
+    const normalized = ip.trim().toLowerCase();
+    if (!normalized) return true;
+    // Handle IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1
+    const v4MappedMatch = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    const checkIp = v4MappedMatch ? v4MappedMatch[1] : normalized;
+    const ipVersion = net.isIP(checkIp);
+    if (ipVersion === 4) {
+      const parts = checkIp.split(".").map((p) => Number(p));
+      if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true; // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8
+      if (a === 100 && b >= 64 && b <= 127) return true; // Carrier-grade NAT 100.64.0.0/10
+      if (a === 169 && b === 254) return true; // Link-local / cloud metadata 169.254.0.0/16
+      if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918 172.16.0.0/12
+      if (a === 192 && b === 168) return true; // RFC1918 192.168.0.0/16
+      if (a === 192 && b === 0) return true; // IETF protocol / TEST-NET
+      if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+      if (a >= 224) return true; // Multicast & reserved
+      return false;
+    }
+    if (ipVersion === 6) {
+      if (checkIp === "::" || checkIp === "::1") return true;
+      if (checkIp.startsWith("fc") || checkIp.startsWith("fd")) return true; // Unique local fc00::/7
+      if (checkIp.startsWith("fe8") || checkIp.startsWith("fe9") || checkIp.startsWith("fea") || checkIp.startsWith("feb")) return true; // Link-local fe80::/10
+      if (checkIp.startsWith("ff")) return true; // Multicast
+      return false;
+    }
+    return true;
+  };
+
+  const validateExternalImageUrl = async (raw: string): Promise<URL | null> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (
+      !host ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host === "metadata.google.internal" ||
+      host === "metadata"
+    ) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      if (isPrivateOrReservedIp(host)) return null;
+      return parsed;
+    }
+    try {
+      const records = await dns.promises.lookup(host, { all: true, verbatim: true });
+      if (!records || records.length === 0) return null;
+      for (const rec of records) {
+        if (isPrivateOrReservedIp(rec.address)) return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  app.get("/api/print/image-data", async (req, res) => {
+    const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    if (!rawUrl || rawUrl.length > 2048) {
+      return res.status(400).json({ ok: false, error: "Invalid image URL" });
+    }
+
+    const MAX_BYTES = 5 * 1024 * 1024; // 5MB
+    const MAX_REDIRECTS = 3;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+
+    try {
+      let currentUrlStr = rawUrl;
+      let response: globalThis.Response | null = null;
+
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        const validated = await validateExternalImageUrl(currentUrlStr);
+        if (!validated) {
+          return res.status(400).json({ ok: false, error: "Blocked or invalid image URL" });
+        }
+
+        const resp = await fetch(validated.toString(), {
+          method: "GET",
+          redirect: "manual",
+          signal: controller.signal,
+          headers: {
+            Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
+            "User-Agent": "KenaX-BD-Document-Renderer/1.0",
+          },
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get("location");
+          if (!location || hop === MAX_REDIRECTS) {
+            return res.status(400).json({ ok: false, error: "Too many redirects" });
+          }
+          currentUrlStr = new URL(location, validated.toString()).toString();
+          continue;
+        }
+
+        response = resp;
+        break;
+      }
+
+      if (!response || !response.ok) {
+        return res.status(502).json({ ok: false, error: "Image could not be fetched" });
+      }
+
+      const rawMime = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (!ALLOWED_PRINT_IMAGE_MIMES.has(rawMime)) {
+        return res.status(415).json({ ok: false, error: "Unsupported image media type" });
+      }
+
+      const contentLength = Number(response.headers.get("content-length") || 0);
+      if (Number.isFinite(contentLength) && contentLength > MAX_BYTES) {
+        return res.status(413).json({ ok: false, error: "Image exceeds size limit" });
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      if (response.body) {
+        const reader = response.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > MAX_BYTES) {
+              try { await reader.cancel(); } catch { /* ignore */ }
+              return res.status(413).json({ ok: false, error: "Image exceeds size limit" });
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+      } else {
+        const arr = new Uint8Array(await response.arrayBuffer());
+        if (arr.byteLength > MAX_BYTES) {
+          return res.status(413).json({ ok: false, error: "Image exceeds size limit" });
+        }
+        chunks.push(Buffer.from(arr));
+      }
+
+      const buffer = Buffer.concat(chunks);
+      if (buffer.length === 0) {
+        return res.status(502).json({ ok: false, error: "Empty image response" });
+      }
+
+      const mime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+      const dataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
+      res.setHeader("Cache-Control", "private, max-age=300");
+      return res.status(200).json({ ok: true, dataUrl });
+    } catch {
+      return res.status(502).json({ ok: false, error: "Failed to fetch image" });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   // Cloud Run & Load Balancer Liveness Healthchecks
   app.get("/healthz", (_req, res) => res.status(200).send("OK"));
   app.get("/api/health", (_req, res) => res.status(200).json({ status: "healthy", timestamp: new Date().toISOString() }));
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    const isHmrDisabled =
+      process.env.DISABLE_HMR === "true" || Boolean(process.env.K_SERVICE);
     const vite = await createViteServer({
       configFile: path.resolve(process.cwd(), "vite.config.ts"),
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(isHmrDisabled ? { hmr: false, watch: null } : {}),
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);

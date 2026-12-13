@@ -1,12 +1,12 @@
 import type {
   AccountingIncome,
   AccountingSpend,
+  SiteSettings,
 } from '../types/index.ts';
 import {
   formatBanglaDate,
   formatBanglaMonthShort,
   formatPercentBn,
-  formatTakaBn,
   type AccountingPeriodRange,
   type AutomaticOrderIncomeRow,
   type PartnerSummaryRow,
@@ -17,21 +17,19 @@ import {
   normalizeSpendCategory,
   type AccountingMonthlyStatement,
 } from './accountingMerge.ts';
+import {
+  buildPremiumReportStandaloneHtml,
+  formatPdfCurrency,
+  printPremiumReportDocument,
+  type PdfLanguage,
+  type PremiumReportDocumentParams,
+} from './premiumPdfTemplate.ts';
 
 // ============================================================================
 // ACCOUNTING EXPORT & PRINT UTILITIES
-// - Hidden-iframe safe printing (no window.open popup blockers, XSS HTML-escaped)
+// - Printable summaries & monthly statements use the ONE shared smart premium A4 template
 // - UTF-8 BOM CSV downloads with formula-injection neutralization
 // ============================================================================
-
-function escapeHtml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function escapeCsvCell(raw: unknown): string {
   let str = String(raw ?? '');
@@ -62,38 +60,6 @@ function downloadCsvFile(filename: string, headers: string[], rows: (string | nu
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
-
-function printHtmlViaHiddenIframe(html: string): void {
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  document.body.appendChild(iframe);
-
-  const doc = iframe.contentWindow?.document;
-  if (!doc || !iframe.contentWindow) {
-    document.body.removeChild(iframe);
-    return;
-  }
-  doc.open();
-  doc.write(html);
-  doc.close();
-
-  const triggerPrint = () => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } finally {
-      setTimeout(() => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-      }, 1500);
-    }
-  };
-  setTimeout(triggerPrint, 250);
 }
 
 export function exportAccountingSpendsCsv(
@@ -193,8 +159,10 @@ export function exportAccountingIncomesCsv(
   downloadCsvFile(`kenax_incomes_${range.from}_to_${range.to}.csv`, headers, rows);
 }
 
-export function printAccountingPeriodSummary(params: {
+export interface AccountingPeriodSummaryPrintParams {
   storeName: string;
+  settings?: SiteSettings;
+  language?: PdfLanguage;
   range: AccountingPeriodRange;
   activeRuleName: string;
   totalInvestment: number;
@@ -205,9 +173,14 @@ export function printAccountingPeriodSummary(params: {
   netProfit: number;
   cashPosition: number;
   partnerRows: PartnerSummaryRow[];
-}): void {
+}
+
+function buildAccountingSummaryReportConfig(
+  params: AccountingPeriodSummaryPrintParams
+): PremiumReportDocumentParams {
   const {
     storeName,
+    settings,
     range,
     activeRuleName,
     totalInvestment,
@@ -219,201 +192,274 @@ export function printAccountingPeriodSummary(params: {
     cashPosition,
     partnerRows,
   } = params;
+  const lang: PdfLanguage = params.language === 'en' ? 'en' : 'bn';
+  const isBn = lang === 'bn';
 
-  const partnerRowsHtml =
-    partnerRows.length === 0
-      ? `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:14px;">কোনো পার্টনার যুক্ত করা হয়নি</td></tr>`
-      : partnerRows
-          .map(
-            (row) => `
-          <tr>
-            <td><strong>${escapeHtml(row.partner.name)}</strong><br/><span style="font-size:11px;color:#64748b;">${escapeHtml(row.partner.status === 'active' ? 'সক্রিয়' : 'নিষ্ক্রিয়')}</span></td>
-            <td style="text-align:right;">${escapeHtml(formatTakaBn(row.netInvested))}</td>
-            <td style="text-align:right;">${escapeHtml(formatTakaBn(row.periodSpent))}</td>
-            <td style="text-align:right;">${escapeHtml(formatPercentBn(row.activeSharePercent))}</td>
-            <td style="text-align:right;font-weight:700;color:${row.periodProfitShare >= 0 ? '#0F766E' : '#BE123C'};">${escapeHtml(formatTakaBn(row.periodProfitShare))}</td>
-            <td style="text-align:right;">${escapeHtml(formatTakaBn(row.totalDistributedReceived))}</td>
-          </tr>
-        `
-          )
-          .join('');
-
-  const html = `<!DOCTYPE html>
-<html lang="bn">
-<head>
-  <meta charset="utf-8" />
-  <title>হিসাবখাতা সারসংক্ষেপ — ${escapeHtml(storeName)}</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { font-family: 'Hind Siliguri', 'Noto Sans Bengali', system-ui, -apple-system, sans-serif; color: #0f172a; margin: 24px; background: #fff; }
-    .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0F766E; padding-bottom: 12px; margin-bottom: 20px; }
-    .header h1 { margin: 0; font-size: 22px; color: #0F766E; }
-    .meta { font-size: 12px; color: #475569; text-align: right; line-height: 1.5; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 22px; }
-    .kpi { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; background: #FFF9EC; }
-    .kpi-label { font-size: 11px; color: #475569; font-weight: 600; margin-bottom: 4px; }
-    .kpi-val { font-size: 16px; font-weight: 800; color: #0f172a; }
-    .section-title { font-size: 15px; font-weight: 700; color: #0f172a; margin: 18px 0 8px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th, td { border: 1px solid #e2e8f0; padding: 8px 10px; }
-    th { background: #f8fafc; text-align: left; font-weight: 700; color: #334155; }
-    .footer { margin-top: 26px; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; border-top: 1px solid #e2e8f0; padding-top: 10px; }
-    @media print { body { margin: 12px; } }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <h1>${escapeHtml(storeName)} — হিসাবখাতা সারসংক্ষেপ</h1>
-    </div>
-    <div class="meta">
-      <div>সময়কাল: <strong>${escapeHtml(range.labelBn)}</strong> (${escapeHtml(formatBanglaDate(range.from))} – ${escapeHtml(formatBanglaDate(range.to))})</div>
-      <div>সক্রিয় লাভের নিয়ম: <strong>${escapeHtml(activeRuleName)}</strong></div>
-    </div>
-  </div>
-
-  <div class="kpi-grid">
-    <div class="kpi"><div class="kpi-label">মোট ইনভেস্টমেন্ট</div><div class="kpi-val">${escapeHtml(formatTakaBn(totalInvestment))}</div></div>
-    <div class="kpi"><div class="kpi-label">মোট ইনকাম</div><div class="kpi-val" style="color:#059669;">${escapeHtml(formatTakaBn(periodIncome))}</div></div>
-    <div class="kpi"><div class="kpi-label">মোট স্পেন্ড</div><div class="kpi-val" style="color:#BE123C;">${escapeHtml(formatTakaBn(periodSpend))}</div></div>
-    <div class="kpi"><div class="kpi-label">নেট লাভ / ক্ষতি</div><div class="kpi-val" style="color:${netProfit >= 0 ? '#0F766E' : '#BE123C'};">${escapeHtml(formatTakaBn(netProfit))}</div></div>
-    <div class="kpi"><div class="kpi-label">ক্যাশ পজিশন</div><div class="kpi-val">${escapeHtml(formatTakaBn(cashPosition))}</div></div>
-  </div>
-
-  <div class="section-title">আয়ের বিভাজন</div>
-  <table style="margin-bottom:18px;">
-    <thead><tr><th>উৎস</th><th style="text-align:right;">পরিমাণ</th></tr></thead>
-    <tbody>
-      <tr><td>অর্ডার থেকে আয় (ডেলিভার্ড + সংশোধন)</td><td style="text-align:right;">${escapeHtml(formatTakaBn(orderIncome))}</td></tr>
-      <tr><td>ম্যানুয়াল আয়</td><td style="text-align:right;">${escapeHtml(formatTakaBn(manualIncome))}</td></tr>
-      <tr style="font-weight:700;background:#f8fafc;"><td>সর্বমোট ইনকাম</td><td style="text-align:right;">${escapeHtml(formatTakaBn(periodIncome))}</td></tr>
-    </tbody>
-  </table>
-
-  <div class="section-title">পার্টনারভিত্তিক হিসাব ও লাভের অংশ</div>
-  <table>
-    <thead>
-      <tr>
-        <th>পার্টনার</th>
-        <th style="text-align:right;">মোট ইনভেস্টমেন্ট</th>
-        <th style="text-align:right;">সময়কালের স্পেন্ড</th>
-        <th style="text-align:right;">লাভের %</th>
-        <th style="text-align:right;">সম্ভাব্য লাভের অংশ</th>
-        <th style="text-align:right;">গৃহীত বণ্টন</th>
-      </tr>
-    </thead>
-    <tbody>${partnerRowsHtml}</tbody>
-  </table>
-
-  <div class="footer">
-    <span>প্রস্তুতকৃত: ${escapeHtml(storeName)} হিসাবখাতা</span>
-    <span>তারিখ: ${escapeHtml(formatBanglaDate(new Date().toISOString()))}</span>
-  </div>
-</body>
-</html>`;
-
-  printHtmlViaHiddenIframe(html);
+  return {
+    settings,
+    storeNameFallback: storeName,
+    language: lang,
+    documentTitle: isBn ? 'হিসাবখাতা সারসংক্ষেপ' : 'Accounting Summary',
+    documentNumber: `ACC-${range.from}`,
+    dateIso: new Date().toISOString(),
+    infoSection: {
+      leftTitle: isBn ? 'রিপোর্টের সময়কাল' : 'Report Period',
+      leftPrimary: range.labelBn,
+      leftLines: [
+        {
+          label: isBn ? 'তারিখ সীমা' : 'Date Range',
+          value: `${formatBanglaDate(range.from)} – ${formatBanglaDate(range.to)}`,
+        },
+      ],
+      rightTitle: isBn ? 'হিসাবের তথ্য' : 'Ledger Info',
+      rightLines: [
+        {
+          label: isBn ? 'সক্রিয় লাভের নিয়ম' : 'Active Profit Rule',
+          value: activeRuleName,
+        },
+        {
+          label: isBn ? 'মোট ইনভেস্টমেন্ট' : 'Total Investment',
+          value: formatPdfCurrency(totalInvestment),
+          mono: true,
+        },
+      ],
+    },
+    kpiCards: [
+      {
+        label: isBn ? 'মোট ইনকাম' : 'Total Income',
+        value: formatPdfCurrency(periodIncome),
+        tone: 'teal',
+      },
+      {
+        label: isBn ? 'মোট স্পেন্ড' : 'Total Spend',
+        value: formatPdfCurrency(periodSpend),
+        tone: 'danger',
+      },
+      {
+        label: isBn ? 'নেট লাভ / ক্ষতি' : 'Net Profit / Loss',
+        value: formatPdfCurrency(netProfit, true),
+        tone: netProfit >= 0 ? 'teal' : 'danger',
+      },
+      {
+        label: isBn ? 'ক্যাশ পজিশন' : 'Cash Position',
+        value: formatPdfCurrency(cashPosition),
+        tone: 'neutral',
+      },
+    ],
+    tables: [
+      {
+        title: isBn ? 'আয়ের বিভাজন' : 'Income Breakdown',
+        columns: [
+          { label: isBn ? 'উৎস' : 'Source', align: 'left' },
+          { label: isBn ? 'পরিমাণ' : 'Amount', align: 'right', width: '140px' },
+        ],
+        rows: [
+          {
+            cells: [
+              {
+                text: isBn
+                  ? 'অর্ডার থেকে আয় (ডেলিভার্ড + সংশোধন)'
+                  : 'Order Income (Delivered + Adjustments)',
+              },
+              { text: formatPdfCurrency(orderIncome), align: 'right' },
+            ],
+          },
+          {
+            cells: [
+              { text: isBn ? 'ম্যানুয়াল আয়' : 'Manual Income' },
+              { text: formatPdfCurrency(manualIncome), align: 'right' },
+            ],
+          },
+        ],
+        footerCells: [
+          { text: isBn ? 'সর্বমোট ইনকাম' : 'Total Income', align: 'left' },
+          { text: formatPdfCurrency(periodIncome), align: 'right', tone: 'teal' },
+        ],
+      },
+      {
+        title: isBn ? 'পার্টনারভিত্তিক হিসাব ও লাভের অংশ' : 'Partner Summary & Profit Share',
+        columns: [
+          { label: isBn ? 'পার্টনার' : 'Partner', align: 'left' },
+          { label: isBn ? 'ইনভেস্টমেন্ট' : 'Invested', align: 'right' },
+          { label: isBn ? 'স্পেন্ড' : 'Spend', align: 'right' },
+          { label: isBn ? 'লাভের %' : 'Share %', align: 'right' },
+          { label: isBn ? 'লাভের অংশ' : 'Profit Share', align: 'right' },
+          { label: isBn ? 'গৃহীত বণ্টন' : 'Distributed', align: 'right' },
+        ],
+        emptyText: isBn ? 'কোনো পার্টনার যুক্ত করা হয়নি' : 'No partners recorded',
+        rows: partnerRows.map((row) => ({
+          cells: [
+            {
+              text: row.partner.name,
+              subtext:
+                row.partner.status === 'active'
+                  ? isBn
+                    ? 'সক্রিয়'
+                    : 'Active'
+                  : isBn
+                    ? 'নিষ্ক্রিয়'
+                    : 'Inactive',
+              tone: 'bold',
+            },
+            { text: formatPdfCurrency(row.netInvested), align: 'right' },
+            { text: formatPdfCurrency(row.periodSpent), align: 'right' },
+            {
+              text: isBn
+                ? formatPercentBn(row.activeSharePercent)
+                : `${row.activeSharePercent.toFixed(1)}%`,
+              align: 'right',
+            },
+            {
+              text: formatPdfCurrency(row.periodProfitShare),
+              align: 'right',
+              tone: row.periodProfitShare >= 0 ? 'teal' : 'danger',
+            },
+            { text: formatPdfCurrency(row.totalDistributedReceived), align: 'right' },
+          ],
+        })),
+      },
+    ],
+  };
 }
 
-export function printAccountingMonthlyStatement(params: {
+export function buildAccountingPeriodSummaryHtml(
+  params: AccountingPeriodSummaryPrintParams
+): string {
+  return buildPremiumReportStandaloneHtml(buildAccountingSummaryReportConfig(params));
+}
+
+export function printAccountingPeriodSummary(
+  params: AccountingPeriodSummaryPrintParams
+): void {
+  printPremiumReportDocument(buildAccountingSummaryReportConfig(params));
+}
+
+export interface AccountingMonthlyStatementPrintParams {
   storeName: string;
+  settings?: SiteSettings;
+  language?: PdfLanguage;
   range: AccountingPeriodRange;
   statement: AccountingMonthlyStatement;
-}): void {
-  const { storeName, range, statement } = params;
+}
 
-  const rowsHtml =
-    statement.rows.length === 0
-      ? `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:14px;">কোনো মাসিক লেনদেন পাওয়া যায়নি</td></tr>`
-      : statement.rows
-          .map(
-            (r) => `
-          <tr>
-            <td><strong>${escapeHtml(r.labelBn)}</strong></td>
-            <td style="text-align:right;">${escapeHtml(formatTakaBn(r.orderIncome))}</td>
-            <td style="text-align:right;">${escapeHtml(formatTakaBn(r.manualIncome))}</td>
-            <td style="text-align:right;font-weight:700;color:#059669;">${escapeHtml(formatTakaBn(r.totalIncome))}</td>
-            <td style="text-align:right;font-weight:700;color:#BE123C;">${escapeHtml(formatTakaBn(r.spend))}</td>
-            <td style="text-align:right;font-weight:700;color:${r.net >= 0 ? '#0F766E' : '#BE123C'};">${escapeHtml(formatTakaBn(r.net, true))}</td>
-            <td style="text-align:right;font-weight:800;color:${r.runningBalance >= 0 ? '#0f172a' : '#BE123C'};">${escapeHtml(formatTakaBn(r.runningBalance))}</td>
-          </tr>
-        `
-          )
-          .join('');
+function buildAccountingMonthlyReportConfig(
+  params: AccountingMonthlyStatementPrintParams
+): PremiumReportDocumentParams {
+  const { storeName, settings, range, statement } = params;
+  const lang: PdfLanguage = params.language === 'en' ? 'en' : 'bn';
+  const isBn = lang === 'bn';
 
-  const html = `<!DOCTYPE html>
-<html lang="bn">
-<head>
-  <meta charset="utf-8" />
-  <title>মাসিক স্টেটমেন্ট — ${escapeHtml(storeName)}</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { font-family: 'Hind Siliguri', 'Noto Sans Bengali', system-ui, -apple-system, sans-serif; color: #0f172a; margin: 24px; background: #fff; }
-    .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0F766E; padding-bottom: 12px; margin-bottom: 20px; }
-    .header h1 { margin: 0; font-size: 21px; color: #0F766E; }
-    .meta { font-size: 12px; color: #475569; text-align: right; line-height: 1.5; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
-    .kpi { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; background: #FFF9EC; }
-    .kpi-label { font-size: 11px; color: #475569; font-weight: 600; margin-bottom: 4px; }
-    .kpi-val { font-size: 16px; font-weight: 800; color: #0f172a; }
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th, td { border: 1px solid #e2e8f0; padding: 8px 10px; }
-    th { background: #f8fafc; text-align: left; font-weight: 700; color: #334155; }
-    tfoot td { background: #f8fafc; font-weight: 800; border-top: 2px solid #cbd5e1; }
-    .footer { margin-top: 24px; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; border-top: 1px solid #e2e8f0; padding-top: 10px; }
-    @media print { body { margin: 12px; } }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <h1>${escapeHtml(storeName)} — মাসিক আয়-ব্যয় স্টেটমেন্ট</h1>
-    </div>
-    <div class="meta">
-      <div>সময়কাল: <strong>${escapeHtml(formatBanglaMonthShort(statement.fromYm))} – ${escapeHtml(formatBanglaMonthShort(statement.toYm))}</strong></div>
-      <div>ফিল্টার: ${escapeHtml(range.labelBn)}</div>
-    </div>
-  </div>
+  return {
+    settings,
+    storeNameFallback: storeName,
+    language: lang,
+    documentTitle: isBn ? 'মাসিক আয়-ব্যয় স্টেটমেন্ট' : 'Monthly Income & Expense Statement',
+    documentNumber: `STMT-${statement.fromYm}`,
+    dateIso: new Date().toISOString(),
+    infoSection: {
+      leftTitle: isBn ? 'স্টেটমেন্ট সময়কাল' : 'Statement Period',
+      leftPrimary: `${formatBanglaMonthShort(statement.fromYm)} – ${formatBanglaMonthShort(
+        statement.toYm
+      )}`,
+      leftLines: [
+        {
+          label: isBn ? 'ফিল্টার' : 'Filter',
+          value: range.labelBn,
+        },
+      ],
+      rightTitle: isBn ? 'সমাপনী সারসংক্ষেপ' : 'Closing Summary',
+      rightLines: [
+        {
+          label: isBn ? 'নিট ফলাফল' : 'Net Result',
+          value: formatPdfCurrency(statement.totalNet, true),
+          mono: true,
+        },
+        {
+          label: isBn ? 'সমাপনী ব্যালেন্স' : 'Closing Balance',
+          value: formatPdfCurrency(statement.closingBalance),
+          mono: true,
+        },
+      ],
+    },
+    kpiCards: [
+      {
+        label: isBn ? 'মোট ইনকাম' : 'Total Income',
+        value: formatPdfCurrency(statement.totalIncome),
+        tone: 'teal',
+      },
+      {
+        label: isBn ? 'মোট স্পেন্ড' : 'Total Spend',
+        value: formatPdfCurrency(statement.totalSpend),
+        tone: 'danger',
+      },
+      {
+        label: isBn ? 'নিট ফলাফল' : 'Net Result',
+        value: formatPdfCurrency(statement.totalNet, true),
+        tone: statement.totalNet >= 0 ? 'teal' : 'danger',
+      },
+      {
+        label: isBn ? 'সমাপনী ব্যালেন্স' : 'Closing Balance',
+        value: formatPdfCurrency(statement.closingBalance),
+        tone: 'neutral',
+      },
+    ],
+    tables: [
+      {
+        columns: [
+          { label: isBn ? 'মাস' : 'Month', align: 'left' },
+          { label: isBn ? 'অর্ডার আয়' : 'Order Inc.', align: 'right' },
+          { label: isBn ? 'ম্যানুয়াল আয়' : 'Manual Inc.', align: 'right' },
+          { label: isBn ? 'মোট ইনকাম' : 'Total Inc.', align: 'right' },
+          { label: isBn ? 'মোট স্পেন্ড' : 'Total Spend', align: 'right' },
+          { label: isBn ? 'মাসিক নিট' : 'Monthly Net', align: 'right' },
+          { label: isBn ? 'চলমান ব্যালেন্স' : 'Balance', align: 'right' },
+        ],
+        emptyText: isBn ? 'কোনো মাসিক লেনদেন পাওয়া যায়নি' : 'No monthly transactions found',
+        rows: statement.rows.map((r) => ({
+          cells: [
+            { text: r.labelBn, tone: 'bold' },
+            { text: formatPdfCurrency(r.orderIncome), align: 'right' },
+            { text: formatPdfCurrency(r.manualIncome), align: 'right' },
+            { text: formatPdfCurrency(r.totalIncome), align: 'right', tone: 'teal' },
+            { text: formatPdfCurrency(r.spend), align: 'right', tone: 'danger' },
+            {
+              text: formatPdfCurrency(r.net, true),
+              align: 'right',
+              tone: r.net >= 0 ? 'teal' : 'danger',
+            },
+            {
+              text: formatPdfCurrency(r.runningBalance),
+              align: 'right',
+              tone: r.runningBalance >= 0 ? 'bold' : 'danger',
+            },
+          ],
+        })),
+        footerCells: [
+          { text: isBn ? 'সর্বমোট' : 'Total', align: 'left' },
+          { text: formatPdfCurrency(statement.totalOrderIncome), align: 'right' },
+          { text: formatPdfCurrency(statement.totalManualIncome), align: 'right' },
+          { text: formatPdfCurrency(statement.totalIncome), align: 'right', tone: 'teal' },
+          { text: formatPdfCurrency(statement.totalSpend), align: 'right', tone: 'danger' },
+          {
+            text: formatPdfCurrency(statement.totalNet, true),
+            align: 'right',
+            tone: statement.totalNet >= 0 ? 'teal' : 'danger',
+          },
+          { text: formatPdfCurrency(statement.closingBalance), align: 'right' },
+        ],
+      },
+    ],
+  };
+}
 
-  <div class="kpi-grid">
-    <div class="kpi"><div class="kpi-label">মোট ইনকাম</div><div class="kpi-val" style="color:#059669;">${escapeHtml(formatTakaBn(statement.totalIncome))}</div></div>
-    <div class="kpi"><div class="kpi-label">মোট স্পেন্ড</div><div class="kpi-val" style="color:#BE123C;">${escapeHtml(formatTakaBn(statement.totalSpend))}</div></div>
-    <div class="kpi"><div class="kpi-label">নিট ফলাফল</div><div class="kpi-val" style="color:${statement.totalNet >= 0 ? '#0F766E' : '#BE123C'};">${escapeHtml(formatTakaBn(statement.totalNet, true))}</div></div>
-    <div class="kpi"><div class="kpi-label">সমাপনী ব্যালেন্স</div><div class="kpi-val">${escapeHtml(formatTakaBn(statement.closingBalance))}</div></div>
-  </div>
+export function buildAccountingMonthlyStatementHtml(
+  params: AccountingMonthlyStatementPrintParams
+): string {
+  return buildPremiumReportStandaloneHtml(buildAccountingMonthlyReportConfig(params));
+}
 
-  <table>
-    <thead>
-      <tr>
-        <th>মাস</th>
-        <th style="text-align:right;">অর্ডার আয়</th>
-        <th style="text-align:right;">ম্যানুয়াল আয়</th>
-        <th style="text-align:right;">মোট ইনকাম</th>
-        <th style="text-align:right;">মোট স্পেন্ড</th>
-        <th style="text-align:right;">মাসিক নিট</th>
-        <th style="text-align:right;">চলমান ব্যালেন্স</th>
-      </tr>
-    </thead>
-    <tbody>${rowsHtml}</tbody>
-    <tfoot>
-      <tr>
-        <td>সর্বমোট</td>
-        <td style="text-align:right;">${escapeHtml(formatTakaBn(statement.totalOrderIncome))}</td>
-        <td style="text-align:right;">${escapeHtml(formatTakaBn(statement.totalManualIncome))}</td>
-        <td style="text-align:right;color:#059669;">${escapeHtml(formatTakaBn(statement.totalIncome))}</td>
-        <td style="text-align:right;color:#BE123C;">${escapeHtml(formatTakaBn(statement.totalSpend))}</td>
-        <td style="text-align:right;color:${statement.totalNet >= 0 ? '#0F766E' : '#BE123C'};">${escapeHtml(formatTakaBn(statement.totalNet, true))}</td>
-        <td style="text-align:right;">${escapeHtml(formatTakaBn(statement.closingBalance))}</td>
-      </tr>
-    </tfoot>
-  </table>
-
-  <div class="footer">
-    <span>প্রস্তুতকৃত: ${escapeHtml(storeName)} হিসাবখাতা</span>
-    <span>তারিখ: ${escapeHtml(formatBanglaDate(new Date().toISOString()))}</span>
-  </div>
-</body>
-</html>`;
-
-  printHtmlViaHiddenIframe(html);
+export function printAccountingMonthlyStatement(
+  params: AccountingMonthlyStatementPrintParams
+): void {
+  printPremiumReportDocument(buildAccountingMonthlyReportConfig(params));
 }

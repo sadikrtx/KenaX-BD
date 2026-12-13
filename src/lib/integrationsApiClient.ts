@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { buildStaffAuthHeaders } from './firebase.ts';
+import { APP_ENV } from './appEnv.ts';
 import type { PayVerifyMethodKey, PayVerifyPublicSyncState } from '../utils/payverifySyncHelper.ts';
 import type {
   AlertChannelId,
@@ -105,6 +106,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: {
+      'X-App-Env': APP_ENV,
       ...authHeaders,
       ...(init.headers || {}),
     },
@@ -762,7 +764,7 @@ export async function fetchPublicPayVerifyNumbers(
 
   inflightPublicPayverify = fetch('/api/public/payverify-numbers', {
     method: 'GET',
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', 'X-App-Env': APP_ENV },
     cache: 'no-store',
   })
     .then(async (res) => {
@@ -852,7 +854,7 @@ export async function createPayVerifyCheckoutSession(payload: {
 }): Promise<PayVerifyCheckoutSessionResponse> {
   const res = await fetch('/api/public/payverify/create-payment', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-App-Env': APP_ENV },
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
@@ -880,7 +882,7 @@ export async function verifyPayVerifyCheckoutPayment(payload: {
 }> {
   const res = await fetch('/api/public/payverify/verify-payment', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-App-Env': APP_ENV },
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({ ok: false, messageBn: `HTTP ${res.status}` }));

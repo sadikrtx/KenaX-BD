@@ -1028,7 +1028,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
       status === 'out_of_stock' ? (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-[#BE123C] dark:text-rose-300 border border-rose-200 dark:border-rose-800 whitespace-nowrap">
           <span className="w-1.5 h-1.5 rounded-full bg-[#BE123C]" />
-          <span>{isBn ? 'আউট অফ স্টক' : 'Out of Stock'}</span>
+          <span>{isBn ? 'স্টকে নেই' : 'Out of Stock'}</span>
         </span>
       ) : status === 'upcoming' ? (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
@@ -1064,8 +1064,8 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
           </span>
         </div>
         {isUncountedPlaceholder && (
-          <span className="text-[10px] font-medium text-amber-700 dark:text-amber-400">
-            {isBn ? 'স্টক যাচাই প্রয়োজন' : 'Verify stock'}
+          <span className="inline-flex items-center rounded-md border border-[#F2A007]/60 bg-[#FEF7E6] dark:bg-amber-950/40 px-2 py-0.5 text-[10px] font-bold text-amber-950 dark:text-amber-300 whitespace-nowrap">
+            স্টক যাচাই প্রয়োজন
           </span>
         )}
       </div>

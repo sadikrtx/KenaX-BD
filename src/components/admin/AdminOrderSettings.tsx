@@ -59,6 +59,7 @@ function normalizeComparable(cfg: OrderSecuritySettings): Record<string, unknown
     orderNumberPrefix: String(cfg.orderNumberPrefix ?? 'KB').trim(),
     invoiceFooterText: String(cfg.invoiceFooterText ?? '').trim(),
     stockBehaviorMode: cfg.stockBehaviorMode || 'on_delivery',
+    newOrderSoundEnabled: cfg.newOrderSoundEnabled !== false,
   };
 }
 
@@ -238,6 +239,7 @@ export const AdminOrderSettings: React.FC<AdminOrderSettingsProps> = ({
       orderNumberPrefix: String(orderConfig.orderNumberPrefix || 'KB').trim() || 'KB',
       invoiceFooterText: String(orderConfig.invoiceFooterText || '').trim(),
       stockBehaviorMode: orderConfig.stockBehaviorMode || 'on_delivery',
+      newOrderSoundEnabled: orderConfig.newOrderSoundEnabled !== false,
     };
 
     return {
@@ -854,6 +856,18 @@ export const AdminOrderSettings: React.FC<AdminOrderSettingsProps> = ({
               Boolean(orderConfig.autoConfirmVerifiedOrders),
               () => handleToggle('autoConfirmVerifiedOrders'),
               isBn ? 'যাচাইকৃত অর্ডার স্বয়ংক্রিয় নিশ্চিতকরণ' : 'Auto-confirm verified orders'
+            )}
+          </div>
+
+          {/* New order sound toggle */}
+          <div className="pt-3.5 border-t border-slate-100 flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-slate-800">
+              {isBn ? 'নতুন অর্ডার সাউন্ড' : 'New order sound'}
+            </span>
+            {renderToggle(
+              orderConfig.newOrderSoundEnabled !== false,
+              () => handleFieldChange('newOrderSoundEnabled', orderConfig.newOrderSoundEnabled === false),
+              isBn ? 'নতুন অর্ডার সাউন্ড' : 'New order sound'
             )}
           </div>
 

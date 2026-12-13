@@ -2,12 +2,14 @@ import React from 'react';
 import type {
   Order,
   OrderPrintDocumentType,
+  Product,
   SiteSettings,
 } from '../../../types/index.ts';
 import { SharedPrintModal } from '../SharedPrintModal.tsx';
 
 interface BatchInvoiceModalProps {
   orders: Order[];
+  products?: Product[];
   settings?: SiteSettings;
   initialDocumentType?: OrderPrintDocumentType;
   onClose: () => void;
@@ -20,6 +22,7 @@ interface BatchInvoiceModalProps {
  */
 export const BatchInvoiceModal: React.FC<BatchInvoiceModalProps> = ({
   orders,
+  products,
   settings,
   initialDocumentType = 'half_invoice',
   onClose,
@@ -31,6 +34,7 @@ export const BatchInvoiceModal: React.FC<BatchInvoiceModalProps> = ({
       isOpen={orders.length > 0}
       initialDocumentType={initialDocumentType}
       orders={orders}
+      products={products}
       settings={settings}
       allowTypeSwitch={true}
       onClose={onClose}

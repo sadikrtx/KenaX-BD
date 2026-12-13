@@ -32,6 +32,10 @@ import {
   parseSafeHttpUrl,
   resolveProductAssignedSupplier,
 } from '../../../utils/supplierContactUtils.ts';
+import {
+  getProductTotalStock,
+  reconcileProductStockFields,
+} from '../../../utils/stockUtils.ts';
 
 export const PRODUCT_UNITS = [
   { value: 'পিস', bn: 'পিস', en: 'Piece' },
@@ -338,7 +342,7 @@ export function createInitialFormState(options: {
       typeof source.costPrice === 'number' && source.costPrice > 0 ? String(source.costPrice) : '',
     sku: resolvedSku,
     skuManuallyEdited: !isDuplicate && !!source.sku,
-    stock: typeof source.stock === 'number' ? String(source.stock) : '0',
+    stock: String(getProductTotalStock(source)),
     lowStockThreshold: String(
       typeof source.lowStockThreshold === 'number'
         ? source.lowStockThreshold
@@ -655,7 +659,7 @@ export function buildProductPayload(options: {
       };
     });
 
-  if (form.variantsTouched && mappedVariants.length > 0) {
+  if (mappedVariants.length > 0) {
     stockNum = mappedVariants.reduce((sum, v) => sum + Math.max(0, v.stock), 0);
   }
 
@@ -856,5 +860,5 @@ export function buildProductPayload(options: {
     }
   });
 
-  return payload;
+  return reconcileProductStockFields(payload);
 }

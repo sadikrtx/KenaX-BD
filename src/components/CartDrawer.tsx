@@ -21,6 +21,8 @@ import {
   resolveCartItemMaxStock,
 } from '../utils/deliveryZoneHelper';
 import { toBanglaDigits } from '../lib/landingPageHelpers';
+import { getProductTotalStock, formatInsufficientStockMessage } from '../utils/stockUtils';
+import { emitStorefrontToast } from './ProductCard';
 import emptyCartFlatlayImg from '../assets/images/empty_cart_flatlay_1795335560566.jpg';
 
 export type CouponApplyResult = boolean | { ok: boolean; error?: string };
@@ -150,7 +152,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           p.status !== 'draft' &&
           p.status !== 'archived' &&
           p.publishStatus !== 'draft' &&
-          p.stock > 0
+          getProductTotalStock(p) > 0
       )
       .slice(0, 2);
   }, [products, cartItems]);
@@ -377,12 +379,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               </span>
                               <button
                                 type="button"
-                                disabled={isAtStockCap}
+                                aria-disabled={isAtStockCap}
                                 onClick={() => {
-                                  if (isAtStockCap) return;
+                                  if (isAtStockCap && maxStock !== null) {
+                                    emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+                                    return;
+                                  }
                                   onUpdateQuantity(item.productId, item.quantity + 1, item.variant);
                                 }}
-                                className="w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-r-xl cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                className={`w-8 h-full flex items-center justify-center text-[#1B1B1B] active:bg-[#EDE7DD] rounded-r-xl ${
+                                  isAtStockCap
+                                    ? 'opacity-40 cursor-not-allowed'
+                                    : 'cursor-pointer'
+                                }`}
                                 aria-label="পরিমাণ বাড়ান"
                               >
                                 <Plus className="w-3.5 h-3.5" />
@@ -390,7 +399,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                             </div>
                             {isAtStockCap && maxStock !== null && (
                               <span className="text-[10px] font-semibold text-[#B45309]">
-                                {t(`সর্বোচ্চ স্টক: ${maxStock}টি`, `Max stock: ${maxStock}`)}
+                                {formatInsufficientStockMessage(maxStock)}
                               </span>
                             )}
                           </div>
@@ -702,12 +711,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                 </span>
                                 <button
                                   type="button"
-                                  disabled={isAtStockCap}
+                                  aria-disabled={isAtStockCap}
                                   onClick={() => {
-                                    if (isAtStockCap) return;
+                                    if (isAtStockCap && maxStock !== null) {
+                                      emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+                                      return;
+                                    }
                                     onUpdateQuantity(item.productId, item.quantity + 1, item.variant);
                                   }}
-                                  className="px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                  className={`px-2.5 py-1 text-xs font-bold text-[#1B1B1B] hover:text-[#0E6B5C] ${
+                                    isAtStockCap
+                                      ? 'opacity-40 cursor-not-allowed'
+                                      : 'cursor-pointer'
+                                  }`}
                                   aria-label="Increase quantity"
                                 >
                                   +
@@ -715,7 +731,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               </div>
                               {isAtStockCap && maxStock !== null && (
                                 <span className="text-[10px] font-semibold text-[#B45309]">
-                                  {t(`সর্বোচ্চ স্টক: ${maxStock}টি`, `Max stock: ${maxStock}`)}
+                                  {formatInsufficientStockMessage(maxStock)}
                                 </span>
                               )}
                             </div>

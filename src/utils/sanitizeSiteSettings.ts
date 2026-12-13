@@ -37,6 +37,10 @@ import {
   isDisallowedExternalHeroImage,
   normalizeStorePaymentSettings,
 } from './catalogueSanitizer.ts';
+import {
+  DEFAULT_CATEGORY_AUTO_MOVE_DURATION_SEC,
+  normalizeCategoryAutoMoveDuration,
+} from './categoryCarouselSettings.ts';
 
 /**
  * Ensures any raw or saved SiteSettings object is completely safe and sound,
@@ -54,6 +58,8 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
       showHeaderOpenStatusPill: false,
       supportHours: '',
       weeklyHours: undefined,
+      categoryAutoMoveEnabled: false,
+      categoryAutoMoveDurationSec: DEFAULT_CATEGORY_AUTO_MOVE_DURATION_SEC,
     }) as SiteSettings;
     base.homepageSections = resolveHomepageSections(base);
     base.midPromoBanners = resolveMidPromoBannersList(base);
@@ -206,6 +212,8 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     ...raw,
     storeDesignV2Migrated: true,
     hideEmptyCategoriesInStorefront: Boolean(raw.hideEmptyCategoriesInStorefront),
+    categoryAutoMoveEnabled: Boolean(raw.categoryAutoMoveEnabled),
+    categoryAutoMoveDurationSec: normalizeCategoryAutoMoveDuration(raw.categoryAutoMoveDurationSec),
     insideDhakaDeliveryFee: authoritativeInsideFee,
     outsideDhakaDeliveryFee: authoritativeOutsideFee,
     deliveryInsideDhaka: authoritativeInsideFee,

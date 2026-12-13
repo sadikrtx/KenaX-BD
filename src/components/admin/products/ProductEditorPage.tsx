@@ -1250,19 +1250,47 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
     field: 'priceOverride' | 'stock',
     val: string
   ) => {
-    updateForm((prev) => ({
-      ...prev,
-      variantsTouched: true,
-      variants: prev.variants.map((row) => (row.id === id ? { ...row, [field]: val } : row)),
-    }));
+    updateForm((prev) => {
+      const nextVariants = prev.variants.map((row) =>
+        row.id === id ? { ...row, [field]: val } : row
+      );
+      const nextTotalStock =
+        field === 'stock'
+          ? String(
+              nextVariants.reduce(
+                (sum, r) => sum + Math.max(0, Math.round(Number(r.stock) || 0)),
+                0
+              )
+            )
+          : prev.stock;
+      return {
+        ...prev,
+        variantsTouched: true,
+        variants: nextVariants,
+        stock: nextTotalStock,
+      };
+    });
   };
 
   const handleRemoveVariantRow = (id: string) => {
-    updateForm((prev) => ({
-      ...prev,
-      variantsTouched: true,
-      variants: prev.variants.filter((row) => row.id !== id),
-    }));
+    updateForm((prev) => {
+      const nextVariants = prev.variants.filter((row) => row.id !== id);
+      const nextTotalStock =
+        nextVariants.length > 0
+          ? String(
+              nextVariants.reduce(
+                (sum, r) => sum + Math.max(0, Math.round(Number(r.stock) || 0)),
+                0
+              )
+            )
+          : prev.stock;
+      return {
+        ...prev,
+        variantsTouched: true,
+        variants: nextVariants,
+        stock: nextTotalStock,
+      };
+    });
   };
 
   // Execute save after validation + duplicate confirmation checks
@@ -2719,29 +2747,56 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  {isBn ? 'স্টকের পরিমাণ *' : 'Stock Quantity *'}
-                </label>
-                <input
-                  ref={stockInputRef}
-                  type="number"
-                  min={0}
-                  value={form.stock}
-                  onChange={(e) => {
-                    updateForm((prev) => ({ ...prev, stock: e.target.value }));
-                    if (errors.stock) {
-                      setErrors((prev) => {
-                        const copy = { ...prev };
-                        delete copy.stock;
-                        return copy;
-                      });
-                    }
-                  }}
-                  className={`w-full h-10 px-3 text-sm font-bold rounded-xl border bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E] ${
-                    errors.stock ? 'border-red-500 ring-2 ring-red-100' : 'border-slate-200'
-                  }`}
-                />
-                {errors.stock && <p className="text-xs font-semibold text-red-600">{errors.stock}</p>}
+                {(() => {
+                  const hasVariantRows = form.variants.length > 0;
+                  const computedStockVal = hasVariantRows
+                    ? form.variants.reduce(
+                        (sum, r) => sum + Math.max(0, Math.round(Number(r.stock) || 0)),
+                        0
+                      )
+                    : Math.max(0, Math.round(Number(form.stock) || 0));
+                  const isPlaceholder999 = !form.isPreOrder && computedStockVal === 999;
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="block text-xs font-bold text-slate-700">
+                          {isBn ? 'স্টকের পরিমাণ *' : 'Stock Quantity *'}
+                        </label>
+                        {isPlaceholder999 && (
+                          <span className="inline-flex items-center rounded-md border border-[#F2A007]/60 bg-[#FEF7E6] px-2 py-0.5 text-[10px] font-bold text-amber-950 whitespace-nowrap">
+                            স্টক যাচাই প্রয়োজন
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        ref={stockInputRef}
+                        type="number"
+                        min={0}
+                        readOnly={hasVariantRows}
+                        value={hasVariantRows ? String(computedStockVal) : form.stock}
+                        onChange={(e) => {
+                          if (hasVariantRows) return;
+                          updateForm((prev) => ({ ...prev, stock: e.target.value }));
+                          if (errors.stock) {
+                            setErrors((prev) => {
+                              const copy = { ...prev };
+                              delete copy.stock;
+                              return copy;
+                            });
+                          }
+                        }}
+                        className={`w-full h-10 px-3 text-sm font-bold rounded-xl border tabular-nums focus:outline-none focus:border-[#0F766E] ${
+                          hasVariantRows
+                            ? 'bg-slate-50 text-slate-700 cursor-not-allowed'
+                            : 'bg-white text-slate-900'
+                        } ${
+                          errors.stock ? 'border-red-500 ring-2 ring-red-100' : 'border-slate-200'
+                        }`}
+                      />
+                      {errors.stock && <p className="text-xs font-semibold text-red-600">{errors.stock}</p>}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="space-y-1.5">

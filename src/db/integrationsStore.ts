@@ -20,6 +20,7 @@ import {
 } from '../lib/integrationCatalogue.ts';
 import { readMuseIntegrationConfig } from './museIntegration.ts';
 import { getAdminFirestore } from '../lib/firebase-admin.ts';
+import { getPayVerifyRecordKeyForEnv, type AppEnv } from '../lib/appEnv.ts';
 
 export interface StoredIntegrationRecord {
   id: string;
@@ -934,7 +935,7 @@ export class IntegrationsStore {
    * Builds the public masked state for all built-in + custom integrations & custom couriers.
    * NEVER exposes any secret string (returns only `{ configured, last4 }`).
    */
-  public getAllPublicStates(): {
+  public getAllPublicStates(appEnv: AppEnv = 'test'): {
     integrations: IntegrationPublicState[];
     customCouriers: CustomCourierEntry[];
     manualCouriers: ManualCourierEntry[];
@@ -956,7 +957,9 @@ export class IntegrationsStore {
     const reg = this.readRegistry();
 
     const builtIns: IntegrationPublicState[] = INTEGRATION_CATALOGUE.map((item) => {
-      const rec = reg.records[item.id];
+      const storageId =
+        item.id === 'payverify' ? getPayVerifyRecordKeyForEnv(appEnv) : item.id;
+      const rec = reg.records[storageId];
       const status: IntegrationConnectionStatus = rec
         ? rec.disconnected
           ? 'disconnected'
@@ -964,6 +967,9 @@ export class IntegrationsStore {
         : 'not_connected';
 
       const extraMetrics: Record<string, any> = { ...(rec?.extraMetrics || {}) };
+      if (item.id === 'payverify') {
+        extraMetrics.environment = appEnv;
+      }
       if (item.id === 'fcm_push') {
         extraMetrics.subscribedDevices = reg.pushTokens.length;
       }
@@ -1460,7 +1466,9 @@ export class IntegrationsStore {
         }
 
         if (hasAccessToken || latestMsgAt) {
-          const resolvedPhoneId = envPhoneId || detectedPhoneId || '1282711991587859';
+          const validEnvPhoneId = envPhoneId && envPhoneId !== '1210741798791176' ? envPhoneId : '';
+          const validDetectedPhoneId = detectedPhoneId && detectedPhoneId !== '1210741798791176' ? detectedPhoneId : '';
+          const resolvedPhoneId = validEnvPhoneId || validDetectedPhoneId || '1282711991587859';
           reg.records.whatsapp = {
             id: 'whatsapp',
             status: hasAccessToken ? 'connected' : 'partial',
@@ -1483,6 +1491,10 @@ export class IntegrationsStore {
           dirty = true;
         }
       } catch {}
+    } else if (reg.records.whatsapp?.publicConfig?.phoneNumberId === '1210741798791176') {
+      reg.records.whatsapp.publicConfig.phoneNumberId = '1282711991587859';
+      reg.records.whatsapp.updatedAt = now;
+      dirty = true;
     }
 
     if (!reg.migratedAt) {
@@ -1711,7 +1723,10 @@ export class IntegrationsStore {
             lastActivityAt: null,
             lastActivitySummary: null,
             publicConfig: {
-              phoneNumberId: wd.phoneNumberId || '1282711991587859',
+              phoneNumberId:
+                wd.phoneNumberId && wd.phoneNumberId !== '1210741798791176'
+                  ? wd.phoneNumberId
+                  : '1282711991587859',
               wabaId: wd.wabaId || '',
               businessPhone: wd.businessNumber || '+8801719143897',
             },

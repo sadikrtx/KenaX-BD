@@ -431,7 +431,7 @@ export const AdminIncompleteOrders: React.FC<AdminIncompleteOrdersProps> = ({
                     : '';
 
                   return (
-                    <tr key={lead.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr key={lead.id} className="group kx-order-row">
                       <td className="py-3 px-4 whitespace-nowrap text-slate-600">
                         {formatBanglaOrderDateTime(lead.updatedAt || lead.createdAt, true)}
                       </td>

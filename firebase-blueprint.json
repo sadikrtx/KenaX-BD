@@ -51,7 +51,16 @@
         "totalAmount": { "type": "number" },
         "paymentMethod": { "type": "string" },
         "paymentStatus": { "type": "string" },
-        "orderStatus": { "type": "string" }
+        "orderStatus": { "type": "string" },
+        "lockByStaffId": { "type": "string" },
+        "lockByStaffName": { "type": "string" },
+        "lockAt": { "type": "string" },
+        "lockExpiresAt": { "type": "string" },
+        "lockHeartbeatAt": { "type": "string" },
+        "callLogs": { "type": "array" },
+        "lastCallLog": { "type": "object" },
+        "noAnswerCount": { "type": "number" },
+        "unreachable": { "type": "boolean" }
       },
       "required": ["customerName", "customerMobile", "division", "district", "upazila", "fullAddress", "totalAmount"]
     },
@@ -179,6 +188,24 @@
       },
       "required": ["id", "name"]
     },
+    "SourcingLocation": {
+      "title": "SourcingLocation",
+      "description": "Wholesaler or physical market sourcing location with contact details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "locationName": { "type": "string" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "whatsapp": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name"]
+    },
     "WhatsAppMessage": {
       "title": "WhatsAppMessage",
       "description": "Meta WhatsApp Cloud API incoming and outgoing message record",
@@ -250,7 +277,8 @@
         "status": { "type": "string" },
         "isRemoved": { "type": "boolean" },
         "createdAt": { "type": "string" },
-        "lastLogin": { "type": "string" }
+        "lastLogin": { "type": "string" },
+        "lastSeenAt": { "type": "string" }
       },
       "required": ["id", "name", "email", "role"]
     },
@@ -359,10 +387,28 @@
         "sessionId": { "type": "string", "minLength": 1, "maxLength": 120 },
         "openedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
         "lastHeartbeatAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "lockExpiresAt": { "type": "string", "maxLength": 64 },
         "inEditMode": { "type": "boolean" },
-        "hasUnsavedChanges": { "type": "boolean" }
+        "hasUnsavedChanges": { "type": "boolean" },
+        "waitQueue": { "type": "array" },
+        "takeoverRequest": { "type": "object" }
       },
-      "required": ["orderId", "staffId", "staffName", "sessionId", "openedAt", "lastHeartbeatAt", "inEditMode", "hasUnsavedChanges"]
+      "required": ["orderId"]
+    },
+    "StaffPresence": {
+      "title": "StaffPresence",
+      "description": "Zero-PII live staff online/offline heartbeat presence for admin header stack and orders team strip",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "staffRole": { "type": "string", "maxLength": 48 },
+        "avatar": { "type": "string", "maxLength": 200000 },
+        "lastSeenAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "isOnline": { "type": "boolean" },
+        "activeOrderId": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["staffId", "staffName", "lastSeenAt"]
     },
     "VariantType": {
       "title": "VariantType",
@@ -638,13 +684,21 @@
       "schema": "Supplier",
       "description": "Dropshipping supplier profiles"
     },
+    "/sourcingLocations/{locId}": {
+      "schema": "SourcingLocation",
+      "description": "Wholesaler and sourcing market profiles (Manager+ RBAC)"
+    },
     "/orders/{orderId}": {
       "schema": "Order",
       "description": "Customer orders with delivery and tracking details (private to staff and owning customer)"
     },
     "/orderPresence/{orderId}": {
       "schema": "OrderPresence",
-      "description": "Staff-only active presence lock per order (never accessible to storefront customers)"
+      "description": "Staff-only active presence lock, waiting queue, and takeover request coordination per order"
+    },
+    "/staffPresence/{staffId}": {
+      "schema": "StaffPresence",
+      "description": "Zero-PII live online/offline staff heartbeat presence readable by all active staff"
     },
     "/cartActivities/{activityId}": {
       "schema": "CartActivity",

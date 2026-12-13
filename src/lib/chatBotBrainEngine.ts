@@ -13,6 +13,7 @@ import type {
 import { normalizeRuleText } from './chatBotRuleMatcher.ts';
 import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper.ts';
 import { isUnifiedTestOrder } from '../utils/salesAnalytics.ts';
+import { getProductStockStatus, getProductTotalStock } from '../utils/stockUtils.ts';
 
 // ============================================================================
 // DEFAULT CONFIGURATIONS (Bangla-first, honest, editable by owner)
@@ -473,15 +474,15 @@ const PRODUCT_INTENT_STOPWORDS = new Set([
 ]);
 
 export function formatLiveStockLabel(product: Product, showExactStock: boolean): string {
-  const qty = Number(product.stock ?? 0);
+  const qty = getProductTotalStock(product);
   const lowThreshold = Number(product.lowStockThreshold ?? 5) || 5;
-  if (product.stockStatus === 'out_of_stock' || qty <= 0) {
-    return showExactStock ? 'শেষ (০ টি)' : 'শেষ';
+  if (getProductStockStatus(product) === 'out_of_stock' || qty <= 0) {
+    return showExactStock ? 'স্টকে নেই (০ টি)' : 'স্টকে নেই';
   }
   if (qty <= lowThreshold) {
     return showExactStock ? `কম আছে (${qty} টি)` : 'কম আছে';
   }
-  return showExactStock ? `আছে (${qty} টি)` : 'আছে';
+  return showExactStock ? `আছে (${qty} টি)` : 'ইন স্টক';
 }
 
 export function extractProductVariantsSummary(product: Product): {

@@ -117,7 +117,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
   };
 
   return (
-    <div className="bg-white text-slate-900 overflow-x-hidden">
+    <div className="bg-white text-slate-900 overflow-x-clip">
       {aboutBlocks.map((block) => {
         if (block.type === 'about_hero') {
           const heroTitle = (block.heading || '').trim() || facts.siteName;
