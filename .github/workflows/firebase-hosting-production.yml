@@ -1,0 +1,34 @@
+name: Deploy KenaX BD PRODUCTION (kenaxbd.web.app)
+
+# Manual only — production never deploys on a normal push.
+on:
+  workflow_dispatch:
+
+jobs:
+  build_and_deploy_production:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install frontend dependencies & build production dist
+        run: |
+          npm install
+          npm run build
+
+      - name: Authenticate with production service account
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_CANX_BD_PRODUCTION }}
+
+      - name: Deploy to production Firebase project kenaxbd
+        run: |
+          TARGETS="hosting"
+          if [ -f firestore.rules ]; then TARGETS="$TARGETS,firestore:rules"; fi
+          echo "Deploying to PRODUCTION (kenaxbd): $TARGETS"
+          npx --yes firebase-tools deploy --only "$TARGETS" --project kenaxbd --non-interactive --force
