@@ -71,6 +71,7 @@ export interface ProductEditorFormState {
   sku: string;
   skuManuallyEdited: boolean;
   stock: string;
+  manualOutOfStock: boolean;
   lowStockThreshold: string;
   unit: string;
 
@@ -209,6 +210,7 @@ export function createInitialFormState(options: {
       sku: generateUniqueSku('KX', '', existingSkus),
       skuManuallyEdited: false,
       stock: '10',
+      manualOutOfStock: false,
       lowStockThreshold: String(defaultLowStockThreshold || 5),
       unit: 'পিস',
       selectedTypeIds: [],
@@ -306,9 +308,10 @@ export function createInitialFormState(options: {
       label: labelFromAxes || v.name || `Variant ${idx + 1}`,
       attributes: attrs,
       priceOverride,
-      stock: String(typeof v.stock === 'number' ? Math.max(0, v.stock) : 0),
+      stock: typeof v.stock === 'number' && Number.isFinite(v.stock) ? String(Math.max(0, v.stock)) : '',
       sku: isDuplicate ? '' : v.sku || '',
       image: v.image,
+      ...(v.manualOutOfStock ? { manualOutOfStock: true } : {}),
     };
   });
 
@@ -342,7 +345,12 @@ export function createInitialFormState(options: {
       typeof source.costPrice === 'number' && source.costPrice > 0 ? String(source.costPrice) : '',
     sku: resolvedSku,
     skuManuallyEdited: !isDuplicate && !!source.sku,
-    stock: String(getProductTotalStock(source)),
+    stock:
+      schema.variants.length > 0 &&
+      schema.variants.every((v) => !(typeof v.stock === 'number' && Number.isFinite(v.stock)))
+        ? ''
+        : String(getProductTotalStock(source)),
+    manualOutOfStock: isDuplicate ? false : !!source.manualOutOfStock,
     lowStockThreshold: String(
       typeof source.lowStockThreshold === 'number'
         ? source.lowStockThreshold
@@ -382,7 +390,9 @@ export function computeCompletionChecklist(form: ProductEditorFormState): Comple
     photo: form.images.length > 0,
     price: Number.isFinite(priceNum) && priceNum > 0,
     description: hasDescriptionContent(form.descriptionHtml),
-    stock: form.stock.trim() !== '' && Number.isFinite(stockNum) && stockNum >= 0,
+    stock:
+      form.variants.length > 0 ||
+      (form.stock.trim() !== '' && Number.isFinite(stockNum) && stockNum >= 0),
   };
 }
 
@@ -513,8 +523,24 @@ export function validateProductForm(options: {
     }
   }
 
+  const hasVariantRows = form.variants.length > 0;
   const stockNum = Number(form.stock);
-  if (intent === 'published') {
+  if (hasVariantRows) {
+    const hasInvalidVariantStock = form.variants.some((v) => {
+      const raw = String(v.stock ?? '').trim();
+      if (raw === '') return false;
+      const n = Number(raw);
+      return !Number.isFinite(n) || n < 0;
+    });
+    if (hasInvalidVariantStock) {
+      setErr(
+        'stock',
+        'ভ্যারিয়েশনের স্টক ০ বা তার বেশি হতে হবে (অথবা ফাঁকা রাখুন)।',
+        'Variation stock must be 0 or greater (or left empty).',
+        'pricing'
+      );
+    }
+  } else if (intent === 'published') {
     if (form.stock.trim() === '' || !Number.isFinite(stockNum) || stockNum < 0) {
       setErr(
         'stock',
@@ -558,6 +584,37 @@ export function validateProductForm(options: {
   };
 }
 
+export function mergeSafeDraftWithSavedProduct(
+  draftState: ProductEditorFormState,
+  editingProduct?: Product | null
+): ProductEditorFormState {
+  if (!editingProduct) return draftState;
+  const savedFullHtml = toEditorHtml(editingProduct.description || '');
+  const savedShortHtml = toEditorHtml(editingProduct.shortDescription || '');
+  const draftFullMissing =
+    hasDescriptionContent(savedFullHtml) && !hasDescriptionContent(draftState.descriptionHtml);
+  const draftShortMissing =
+    hasDescriptionContent(savedShortHtml) && !hasDescriptionContent(draftState.shortDescriptionHtml);
+
+  if (!draftFullMissing && !draftShortMissing) return draftState;
+
+  return {
+    ...draftState,
+    ...(draftFullMissing
+      ? {
+          descriptionHtml: savedFullHtml,
+          descriptionTouched: false,
+        }
+      : {}),
+    ...(draftShortMissing
+      ? {
+          shortDescriptionHtml: savedShortHtml,
+          shortDescriptionTouched: false,
+        }
+      : {}),
+  };
+}
+
 export function buildProductPayload(options: {
   form: ProductEditorFormState;
   editingProduct?: Product | null;
@@ -568,6 +625,7 @@ export function buildProductPayload(options: {
   defaultSupplierPreFill?: { id: string; name: string; websiteUrl?: string } | null;
   suppliers?: Supplier[];
   sourcingLocations?: SourcingLocation[];
+  allowEmptyDescriptionOverwrite?: boolean;
 }): Product {
   const {
     form,
@@ -579,6 +637,7 @@ export function buildProductPayload(options: {
     defaultSupplierPreFill,
     suppliers = [],
     sourcingLocations = [],
+    allowEmptyDescriptionOverwrite = false,
   } = options;
 
   const isEditing = !!editingProduct;
@@ -612,10 +671,18 @@ export function buildProductPayload(options: {
     if (altVal) cleanImageAlts[img] = altVal;
   });
 
+  const sanitizedIncomingDesc = sanitizeRichHtml(form.descriptionHtml);
+  const storedDescHasContent = isEditing && hasDescriptionContent(editingProduct.description || '');
+  const incomingDescHasContent = hasDescriptionContent(sanitizedIncomingDesc);
+
+  // Critical Rule 11 hard guard: never silently overwrite a non-empty stored description with empty
+  // unless the owner explicitly confirmed clearing it.
   const resolvedDescription =
     isEditing && !form.descriptionTouched
       ? editingProduct.description
-      : sanitizeRichHtml(form.descriptionHtml);
+      : isEditing && storedDescHasContent && !incomingDescHasContent && !allowEmptyDescriptionOverwrite
+      ? editingProduct.description
+      : sanitizedIncomingDesc;
 
   const resolvedShortDescription =
     isEditing && !form.shortDescriptionTouched
@@ -661,6 +728,12 @@ export function buildProductPayload(options: {
       const hasOverride = Number.isFinite(overrideNum) && overrideNum > 0;
       const resolvedVarImage = v.image?.trim() || colorMeta?.imageUrl?.trim() || undefined;
 
+      const rawStockStr = String(v.stock ?? '').trim();
+      const parsedVarStock =
+        rawStockStr === ''
+          ? null
+          : Math.max(0, Math.round(Number(rawStockStr) || 0));
+
       return {
         id: v.id || `var-${Date.now()}-${idx + 1}`,
         name: v.label.trim(),
@@ -672,14 +745,18 @@ export function buildProductPayload(options: {
         ...(hasOverride
           ? { priceOverride: overrideNum, priceModifier: overrideNum - priceNum }
           : {}),
-        stock: Math.max(0, Math.round(Number(v.stock) || 0)),
+        stock: parsedVarStock,
+        ...(v.manualOutOfStock ? { manualOutOfStock: true } : {}),
         sku: v.sku?.trim() || `${resolvedSku}-V${idx + 1}`,
         ...(resolvedVarImage ? { image: resolvedVarImage } : {}),
       };
     });
 
   if (mappedVariants.length > 0) {
-    stockNum = mappedVariants.reduce((sum, v) => sum + Math.max(0, v.stock), 0);
+    stockNum = mappedVariants.reduce((sum, v) => {
+      if (typeof v.stock !== 'number' || !Number.isFinite(v.stock)) return sum;
+      return sum + Math.max(0, v.stock);
+    }, 0);
   }
 
   const weightNum = form.weightKg.trim() ? Number(form.weightKg) : NaN;
@@ -690,16 +767,49 @@ export function buildProductPayload(options: {
   const autoSeoTitle = form.seoTitle.trim() || getAutoSeoTitle(form) || undefined;
   const autoSeoDesc = form.seoDescription.trim() || getAutoSeoDescription(form) || undefined;
 
-  const resolvedStockStatus: 'in_stock' | 'out_of_stock' | 'upcoming' =
-    !form.isPreOrder &&
-    isEditing &&
-    editingProduct.stockStatus === 'upcoming' &&
-    !editingProduct.isPreOrder &&
-    stockNum === editingProduct.stock
-      ? editingProduct.stockStatus
-      : stockNum > 0
+  const hasAnyOrderableVariant =
+    mappedVariants.length > 0 &&
+    mappedVariants.some(
+      (v) =>
+        !v.manualOutOfStock &&
+        (v.stock === null || v.stock === undefined || (typeof v.stock === 'number' && v.stock > 0))
+    );
+
+  const resolvedStockStatus: 'in_stock' | 'out_of_stock' | 'upcoming' = form.isPreOrder
+    ? 'in_stock'
+    : form.manualOutOfStock
+    ? 'out_of_stock'
+    : isEditing &&
+      editingProduct.stockStatus === 'upcoming' &&
+      !editingProduct.isPreOrder &&
+      stockNum === editingProduct.stock
+    ? editingProduct.stockStatus
+    : mappedVariants.length > 0
+    ? hasAnyOrderableVariant
       ? 'in_stock'
-      : 'out_of_stock';
+      : 'out_of_stock'
+    : stockNum > 0
+    ? 'in_stock'
+    : 'out_of_stock';
+
+  const hasOwnerTypedSimpleStock = mappedVariants.length === 0 && form.stock.trim() !== '';
+  const hasOwnerTypedVariantStock =
+    mappedVariants.length > 0 &&
+    mappedVariants.some((v) => typeof v.stock === 'number' && Number.isFinite(v.stock));
+  const ownerEditedStockOnExisting =
+    isEditing &&
+    ((mappedVariants.length === 0 &&
+      form.stock.trim() !== '' &&
+      Math.round(Number(form.stock) || 0) !== Math.round(Number(editingProduct.stock) || 0)) ||
+      (form.variantsTouched && hasOwnerTypedVariantStock));
+
+  const resolvedStockVerified: boolean | undefined = !isEditing
+    ? hasOwnerTypedSimpleStock || hasOwnerTypedVariantStock
+      ? true
+      : undefined
+    : editingProduct.stockVerified === true || ownerEditedStockOnExisting
+    ? true
+    : editingProduct.stockVerified;
 
   const base: Partial<Product> = isEditing
     ? { ...editingProduct }
@@ -710,8 +820,8 @@ export function buildProductPayload(options: {
         createdAt: nowIso,
         rating: 0,
         reviewsCount: 0,
-        stockVerified: undefined,
-        stockVerifiedAt: undefined,
+        stockVerified: resolvedStockVerified,
+        stockVerifiedAt: resolvedStockVerified ? nowIso : undefined,
         stockVerifiedBy: undefined,
       }
     : {
@@ -751,6 +861,16 @@ export function buildProductPayload(options: {
     discountValue: computedDiscountPercent,
     stock: stockNum,
     stockStatus: resolvedStockStatus,
+    ...(resolvedStockVerified !== undefined ? { stockVerified: resolvedStockVerified } : {}),
+    ...(resolvedStockVerified === true
+      ? {
+          stockVerifiedAt:
+            isEditing && editingProduct.stockVerified === true && !ownerEditedStockOnExisting
+              ? editingProduct.stockVerifiedAt || nowIso
+              : nowIso,
+        }
+      : {}),
+    manualOutOfStock: form.manualOutOfStock ? true : undefined,
     lowStockThreshold: thresholdNum,
     unit: form.unit || 'পিস',
     sku: resolvedSku,

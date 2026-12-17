@@ -821,8 +821,8 @@ export const AdminNavItemsManager: React.FC<AdminNavItemsManagerProps> = ({
             onClick={handleOpenAddMenuPopup}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold transition-colors cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ মেনু যোগ করুন</span>
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+            <span>মেনু যোগ করুন</span>
           </button>
         </div>
 

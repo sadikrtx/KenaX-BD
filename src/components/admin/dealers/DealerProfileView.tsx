@@ -467,8 +467,8 @@ export const DealerProfileView: React.FC<DealerProfileViewProps> = ({
                   onClick={() => onAddTransaction(dealer.id)}
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-[#0F766E]/45 bg-[#0F766E]/5 text-[#0F766E] text-xs font-semibold hover:bg-[#0F766E]/10 transition-colors cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>+ প্রথম লেনদেন যোগ করুন</span>
+                  <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                  <span>প্রথম লেনদেন যোগ করুন</span>
                 </button>
               </div>
             ) : (

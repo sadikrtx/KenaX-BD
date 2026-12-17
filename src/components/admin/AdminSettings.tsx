@@ -40,7 +40,6 @@ import {
   UserRole,
   StaffUser,
   HeroBannerSlide,
-  DEFAULT_HERO_BANNERS,
   CategoryItem,
   Product,
   Coupon,
@@ -195,11 +194,9 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     settings.rocketNumber,
   ]);
 
-  // Hero Banners state
+  // Hero Banners state (strictly owner-configured; empty array stays empty)
   const [heroBanners, setHeroBanners] = useState<HeroBannerSlide[]>(
-    settings.heroBanners && settings.heroBanners.length > 0
-      ? settings.heroBanners
-      : DEFAULT_HERO_BANNERS
+    Array.isArray(settings.heroBanners) ? settings.heroBanners : []
   );
   const isHeroBannersDirtyRef = useRef(false);
   const isSavingHeroDirectlyRef = useRef(false);
@@ -209,11 +206,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     if (isHeroBannersDirtyRef.current || isSavingHeroDirectlyRef.current) {
       return;
     }
-    if (
-      settings.heroBanners &&
-      Array.isArray(settings.heroBanners) &&
-      settings.heroBanners.length > 0
-    ) {
+    if (Array.isArray(settings.heroBanners)) {
       const incomingStr = JSON.stringify(settings.heroBanners);
       if (lastSavedHeroBannersRef.current && incomingStr === lastSavedHeroBannersRef.current) {
         return;

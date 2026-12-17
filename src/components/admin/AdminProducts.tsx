@@ -66,7 +66,13 @@ import {
   getOptimizedImageUrl,
   extractGoogleDriveFileId,
 } from '../../utils/imageOptimizer';
-import { getProductStockStatus, getAuthoritativeProductStock, isPlaceholderStock999 } from '../../utils/stockUtils';
+import {
+  countPlaceholderStockProducts,
+  getAuthoritativeProductStock,
+  getProductStockStatus,
+  isPlaceholderStock999,
+  isProductStockUntracked,
+} from '../../utils/stockUtils';
 import { isGibberishOrEmptyText, isGibberishText } from '../../utils/catalogueSanitizer';
 import { computeProductOrderAndCartCounters } from '../../utils/inventoryEngine';
 import { computeUnifiedReturnAndDamageStats } from '../../utils/returnAnalytics';
@@ -1037,17 +1043,34 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     );
   };
 
+  const placeholderStockReport = useMemo(
+    () => countPlaceholderStockProducts(products),
+    [products]
+  );
+
   const renderStockCell = (product: Product) => {
     const status = getProductStockStatus(product);
     const qty = getAuthoritativeProductStock(product);
-    const isUncountedPlaceholder = isPlaceholderStock999(product);
-    const isLowStock = status === 'in_stock' && !isUncountedPlaceholder && qty > 0 && qty <= lowStockThreshold;
+    const isUntracked = isProductStockUntracked(product);
+    const isManualOut = Boolean(product.manualOutOfStock);
+    const isUncountedPlaceholder = !isUntracked && isPlaceholderStock999(product);
+    const isLowStock =
+      status === 'in_stock' &&
+      !isUntracked &&
+      !isUncountedPlaceholder &&
+      qty > 0 &&
+      qty <= lowStockThreshold;
 
     const statusBadge =
-      status === 'out_of_stock' ? (
+      isManualOut ? (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-[#BE123C] dark:text-rose-300 border border-rose-200 dark:border-rose-800 whitespace-nowrap">
           <span className="w-1.5 h-1.5 rounded-full bg-[#BE123C]" />
-          <span>{isBn ? 'স্টকে নেই' : 'Out of Stock'}</span>
+          <span>{isBn ? 'স্টক আউট (ম্যানুয়াল)' : 'Out (Manual)'}</span>
+        </span>
+      ) : status === 'out_of_stock' ? (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-[#BE123C] dark:text-rose-300 border border-rose-200 dark:border-rose-800 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#BE123C]" />
+          <span>{isBn ? 'স্টক আউট' : 'Out of Stock'}</span>
         </span>
       ) : status === 'upcoming' ? (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
@@ -1072,14 +1095,17 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
           {statusBadge}
           <span
             className={`text-xs font-bold tabular-nums ${
-              status === 'out_of_stock'
+              isUntracked
+                ? 'text-slate-400 dark:text-slate-500'
+                : status === 'out_of_stock'
                 ? 'text-[#BE123C] dark:text-rose-400'
                 : isLowStock
                 ? 'text-amber-800 dark:text-amber-300'
                 : 'text-slate-800 dark:text-slate-200'
             }`}
+            title={isUntracked ? (isBn ? 'ভ্যারিয়েশন স্টক ট্র্যাক করা হয়নি' : 'Stock not tracked') : undefined}
           >
-            {isBn ? `${formatNum(qty, true)}টি` : `${qty} pcs`}
+            {isUntracked ? '—' : isBn ? `${formatNum(qty, true)}টি` : `${qty} pcs`}
           </span>
         </div>
         {isUncountedPlaceholder && (
@@ -1201,8 +1227,8 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
             onClick={onOpenAddProduct}
             className="w-full md:w-auto min-h-[44px] md:min-h-[40px] px-4 py-2.5 md:py-2 rounded-xl bg-[#F2A007] hover:bg-[#D98F06] active:bg-[#C27F05] text-slate-950 font-extrabold text-sm md:text-xs inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
           >
-            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.5} />
-            <span>{isBn ? '+ পণ্য যোগ করুন' : '+ Add Product'}</span>
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+            <span>{isBn ? 'পণ্য যোগ করুন' : 'Add Product'}</span>
           </button>
         )}
       </div>
@@ -1488,6 +1514,21 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
+          </div>
+        )}
+
+        {/* Non-destructive placeholder stock (999/1000) summary banner */}
+        {placeholderStockReport.totalProductsWithPlaceholder > 0 && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FEF7E6] dark:bg-amber-950/30 border border-[#F2A007]/45 text-xs text-amber-950 dark:text-amber-200">
+            <span className="font-semibold">
+              {isBn
+                ? `${formatNum(placeholderStockReport.totalProductsWithPlaceholder, true)}টি পণ্যে ৯৯৯/১০০০ প্লেসহোল্ডার স্টক রয়েছে${
+                    placeholderStockReport.totalPlaceholderVariants > 0
+                      ? ` (${formatNum(placeholderStockReport.totalPlaceholderVariants, true)}টি ভ্যারিয়েশনে)`
+                      : ''
+                  } — পূর্বের মান পরিবর্তন করা হয়নি, চাইলে এডিট করে পরিষ্কার করতে পারবেন।`
+                : `${placeholderStockReport.totalProductsWithPlaceholder} product(s) carry 999/1000 placeholder stock — existing values were left untouched for your review.`}
+            </span>
           </div>
         )}
 

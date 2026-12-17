@@ -884,8 +884,8 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
                 onClick={handleOpenNewSlide}
                 className="px-4 py-2 rounded-xl bg-[#F2A007] hover:bg-[#d98e06] text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer active:scale-95"
               >
-                <Plus className="w-4 h-4" />
-                <span>+ নতুন স্লাইড</span>
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                <span>নতুন স্লাইড</span>
               </button>
             </div>
 
@@ -1614,8 +1614,8 @@ export const AdminOfferPopupManager: React.FC<AdminOfferPopupManagerProps> = ({
                           }}
                           className="px-2.5 py-1.5 rounded-lg bg-[#0F766E]/10 hover:bg-[#0F766E]/20 text-[#0F766E] dark:text-teal-300 text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>+ নতুন কুপন</span>
+                          <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+                          <span>নতুন কুপন</span>
                         </button>
                       )}
                     </div>

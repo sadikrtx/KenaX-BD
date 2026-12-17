@@ -1,8 +1,15 @@
 import type { Product, ProductVariant, VariantLibraryType } from '../types/index.ts';
 import {
+  areAllVariantsUntracked,
   canonicalizeColorKey,
+  countPlaceholderStockProducts,
   getAuthoritativeProductStock,
+  hasAnyUntrackedVariant,
+  hasPlaceholderStock999Or1000,
   isPlaceholderStock999,
+  isProductStockUntracked,
+  isVariantStockTracked,
+  isVariantUnavailableOnStorefront,
   sanitizeProductTextTypos,
 } from './catalogueSanitizer.ts';
 import {
@@ -13,7 +20,17 @@ import {
   resolveProductVariantSchema,
 } from './variantSystem.ts';
 
-export { getAuthoritativeProductStock, isPlaceholderStock999 };
+export {
+  areAllVariantsUntracked,
+  countPlaceholderStockProducts,
+  getAuthoritativeProductStock,
+  hasAnyUntrackedVariant,
+  hasPlaceholderStock999Or1000,
+  isPlaceholderStock999,
+  isProductStockUntracked,
+  isVariantStockTracked,
+  isVariantUnavailableOnStorefront,
+};
 
 export type StockStatus = 'in_stock' | 'out_of_stock' | 'upcoming';
 
@@ -61,10 +78,24 @@ function normalizeStockMatchToken(raw?: string | null): string {
 }
 
 /**
+ * Helper to resolve a matched variant row's storefront stock limit:
+ * - Manually out of stock -> `0` (unavailable)
+ * - Untracked (`null` / `undefined`) -> `null` (orderable without numeric cap)
+ * - Tracked numeric -> non-negative integer
+ */
+function resolveMatchedVariantLimit(variant: Partial<ProductVariant>): number | null {
+  if (variant.manualOutOfStock) return 0;
+  if (!isVariantStockTracked(variant)) return null;
+  return getVariantStock(variant);
+}
+
+/**
  * Resolves exact available stock for a product + optional variant selection.
  * - Pre-order products return `null` (not capped by physical stock).
- * - Products with `variants` rows read ONLY from the matched variant's stock (never stale product.stock).
- * - Products without `variants` rows read from `product.stock`.
+ * - Whole-product manual stock-out (`product.manualOutOfStock`) returns `0`.
+ * - Untracked variations (`stock: null | undefined`) return `null` (always orderable, no cap).
+ * - Manually stock-out variations (`variant.manualOutOfStock`) return `0` (only that combo unavailable).
+ * - Tracked variations return their exact integer stock (admin/cart cap; storefront never renders numbers).
  */
 export function resolveVariantStockForProduct(
   product: Partial<Product> | null | undefined,
@@ -78,17 +109,25 @@ export function resolveVariantStockForProduct(
 ): number | null {
   if (!product) return null;
   if (product.isPreOrder) return null;
+  if (product.manualOutOfStock) return 0;
 
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (variants.length > 0) {
     if (!selection) {
-      return getProductTotalStock(product);
+      if (variants.some((v) => !v.manualOutOfStock && !isVariantStockTracked(v))) {
+        return null;
+      }
+      const availableTracked = variants.reduce((sum, v) => {
+        if (v.manualOutOfStock || !isVariantStockTracked(v)) return sum;
+        return sum + getVariantStock(v);
+      }, 0);
+      return availableTracked;
     }
 
     // 1. Direct variantId match
     if (selection.variantId) {
       const byId = variants.find((v) => v && v.id === selection.variantId);
-      if (byId) return getVariantStock(byId);
+      if (byId) return resolveMatchedVariantLimit(byId);
     }
 
     // 2. Match by structured variantAttributes (using canonical token matching)
@@ -116,7 +155,7 @@ export function resolveVariantStockForProduct(
           return vVals.includes(want);
         });
       });
-      if (byAttrs) return getVariantStock(byAttrs);
+      if (byAttrs) return resolveMatchedVariantLimit(byAttrs);
     }
 
     // 3. Match by selectedColor / selectedSize / variant label string
@@ -148,28 +187,46 @@ export function resolveVariantStockForProduct(
         }
         return false;
       });
-      if (byLegacy) return getVariantStock(byLegacy);
+      if (byLegacy) return resolveMatchedVariantLimit(byLegacy);
 
       // A specific variant was requested on a variant-matrix product but no row matched -> 0
       return 0;
     }
 
-    return getProductTotalStock(product);
+    if (variants.some((v) => !v.manualOutOfStock && !isVariantStockTracked(v))) {
+      return null;
+    }
+    return variants.reduce((sum, v) => {
+      if (v.manualOutOfStock || !isVariantStockTracked(v)) return sum;
+      return sum + getVariantStock(v);
+    }, 0);
   }
 
+  if (product.stock === null || product.stock === undefined) return null;
   return getProductTotalStock(product);
 }
 
 /**
  * Single Source of Truth for product stock status.
- * ALWAYS derived from `getProductTotalStock(product)` (except pre-order / upcoming),
- * making it impossible for badge ("ইন স্টক") and stock text ("স্টকে নেই") to ever contradict.
+ * - Pre-order -> `in_stock`
+ * - Upcoming -> `upcoming`
+ * - Whole-product manual stock-out toggle -> `out_of_stock`
+ * - Products with variants -> `in_stock` if ANY variant is orderable (untracked or tracked > 0, and not manually out of stock); else `out_of_stock`.
+ * - Simple products -> `in_stock` if untracked or `stock > 0`, else `out_of_stock`.
  */
 export function getProductStockStatus(product?: Partial<Product> | null): StockStatus {
   if (!product) return 'out_of_stock';
   if (product.isPreOrder) return 'in_stock';
   if (product.stockStatus === 'upcoming') return 'upcoming';
+  if (product.manualOutOfStock) return 'out_of_stock';
 
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  if (variants.length > 0) {
+    const anyAvailable = variants.some((v) => !isVariantUnavailableOnStorefront(v, product));
+    return anyAvailable ? 'in_stock' : 'out_of_stock';
+  }
+
+  if (product.stock === null || product.stock === undefined) return 'in_stock';
   const totalStock = getProductTotalStock(product);
   return totalStock > 0 ? 'in_stock' : 'out_of_stock';
 }
@@ -214,7 +271,16 @@ export function getStockStatusInfo(status: StockStatus) {
 }
 
 /**
- * Exact Bangla validation message required whenever requested quantity exceeds available stock.
+ * Non-numeric storefront stock-limit notice (customers never see raw stock counts).
+ */
+export function formatStorefrontUnavailableMessage(isZero = false): string {
+  return isZero
+    ? 'এই অপশনটি বর্তমানে স্টক আউট'
+    : 'দুঃখিত, এই অপশনে চাহিদামতো পরিমাণ পাওয়া যাচ্ছে না';
+}
+
+/**
+ * Exact Bangla validation message kept for backward compatibility (internal/tests).
  */
 export function formatInsufficientStockMessage(available: number): string {
   const safe = Math.max(0, Math.round(Number(available) || 0));
@@ -222,46 +288,45 @@ export function formatInsufficientStockMessage(available: number): string {
 }
 
 /**
- * Reconciles a product record before persisting so `product.stock` is ALWAYS the exact
- * computed sum of `product.variants` (when variants exist) and `stockStatus` matches that total.
+ * Reconciles a product record before persisting:
+ * - Preserves `stock: null` on untracked variation rows (NEVER coerces empty/untracked into `0`).
+ * - Preserves `manualOutOfStock` flags on variants and product.
+ * - Computes `product.stock` as the sum of tracked numeric variant stocks (when variants exist)
+ *   and derives `stockStatus` via `getProductStockStatus` so untracked variants remain `in_stock`.
  */
 export function reconcileProductStockFields(product: Product): Product {
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (variants.length > 0) {
     const cleanVariants: ProductVariant[] = variants.map((v) => ({
       ...v,
-      stock: getVariantStock(v),
+      stock: isVariantStockTracked(v) ? getVariantStock(v) : null,
+      ...(v.manualOutOfStock ? { manualOutOfStock: true } : {}),
     }));
-    const computedTotal = cleanVariants.reduce((sum, v) => sum + v.stock, 0);
-    const nextStatus: StockStatus =
-      product.isPreOrder
-        ? 'in_stock'
-        : product.stockStatus === 'upcoming'
-        ? 'upcoming'
-        : computedTotal > 0
-        ? 'in_stock'
-        : 'out_of_stock';
-    return {
+    const computedTotal = cleanVariants.reduce(
+      (sum, v) => sum + (isVariantStockTracked(v) ? getVariantStock(v) : 0),
+      0
+    );
+    const nextCandidate: Product = {
       ...product,
       variants: cleanVariants,
       stock: computedTotal,
+    };
+    const nextStatus = getProductStockStatus(nextCandidate);
+    return {
+      ...nextCandidate,
       stockStatus: nextStatus,
     };
   }
 
   const cleanStock = Math.max(0, Math.round(Number(product.stock) || 0));
-  const nextStatus: StockStatus =
-    product.isPreOrder
-      ? 'in_stock'
-      : product.stockStatus === 'upcoming'
-      ? 'upcoming'
-      : cleanStock > 0
-      ? 'in_stock'
-      : 'out_of_stock';
-
-  return {
+  const nextCandidate: Product = {
     ...product,
     stock: cleanStock,
+  };
+  const nextStatus = getProductStockStatus(nextCandidate);
+
+  return {
+    ...nextCandidate,
     stockStatus: nextStatus,
   };
 }
@@ -344,7 +409,27 @@ export function repairProductStockSingleSource(
       };
     }
 
-    // A2: Variant sum is 0 while admin product.stock > 0 -> distribute admin stock into variants
+    // A0: If ALL variants are intentionally untracked (`null`), NEVER auto-fill them from product.stock!
+    if (areAllVariantsUntracked(product)) {
+      const reconciled = reconcileProductStockFields(product);
+      const changed =
+        reconciled.stock !== product.stock || reconciled.stockStatus !== product.stockStatus;
+      return {
+        productId: product.id,
+        productName: product.name,
+        changed,
+        reason: 'Preserved untracked variation stock (empty)',
+        beforeProductStock: rawProdStock,
+        beforeVariantSum: 0,
+        beforeVariantCount,
+        afterProductStock: reconciled.stock,
+        afterVariantSum: 0,
+        afterVariantCount: existingVariants.length,
+        repairedProduct: reconciled,
+      };
+    }
+
+    // A2: Variant sum is 0 (with tracked variants) while admin product.stock > 0 -> distribute admin stock into variants
     if (beforeVariantSum === 0 && rawProdStock > 0) {
       const splits = distributeStockAcrossVariants(rawProdStock, existingVariants.length);
       const nextVariants = existingVariants.map((v, i) => ({
@@ -495,6 +580,10 @@ export function applyVariantStockDeltaToProduct(
     const idx = findMatchingVariantIndexForOrderItem(variants, item);
     if (idx !== -1) {
       const target = variants[idx];
+      // Untracked variation (`stock: null/undefined`) is NEVER decremented or turned into 0.
+      if (!isVariantStockTracked(target)) {
+        return product;
+      }
       const nextVarStock = Math.max(0, getVariantStock(target) + delta);
       variants[idx] = { ...target, stock: nextVarStock };
       return reconcileProductStockFields({
@@ -504,6 +593,13 @@ export function applyVariantStockDeltaToProduct(
         updatedAt: nowISO,
       });
     }
+    // If variants exist and all are untracked, never mutate product-level stock into 0
+    if (areAllVariantsUntracked(product)) {
+      return product;
+    }
+  }
+  if (isProductStockUntracked(product)) {
+    return product;
   }
   const nextStock = Math.max(0, getProductTotalStock(product) + delta);
   return reconcileProductStockFields({

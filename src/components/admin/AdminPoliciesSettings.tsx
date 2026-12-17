@@ -2120,8 +2120,8 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
             onClick={() => setShowStarterPicker((v) => !v)}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-sm font-bold shadow-sm transition-colors"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ নতুন পলিসি</span>
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+            <span>নতুন পলিসি</span>
           </button>
         </div>
       </div>

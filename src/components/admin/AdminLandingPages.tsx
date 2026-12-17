@@ -3232,8 +3232,8 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
             }}
             className="h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-xs cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ নতুন ল্যান্ডিং পেজ</span>
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+            <span>নতুন ল্যান্ডিং পেজ</span>
           </button>
         </div>
       </div>
@@ -3283,8 +3283,8 @@ export const AdminLandingPages: React.FC<AdminLandingPagesProps> = ({
             }}
             className="h-11 px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ নতুন ল্যান্ডিং পেজ তৈরি করুন</span>
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+            <span>নতুন ল্যান্ডিং পেজ তৈরি করুন</span>
           </button>
         </div>
       ) : (

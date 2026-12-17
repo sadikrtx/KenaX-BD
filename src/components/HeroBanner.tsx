@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   ShieldCheck,
   Sparkles,
@@ -9,7 +11,6 @@ import {
 } from 'lucide-react';
 import {
   CategoryItem,
-  DEFAULT_HERO_BANNERS,
   HeroBannerItem,
   HeroFeatureTag,
   HeroSideBannerSettings,
@@ -25,7 +26,10 @@ import {
   inferHeroSlideType,
   resolveMobileTextPosition,
 } from '../utils/heroAndNavHelpers';
-import { sanitizeHeroBannersWithStoreProducts } from '../utils/catalogueSanitizer';
+import {
+  hasValidOwnerHeroImage,
+  sanitizeOwnerHeroBanners,
+} from '../utils/catalogueSanitizer';
 
 export interface HeroSlideFrameProps {
   slide: HeroBannerItem;
@@ -104,7 +108,11 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
   }, [slide.image, slide.mobileImage]);
 
   const slideType = inferHeroSlideType(slide);
-  const focalPoint = slide.focalPoint || { x: 50, y: 50 };
+  const rawFocal = slide.focalPoint || { x: 50, y: 50 };
+  const focalPoint = {
+    x: Number.isFinite(rawFocal.x) ? Math.max(0, Math.min(100, rawFocal.x)) : 50,
+    y: Number.isFinite(rawFocal.y) ? Math.max(0, Math.min(100, rawFocal.y)) : 50,
+  };
   const objectPositionStyle = `${focalPoint.x}% ${focalPoint.y}%`;
 
   const desktopTextPos: HeroTextPosition = slide.textPosition || 'center-left';
@@ -116,6 +124,8 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
   const oneLine = getSlideOneLineText(slide).trim();
   const buttonText = getSlideButtonText(slide).trim();
   const buttonDestination = getSlideButtonDestination(slide);
+  const explicitSlideLink = (slide.buttonLink || slide.buttons?.[0]?.link || '').trim();
+  const hasAnyOverlayText = Boolean(badgeText || headline || oneLine || buttonText);
 
   const overlayOpacity =
     typeof slide.overlayOpacity === 'number'
@@ -347,13 +357,13 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
     );
   };
 
-  // Fixed height classes per previewMode to guarantee zero layout jump & 360px mobile sanity
+  // Fixed height classes per previewMode to guarantee zero layout shift & 375px mobile sanity
   const frameHeightClass =
     previewMode === 'mobile'
       ? 'h-[360px] w-full max-w-[360px] mx-auto'
       : previewMode === 'desktop'
       ? 'h-[380px] w-full'
-      : 'h-[340px] sm:h-[400px] lg:h-[480px] w-full';
+      : 'h-[280px] sm:h-[400px] lg:h-[460px] w-full';
 
   // Case (গ): পাশে লেখা ('text_beside_image')
   if (slideType === 'text_beside_image') {
@@ -450,14 +460,14 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
       onClick={
         interactiveFocalPicker
           ? handleImageClickForFocal
-          : slideType === 'image_only' && buttonDestination
+          : (slideType === 'image_only' || !hasAnyOverlayText) && explicitSlideLink
           ? handleCtaTrigger
           : undefined
       }
       className={`relative rounded-2xl overflow-hidden border border-[#EDE7DD] bg-[#0E6B5C] select-none ${frameHeightClass} ${
         interactiveFocalPicker
           ? 'cursor-crosshair'
-          : slideType === 'image_only'
+          : (slideType === 'image_only' || !hasAnyOverlayText) && explicitSlideLink
           ? 'cursor-pointer'
           : ''
       }`}
@@ -476,8 +486,8 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
 
       {renderFocalMarker()}
 
-      {/* Dark Overlay Scrim + 3x3 Text Placement for 'text_over_image' */}
-      {slideType === 'text_over_image' && (
+      {/* Dark Overlay Scrim + 3x3 Text Placement for 'text_over_image' (only when text/CTA exists) */}
+      {slideType === 'text_over_image' && hasAnyOverlayText && (
         <>
           <div
             style={{ backgroundColor: `rgba(17, 24, 39, ${overlayOpacity / 100})` }}
@@ -566,17 +576,19 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Addendum S2: Single Source of Truth — render directly from siteSettings.heroBanners (or DEFAULT_HERO_BANNERS if unset)
-  // Guard: never display external electronics/Unsplash stock photos; substitute store's own product photos when missing
-  const sourceSlides = useMemo(() => {
-    const baseSlides =
-      Array.isArray(heroBanners) && heroBanners.length > 0 ? heroBanners : DEFAULT_HERO_BANNERS;
-    return sanitizeHeroBannersWithStoreProducts(baseSlides, products);
-  }, [heroBanners, products]);
+  // Owner-Only Single Source of Truth: render ONLY owner-configured slides from siteSettings.heroBanners.
+  // Products, categories, and new arrivals are NEVER auto-injected or substituted into hero slides.
+  const sourceSlides = useMemo(
+    () => sanitizeOwnerHeroBanners(Array.isArray(heroBanners) ? heroBanners : []),
+    [heroBanners]
+  );
 
-  // Filter to only active (`চলছে`) slides
+  // Filter to only active (`চলছে`) slides that have an owner-configured image
   const activeSlides = useMemo(
-    () => filterActiveHeroSlides(sourceSlides, nowMs),
+    () =>
+      filterActiveHeroSlides(sourceSlides, nowMs).filter((slide) =>
+        hasValidOwnerHeroImage(slide)
+      ),
     [sourceSlides, nowMs]
   );
 
@@ -811,26 +823,90 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             onTouchCancel={handleTouchCancel}
             className="relative group"
           >
-            <div key={currentSlide.id} className={transitionWrapperClass}>
-              <HeroSlideFrame
-                slide={currentSlide}
-                previewMode="responsive"
-                isFirstSlide={activeIndex === 0}
-                onCtaClick={handleSlideDestinationNavigate}
-              />
+            <div className="relative">
+              <div key={currentSlide.id} className={transitionWrapperClass}>
+                <HeroSlideFrame
+                  slide={currentSlide}
+                  previewMode="responsive"
+                  isFirstSlide={activeIndex === 0}
+                  onCtaClick={handleSlideDestinationNavigate}
+                />
+              </div>
+
+              {/* Clean Prev / Next Slider Arrows (shown only when multiple active owner slides exist) */}
+              {activeSlides.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="আগের স্লাইড"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goToPrev();
+                    }}
+                    className="absolute left-2.5 sm:left-4 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/90 hover:bg-white text-slate-900 border border-slate-200/80 shadow-md flex items-center justify-center transition-all sm:opacity-85 sm:group-hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C] cursor-pointer"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="পরের স্লাইড"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goToNext();
+                    }}
+                    className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/90 hover:bg-white text-slate-900 border border-slate-200/80 shadow-md flex items-center justify-center transition-all sm:opacity-85 sm:group-hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C] cursor-pointer"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </>
+              )}
             </div>
+
+            {/* Clean Pagination Dots (placed cleanly below frame to never collide with mobile text) */}
+            {activeSlides.length > 1 && (
+              <div
+                role="tablist"
+                aria-label="হিরো স্লাইড নির্দেশক"
+                className="mt-3 flex items-center justify-center gap-2"
+              >
+                {activeSlides.map((slide, idx) => {
+                  const isActiveDot = idx === activeIndex;
+                  return (
+                    <button
+                      key={slide.id || idx}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveDot}
+                      aria-label={`স্লাইড ${idx + 1}`}
+                      onClick={() => setActiveIndex(idx)}
+                      className={`h-2 rounded-full transition-all duration-300 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0E6B5C] focus:ring-offset-1 ${
+                        isActiveDot
+                          ? 'w-7 bg-[#0E6B5C]'
+                          : 'w-2 bg-slate-300 hover:bg-slate-400'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
         ) : (
-          /* Safe Branded Empty State if owner disabled all slides */
-          <div className="h-[340px] sm:h-[400px] lg:h-[440px] rounded-2xl bg-[#0E6B5C] border border-[#EDE7DD] flex flex-col items-center justify-center text-center p-6 text-white">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/15 text-[#FDF5E4] mb-3">
+          /* Clean Branded Empty Hero when owner has no active hero slides configured (never injects products) */
+          <div
+            data-testid="branded-empty-hero"
+            className="h-[280px] sm:h-[380px] lg:h-[440px] rounded-2xl bg-[#0E6B5C] border border-[#EDE7DD] flex flex-col items-center justify-center text-center px-6 py-8 text-white relative overflow-hidden"
+          >
+            <div className="w-12 h-1 rounded-full bg-[#E9A426] mb-4" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/12 text-[#FFF9EC] border border-white/15 mb-3">
               <Sparkles className="w-3.5 h-3.5 text-[#E9A426]" />
               KenaX BD
             </span>
-            <h2 className="sf-serif text-2xl sm:text-3xl font-semibold mb-2">
+            <h2 className="sf-serif text-2xl sm:text-3xl lg:text-4xl font-semibold tracking-tight text-[#FFF9EC] mb-2">
               স্বাগতম KenaX BD স্টোরে
             </h2>
-            <p className="text-sm text-white/85 max-w-md mb-5">
+            <p className="text-xs sm:text-sm text-white/85 max-w-md mb-6 leading-relaxed">
               সারা দেশে ক্যাশ অন ডেলিভারিতে আপনার পছন্দের পণ্য অর্ডার করুন।
             </p>
             <button
@@ -839,7 +915,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                 onSelectCategory('All');
                 onNavigate?.('shop');
               }}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#E9A426] hover:bg-[#d8941c] text-[#1B1B1B] text-sm font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#E9A426] hover:bg-[#d8941c] text-[#1B1B1B] text-sm font-semibold shadow-xs transition-colors cursor-pointer"
             >
               <span>শপ দেখুন</span>
               <ArrowRight className="w-4 h-4" />

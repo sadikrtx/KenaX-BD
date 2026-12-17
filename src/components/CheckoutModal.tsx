@@ -100,7 +100,7 @@ import {
   computeUnifiedDeliveryCharge,
   resolveCartItemMaxStock,
 } from '../utils/deliveryZoneHelper';
-import { formatInsufficientStockMessage } from '../utils/stockUtils';
+import { formatStorefrontUnavailableMessage } from '../utils/stockUtils';
 import {
   evaluateMaintenanceRuntime,
   migrateMaintenanceSettings,
@@ -1382,7 +1382,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       const maxStock = resolveCartItemMaxStock(item, products);
       if (maxStock !== null && item.quantity > maxStock) {
         setErrors({
-          general: maxStock <= 0 ? 'স্টকে নেই' : formatInsufficientStockMessage(maxStock),
+          general: formatStorefrontUnavailableMessage(maxStock <= 0),
         });
         return;
       }

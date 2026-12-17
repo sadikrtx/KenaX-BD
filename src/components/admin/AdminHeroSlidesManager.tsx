@@ -27,7 +27,6 @@ import {
 } from 'lucide-react';
 import {
   CategoryItem,
-  DEFAULT_HERO_BANNERS,
   HeroBannerItem,
   HeroSlideType,
   HeroTextPosition,
@@ -35,7 +34,10 @@ import {
 } from '../../types';
 import { HeroSlideFrame } from '../HeroBanner';
 import { BrandColorInput } from './BrandColorInput';
-import { isDisallowedExternalHeroImage } from '../../utils/catalogueSanitizer';
+import {
+  hasValidOwnerHeroImage,
+  isDisallowedExternalHeroImage,
+} from '../../utils/catalogueSanitizer';
 import {
   checkHeroTextContrastWarning,
   compressAndMeasureImageDataUrl,
@@ -93,7 +95,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
   showToast,
 }) => {
   const [localSlides, setLocalSlides] = useState<HeroBannerItem[]>(() =>
-    Array.isArray(slides) && slides.length > 0 ? slides : DEFAULT_HERO_BANNERS
+    Array.isArray(slides) ? slides : []
   );
   const [transitionMode, setTransitionMode] = useState<'fade' | 'slide' | 'zoom'>(
     initialTransition || 'fade'
@@ -127,9 +129,9 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
   const desktopInputRef = useRef<HTMLInputElement>(null);
   const mobileInputRef = useRef<HTMLInputElement>(null);
 
-  // Sync incoming slides when not dirty (never auto-open any slide editor)
+  // Sync incoming slides when not dirty (including empty [] — never inject defaults)
   useEffect(() => {
-    if (!isDirty && Array.isArray(slides) && slides.length > 0) {
+    if (!isDirty && Array.isArray(slides)) {
       setLocalSlides(slides);
       if (selectedSlideId && !slides.some((s) => s.id === selectedSlideId)) {
         setSelectedSlideId('');
@@ -168,7 +170,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     };
   }, [currentSlide?.image]);
 
-  // Plain summary counts for slides
+  // Plain summary counts for slides (matches storefront: active AND has owner image)
   const slideCounts = useMemo(() => {
     let imageOnlyCount = 0;
     let withTextCount = 0;
@@ -178,7 +180,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
       const st = inferHeroSlideType(s);
       if (st === 'image_only') imageOnlyCount++;
       else withTextCount++;
-      if (getHeroSlideLifecycleStatus(s, now).status === 'active') {
+      if (getHeroSlideLifecycleStatus(s, now).status === 'active' && hasValidOwnerHeroImage(s)) {
         activeNowCount++;
       }
     }
@@ -229,15 +231,15 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
       enabled: true,
       order: nextOrder,
       slideType: 'text_over_image',
-      badge: 'নতুন কালেকশন',
-      title: 'আপনার নতুন হিরো শিরোনাম',
-      subtitle: 'এক লাইনে আপনার অফার বা কালেকশনের কথা লিখুন।',
-      bengali: 'এক লাইনে আপনার অফার বা কালেকশনের কথা লিখুন।',
-      buttonText: 'এখনই দেখুন',
-      buttonLink: 'shop',
+      badge: '',
+      title: '',
+      subtitle: '',
+      bengali: '',
+      buttonText: '',
+      buttonLink: '',
       buttonStyle: 'filled',
       textColorMode: 'light',
-      overlayOpacity: 50,
+      overlayOpacity: 45,
       textPosition: 'center-left',
       contentAlignment: 'left',
       focalPoint: { x: 50, y: 50 },
@@ -245,8 +247,8 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
       kenBurns: false,
       viewsCount: 0,
       clicksCount: 0,
-      image: heroEditorialImg,
-      mobileImage: heroEditorialImg,
+      image: '',
+      mobileImage: '',
       mediaType: 'image',
     };
     const updated = [...localSlides, newSlide];
@@ -254,7 +256,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     setSelectedSlideId(newSlide.id);
     setCurrentPage(Math.ceil(updated.length / SLIDES_PER_PAGE));
     markModified();
-    showToast?.('নতুন স্লাইড যোগ হয়েছে। তথ্য পূরণ করে সেভ করুন।', 'info');
+    showToast?.('নতুন স্লাইড যোগ হয়েছে। আপনার নিজের ব্যানার ছবি আপলোড করে সেভ করুন।', 'info');
   };
 
   const handleApplyReadyTemplate = (templateId: string) => {
@@ -293,21 +295,21 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
   };
 
   const handleDeleteSlide = (slideId: string) => {
-    if (localSlides.length <= 1) {
-      showToast?.('অন্তত একটি হিরো স্লাইড থাকা প্রয়োজন।', 'error');
-      setConfirmDeleteId(null);
-      return;
-    }
     const updated = localSlides
       .filter((s) => s.id !== slideId)
       .map((s, idx) => ({ ...s, order: idx + 1 }));
     setLocalSlides(updated);
     if (selectedSlideId === slideId) {
-      setSelectedSlideId(updated[0]?.id || '');
+      setSelectedSlideId('');
     }
     setConfirmDeleteId(null);
     markModified();
-    showToast?.('স্লাইড মুছে ফেলা হয়েছে।', 'info');
+    showToast?.(
+      updated.length === 0
+        ? 'সব স্লাইড মুছে ফেলা হয়েছে। সেভ করলে স্টোরে ব্র্যান্ডেড খালি হিরো দেখাবে।'
+        : 'স্লাইড মুছে ফেলা হয়েছে।',
+      'info'
+    );
   };
 
   const handleMoveSlide = (index: number, direction: 'up' | 'down') => {
@@ -607,8 +609,8 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
             onClick={handleCreateBlankSlide}
             className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F2A007] hover:bg-[#d98e06] text-slate-950 text-sm font-bold shadow-xs transition-colors cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ নতুন স্লাইড</span>
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+            <span>নতুন স্লাইড</span>
           </button>
         </div>
 
@@ -632,6 +634,27 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
         </div>
 
         {/* Slide Cards Grid/List */}
+        {localSlides.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center space-y-3">
+            <div className="w-11 h-11 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center mx-auto">
+              <ImageIcon className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 max-w-md mx-auto">
+              <p className="text-sm font-bold text-slate-900">কোনো হিরো স্লাইড যোগ করা হয়নি</p>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                স্টোরের হোমপেজে এখন পরিষ্কার ব্র্যান্ডেড হিরো দেখাচ্ছে। কোনো পণ্যের ছবি স্বয়ংক্রিয়ভাবে হিরো স্লাইডারে আসবে না — আপনার নিজের ব্যানার ছবি যোগ করতে নিচে ক্লিক করুন।
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCreateBlankSlide}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0d645d] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>প্রথম হিরো স্লাইড যোগ করুন</span>
+            </button>
+          </div>
+        ) : (
         <div className="space-y-2.5">
           {paginatedSlides.map(({ slide, absoluteIndex }) => {
             const isSelected = slide.id === currentSlide?.id;
@@ -836,6 +859,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
             );
           })}
         </div>
+        )}
 
         {/* Clean Pagination when > 8 slides */}
         {totalPages > 1 && (
@@ -1037,6 +1061,17 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                     >
                       স্টোর মিডিয়া
                     </button>
+                    {currentSlide.image && !isDisallowedExternalHeroImage(currentSlide.image) && (
+                      <button
+                        type="button"
+                        onClick={() => updateCurrentSlide({ image: '' })}
+                        title="ছবি সরান"
+                        aria-label="ডেস্কটপ ছবি সরান"
+                        className="py-1.5 px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold cursor-pointer"
+                      >
+                        মুছুন
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1916,6 +1951,12 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                   }}
                 />
               </div>
+
+              {!hasValidOwnerHeroImage(currentSlide) && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-medium text-amber-800">
+                  ছবি আপলোড না করা পর্যন্ত এই স্লাইডটি স্টোরফ্রন্টে দেখাবে না — স্টোরে ব্র্যান্ডেড খালি হিরো দেখাবে।
+                </div>
+              )}
 
               {/* Preview Footer Metadata */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">

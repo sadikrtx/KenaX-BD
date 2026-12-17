@@ -689,9 +689,9 @@ export const AdminDropshipping: React.FC<AdminDropshippingProps> = ({
             setPreselectedProductId(null);
             setIsAddEditOpen(true);
           }}
-          className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D665F] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D665F] active:scale-[0.98] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm shadow-[#0F766E]/20 transition-all cursor-pointer shrink-0"
         >
-          <Plus className="w-4 h-4" />
+          <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
           <span>নতুন সোর্স যোগ করুন</span>
         </button>
       </div>

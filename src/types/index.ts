@@ -124,7 +124,10 @@ export interface ProductVariant {
   colorEn?: string;
   priceOverride?: number;
   priceModifier?: number;
-  stock: number;
+  stock?: number | null; // null / undefined = stock not tracked for this variation
+  stockVerified?: boolean; // Explicit per-variant stock verification flag
+  stockVerifiedAt?: string;
+  manualOutOfStock?: boolean; // Owner manual "স্টক আউট দেখান" toggle (independent of stock count)
   sku: string;
   image?: string;
 }
@@ -148,6 +151,7 @@ export interface Product {
   discountPercent?: number;
   stock: number;
   stockStatus?: 'in_stock' | 'out_of_stock' | 'upcoming';
+  manualOutOfStock?: boolean; // Owner manual whole-product "স্টক আউট দেখান" toggle
   stockVerified?: boolean;
   stockVerifiedAt?: string;
   stockVerifiedBy?: string;

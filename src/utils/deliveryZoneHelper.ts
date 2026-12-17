@@ -2796,13 +2796,15 @@ export function resolveCartItemMaxStock(
   },
   products: Array<{
     id: string;
-    stock?: number;
+    stock?: number | null;
     isPreOrder?: boolean;
+    manualOutOfStock?: boolean;
     hasVariants?: boolean;
     variants?: Array<{
       id?: string;
       name?: string;
-      stock?: number;
+      stock?: number | null;
+      manualOutOfStock?: boolean;
       attributes?: Record<string, string>;
       color?: string;
       size?: string;

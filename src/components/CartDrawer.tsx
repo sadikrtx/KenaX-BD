@@ -21,7 +21,7 @@ import {
   resolveCartItemMaxStock,
 } from '../utils/deliveryZoneHelper';
 import { toBanglaDigits } from '../lib/landingPageHelpers';
-import { getProductTotalStock, formatInsufficientStockMessage } from '../utils/stockUtils';
+import { getProductTotalStock, formatStorefrontUnavailableMessage } from '../utils/stockUtils';
 import { emitStorefrontToast } from './ProductCard';
 import emptyCartFlatlayImg from '../assets/images/empty_cart_flatlay_1795335560566.jpg';
 
@@ -382,7 +382,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                 aria-disabled={isAtStockCap}
                                 onClick={() => {
                                   if (isAtStockCap && maxStock !== null) {
-                                    emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+                                    emitStorefrontToast(formatStorefrontUnavailableMessage(maxStock <= 0));
                                     return;
                                   }
                                   onUpdateQuantity(item.productId, item.quantity + 1, item.variant);
@@ -399,7 +399,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                             </div>
                             {isAtStockCap && maxStock !== null && (
                               <span className="text-[10px] font-semibold text-[#B45309]">
-                                {formatInsufficientStockMessage(maxStock)}
+                                {formatStorefrontUnavailableMessage(maxStock <= 0)}
                               </span>
                             )}
                           </div>
@@ -714,7 +714,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                   aria-disabled={isAtStockCap}
                                   onClick={() => {
                                     if (isAtStockCap && maxStock !== null) {
-                                      emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+                                      emitStorefrontToast(formatStorefrontUnavailableMessage(maxStock <= 0));
                                       return;
                                     }
                                     onUpdateQuantity(item.productId, item.quantity + 1, item.variant);
@@ -731,7 +731,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               </div>
                               {isAtStockCap && maxStock !== null && (
                                 <span className="text-[10px] font-semibold text-[#B45309]">
-                                  {formatInsufficientStockMessage(maxStock)}
+                                  {formatStorefrontUnavailableMessage(maxStock <= 0)}
                                 </span>
                               )}
                             </div>

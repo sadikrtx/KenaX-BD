@@ -51,9 +51,10 @@ import {
   isLandingPageContentIncomplete,
 } from '../utils/catalogueSanitizer.ts';
 import {
-  formatInsufficientStockMessage,
+  formatStorefrontUnavailableMessage,
   getProductStockStatus,
   getProductTotalStock,
+  isProductStockUntracked,
 } from '../utils/stockUtils.ts';
 import { buildPhoneCustomerId } from '../utils/customerPhoneIdentity.ts';
 import {
@@ -326,30 +327,33 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     page.pricing?.oldPrice ?? product?.originalPrice ?? product?.compareAtPrice ?? 0
   );
 
-  const storeStockCount =
-    page.productSource === 'store'
-      ? variantEval?.axes && variantEval.axes.length > 0 && variantEval.variants.length > 0 && variantEval.allRequiredAxesSelected
-        ? Math.max(0, Number(variantEval.matchedVariant?.stock ?? 0))
-        : getProductTotalStock(product)
-      : 999;
-
   const isPreOrder = Boolean(product?.isPreOrder);
+
+  const storeTrackedStock: number | null =
+    page.productSource === 'store'
+      ? isPreOrder
+        ? null
+        : variantEval?.axes && variantEval.axes.length > 0 && variantEval.variants.length > 0
+        ? variantEval.effectiveTrackedStock
+        : isProductStockUntracked(product)
+        ? null
+        : getProductTotalStock(product)
+      : null;
 
   const isStoreOutOfStock =
     page.productSource === 'store' &&
     !isPreOrder &&
-    (storeStockCount <= 0 || getProductStockStatus(product) === 'out_of_stock');
+    (variantEval
+      ? variantEval.isMatchedVariantUnavailable
+      : getProductStockStatus(product) === 'out_of_stock');
 
   const stockDisplayText = useMemo(() => {
     const manual = String(page.pricing?.stockMessageOverride || '').trim();
     if (page.productSource === 'store') {
       if (isPreOrder) return 'প্রি অর্ডার চলছে';
-      if (isStoreOutOfStock) return 'স্টকে নেই';
+      if (isStoreOutOfStock) return 'স্টক আউট';
       if (manual) return manual;
-      if (storeStockCount > 0 && storeStockCount <= 15) {
-        return `মাত্র ${toBanglaDigits(storeStockCount)} টি বাকি`;
-      }
-      return 'ইন স্টক';
+      return '';
     }
     return manual || page.standaloneProduct?.stockText || '';
   }, [
@@ -358,16 +362,21 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     page.standaloneProduct?.stockText,
     isPreOrder,
     isStoreOutOfStock,
-    storeStockCount,
   ]);
 
   // Quantity & Bundle Discount
   const [quantity, setQuantity] = useState(1);
   useEffect(() => {
-    if (page.productSource === 'store' && !isPreOrder && storeStockCount > 0 && quantity > storeStockCount) {
-      setQuantity(storeStockCount);
+    if (
+      page.productSource === 'store' &&
+      !isPreOrder &&
+      storeTrackedStock !== null &&
+      storeTrackedStock > 0 &&
+      quantity > storeTrackedStock
+    ) {
+      setQuantity(storeTrackedStock);
     }
-  }, [page.productSource, isPreOrder, storeStockCount, quantity]);
+  }, [page.productSource, isPreOrder, storeTrackedStock, quantity]);
   const bundleResult = useMemo(
     () =>
       computeLandingPageBundleTotal(
@@ -872,7 +881,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       return;
     }
     if (isStoreOutOfStock) {
-      setFormError('স্টকে নেই');
+      setFormError(formatStorefrontUnavailableMessage(true));
       return;
     }
 
@@ -881,9 +890,14 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       setFormError('এই অফার পেজটি বর্তমানে অর্ডারের জন্য উপলব্ধ নয়।');
       return;
     }
-    if (page.productSource === 'store' && !isPreOrder && quantity > storeStockCount) {
-      setQuantity(Math.max(1, storeStockCount));
-      setFormError(formatInsufficientStockMessage(storeStockCount));
+    if (
+      page.productSource === 'store' &&
+      !isPreOrder &&
+      storeTrackedStock !== null &&
+      quantity > storeTrackedStock
+    ) {
+      setQuantity(Math.max(1, storeTrackedStock));
+      setFormError(formatStorefrontUnavailableMessage(storeTrackedStock <= 0));
       return;
     }
     const cleanName = customerName.trim();
@@ -2377,8 +2391,10 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
                           type="button"
                           onClick={() =>
                             setQuantity((q) =>
-                              page.productSource === 'store' && !isPreOrder
-                                ? Math.min(Math.max(1, storeStockCount), q + 1)
+                              page.productSource === 'store' &&
+                              !isPreOrder &&
+                              storeTrackedStock !== null
+                                ? Math.min(Math.max(1, storeTrackedStock), q + 1)
                                 : q + 1
                             )
                           }

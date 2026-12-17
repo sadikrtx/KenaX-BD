@@ -20,10 +20,12 @@ export const STANDARD_SIZE_CHIPS = ['S', 'M', 'L', 'XL', 'XXL'] as const;
 export interface MatrixVariantRow {
   id: string;
   size: string;
-  stock: string;
+  stock: string; // '' = stock not tracked for this variation
   priceOverride: string;
   sku: string;
   skuManuallyEdited?: boolean;
+  /** Owner manual "স্টক আউট দেখান" toggle (independent of stock number) */
+  manualOutOfStock?: boolean;
   /** Any non-color/non-size attribute pairs preserved from existing multi-axis products */
   extraAttributes?: Record<string, string>;
   /** Preserved variant-specific image if different from group image */
@@ -259,10 +261,11 @@ export function hydrateMatrixFromForm(params: {
     group.rows.push({
       id: row.id,
       size: sizeToken,
-      stock: String(row.stock ?? '0'),
+      stock: row.stock === undefined || row.stock === null ? '' : String(row.stock),
       priceOverride: String(row.priceOverride ?? ''),
       sku: rowSku,
       skuManuallyEdited: Boolean(row.sku?.trim()),
+      ...(row.manualOutOfStock ? { manualOutOfStock: true } : {}),
       ...(Object.keys(extraAttrs).length > 0 ? { extraAttributes: extraAttrs } : {}),
       ...(row.image ? { image: row.image } : {}),
     });
@@ -284,6 +287,8 @@ export interface SerializedMatrixResult {
   variants: EditorCombinationDraft[];
   totalVariants: number;
   totalStock: number;
+  hasAnyTrackedStock: boolean;
+  manualOutOfStockCount: number;
 }
 
 /**
@@ -385,6 +390,7 @@ export function serializeMatrixToFormPatch(params: {
         priceOverride: row.priceOverride,
         stock: row.stock,
         sku: resolvedSku,
+        ...(row.manualOutOfStock ? { manualOutOfStock: true } : {}),
         ...(resolvedImage ? { image: resolvedImage } : {}),
       });
     }
@@ -426,10 +432,13 @@ export function serializeMatrixToFormPatch(params: {
     }
   }
 
-  const totalStock = nextVariants.reduce(
-    (sum, r) => sum + Math.max(0, Math.round(Number(r.stock) || 0)),
-    0
-  );
+  const hasAnyTrackedStock = nextVariants.some((r) => String(r.stock ?? '').trim() !== '');
+  const manualOutOfStockCount = nextVariants.filter((r) => Boolean(r.manualOutOfStock)).length;
+  const totalStock = nextVariants.reduce((sum, r) => {
+    const raw = String(r.stock ?? '').trim();
+    if (!raw) return sum;
+    return sum + Math.max(0, Math.round(Number(raw) || 0));
+  }, 0);
 
   return {
     selectedTypeIds,
@@ -438,6 +447,8 @@ export function serializeMatrixToFormPatch(params: {
     variants: nextVariants,
     totalVariants: nextVariants.length,
     totalStock,
+    hasAnyTrackedStock,
+    manualOutOfStockCount,
   };
 }
 
@@ -445,19 +456,37 @@ export function computeMatrixTotals(groups: MatrixColorGroup[]): {
   totalColors: number;
   totalVariants: number;
   totalStock: number;
+  trackedVariants: number;
+  untrackedVariants: number;
+  hasAnyTrackedStock: boolean;
+  manualOutOfStockCount: number;
 } {
   let totalVariants = 0;
   let totalStock = 0;
+  let trackedVariants = 0;
+  let untrackedVariants = 0;
+  let manualOutOfStockCount = 0;
   for (const group of groups) {
     totalVariants += group.rows.length;
     for (const row of group.rows) {
-      totalStock += Math.max(0, Math.round(Number(row.stock) || 0));
+      if (row.manualOutOfStock) manualOutOfStockCount += 1;
+      const raw = String(row.stock ?? '').trim();
+      if (raw === '') {
+        untrackedVariants += 1;
+      } else {
+        trackedVariants += 1;
+        totalStock += Math.max(0, Math.round(Number(raw) || 0));
+      }
     }
   }
   return {
     totalColors: groups.length,
     totalVariants,
     totalStock,
+    trackedVariants,
+    untrackedVariants,
+    hasAnyTrackedStock: trackedVariants > 0,
+    manualOutOfStockCount,
   };
 }
 
@@ -517,10 +546,10 @@ export function toggleSizeInColorGroup(params: {
   group: MatrixColorGroup;
   size: string;
   baseSku: string;
-  defaultStock: string;
+  defaultStock?: string;
   allUsedSkus: Set<string>;
 }): MatrixColorGroup {
-  const { group, size, baseSku, defaultStock, allUsedSkus } = params;
+  const { group, size, baseSku, defaultStock = '', allUsedSkus } = params;
   const cleanSize = size.trim();
   if (!cleanSize) return group;
 
@@ -539,13 +568,18 @@ export function toggleSizeInColorGroup(params: {
     cleanSize,
     allUsedSkus
   );
+  const trimmedDefault = String(defaultStock ?? '').trim();
+  const initialStock =
+    trimmedDefault === '' ? '' : String(Math.max(0, Math.round(Number(trimmedDefault) || 0)));
+
   const newRow: MatrixVariantRow = {
     id: `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     size: cleanSize,
-    stock: String(Math.max(0, Math.round(Number(defaultStock) || 0))),
+    stock: initialStock,
     priceOverride: '',
     sku,
     skuManuallyEdited: false,
+    manualOutOfStock: false,
     ...(group.imageUrl ? { image: group.imageUrl } : {}),
   };
 
@@ -556,7 +590,8 @@ export function toggleSizeInColorGroup(params: {
 }
 
 export function applySameStockToGroup(group: MatrixColorGroup, stockValue: string): MatrixColorGroup {
-  const clean = String(Math.max(0, Math.round(Number(stockValue) || 0)));
+  const trimmed = String(stockValue ?? '').trim();
+  const clean = trimmed === '' ? '' : String(Math.max(0, Math.round(Number(trimmed) || 0)));
   return {
     ...group,
     rows: group.rows.map((r) => ({ ...r, stock: clean })),
@@ -567,19 +602,22 @@ export function addAllStandardSizesToGroup(params: {
   group: MatrixColorGroup;
   sizesToAdd?: readonly string[];
   baseSku: string;
-  defaultStock: string;
+  defaultStock?: string;
   allUsedSkus: Set<string>;
 }): MatrixColorGroup {
   const {
     group,
     sizesToAdd = STANDARD_SIZE_CHIPS,
     baseSku,
-    defaultStock,
+    defaultStock = '',
     allUsedSkus,
   } = params;
 
   const used = new Set(allUsedSkus);
   const nextRows = [...group.rows];
+  const trimmedDefault = String(defaultStock ?? '').trim();
+  const initialStock =
+    trimmedDefault === '' ? '' : String(Math.max(0, Math.round(Number(trimmedDefault) || 0)));
 
   for (const sz of sizesToAdd) {
     const already = nextRows.some((r) => normalizeKey(r.size) === normalizeKey(sz));
@@ -589,10 +627,11 @@ export function addAllStandardSizesToGroup(params: {
     nextRows.push({
       id: `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       size: sz,
-      stock: String(Math.max(0, Math.round(Number(defaultStock) || 0))),
+      stock: initialStock,
       priceOverride: '',
       sku,
       skuManuallyEdited: false,
+      manualOutOfStock: false,
       ...(group.imageUrl ? { image: group.imageUrl } : {}),
     });
   }
@@ -634,6 +673,7 @@ export function duplicateColorGroup(params: {
       priceOverride: r.priceOverride,
       sku,
       skuManuallyEdited: false,
+      ...(r.manualOutOfStock ? { manualOutOfStock: true } : {}),
       ...(r.extraAttributes ? { extraAttributes: { ...r.extraAttributes } } : {}),
     };
   });

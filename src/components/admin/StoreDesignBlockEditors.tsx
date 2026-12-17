@@ -504,8 +504,8 @@ const NativeTabbedSliderEditor: React.FC<{
           onClick={handleAddTab}
           className="h-10 px-3.5 rounded-[10px] border border-[#0F766E] bg-white hover:bg-[#FFF9EC] text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
         >
-          <Plus className="w-4 h-4" />
-          <span>+ নতুন ট্যাব</span>
+          <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+          <span>নতুন ট্যাব</span>
         </button>
 
         <button type="button" onClick={handleSave} disabled={saving} className={SAVE_BTN_CLS}>

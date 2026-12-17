@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import { FormattedText } from '../../FormattedText';
 import { getOptimizedImageUrl } from '../../../utils/imageOptimizer';
-import { formatVariantValueDisplay } from '../../../utils/variantSystem';
+import { getLocalizedColorLabel } from '../../../utils/colorBilingual';
+import { formatVariantValueDisplay, isColorAxis } from '../../../utils/variantSystem';
 import type { ProductEditorFormState } from './productEditorPayload';
 
 interface ProductLivePreviewProps {
@@ -29,10 +30,53 @@ function fmtTaka(n: number, isBn: boolean): string {
   return `৳${isBn ? toBn(formatted) : formatted}`;
 }
 
+function isPreviewColorAxis(ax: ProductEditorFormState['variationAxes'][number]): boolean {
+  return ax.kind === 'color' || isColorAxis(ax);
+}
+
+/**
+ * Pure image resolver for Add/Edit Product live preview (Rule 9):
+ * 1. If the selected colour axis value has its own imageUrl, return it.
+ * 2. Else if any variant row matching the selected colour has an image, return it.
+ * 3. Else if the colour has no image, ALWAYS fall back to the default product image (`form.images[0]`).
+ */
+export function resolveLivePreviewMainImage(
+  form: Pick<ProductEditorFormState, 'variationAxes' | 'variants' | 'images'>,
+  selectedAxes: Record<string, string>,
+  manualGalleryImage?: string | null
+): string {
+  if (manualGalleryImage && manualGalleryImage.trim()) {
+    return manualGalleryImage.trim();
+  }
+
+  for (const ax of form.variationAxes || []) {
+    if (!isPreviewColorAxis(ax)) continue;
+    const chosen = selectedAxes[ax.typeName];
+    if (!chosen) continue;
+    const valObj = ax.values.find(
+      (v) => formatVariantValueDisplay(v, ax.unit, ax.kind) === chosen
+    );
+    if (valObj?.imageUrl?.trim()) {
+      return valObj.imageUrl.trim();
+    }
+    const variantWithImg = (form.variants || []).find(
+      (row) => row.attributes?.[ax.typeName] === chosen && row.image?.trim()
+    );
+    if (variantWithImg?.image?.trim()) {
+      return variantWithImg.image.trim();
+    }
+    // Colour is selected but has no assigned image -> cleanly keep default product image
+    return form.images?.[0] || '';
+  }
+
+  return form.images?.[0] || '';
+}
+
 export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, isBn }) => {
   const [mobileExpanded, setMobileExpanded] = useState(false);
   const [previewMode, setPreviewMode] = useState<'card' | 'page'>('card');
   const [selectedAxes, setSelectedAxes] = useState<Record<string, string>>({});
+  const [manualGalleryImage, setManualGalleryImage] = useState<string | null>(null);
 
   // Sync interactive variant selections whenever form axes/variants change
   useEffect(() => {
@@ -53,17 +97,58 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
           return;
         }
 
-        // Prefer a value whose matching variant row is in stock, else first value
-        const firstInStock = validDisplays.find((valDisplay) =>
-          form.variants.some(
-            (row) => row.attributes?.[ax.typeName] === valDisplay && (Number(row.stock) || 0) > 0
-          )
+        // Prefer a value whose matching variant row is available (untracked or > 0 & not manually stocked out)
+        const firstAvailable = validDisplays.find((valDisplay) =>
+          form.variants.some((row) => {
+            if (row.attributes?.[ax.typeName] !== valDisplay) return false;
+            if (row.manualOutOfStock) return false;
+            const raw = String(row.stock ?? '').trim();
+            return raw === '' || (Number(raw) || 0) > 0;
+          })
         );
-        next[ax.typeName] = firstInStock || validDisplays[0];
+        next[ax.typeName] = firstAvailable || validDisplays[0];
       });
       return next;
     });
   }, [form.variationAxes, form.variants]);
+
+  // Clear manual thumbnail override if that image is removed from the product
+  useEffect(() => {
+    if (manualGalleryImage && !form.images.includes(manualGalleryImage)) {
+      setManualGalleryImage(null);
+    }
+  }, [form.images, manualGalleryImage]);
+
+  const handleSelectAxisValue = (axisTypeName: string, displayVal: string, isColor: boolean) => {
+    // Clicking a colour clears any manual gallery thumbnail so the colour's photo (or default photo) appears immediately
+    if (isColor) {
+      setManualGalleryImage(null);
+    }
+    setSelectedAxes((prev) => {
+      const next: Record<string, string> = {
+        ...prev,
+        [axisTypeName]: displayVal,
+      };
+      // If the newly selected colour/axis doesn't pair with the currently selected other axis value,
+      // auto-pick the first matching combo so variant SKU / price / stock-out preview stays accurate.
+      const activeAxes = form.variationAxes.filter((ax) => ax.values.length > 0);
+      const exactMatch = form.variants.find((row) =>
+        activeAxes.every((ax) => (row.attributes?.[ax.typeName] || '') === next[ax.typeName])
+      );
+      if (!exactMatch && form.variants.length > 0) {
+        const firstRowForChoice = form.variants.find(
+          (row) => row.attributes?.[axisTypeName] === displayVal
+        );
+        if (firstRowForChoice) {
+          activeAxes.forEach((ax) => {
+            const attrVal = firstRowForChoice.attributes?.[ax.typeName];
+            if (attrVal) next[ax.typeName] = attrVal;
+          });
+        }
+      }
+      return next;
+    });
+  };
 
   const matchedVariant = useMemo(() => {
     if (!form.variationAxes.length || !form.variants.length) return undefined;
@@ -77,24 +162,15 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
     );
   }, [form.variationAxes, form.variants, selectedAxes]);
 
-  const selectedAxisColorImage = useMemo(() => {
-    for (const ax of form.variationAxes) {
-      if (ax.kind !== 'color') continue;
-      const chosen = selectedAxes[ax.typeName];
-      if (!chosen) continue;
-      const valObj = ax.values.find(
-        (v) => formatVariantValueDisplay(v, ax.unit, ax.kind) === chosen
-      );
-      if (valObj?.imageUrl?.trim()) return valObj.imageUrl;
-    }
-    return '';
-  }, [form.variationAxes, selectedAxes]);
-
   const displayName =
     (isBn ? form.banglaName.trim() || form.englishName.trim() : form.englishName.trim() || form.banglaName.trim()) ||
     (isBn ? 'পণ্যের নাম এখানে দেখাবে' : 'Product title appears here');
 
-  const mainImage = selectedAxisColorImage || matchedVariant?.image || form.images[0] || '';
+  const mainImage = useMemo(
+    () => resolveLivePreviewMainImage(form, selectedAxes, manualGalleryImage),
+    [form, selectedAxes, manualGalleryImage]
+  );
+
   const basePriceNum = Number(form.price) || 0;
   const variantOverrideNum =
     matchedVariant && matchedVariant.priceOverride.trim() !== ''
@@ -106,7 +182,26 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
   const oldPriceNum = Number(form.originalPrice) || 0;
   const hasDiscount = oldPriceNum > priceNum && priceNum > 0;
   const discountPct = hasDiscount ? Math.round(((oldPriceNum - priceNum) / oldPriceNum) * 100) : 0;
-  const stockNum = matchedVariant ? Math.max(0, Number(matchedVariant.stock) || 0) : Number(form.stock) || 0;
+  const isPreviewUnavailable = (() => {
+    if (form.isPreOrder) return false;
+    if (form.manualOutOfStock) return true;
+    if (matchedVariant) {
+      if (matchedVariant.manualOutOfStock) return true;
+      const raw = String(matchedVariant.stock ?? '').trim();
+      if (raw === '') return false;
+      return Math.round(Number(raw) || 0) <= 0;
+    }
+    if (form.variants.length > 0) {
+      return form.variants.every((row) => {
+        if (row.manualOutOfStock) return true;
+        const raw = String(row.stock ?? '').trim();
+        if (raw === '') return false;
+        return Math.round(Number(raw) || 0) <= 0;
+      });
+    }
+    if (form.stock.trim() === '') return false;
+    return (Number(form.stock) || 0) <= 0;
+  })();
 
   const hasVariants = form.variationAxes.some((ax) => ax.values.length > 0);
 
@@ -117,36 +212,55 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
         {form.variationAxes
           .filter((ax) => ax.values.length > 0)
           .map((ax) => {
+            const isColor = isPreviewColorAxis(ax);
             const selectedVal = selectedAxes[ax.typeName] || '';
+            const selectedObj = ax.values.find(
+              (v) => formatVariantValueDisplay(v, ax.unit, ax.kind) === selectedVal
+            );
+            const selectedHeaderLabel = isColor && selectedObj
+              ? getLocalizedColorLabel(selectedObj, isBn ? 'bn' : 'en')
+              : selectedVal;
+
             return (
               <div key={ax.typeId} className="space-y-1">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-bold text-slate-700">{ax.typeName}</span>
-                  {selectedVal && (
+                  {selectedHeaderLabel && (
                     <span className="font-semibold text-[#0F766E] truncate max-w-[140px]">
-                      {selectedVal}
+                      {selectedHeaderLabel}
                     </span>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                  {ax.values.slice(0, compact ? 5 : 8).map((v) => {
+                  {ax.values.map((v) => {
                     const displayVal = formatVariantValueDisplay(v, ax.unit, ax.kind);
+                    const chipLabel = isColor
+                      ? getLocalizedColorLabel(v, isBn ? 'bn' : 'en')
+                      : displayVal;
                     const isSelected = selectedVal === displayVal;
-                    const rowMatches = form.variants.filter(
-                      (row) => row.attributes?.[ax.typeName] === displayVal
-                    );
+                    const rowMatches = form.variants.filter((row) => {
+                      if (row.attributes?.[ax.typeName] !== displayVal) return false;
+                      if (isColor) return true;
+                      return Object.entries(selectedAxes).every(([otherAx, otherVal]) => {
+                        if (otherAx === ax.typeName || !otherVal) return true;
+                        return row.attributes?.[otherAx] === otherVal;
+                      });
+                    });
                     const isOut =
-                      rowMatches.length > 0 && rowMatches.every((row) => (Number(row.stock) || 0) <= 0);
+                      !form.isPreOrder &&
+                      (form.manualOutOfStock ||
+                        (rowMatches.length > 0 &&
+                          rowMatches.every((row) => {
+                            if (row.manualOutOfStock) return true;
+                            const raw = String(row.stock ?? '').trim();
+                            if (raw === '') return false;
+                            return Math.round(Number(raw) || 0) <= 0;
+                          })));
                     return (
                       <button
                         key={v.id || displayVal}
                         type="button"
-                        onClick={() =>
-                          setSelectedAxes((prev) => ({
-                            ...prev,
-                            [ax.typeName]: displayVal,
-                          }))
-                        }
+                        onClick={() => handleSelectAxisValue(ax.typeName, displayVal, isColor)}
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
                           isSelected
                             ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
@@ -155,7 +269,7 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
                             : 'bg-[#FAF6EC] text-slate-800 border-slate-200 hover:border-[#0F766E]/60'
                         }`}
                       >
-                        {ax.kind === 'color' && v.colorHex && (
+                        {isColor && v.colorHex && (
                           <span
                             className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
                               isSelected ? 'border-white' : 'border-slate-300'
@@ -163,7 +277,7 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
                             style={{ backgroundColor: v.colorHex }}
                           />
                         )}
-                        <span>{displayVal}</span>
+                        <span>{chipLabel}</span>
                       </button>
                     );
                   })}
@@ -209,9 +323,10 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
           <div className="relative aspect-square bg-[#FAF6EC] flex items-center justify-center overflow-hidden">
             {mainImage ? (
               <img
+                key={mainImage}
                 src={getOptimizedImageUrl(mainImage)}
                 alt={form.imageAlts[mainImage] || displayName}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover transition-opacity duration-200"
               />
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 text-slate-400 p-4 text-center">
@@ -284,10 +399,20 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
             )}
 
             <div className="pt-1">
-              <div className="w-full py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold text-center inline-flex items-center justify-center gap-1.5">
+              <div
+                className={`w-full py-2 rounded-xl text-xs font-bold text-center inline-flex items-center justify-center gap-1.5 ${
+                  isPreviewUnavailable
+                    ? 'bg-slate-200 text-slate-500'
+                    : 'bg-[#0F766E] text-white'
+                }`}
+              >
                 <ShoppingBag className="w-3.5 h-3.5" />
                 {form.isPreOrder
                   ? 'প্রি অর্ডার করুন'
+                  : isPreviewUnavailable
+                  ? isBn
+                    ? 'স্টক আউট'
+                    : 'Out of Stock'
                   : isBn
                   ? 'অর্ডার করুন'
                   : 'Order Now'}
@@ -302,9 +427,10 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
           <div className="relative aspect-[4/3] bg-[#FAF6EC] flex items-center justify-center overflow-hidden">
             {mainImage ? (
               <img
+                key={mainImage}
                 src={getOptimizedImageUrl(mainImage)}
                 alt={form.imageAlts[mainImage] || displayName}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover transition-opacity duration-200"
               />
             ) : (
               <div className="flex flex-col items-center gap-1.5 text-slate-400">
@@ -316,16 +442,27 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
 
           {form.images.length > 1 && (
             <div className="flex items-center gap-1.5 px-3 py-2 bg-[#FAF8F2] border-b border-slate-100 overflow-x-auto">
-              {form.images.slice(0, 5).map((img, i) => (
-                <img
-                  key={`${img}-${i}`}
-                  src={getOptimizedImageUrl(img)}
-                  alt=""
-                  className={`w-10 h-10 rounded-lg object-cover border shrink-0 ${
-                    i === 0 ? 'border-[#0F766E] ring-1 ring-[#0F766E]' : 'border-slate-200'
-                  }`}
-                />
-              ))}
+              {form.images.slice(0, 6).map((img, i) => {
+                const isActiveThumb = mainImage === img;
+                return (
+                  <button
+                    key={`${img}-${i}`}
+                    type="button"
+                    onClick={() => setManualGalleryImage(img)}
+                    className={`w-10 h-10 rounded-lg overflow-hidden border shrink-0 cursor-pointer transition-all ${
+                      isActiveThumb
+                        ? 'border-[#0F766E] ring-1 ring-[#0F766E]'
+                        : 'border-slate-200 hover:border-[#0F766E]/50'
+                    }`}
+                  >
+                    <img
+                      src={getOptimizedImageUrl(img)}
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -386,27 +523,21 @@ export const ProductLivePreview: React.FC<ProductLivePreviewProps> = ({ form, is
               )}
             </div>
 
-            {/* Status / Delivery / Pre-order row */}
+            {/* Status / Delivery / Pre-order row (Rule 10: only "ইন স্টক" or "স্টক আউট", never a count) */}
             <div className="flex flex-wrap gap-1.5 text-[11px]">
-              <span
-                className={`px-2 py-0.5 rounded-md font-bold ${
-                  form.isPreOrder
-                    ? 'bg-[#F2A007] text-[#1B1B1B]'
-                    : stockNum > 0
-                    ? 'bg-emerald-50 text-[#0F766E] border border-emerald-200'
-                    : 'bg-red-50 text-red-700 border border-red-200'
-                }`}
-              >
-                {form.isPreOrder
-                  ? 'প্রি অর্ডার চলছে'
-                  : stockNum > 0
-                  ? isBn
-                    ? `স্টকে আছে (${toBn(stockNum)} ${form.unit})`
-                    : `In Stock (${stockNum})`
-                  : isBn
-                  ? 'স্টক শেষ'
-                  : 'Out of Stock'}
-              </span>
+              {form.isPreOrder ? (
+                <span className="px-2 py-0.5 rounded-md font-bold bg-[#F2A007] text-[#1B1B1B]">
+                  প্রি অর্ডার চলছে
+                </span>
+              ) : isPreviewUnavailable ? (
+                <span className="px-2 py-0.5 rounded-md font-bold bg-red-50 text-red-700 border border-red-200">
+                  {isBn ? 'স্টক আউট' : 'Out of Stock'}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-md font-bold bg-teal-50 text-[#0F766E] border border-teal-200">
+                  {isBn ? 'ইন স্টক' : 'In Stock'}
+                </span>
+              )}
 
               {form.freeDelivery && (
                 <span className="px-2 py-0.5 rounded-md bg-teal-50 text-[#0F766E] border border-teal-200 font-bold inline-flex items-center gap-1">

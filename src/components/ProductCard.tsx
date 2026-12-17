@@ -211,16 +211,8 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
     }, [hasVariants, product, t]);
 
     const isPreOrder = Boolean(product.isPreOrder);
-    const totalStock = getProductTotalStock(product);
     const stockStatus = getProductStockStatus(product);
-    const isUnverifiedStock = !isPreOrder && isPlaceholderStock999(product);
     const isOutOfStock = !isPreOrder && stockStatus === 'out_of_stock';
-    const isLowStock =
-      !isPreOrder &&
-      !isUnverifiedStock &&
-      stockStatus === 'in_stock' &&
-      totalStock > 0 &&
-      totalStock <= Math.max(1, lowStockThreshold);
 
     const showHoverSecondary = Boolean(secondaryDisplayImage) && !secondaryFailed;
 
@@ -236,7 +228,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
     const handleCardCartClick = (e: React.MouseEvent) => {
       e.stopPropagation();
       if (isOutOfStock) {
-        emitStorefrontToast('স্টকে নেই');
+        emitStorefrontToast('স্টক আউট');
         return;
       }
       if (hasVariants) {
@@ -250,7 +242,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
     const handleCardOrderClick = (e: React.MouseEvent) => {
       e.stopPropagation();
       if (isOutOfStock) {
-        emitStorefrontToast('স্টকে নেই');
+        emitStorefrontToast('স্টক আউট');
         return;
       }
       if (hasVariants) {
@@ -302,7 +294,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
                   isList ? 'top-2 left-2 px-2 py-0.5 text-[10px]' : 'top-2.5 left-2.5 px-2.5 py-1 text-[11px]'
                 }`}
               >
-                {t('স্টকে নেই', 'Out of Stock')}
+                {t('স্টক আউট', 'Out of Stock')}
               </span>
             )}
 
@@ -375,8 +367,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
               </h3>
             )}
 
-            {/* Real Rating (only when real reviews exist) & Low Stock */}
-            {((cardDesign.showRating && effectiveReview) || (cardDesign.showStockText && isLowStock)) && (
+            {/* Real Rating + Uniform 'ইন স্টক' label (Rule 10: never shows stock counts) */}
+            {((cardDesign.showRating && effectiveReview) ||
+              (cardDesign.showStockText && !isOutOfStock && !isPreOrder && stockStatus !== 'upcoming')) && (
               <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] leading-tight">
                 {cardDesign.showRating && effectiveReview && (
                   <span
@@ -396,16 +389,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
                     <span className="text-[#9A968F]">({effectiveReview.count})</span>
                   </span>
                 )}
-
-                {cardDesign.showRating && effectiveReview && cardDesign.showStockText && isLowStock && (
-                  <span aria-hidden="true" className="text-[#D4CEC4]">
-                    ·
-                  </span>
-                )}
-
-                {cardDesign.showStockText && isLowStock && (
-                  <span className="text-[#B45309] font-semibold tabular-nums">
-                    {t(`মাত্র ${toBnDigits(totalStock)}টি বাকি`, `Only ${totalStock} left`)}
+                {cardDesign.showStockText && !isOutOfStock && !isPreOrder && stockStatus !== 'upcoming' && (
+                  <span className="inline-flex items-center font-semibold text-[#0E6B5C]">
+                    {t('ইন স্টক', 'In Stock')}
                   </span>
                 )}
               </div>
@@ -478,7 +464,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
                       isList ? 'sm:w-auto sm:min-w-[160px] shrink-0' : ''
                     }`}
                   >
-                    {t('স্টকে নেই', 'Out of Stock')}
+                    {t('স্টক আউট', 'Out of Stock')}
                   </button>
                 ) : !isPreOrder && stockStatus === 'upcoming' ? (
                   <button

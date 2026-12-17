@@ -1,6 +1,6 @@
 import type { SiteSettings, HeroBannerItem, HeroFeatureTag, HeroSideBannerSettings, FlashSaleBannerSettings, PromoGridSettings, StorePolicy } from '../types/index.ts';
 import { INITIAL_WEBSITE_SETTINGS, DEFAULT_HERO_FEATURES, DEFAULT_PAYMENT_GATEWAYS } from '../data/initialSettings.ts';
-import { DEFAULT_HERO_BANNERS, DEFAULT_HERO_SIDE_BANNER } from '../types/index.ts';
+import { DEFAULT_HERO_SIDE_BANNER } from '../types/index.ts';
 import { syncGatewayArrayAndTopLevelNumbers } from './paymentGatewaysHelpers.ts';
 import {
   DEFAULT_FLASH_SALE_BANNER,
@@ -66,33 +66,32 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     return base;
   }
 
-  // 1. Hero Banners: must be an array of valid banner objects
-  let cleanHeroBanners: HeroBannerItem[] = INITIAL_WEBSITE_SETTINGS.heroBanners || DEFAULT_HERO_BANNERS;
-  if (Array.isArray(raw.heroBanners) && raw.heroBanners.length > 0) {
-    cleanHeroBanners = raw.heroBanners.filter((b: any) => b && typeof b === 'object').map((b: any, idx: number) => {
-      const rawImg = b.image || '';
-      const rawMobImg = b.mobileImage || '';
-      return {
-        id: b.id || `slide-${idx + 1}`,
-        title: b.title || '',
-        subtitle: b.subtitle || '',
-        description: b.description || '',
-        bengali: b.bengali || '',
-        badge: b.badge || '',
-        badgeColor: b.badgeColor || 'sky',
-        buttonText: b.buttonText || '',
-        buttonLink: b.buttonLink || '',
-        theme: b.theme || 'from-blue-900 via-sky-900 to-slate-950',
-        badges: Array.isArray(b.badges) ? b.badges.filter(Boolean) : [],
-        buttons: Array.isArray(b.buttons) ? b.buttons.filter(Boolean) : [],
-        ...b,
-        image: isDisallowedExternalHeroImage(rawImg) ? '' : rawImg,
-        mobileImage: isDisallowedExternalHeroImage(rawMobImg) ? '' : rawMobImg,
-      };
-    });
-    if (cleanHeroBanners.length === 0) {
-      cleanHeroBanners = INITIAL_WEBSITE_SETTINGS.heroBanners || DEFAULT_HERO_BANNERS;
-    }
+  // 1. Hero Banners: strictly owner-configured slides only (empty stays empty — never inject default/product slides)
+  let cleanHeroBanners: HeroBannerItem[] = [];
+  if (Array.isArray(raw.heroBanners)) {
+    cleanHeroBanners = raw.heroBanners
+      .filter((b: any) => b && typeof b === 'object')
+      .map((b: any, idx: number) => {
+        const rawImg = b.image || '';
+        const rawMobImg = b.mobileImage || '';
+        return {
+          id: b.id || `slide-${idx + 1}`,
+          title: b.title || '',
+          subtitle: b.subtitle || '',
+          description: b.description || '',
+          bengali: b.bengali || '',
+          badge: b.badge || '',
+          badgeColor: b.badgeColor || 'sky',
+          buttonText: b.buttonText || '',
+          buttonLink: b.buttonLink || '',
+          theme: b.theme || 'from-blue-900 via-sky-900 to-slate-950',
+          badges: Array.isArray(b.badges) ? b.badges.filter(Boolean) : [],
+          buttons: Array.isArray(b.buttons) ? b.buttons.filter(Boolean) : [],
+          ...b,
+          image: isDisallowedExternalHeroImage(rawImg) ? '' : rawImg,
+          mobileImage: isDisallowedExternalHeroImage(rawMobImg) ? '' : rawMobImg,
+        };
+      });
   }
 
   // 2. Hero Features Tags

@@ -3,6 +3,7 @@ import type {
   LandingPageRecord,
   PaymentGatewayConfig,
   Product,
+  ProductVariant,
   SiteSettings,
 } from '../types/index.ts';
 
@@ -236,46 +237,184 @@ export function canonicalizeColorKey(name?: string | null): string {
 // ============================================================================
 
 /**
+ * Returns true when a variation explicitly tracks a numeric stock count (`>= 0`).
+ * `null` / `undefined` / non-finite means stock is NOT tracked for this variation (always orderable unless manually marked out of stock).
+ */
+export function isVariantStockTracked(variant?: Partial<ProductVariant> | null): boolean {
+  if (!variant) return false;
+  return typeof variant.stock === 'number' && Number.isFinite(variant.stock);
+}
+
+/**
+ * Returns true if a variation is unavailable on the storefront:
+ * - Pre-order products are always available.
+ * - Whole-product manual stock-out toggle (`product.manualOutOfStock`) makes every variation unavailable.
+ * - Per-variation manual stock-out toggle (`variant.manualOutOfStock`) makes ONLY that variation unavailable
+ *   (independent of stock numbers, works even when stock is empty/untracked).
+ * - If variation stock is tracked (numeric), `<= 0` makes that variation unavailable.
+ * - If variation stock is untracked (`null` / `undefined`), it is NEVER out of stock.
+ */
+export function isVariantUnavailableOnStorefront(
+  variant?: Partial<ProductVariant> | null,
+  product?: Partial<Product> | null
+): boolean {
+  if (product?.isPreOrder) return false;
+  if (product?.manualOutOfStock) return true;
+  if (!variant) return false;
+  if (variant.manualOutOfStock) return true;
+  if (!isVariantStockTracked(variant)) return false;
+  return Math.round(variant.stock as number) <= 0;
+}
+
+/**
+ * Returns true if the product has variation rows and NONE of them have a tracked numeric stock count.
+ */
+export function areAllVariantsUntracked(product?: Partial<Product> | null): boolean {
+  if (!product) return false;
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  return variants.length > 0 && variants.every((v) => !isVariantStockTracked(v));
+}
+
+/**
+ * Returns true if the product has at least one untracked variation row.
+ */
+export function hasAnyUntrackedVariant(product?: Partial<Product> | null): boolean {
+  if (!product) return false;
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  return variants.some((v) => !isVariantStockTracked(v));
+}
+
+/**
+ * Returns true if stock is effectively untracked at the product level:
+ * - Products with variants: true when all variant rows are untracked (`stock: null/undefined`).
+ * - Simple products (no variants): true when `product.stock` is `null` or `undefined`.
+ */
+export function isProductStockUntracked(product?: Partial<Product> | null): boolean {
+  if (!product) return false;
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  if (variants.length > 0) {
+    return variants.every((v) => !isVariantStockTracked(v));
+  }
+  return product.stock === null || product.stock === undefined;
+}
+
+/**
  * Returns true if a product's stock is an unverified placeholder value (`999`)
  * with no verified non-999 per-variant stock counts.
  */
 export function isPlaceholderStock999(product?: Partial<Product> | null): boolean {
   if (!product) return false;
+  // Explicit verification flag ALWAYS wins — verified stock (including 999) is never a placeholder
+  if (product.stockVerified === true) return false;
   if (product.isPreOrder) return false;
   if (product.stockStatus === 'upcoming') return false;
 
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (variants.length > 0) {
-    const sum = variants.reduce((acc, v) => {
-      const s = Number(v?.stock ?? 0);
+    const tracked = variants.filter((v) => isVariantStockTracked(v));
+    if (tracked.length === 0) return false;
+    if (tracked.every((v) => v.stockVerified === true)) return false;
+    const sum = tracked.reduce((acc, v) => {
+      const s = Number(v.stock);
       return acc + (Number.isFinite(s) && s > 0 ? Math.round(s) : 0);
     }, 0);
     if (sum === 999) return true;
-    if (variants.every((v) => Math.round(Number(v?.stock ?? 0)) === 999)) return true;
+    if (tracked.every((v) => Math.round(Number(v.stock)) === 999)) return true;
     return false;
   }
 
-  const rawStock = Math.round(Number(product.stock ?? 0));
+  if (product.stock === null || product.stock === undefined) return false;
+  const rawStock = Math.round(Number(product.stock));
   return rawStock === 999;
 }
 
 /**
- * Single Source of Truth for a product's total stock:
- * - If the product has `variants` rows, total stock is ALWAYS computed as the sum of its variant stocks.
+ * Non-destructive check for Rule 5 reporting:
+ * Detects whether a product carries a `999` or `1000` placeholder value on either
+ * its product-level stock or any variation row's stock. Never rewrites stored data.
+ */
+export function hasPlaceholderStock999Or1000(product?: Partial<Product> | null): {
+  hasAny: boolean;
+  productLevel: boolean;
+  variantCount: number;
+} {
+  if (!product) return { hasAny: false, productLevel: false, variantCount: 0 };
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  const variantCount = variants.filter((v) => {
+    if (!isVariantStockTracked(v)) return false;
+    const n = Math.round(Number(v.stock));
+    return n === 999 || n === 1000;
+  }).length;
+  const rawProd =
+    typeof product.stock === 'number' && Number.isFinite(product.stock)
+      ? Math.round(product.stock)
+      : null;
+  const productLevel = rawProd === 999 || rawProd === 1000;
+  return {
+    hasAny: productLevel || variantCount > 0,
+    productLevel,
+    variantCount,
+  };
+}
+
+/**
+ * Summarizes how many products in a catalog carry `999` or `1000` placeholder stock
+ * (non-destructive reporting only).
+ */
+export function countPlaceholderStockProducts(products: Array<Partial<Product>>): {
+  totalProductsWithPlaceholder: number;
+  productLevelCount: number;
+  variantLevelProductCount: number;
+  totalPlaceholderVariants: number;
+  productIds: string[];
+} {
+  let totalProductsWithPlaceholder = 0;
+  let productLevelCount = 0;
+  let variantLevelProductCount = 0;
+  let totalPlaceholderVariants = 0;
+  const productIds: string[] = [];
+
+  for (const p of products) {
+    const check = hasPlaceholderStock999Or1000(p);
+    if (check.hasAny) {
+      totalProductsWithPlaceholder += 1;
+      if (p?.id) productIds.push(String(p.id));
+    }
+    if (check.productLevel) productLevelCount += 1;
+    if (check.variantCount > 0) {
+      variantLevelProductCount += 1;
+      totalPlaceholderVariants += check.variantCount;
+    }
+  }
+
+  return {
+    totalProductsWithPlaceholder,
+    productLevelCount,
+    variantLevelProductCount,
+    totalPlaceholderVariants,
+    productIds,
+  };
+}
+
+/**
+ * Single Source of Truth for a product's total tracked stock:
+ * - If the product has `variants` rows, total stock is the sum of its TRACKED numeric variant stocks.
+ *   (Untracked `null`/`undefined` variants contribute 0 to the numeric sum and are identified via `isProductStockUntracked`.)
  * - For products without `variants`, stock lives on `product.stock`.
- * Never trusts stale duplicate product-level stock when variants exist.
  */
 export function getAuthoritativeProductStock(product?: Partial<Product> | null): number {
   if (!product) return 0;
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (variants.length > 0) {
     return variants.reduce((sum, v) => {
-      const s = Number(v?.stock ?? 0);
+      if (!isVariantStockTracked(v)) return sum;
+      const s = Number(v.stock);
       return sum + (Number.isFinite(s) && s > 0 ? Math.round(s) : 0);
     }, 0);
   }
 
-  const raw = Number(product.stock ?? 0);
+  if (product.stock === null || product.stock === undefined) return 0;
+  const raw = Number(product.stock);
   return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
 }
 
@@ -712,59 +851,51 @@ export function isDisallowedExternalHeroImage(url?: string | null): boolean {
   return DISALLOWED_HERO_IMAGE_PATTERNS.some((rx) => rx.test(trimmed));
 }
 
-export function pickStoreProductHeroImages(products: Product[] = []): string[] {
-  const candidates: string[] = [];
-  const seen = new Set<string>();
-
-  for (const prod of products) {
-    if (!prod || (prod as any).isDeleted) continue;
-    if (prod.status && prod.status !== 'published') continue;
-    const imgs = Array.isArray(prod.images) ? prod.images : [];
-    for (const rawImg of imgs) {
-      const url = String(rawImg || '').trim();
-      if (!url) continue;
-      // Skip unresolved media:// refs and external stock images
-      if (url.startsWith('media://')) continue;
-      if (isDisallowedExternalHeroImage(url)) continue;
-      if (!/^https?:\/\/|^data:image\/|^\//i.test(url)) continue;
-      if (!seen.has(url)) {
-        seen.add(url);
-        candidates.push(url);
-        break; // Prefer distinct products across slides
-      }
-    }
-  }
-
-  return candidates;
+/**
+ * Returns true if the hero slide has a valid owner-configured desktop or mobile image
+ * (non-empty and not a disallowed external stock photo).
+ */
+export function hasValidOwnerHeroImage(slide?: HeroBannerItem | null): boolean {
+  if (!slide) return false;
+  const desktop = String(slide.image || '').trim();
+  const mobile = String(slide.mobileImage || '').trim();
+  const desktopValid = Boolean(desktop) && !isDisallowedExternalHeroImage(desktop);
+  const mobileValid = Boolean(mobile) && !isDisallowedExternalHeroImage(mobile);
+  return desktopValid || mobileValid;
 }
 
 /**
- * Replaces any disallowed external electronics/Unsplash image on hero banners with the
- * store's own verified product images (never external images). Leaves image empty if no
- * real store product image exists so Admin displays "hero ছবি বাকি".
+ * Sanitizes owner-configured hero slides without EVER pulling or injecting product,
+ * category, or new-arrival images. Disallowed external stock URLs are cleared to ''
+ * so only owner-uploaded/configured images render.
+ */
+export function sanitizeOwnerHeroBanners(
+  banners: HeroBannerItem[] | undefined | null
+): HeroBannerItem[] {
+  if (!Array.isArray(banners) || banners.length === 0) return [];
+
+  return banners
+    .filter((slide): slide is HeroBannerItem => Boolean(slide && typeof slide === 'object'))
+    .map((slide) => {
+      const deskDisallowed = isDisallowedExternalHeroImage(slide.image);
+      const mobDisallowed = isDisallowedExternalHeroImage(slide.mobileImage);
+      if (!deskDisallowed && !mobDisallowed) return slide;
+      return {
+        ...slide,
+        image: deskDisallowed ? '' : slide.image,
+        mobileImage: mobDisallowed ? '' : slide.mobileImage,
+      };
+    });
+}
+
+/**
+ * Legacy export retained for backwards compatibility — strictly owner-only.
+ * Products are intentionally ignored and NEVER injected into hero banners.
  */
 export function sanitizeHeroBannersWithStoreProducts(
   banners: HeroBannerItem[] | undefined,
-  products: Product[] = []
+  _products: Product[] = []
 ): HeroBannerItem[] {
-  if (!Array.isArray(banners) || banners.length === 0) return [];
-  const ownProductImages = pickStoreProductHeroImages(products);
-  let fallbackIdx = 0;
-
-  return banners.map((slide) => {
-    const deskNeedsReplace = !String(slide.image || '').trim() || isDisallowedExternalHeroImage(slide.image);
-    const mobDisallowed = isDisallowedExternalHeroImage(slide.mobileImage);
-    if (!deskNeedsReplace && !mobDisallowed) return slide;
-
-    const replacement =
-      ownProductImages.length > 0
-        ? ownProductImages[fallbackIdx++ % ownProductImages.length]
-        : '';
-
-    return {
-      ...slide,
-      image: deskNeedsReplace ? replacement : slide.image,
-      mobileImage: mobDisallowed ? replacement : slide.mobileImage,
-    };
-  });
+  return sanitizeOwnerHeroBanners(banners);
 }
+

@@ -56,7 +56,9 @@ import { useLanguage } from '../../../context/LanguageContext';
 import {
   generateProductSlug,
   generateUniqueSku,
+  hasDescriptionContent,
   sanitizeVideoUrl,
+  toEditorHtml,
 } from '../../../utils/richTextSanitizer';
 import {
   DEFAULT_VARIANT_TYPES,
@@ -91,6 +93,7 @@ import {
   getAutoSeoDescription,
   getAutoSeoTitle,
   getDefaultDisplayName,
+  mergeSafeDraftWithSavedProduct,
   PRODUCT_UNITS,
   ProductEditorFormState,
   validateProductForm,
@@ -301,12 +304,15 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
   } | null>(null);
   const [lastAutosavedAt, setLastAutosavedAt] = useState<string | null>(null);
 
-  // Unsaved-changes modal & Duplicate confirmation modal state
+  // Unsaved-changes modal, Duplicate confirmation modal & Empty-description confirmation modal
   const [showUnsavedModal, setShowUnsavedModal] = useState(false);
   const [duplicateConfirmState, setDuplicateConfirmState] = useState<{
     intent: 'draft' | 'published';
     matches: DuplicateProductMatch[];
   } | null>(null);
+  const [emptyDescriptionConfirmIntent, setEmptyDescriptionConfirmIntent] = useState<
+    'draft' | 'published' | null
+  >(null);
 
   useHistoryModal(
     isBrandModalOpen,
@@ -322,6 +328,11 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
     Boolean(duplicateConfirmState),
     () => setDuplicateConfirmState(null),
     'product-editor-duplicate-modal'
+  );
+  useHistoryModal(
+    Boolean(emptyDescriptionConfirmIntent),
+    () => setEmptyDescriptionConfirmIntent(null),
+    'product-editor-empty-desc-modal'
   );
 
   // Section & field-level refs for Checklist & exact first-error Scroll/Focus
@@ -469,29 +480,29 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (parsed && parsed.state && parsed.savedAt) {
+        const safeDraftState = mergeSafeDraftWithSavedProduct(parsed.state, editingProduct);
         const calcReturnKey = window.sessionStorage.getItem(CALC_RETURN_STORAGE_KEY);
         if (calcReturnKey === draftKey) {
           window.sessionStorage.removeItem(CALC_RETURN_STORAGE_KEY);
-          const restored: ProductEditorFormState = parsed.state;
-          setForm(restored);
-          setVideoInputMode(restored.videoSourceType === 'upload' ? 'upload' : 'link');
+          setForm(safeDraftState);
+          setVideoInputMode(safeDraftState.videoSourceType === 'upload' ? 'upload' : 'link');
           setVideoLinkInput(
-            restored.videoSourceType !== 'upload' &&
-              !(restored.videoUrl || '').startsWith('media://productVideoMedia/')
-              ? restored.videoUrl || ''
+            safeDraftState.videoSourceType !== 'upload' &&
+              !(safeDraftState.videoUrl || '').startsWith('media://productVideoMedia/')
+              ? safeDraftState.videoUrl || ''
               : ''
           );
-          setVariationsOpen((restored.variants || []).length > 0);
+          setVariationsOpen((safeDraftState.variants || []).length > 0);
           setIsDirty(true);
           setPendingRestorableDraft(null);
           return;
         }
-        setPendingRestorableDraft(parsed);
+        setPendingRestorableDraft({ savedAt: parsed.savedAt, state: safeDraftState });
       }
     } catch {
       // Ignore malformed draft
     }
-  }, [draftKey, duplicateSource]);
+  }, [draftKey, duplicateSource, editingProduct]);
 
   // Notify parent of dirty state
   useEffect(() => {
@@ -521,9 +532,10 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
     if (typeof window === 'undefined' || !isDirty || savedProduct) return;
     const timer = window.setTimeout(() => {
       try {
+        const safeState = mergeSafeDraftWithSavedProduct(formRef.current, editingProduct);
         const snapshot = {
           savedAt: new Date().toISOString(),
-          state: formRef.current,
+          state: safeState,
         };
         window.localStorage.setItem(draftKey, JSON.stringify(snapshot));
         setLastAutosavedAt(
@@ -537,7 +549,7 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
       }
     }, 700);
     return () => window.clearTimeout(timer);
-  }, [form, isDirty, savedProduct, draftKey, isBn]);
+  }, [form, isDirty, savedProduct, draftKey, isBn, editingProduct]);
 
   const updateForm = (updater: (prev: ProductEditorFormState) => ProductEditorFormState) => {
     setForm((prev) => updater(prev));
@@ -1297,8 +1309,11 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
     });
   };
 
-  // Execute save after validation + duplicate confirmation checks
-  const performSave = async (intent: 'draft' | 'published') => {
+  // Execute save after validation + duplicate + empty-description confirmation checks
+  const performSave = async (
+    intent: 'draft' | 'published',
+    options?: { allowEmptyDescriptionOverwrite?: boolean }
+  ) => {
     setErrors({});
     setIsSaving(true);
     try {
@@ -1316,6 +1331,7 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
         defaultSupplierPreFill,
         suppliers,
         sourcingLocations,
+        allowEmptyDescriptionOverwrite: options?.allowEmptyDescriptionOverwrite ?? false,
       });
 
       const trimmedBrand = (payload.brand || '').trim();
@@ -1408,6 +1424,17 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
 
   // Save handler (Draft or Published)
   const handleSubmit = async (intent: 'draft' | 'published') => {
+    // Rule 11: empty editor state must never silently overwrite a non-empty stored description
+    if (
+      isEditing &&
+      editingProduct &&
+      hasDescriptionContent(editingProduct.description || '') &&
+      !hasDescriptionContent(form.descriptionHtml)
+    ) {
+      setEmptyDescriptionConfirmIntent(intent);
+      return;
+    }
+
     const validation = validateProductForm({ form, intent, isBn });
     if (!validation.valid) {
       setErrors(validation.errors);
@@ -1751,7 +1778,7 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
             <button
               type="button"
               onClick={() => {
-                setForm(pendingRestorableDraft.state);
+                setForm(mergeSafeDraftWithSavedProduct(pendingRestorableDraft.state, editingProduct));
                 setIsDirty(true);
                 setPendingRestorableDraft(null);
               }}
@@ -2753,18 +2780,30 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
               <div className="space-y-1.5">
                 {(() => {
                   const hasVariantRows = form.variants.length > 0;
+                  const anyTrackedVariant =
+                    hasVariantRows && form.variants.some((r) => String(r.stock ?? '').trim() !== '');
                   const computedStockVal = hasVariantRows
-                    ? form.variants.reduce(
-                        (sum, r) => sum + Math.max(0, Math.round(Number(r.stock) || 0)),
-                        0
-                      )
+                    ? form.variants.reduce((sum, r) => {
+                        const raw = String(r.stock ?? '').trim();
+                        if (!raw) return sum;
+                        return sum + Math.max(0, Math.round(Number(raw) || 0));
+                      }, 0)
                     : Math.max(0, Math.round(Number(form.stock) || 0));
-                  const isPlaceholder999 = !form.isPreOrder && computedStockVal === 999;
+                  const isPlaceholder999 =
+                    !form.isPreOrder &&
+                    (!hasVariantRows || anyTrackedVariant) &&
+                    (computedStockVal === 999 || computedStockVal === 1000);
                   return (
                     <>
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <label className="block text-xs font-bold text-slate-700">
-                          {isBn ? 'স্টকের পরিমাণ *' : 'Stock Quantity *'}
+                          {hasVariantRows
+                            ? isBn
+                              ? 'স্টকের পরিমাণ (ভ্যারিয়েশন)'
+                              : 'Stock Quantity (Variations)'
+                            : isBn
+                            ? 'স্টকের পরিমাণ *'
+                            : 'Stock Quantity *'}
                         </label>
                         {isPlaceholder999 && (
                           <span className="inline-flex items-center rounded-md border border-[#F2A007]/60 bg-[#FEF7E6] px-2 py-0.5 text-[10px] font-bold text-amber-950 whitespace-nowrap">
@@ -2774,10 +2813,16 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                       </div>
                       <input
                         ref={stockInputRef}
-                        type="number"
+                        type={hasVariantRows && !anyTrackedVariant ? 'text' : 'number'}
                         min={0}
                         readOnly={hasVariantRows}
-                        value={hasVariantRows ? String(computedStockVal) : form.stock}
+                        value={
+                          hasVariantRows
+                            ? anyTrackedVariant
+                              ? String(computedStockVal)
+                              : '—'
+                            : form.stock
+                        }
                         onChange={(e) => {
                           if (hasVariantRows) return;
                           updateForm((prev) => ({ ...prev, stock: e.target.value }));
@@ -2797,6 +2842,13 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                           errors.stock ? 'border-red-500 ring-2 ring-red-100' : 'border-slate-200'
                         }`}
                       />
+                      {hasVariantRows && !anyTrackedVariant && (
+                        <p className="text-[11px] text-slate-500">
+                          {isBn
+                            ? 'ভ্যারিয়েশনের স্টক ফাঁকা রাখা আছে — সব অপশন অর্ডারযোগ্য থাকবে।'
+                            : 'Variation stock is empty (untracked) — all options stay orderable.'}
+                        </p>
+                      )}
                       {errors.stock && <p className="text-xs font-semibold text-red-600">{errors.stock}</p>}
                     </>
                   );
@@ -2834,6 +2886,44 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                   ))}
                 </select>
               </div>
+            </div>
+
+            {/* Whole-product manual stock-out toggle (independent of stock counts) */}
+            <div
+              className={`mt-4 p-3.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                form.manualOutOfStock
+                  ? 'bg-rose-50/60 border-rose-200'
+                  : 'bg-[#FAF8F2]/60 border-slate-200/80'
+              }`}
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs font-extrabold text-slate-900">
+                  {isBn ? 'সম্পূর্ণ পণ্য স্টক আউট দেখান' : 'Mark Entire Product Out of Stock'}
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  {isBn
+                    ? 'চালু করলে স্টোরফ্রন্টে সম্পূর্ণ পণ্যটি "স্টক আউট" দেখাবে (স্টক সংখ্যার উপর নির্ভরশীল নয়)।'
+                    : 'Shows the entire product as unavailable on the storefront regardless of stock numbers.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={form.manualOutOfStock}
+                aria-label={isBn ? 'সম্পূর্ণ পণ্য স্টক আউট দেখান' : 'Mark entire product out of stock'}
+                onClick={() =>
+                  updateForm((prev) => ({ ...prev, manualOutOfStock: !prev.manualOutOfStock }))
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  form.manualOutOfStock ? 'bg-rose-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    form.manualOutOfStock ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
             </div>
           </section>
 
@@ -2882,7 +2972,9 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                       variants: serialized.variants,
                       stock:
                         serialized.totalVariants > 0
-                          ? String(serialized.totalStock)
+                          ? serialized.hasAnyTrackedStock
+                            ? String(serialized.totalStock)
+                            : ''
                           : prev.stock,
                     }));
                   }}
@@ -2903,6 +2995,7 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
 
             {/* Short Description with Rich Text Editor + Word/Char count */}
             <RichTextEditor
+              key={`short-${editorIdentity}`}
               id="product-short-description"
               label={isBn ? 'সংক্ষিপ্ত বর্ণনা' : 'Short Description'}
               value={form.shortDescriptionHtml}
@@ -2927,6 +3020,7 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
             {/* Full Description with Rich Text Editor + Media Insert */}
             <div ref={fullDescWrapperRef}>
               <RichTextEditor
+                key={`full-${editorIdentity}`}
                 id="product-full-description"
                 label={isBn ? 'বিস্তারিত বর্ণনা *' : 'Full Description *'}
                 value={form.descriptionHtml}
@@ -3043,6 +3137,9 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                     updateForm((prev) => ({ ...prev, supplierId: nextId }))
                   }
                   onAddSupplier={onAddSupplier}
+                  onOpenSuppliersPage={
+                    onOpenSupplier ? () => onOpenSupplier(form.supplierId || '') : undefined
+                  }
                 />
 
                 {/* (খ) সাপ্লায়ারের প্রোডাক্ট লিংক (Optional URL + খুলুন button) */}
@@ -3376,6 +3473,72 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                 className="h-9 px-3 rounded-xl bg-[#0F766E] hover:bg-[#0b5d56] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
               >
                 {isBn ? 'তবুও সংরক্ষণ করুন' : 'Save Anyway'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Empty Description Protection Modal (Rule 11) */}
+      {emptyDescriptionConfirmIntent && editingProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setEmptyDescriptionConfirmIntent(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 text-[#F2A007] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-base font-extrabold text-slate-900">
+                  {isBn ? 'সংরক্ষিত বর্ণনাটি খালি করা হয়েছে' : 'Stored Description Was Cleared'}
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {isBn
+                    ? 'এই পণ্যের আগে থেকে সংরক্ষিত বিবরণ ছিল, যা এখন খালি আছে। আপনি কি পূর্বের বর্ণনা ফিরিয়ে আনবেন, নাকি বর্ণনা ছাড়াই সংরক্ষণ করতে চান?'
+                    : 'This product already has a saved description that is currently empty in the editor. Restore the saved description, or confirm saving without it?'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const restored = toEditorHtml(editingProduct.description || '');
+                  setForm((prev) => ({
+                    ...prev,
+                    descriptionHtml: restored,
+                    descriptionTouched: false,
+                  }));
+                  setEmptyDescriptionConfirmIntent(null);
+                }}
+                className="h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold cursor-pointer"
+              >
+                {isBn ? 'পূর্বের বর্ণনা ফিরিয়ে আনুন' : 'Restore Saved Description'}
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={async () => {
+                  const targetIntent = emptyDescriptionConfirmIntent;
+                  setEmptyDescriptionConfirmIntent(null);
+                  if (targetIntent === 'published') {
+                    const validation = validateProductForm({ form, intent: 'published', isBn });
+                    if (!validation.valid) {
+                      setErrors(validation.errors);
+                      focusFieldError(validation.firstErrorField, validation.firstErrorSection);
+                      return;
+                    }
+                  }
+                  await performSave(targetIntent, { allowEmptyDescriptionOverwrite: true });
+                }}
+                className="h-10 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {isBn ? 'হ্যাঁ, বর্ণনা ছাড়াই সেভ করুন' : 'Yes, Save Empty'}
               </button>
             </div>
           </div>

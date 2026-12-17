@@ -119,7 +119,7 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
   // Per-colour inline UI states
   const [customSizeByGroup, setCustomSizeByGroup] = useState<Record<string, string>>({});
   const [sameStockOpenKey, setSameStockOpenKey] = useState<string | null>(null);
-  const [sameStockVal, setSameStockVal] = useState('10');
+  const [sameStockVal, setSameStockVal] = useState('');
   const [duplicateOpenKey, setDuplicateOpenKey] = useState<string | null>(null);
   const [duplicateColorName, setDuplicateColorName] = useState('');
   const [duplicateError, setDuplicateError] = useState<string | null>(null);
@@ -211,14 +211,13 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
 
   const handleToggleSize = (groupKey: string, size: string) => {
     const usedSkus = collectUsedSkus(groups);
-    const defaultRowStock = baseProductStock.trim() && Number(baseProductStock) >= 0 ? '10' : '10';
     const next = groups.map((g) =>
       g.key === groupKey
         ? toggleSizeInColorGroup({
             group: g,
             size,
             baseSku: baseProductSku || 'KX',
-            defaultStock: defaultRowStock,
+            defaultStock: '',
             allUsedSkus: usedSkus,
           })
         : g
@@ -247,7 +246,7 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
             group: g,
             sizesToAdd: STANDARD_SIZE_CHIPS,
             baseSku: baseProductSku || 'KX',
-            defaultStock: '10',
+            defaultStock: '',
             allUsedSkus: usedSkus,
           })
         : g
@@ -300,6 +299,19 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
                 ...(field === 'sku' ? { skuManuallyEdited: true } : {}),
               }
             : r
+        ),
+      };
+    });
+    commitGroups(next);
+  };
+
+  const handleToggleRowOutOfStock = (groupKey: string, rowId: string, manualOutOfStock: boolean) => {
+    const next = groups.map((g) => {
+      if (g.key !== groupKey) return g;
+      return {
+        ...g,
+        rows: g.rows.map((r) =>
+          r.id === rowId ? { ...r, manualOutOfStock } : r
         ),
       };
     });
@@ -374,10 +386,11 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
         {
           id: `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           size: 'M',
-          stock: '10',
+          stock: '',
           priceOverride: '',
           sku: generateMatrixVariantSku(baseProductSku || 'KX', GENERAL_COLOR_BN, 'Standard', 'M', collectUsedSkus(groups)),
           skuManuallyEdited: false,
+          manualOutOfStock: false,
         },
       ],
     };
@@ -415,9 +428,23 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
           <span className="inline-flex items-center gap-1.5">
             <span>{isBn ? 'মোট স্টক:' : 'Total stock:'}</span>
             <span className="text-[#B45309] font-extrabold tabular-nums">
-              {isBn ? toBn(totals.totalStock) : totals.totalStock}
+              {totals.hasAnyTrackedStock
+                ? isBn
+                  ? toBn(totals.totalStock)
+                  : totals.totalStock
+                : '—'}
             </span>
           </span>
+          {totals.manualOutOfStockCount > 0 && (
+            <>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-rose-700 font-bold">
+                {isBn
+                  ? `স্টক আউট: ${toBn(totals.manualOutOfStockCount)}টি`
+                  : `Out of stock: ${totals.manualOutOfStockCount}`}
+              </span>
+            </>
+          )}
         </div>
 
         {groups.length === 0 && (
@@ -523,10 +550,12 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
       {groups.length > 0 && (
         <div className="space-y-3">
           {groups.map((group) => {
-            const groupTotalStock = group.rows.reduce(
-              (sum, r) => sum + Math.max(0, Math.round(Number(r.stock) || 0)),
-              0
-            );
+            const groupHasTrackedStock = group.rows.some((r) => String(r.stock ?? '').trim() !== '');
+            const groupTotalStock = group.rows.reduce((sum, r) => {
+              const raw = String(r.stock ?? '').trim();
+              if (!raw) return sum;
+              return sum + Math.max(0, Math.round(Number(raw) || 0));
+            }, 0);
             const selectedSizeLower = new Set(group.rows.map((r) => r.size.trim().toLowerCase()));
             const isSameStockOpen = sameStockOpenKey === group.key;
             const isDuplicateOpen = duplicateOpenKey === group.key;
@@ -622,8 +651,8 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
 
                       <span className="text-[11px] font-bold text-slate-600 tabular-nums px-1.5">
                         {isBn
-                          ? `${toBn(group.rows.length)}টি · স্টক ${toBn(groupTotalStock)}`
-                          : `${group.rows.length} · Stock ${groupTotalStock}`}
+                          ? `${toBn(group.rows.length)}টি · স্টক ${groupHasTrackedStock ? toBn(groupTotalStock) : '—'}`
+                          : `${group.rows.length} · Stock ${groupHasTrackedStock ? groupTotalStock : '—'}`}
                       </span>
 
                       <button
@@ -781,7 +810,8 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
                         min={0}
                         value={sameStockVal}
                         onChange={(e) => setSameStockVal(e.target.value)}
-                        className="w-20 h-8 px-2 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
+                        placeholder={isBn ? 'ফাঁকা = ট্র্যাক নেই' : 'Empty = untracked'}
+                        className="w-32 h-8 px-2 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
                       />
                       <button
                         type="button"
@@ -902,74 +932,125 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
                       <table className="w-full text-left border-collapse">
                         <thead>
                           <tr className="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-bold text-slate-600">
-                            <th className="py-2 px-3 w-[18%]">{isBn ? 'সাইজ' : 'Size'}</th>
-                            <th className="py-2 px-2 w-[20%]">{isBn ? 'স্টক' : 'Stock'}</th>
-                            <th className="py-2 px-2 w-[24%]">
-                              {isBn ? 'দাম (ঐচ্ছিক ৳)' : 'Price (Optional ৳)'}
+                            <th className="py-2 px-3 w-[13%]">{isBn ? 'সাইজ' : 'Size'}</th>
+                            <th className="py-2 px-2 w-[16%]">{isBn ? 'স্টক (ঐচ্ছিক)' : 'Stock'}</th>
+                            <th className="py-2 px-2 w-[19%]">
+                              {isBn ? 'দাম (ঐচ্ছিক ৳)' : 'Price (৳)'}
                             </th>
-                            <th className="py-2 px-2 w-[30%]">SKU</th>
-                            <th className="py-2 px-2 w-[8%] text-right" />
+                            <th className="py-2 px-2 w-[24%]">SKU</th>
+                            <th className="py-2 px-2 w-[21%]">{isBn ? 'স্টক আউট দেখান' : 'Mark Out'}</th>
+                            <th className="py-2 px-2 w-[7%] text-right" />
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {group.rows.map((row) => (
-                            <tr key={row.id} className="hover:bg-[#FFF9EC]/35">
-                              <td className="py-1.5 px-3 text-xs font-extrabold text-slate-900">
-                                {row.size || (isBn ? 'একক' : 'Default')}
-                              </td>
-                              <td className="py-1.5 px-2">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={row.stock}
-                                  onChange={(e) =>
-                                    handleUpdateRow(group.key, row.id, 'stock', e.target.value)
-                                  }
-                                  aria-label={`${group.canonicalLabel} ${row.size} stock`}
-                                  className="w-full h-8 px-2 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
-                                />
-                              </td>
-                              <td className="py-1.5 px-2">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={row.priceOverride}
-                                  onChange={(e) =>
-                                    handleUpdateRow(
-                                      group.key,
-                                      row.id,
-                                      'priceOverride',
-                                      e.target.value
-                                    )
-                                  }
-                                  placeholder={baseProductPrice || (isBn ? 'মূল দাম' : 'Base')}
-                                  aria-label={`${group.canonicalLabel} ${row.size} price`}
-                                  className="w-full h-8 px-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
-                                />
-                              </td>
-                              <td className="py-1.5 px-2">
-                                <input
-                                  type="text"
-                                  value={row.sku}
-                                  onChange={(e) =>
-                                    handleUpdateRow(group.key, row.id, 'sku', e.target.value)
-                                  }
-                                  aria-label={`${group.canonicalLabel} ${row.size} SKU`}
-                                  className="w-full h-8 px-2 text-xs font-mono rounded-lg border border-slate-200 bg-white text-slate-700 focus:outline-none focus:border-[#0F766E]"
-                                />
-                              </td>
-                              <td className="py-1.5 px-2 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveRow(group.key, row.id)}
-                                  aria-label={isBn ? 'ভ্যারিয়েন্ট মুছুন' : 'Remove variant'}
-                                  className="h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer"
-                                >
-                                  <X className="w-4 h-4" />
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
+                          {group.rows.map((row) => {
+                            const isManualOut = Boolean(row.manualOutOfStock);
+                            return (
+                              <tr
+                                key={row.id}
+                                className={
+                                  isManualOut
+                                    ? 'bg-rose-50/45 hover:bg-rose-50/70'
+                                    : 'hover:bg-[#FFF9EC]/35'
+                                }
+                              >
+                                <td className="py-1.5 px-3 text-xs font-extrabold text-slate-900">
+                                  <span className={isManualOut ? 'line-through text-slate-400' : ''}>
+                                    {row.size || (isBn ? 'একক' : 'Default')}
+                                  </span>
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={row.stock}
+                                    placeholder="—"
+                                    onChange={(e) =>
+                                      handleUpdateRow(group.key, row.id, 'stock', e.target.value)
+                                    }
+                                    aria-label={`${group.canonicalLabel} ${row.size} stock`}
+                                    className="w-full h-8 px-2 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 tabular-nums focus:outline-none focus:border-[#0F766E]"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={row.priceOverride}
+                                    onChange={(e) =>
+                                      handleUpdateRow(
+                                        group.key,
+                                        row.id,
+                                        'priceOverride',
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder={baseProductPrice || (isBn ? 'মূল দাম' : 'Base')}
+                                    aria-label={`${group.canonicalLabel} ${row.size} price`}
+                                    className="w-full h-8 px-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <input
+                                    type="text"
+                                    value={row.sku}
+                                    onChange={(e) =>
+                                      handleUpdateRow(group.key, row.id, 'sku', e.target.value)
+                                    }
+                                    aria-label={`${group.canonicalLabel} ${row.size} SKU`}
+                                    className="w-full h-8 px-2 text-xs font-mono rounded-lg border border-slate-200 bg-white text-slate-700 focus:outline-none focus:border-[#0F766E]"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={isManualOut}
+                                    aria-label={`${group.canonicalLabel} ${row.size} ${isBn ? 'স্টক আউট দেখান' : 'Mark out of stock'}`}
+                                    onClick={() =>
+                                      handleToggleRowOutOfStock(group.key, row.id, !isManualOut)
+                                    }
+                                    className={`inline-flex items-center gap-2 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                                      isManualOut
+                                        ? 'bg-rose-50 border-rose-300 text-rose-700'
+                                        : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                                        isManualOut ? 'bg-rose-600' : 'bg-slate-200'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                                          isManualOut ? 'translate-x-3.5' : 'translate-x-0.5'
+                                        }`}
+                                      />
+                                    </span>
+                                    <span className="whitespace-nowrap">
+                                      {isManualOut
+                                        ? isBn
+                                          ? 'স্টক আউট'
+                                          : 'Out'
+                                        : isBn
+                                        ? 'চালু'
+                                        : 'Available'}
+                                    </span>
+                                  </button>
+                                </td>
+                                <td className="py-1.5 px-2 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveRow(group.key, row.id)}
+                                    aria-label={isBn ? 'ভ্যারিয়েন্ট মুছুন' : 'Remove variant'}
+                                    className="h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -982,56 +1063,98 @@ export const CompactVariationMatrix: React.FC<CompactVariationMatrixProps> = ({
                         <span>{isBn ? 'দাম (ঐচ্ছিক)' : 'Price'}</span>
                         <span />
                       </div>
-                      {group.rows.map((row) => (
-                        <div key={row.id} className="px-3 py-2 space-y-1.5">
-                          <div className="grid grid-cols-[44px_1fr_1fr_32px] gap-1.5 items-center">
-                            <span className="text-xs font-extrabold text-slate-900 truncate">
-                              {row.size || (isBn ? 'একক' : 'Std')}
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={row.stock}
-                              onChange={(e) =>
-                                handleUpdateRow(group.key, row.id, 'stock', e.target.value)
-                              }
-                              aria-label={`${group.canonicalLabel} ${row.size} stock`}
-                              className="w-full min-w-0 h-9 px-2 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
-                            />
-                            <input
-                              type="number"
-                              min={0}
-                              value={row.priceOverride}
-                              onChange={(e) =>
-                                handleUpdateRow(group.key, row.id, 'priceOverride', e.target.value)
-                              }
-                              placeholder={baseProductPrice || (isBn ? 'মূল দাম' : 'Base')}
-                              aria-label={`${group.canonicalLabel} ${row.size} price`}
-                              className="w-full min-w-0 h-9 px-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveRow(group.key, row.id)}
-                              aria-label={isBn ? 'ভ্যারিয়েন্ট মুছুন' : 'Remove variant'}
-                              className="h-9 w-8 rounded-lg text-slate-400 hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
+                      {group.rows.map((row) => {
+                        const isManualOut = Boolean(row.manualOutOfStock);
+                        return (
+                          <div
+                            key={row.id}
+                            className={`px-3 py-2 space-y-1.5 ${isManualOut ? 'bg-rose-50/45' : ''}`}
+                          >
+                            <div className="grid grid-cols-[44px_1fr_1fr_32px] gap-1.5 items-center">
+                              <span
+                                className={`text-xs font-extrabold truncate ${
+                                  isManualOut ? 'line-through text-slate-400' : 'text-slate-900'
+                                }`}
+                              >
+                                {row.size || (isBn ? 'একক' : 'Std')}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={row.stock}
+                                placeholder="—"
+                                onChange={(e) =>
+                                  handleUpdateRow(group.key, row.id, 'stock', e.target.value)
+                                }
+                                aria-label={`${group.canonicalLabel} ${row.size} stock`}
+                                className="w-full min-w-0 h-9 px-2 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 tabular-nums focus:outline-none focus:border-[#0F766E]"
+                              />
+                              <input
+                                type="number"
+                                min={0}
+                                value={row.priceOverride}
+                                onChange={(e) =>
+                                  handleUpdateRow(group.key, row.id, 'priceOverride', e.target.value)
+                                }
+                                placeholder={baseProductPrice || (isBn ? 'মূল দাম' : 'Base')}
+                                aria-label={`${group.canonicalLabel} ${row.size} price`}
+                                className="w-full min-w-0 h-9 px-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveRow(group.key, row.id)}
+                                aria-label={isBn ? 'ভ্যারিয়েন্ট মুছুন' : 'Remove variant'}
+                                className="h-9 w-8 rounded-lg text-slate-400 hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pl-[50px] pr-1">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <span className="text-[10px] font-bold text-slate-400 shrink-0">SKU</span>
+                                <input
+                                  type="text"
+                                  value={row.sku}
+                                  onChange={(e) =>
+                                    handleUpdateRow(group.key, row.id, 'sku', e.target.value)
+                                  }
+                                  aria-label={`${group.canonicalLabel} ${row.size} SKU`}
+                                  className="w-full min-w-0 h-7 px-2 text-[11px] font-mono rounded-md border border-slate-200/80 bg-[#FAF8F2]/60 text-slate-700 focus:outline-none focus:border-[#0F766E] focus:bg-white"
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isManualOut}
+                                aria-label={`${group.canonicalLabel} ${row.size} ${isBn ? 'স্টক আউট দেখান' : 'Mark out of stock'}`}
+                                onClick={() =>
+                                  handleToggleRowOutOfStock(group.key, row.id, !isManualOut)
+                                }
+                                className={`shrink-0 inline-flex items-center gap-1.5 px-2 h-7 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                                  isManualOut
+                                    ? 'bg-rose-50 border-rose-300 text-rose-700'
+                                    : 'bg-white border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                <span
+                                  className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+                                    isManualOut ? 'bg-rose-600' : 'bg-slate-200'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                      isManualOut ? 'translate-x-3' : 'translate-x-0.5'
+                                    }`}
+                                  />
+                                </span>
+                                <span className="whitespace-nowrap">
+                                  {isBn ? 'স্টক আউট' : 'Out'}
+                                </span>
+                              </button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5 pl-[50px] pr-[38px]">
-                            <span className="text-[10px] font-bold text-slate-400 shrink-0">SKU</span>
-                            <input
-                              type="text"
-                              value={row.sku}
-                              onChange={(e) =>
-                                handleUpdateRow(group.key, row.id, 'sku', e.target.value)
-                              }
-                              aria-label={`${group.canonicalLabel} ${row.size} SKU`}
-                              className="w-full min-w-0 h-7 px-2 text-[11px] font-mono rounded-md border border-slate-200/80 bg-[#FAF8F2]/60 text-slate-700 focus:outline-none focus:border-[#0F766E] focus:bg-white"
-                            />
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </>
                 ) : (

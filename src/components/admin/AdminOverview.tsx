@@ -1716,8 +1716,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                 onClick={handleTriggerCreateOrder}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-extrabold transition-colors cursor-pointer shrink-0"
               >
-                <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>{isBn ? '+ অর্ডার তৈরি' : '+ Create Order'}</span>
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                <span>{isBn ? 'অর্ডার তৈরি' : 'Create Order'}</span>
               </button>
             )}
 

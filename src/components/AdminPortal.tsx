@@ -217,7 +217,7 @@ import {
   getEffectiveRolePermissions,
 } from '../lib/permissions';
 import { subscribeToRolePermissions } from '../lib/rolePermissionsStore';
-import type { StockAdjustmentPayload } from './admin/AdminInventory';
+import type { StockAdjustmentPayload, InventoryBulkExecutionPayload } from './admin/AdminInventory';
 import {
   triggerLowStockAlertIfCrossed,
   type ReturnStockDisposition,
@@ -2941,12 +2941,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
     }
 
+    const baseVariantsForUpdate = details?.variants ?? prod.variants;
+    const verifiedVariantsForUpdate =
+      details?.markVerified && Array.isArray(baseVariantsForUpdate) && baseVariantsForUpdate.length > 0
+        ? baseVariantsForUpdate.map((v) => ({
+            ...v,
+            stockVerified: true,
+            stockVerifiedAt: nowISO,
+          }))
+        : details?.variants;
+
     const updatedProduct: Product = reconcileProductStockFields({
       ...prod,
       stock: newStock,
       lastStockUpdatedAt: nowISO,
       updatedAt: nowISO,
-      ...(details?.variants ? { variants: details.variants } : {}),
+      ...(verifiedVariantsForUpdate ? { variants: verifiedVariantsForUpdate } : {}),
       ...(details?.markVerified
         ? {
             stockVerified: true,
@@ -2972,7 +2982,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         : {}),
     });
 
-    onUpdateProduct(updatedProduct);
+    await onUpdateProduct(updatedProduct);
 
     // N3: If a Returned order is routed to Damage from the Adjust Stock drawer,
     // persist the return disposition so it cannot be double-counted or re-routed.
@@ -3099,6 +3109,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       prod.sku || prod.id,
       `${effectiveDelta > 0 ? '+' : ''}${effectiveDelta} units for ${prod.name} (${prod.sku}). Stock: ${prevStock} → ${newStock}. Reason: ${reason}${details?.supplierName ? ` | Supplier: ${details.supplierName}` : ''}`,
       { productId: prod.id }
+    );
+  };
+
+  // Bulk Inventory Update Handler (persists each product + writes per-product Stock History log with staff & reason)
+  const handleBulkInventoryUpdate = async (payload: InventoryBulkExecutionPayload) => {
+    if (!payload?.items || payload.items.length === 0) return;
+    const staffId = currentStaff?.id || 'staff-root';
+    const staffName = currentStaff?.name || 'Admin';
+    const createdLogs: StockLog[] = [];
+
+    for (const item of payload.items) {
+      const reconciled = reconcileProductStockFields(item.nextProduct);
+      await onUpdateProduct(reconciled);
+      const entry = await logStockAdjustmentToDB({
+        productId: reconciled.id,
+        productName: reconciled.name,
+        sku: reconciled.sku,
+        movementType: item.log.movementType,
+        staffId,
+        staffName,
+        staffRole: activeRole,
+        previousStock: item.log.previousStock,
+        newStock: item.log.newStock,
+        quantityChanged: item.log.quantityChanged,
+        reason: item.log.reason,
+        supplierId: item.log.supplierId,
+        supplierName: item.log.supplierName,
+        isVerification: Boolean(item.log.isVerification),
+      });
+      createdLogs.push(entry);
+    }
+
+    setStockLogs((prev) => {
+      const createdIds = new Set(createdLogs.map((l) => l.id));
+      const next = [...createdLogs, ...prev.filter((l) => !createdIds.has(l.id))];
+      adminDataCache.invalidateCollection(cacheScope, 'stockLogs');
+      adminDataCache.set(cacheScope, 'stockLogs', next, 60_000);
+      return next;
+    });
+    adminDataCache.invalidateCollection(cacheScope, 'products');
+
+    recordAuditLog(
+      payload.auditAction,
+      'Inventory',
+      `${payload.items.length} products`,
+      `${payload.actionLabel} by ${staffName}`,
+      { entityType: 'inventory', after: { count: payload.items.length } }
     );
   };
 
@@ -3592,9 +3649,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const openSupplierInTab = useCallback(
-    (supplierId: string) => {
-      if (!supplierId) return;
-      setTargetSupplierIdToOpen(supplierId);
+    (supplierId?: string) => {
+      setTargetSupplierIdToOpen(supplierId ? supplierId : null);
       navigateAdminTab('dropshipping');
     },
     [navigateAdminTab]
@@ -4875,7 +4931,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               orders={orders}
               stockLogs={stockLogs}
               suppliers={suppliers}
+              categories={categories}
               onAdjustStock={handleAdjustStock}
+              onBulkUpdateProducts={handleBulkInventoryUpdate}
               currentRole={activeRole}
               currentStaff={currentStaff}
               lowStockThreshold={settings.lowStockThreshold ?? 5}

@@ -267,8 +267,8 @@ export const DealerDashboardView: React.FC<DealerDashboardViewProps> = ({
                 onClick={() => onOpenNewTransaction()}
                 className="min-h-[40px] px-4 py-2 rounded-xl border border-dashed border-[#0F766E]/45 bg-[#0F766E]/5 hover:bg-[#0F766E]/10 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>+ প্রথম লেনদেন যোগ করুন</span>
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                <span>প্রথম লেনদেন যোগ করুন</span>
               </button>
             </div>
           ) : (
@@ -399,8 +399,8 @@ export const DealerDashboardView: React.FC<DealerDashboardViewProps> = ({
                 onClick={() => onOpenNewTransaction()}
                 className="min-h-[40px] px-4 py-2 rounded-xl border border-dashed border-[#0F766E]/45 bg-[#0F766E]/5 text-[#0F766E] hover:bg-[#0F766E]/10 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>+ নতুন ক্রয় যোগ করুন</span>
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                <span>নতুন ক্রয় যোগ করুন</span>
               </button>
             </div>
           ) : (
@@ -483,8 +483,8 @@ export const DealerDashboardView: React.FC<DealerDashboardViewProps> = ({
                 onClick={() => onOpenNewTransaction()}
                 className="min-h-[40px] px-4 py-2 rounded-xl border border-dashed border-[#0F766E]/45 bg-[#0F766E]/5 text-[#0F766E] hover:bg-[#0F766E]/10 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>+ প্রথম লেনদেন যোগ করুন</span>
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                <span>প্রথম লেনদেন যোগ করুন</span>
               </button>
             </div>
           ) : (
@@ -792,8 +792,8 @@ export const DealerDashboardView: React.FC<DealerDashboardViewProps> = ({
                 onClick={() => onOpenNewTransaction()}
                 className="min-h-[40px] px-4 py-2 rounded-xl border border-dashed border-[#0F766E]/45 bg-[#0F766E]/5 hover:bg-[#0F766E]/10 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>+ প্রথম লেনদেন যোগ করুন</span>
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                <span>প্রথম লেনদেন যোগ করুন</span>
               </button>
             </div>
           ) : (

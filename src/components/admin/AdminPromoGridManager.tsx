@@ -788,8 +788,8 @@ export const AdminPromoGridManager: React.FC<AdminPromoGridManagerProps> = ({
             onClick={handleAddCard}
             className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[#F2A007] hover:bg-[#D98F06] text-[#1B1B1B] text-xs font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ নতুন কার্ড</span>
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+            <span>নতুন কার্ড</span>
           </button>
         </div>
 

@@ -1428,8 +1428,8 @@ export const AdminGmailAlerts: React.FC<AdminGmailAlertsProps> = ({
                 }}
                 className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
               >
-                <Plus className="w-4 h-4" />
-                <span>+ নতুন টেমপ্লেট</span>
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+                <span>নতুন টেমপ্লেট</span>
               </button>
             </div>
           </div>

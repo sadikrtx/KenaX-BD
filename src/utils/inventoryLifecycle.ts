@@ -10,7 +10,12 @@ import {
   resolveProductThreshold,
 } from './inventoryEngine';
 import { findMatchingVariantIndexForOrderItem } from './variantSystem';
-import { reconcileProductStockFields } from './stockUtils';
+import {
+  areAllVariantsUntracked,
+  isProductStockUntracked,
+  isVariantStockTracked,
+  reconcileProductStockFields,
+} from './stockUtils';
 
 // ============================================================================
 // N3: Pure Order -> Stock Lifecycle Transition Engine (Idempotent, Zero Double Counting)
@@ -66,6 +71,7 @@ function applyQuantityDeltaToProduct(
   newStock: number;
   variantId?: string;
   variantName?: string;
+  skippedUntracked?: boolean;
 } {
   const variants = Array.isArray(product.variants) ? [...product.variants] : [];
   const prevTotal = getEffectivePhysicalStock(product);
@@ -74,9 +80,23 @@ function applyQuantityDeltaToProduct(
     const idx = findMatchingVariantIndexForOrderItem(variants, item);
     if (idx !== -1) {
       const target = variants[idx];
-      const nextVarStock = Math.max(0, (Number(target.stock) || 0) + delta);
+      // Untracked variation (`stock: null/undefined`) is NEVER decremented or turned into 0.
+      if (!isVariantStockTracked(target)) {
+        return {
+          updatedProduct: product,
+          previousStock: prevTotal,
+          newStock: prevTotal,
+          variantId: target.id,
+          variantName: target.name,
+          skippedUntracked: true,
+        };
+      }
+      const nextVarStock = Math.max(0, Math.round(target.stock as number) + delta);
       variants[idx] = { ...target, stock: nextVarStock };
-      const nextTotal = variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0);
+      const nextTotal = variants.reduce(
+        (sum, v) => sum + (isVariantStockTracked(v) ? Math.max(0, Math.round(v.stock as number)) : 0),
+        0
+      );
       const reconciled = reconcileProductStockFields({
         ...product,
         variants,
@@ -92,6 +112,23 @@ function applyQuantityDeltaToProduct(
         variantName: target.name,
       };
     }
+    if (areAllVariantsUntracked(product)) {
+      return {
+        updatedProduct: product,
+        previousStock: prevTotal,
+        newStock: prevTotal,
+        skippedUntracked: true,
+      };
+    }
+  }
+
+  if (isProductStockUntracked(product)) {
+    return {
+      updatedProduct: product,
+      previousStock: prevTotal,
+      newStock: prevTotal,
+      skippedUntracked: true,
+    };
   }
 
   const nextStock = Math.max(0, prevTotal + delta);
@@ -167,6 +204,7 @@ export function applyOrderPlacementStockDeduction(params: {
     const qty = Math.max(1, item.quantity);
     const prevStock = getEffectivePhysicalStock(matched);
     const applied = applyQuantityDeltaToProduct(matched, -qty, item, nowISO);
+    if (applied.skippedUntracked) continue;
     workingProducts.set(matched.id, applied.updatedProduct);
     touchedProductIds.add(matched.id);
 
@@ -188,7 +226,7 @@ export function applyOrderPlacementStockDeduction(params: {
     });
 
     const { threshold } = resolveProductThreshold(applied.updatedProduct);
-    if (!isUnverifiedStock(applied.updatedProduct)) {
+    if (!isUnverifiedStock(applied.updatedProduct) && !isProductStockUntracked(applied.updatedProduct)) {
       const prevStatus = classifyStockStatus(prevStock, threshold, false);
       const nextStatusClass = classifyStockStatus(applied.newStock, threshold, false);
       if (
@@ -294,6 +332,7 @@ export function evaluateOrderStockTransition(params: {
       const prevAvail = Math.max(0, getEffectivePhysicalStock(matched) - prevReserved);
 
       const applied = applyQuantityDeltaToProduct(matched, -qty, item, nowISO);
+      if (applied.skippedUntracked) continue;
       workingProducts.set(matched.id, applied.updatedProduct);
       touchedProductIds.add(matched.id);
 
@@ -319,7 +358,7 @@ export function evaluateOrderStockTransition(params: {
       const nextReserved = Math.max(0, prevReserved - qty);
       const nextAvail = Math.max(0, applied.newStock - nextReserved);
       const { threshold } = resolveProductThreshold(applied.updatedProduct);
-      if (!isUnverifiedStock(applied.updatedProduct)) {
+      if (!isUnverifiedStock(applied.updatedProduct) && !isProductStockUntracked(applied.updatedProduct)) {
         const prevStatus = classifyStockStatus(prevAvail, threshold, false);
         const nextStatusClass = classifyStockStatus(nextAvail, threshold, false);
         if (
@@ -442,6 +481,7 @@ export function evaluateOrderStockTransition(params: {
           if (!matched) continue;
           const qty = Math.max(1, item.quantity);
           const applied = applyQuantityDeltaToProduct(matched, +qty, item, nowISO);
+          if (applied.skippedUntracked) continue;
           workingProducts.set(matched.id, applied.updatedProduct);
           touchedProductIds.add(matched.id);
 
@@ -487,6 +527,7 @@ export function evaluateOrderStockTransition(params: {
         if (!matched) continue;
         const qty = Math.max(1, item.quantity);
         const applied = applyQuantityDeltaToProduct(matched, +qty, item, nowISO);
+        if (applied.skippedUntracked) continue;
         workingProducts.set(matched.id, applied.updatedProduct);
         touchedProductIds.add(matched.id);
 
@@ -549,8 +590,8 @@ export async function triggerLowStockAlertIfCrossed(params: {
 }): Promise<LowStockAlertResult> {
   const { product, previousAvailable, newAvailable, threshold, actorName, actorRole } = params;
 
-  if (isUnverifiedStock(product)) {
-    return { triggered: false, notificationCreated: false, whatsappDispatched: false, reason: 'unverified_stock' };
+  if (isUnverifiedStock(product) || isProductStockUntracked(product)) {
+    return { triggered: false, notificationCreated: false, whatsappDispatched: false, reason: 'untracked_or_unverified_stock' };
   }
 
   const prevStatus = classifyStockStatus(previousAvailable, threshold, false);

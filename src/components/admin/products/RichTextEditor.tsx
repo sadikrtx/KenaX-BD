@@ -95,7 +95,8 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   allowMediaInsert = false,
 }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
-  const lastEmittedRef = useRef<string>(value || '');
+  // Start as null so the very first mount ALWAYS hydrates `el.innerHTML` from `value`
+  const lastEmittedRef = useRef<string | null>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const descImageInputRef = useRef<HTMLInputElement | null>(null);
   const descVideoInputRef = useRef<HTMLInputElement | null>(null);
@@ -183,13 +184,21 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     });
   };
 
-  // Sync external value changes (initial load, draft restore, product switch)
+  // Sync external value changes (initial mount, edit load, draft restore, product switch)
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
-    if (value !== lastEmittedRef.current && el.innerHTML !== value) {
-      el.innerHTML = value || '';
-      lastEmittedRef.current = value || '';
+    const nextVal = value || '';
+    const isInitialHydration = lastEmittedRef.current === null;
+    const domEmptyWhileValueExists =
+      nextVal.trim().length > 0 && el.innerHTML.trim().length === 0;
+    if (
+      isInitialHydration ||
+      domEmptyWhileValueExists ||
+      (nextVal !== lastEmittedRef.current && el.innerHTML !== nextVal)
+    ) {
+      el.innerHTML = nextVal;
+      lastEmittedRef.current = nextVal;
       hydrateMediaNodesInEditor();
     }
   }, [value]);
@@ -228,7 +237,18 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const emitSanitized = () => {
     const el = editorRef.current;
     if (!el) return;
+    // Never emit empty before initial hydration has run on an existing non-empty value
+    if (lastEmittedRef.current === null && (value || '').trim().length > 0 && el.innerHTML.trim().length === 0) {
+      el.innerHTML = value || '';
+      lastEmittedRef.current = value || '';
+      hydrateMediaNodesInEditor();
+      return;
+    }
     const clean = sanitizeRichHtml(el.innerHTML);
+    // Avoid falsely marking the form dirty/touched on no-op blur or click
+    if (lastEmittedRef.current !== null && clean === lastEmittedRef.current) {
+      return;
+    }
     lastEmittedRef.current = clean;
     onChange(clean);
   };

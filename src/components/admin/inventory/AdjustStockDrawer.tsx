@@ -19,6 +19,7 @@ import {
   UnifiedSupplierOption,
   extractProductVariantOptions,
   formatInvNumber,
+  formatStockChangeSummary,
   getEffectivePhysicalStock,
   getNormalizedOrderItems,
   isUnverifiedStock,
@@ -248,7 +249,7 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
       id: `var-${Date.now()}-${idx}`,
       name: label,
       sku: `${baseSku}-V${idx + 1}`,
-      stock: idx === 0 ? currentPhysical : 0,
+      stock: null,
     }));
     setVariantDrafts(initialList);
     setUseVariantMode(true);
@@ -264,7 +265,7 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
         id: `var-${Date.now()}-${prev.length + 1}`,
         name: clean,
         sku: `${baseSku}-V${prev.length + 1}`,
-        stock: 0,
+        stock: null,
       },
     ]);
     setNewVariantName('');
@@ -360,22 +361,31 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
     let cleanVariants: ProductVariant[] | undefined;
 
     if (useVariantMode) {
+      const nowVerifiedIso = new Date().toISOString();
       cleanVariants = variantDrafts.map((v) => ({
         ...v,
-        stock: Math.max(0, Math.round(Number(v.stock) || 0)),
+        stock:
+          typeof v.stock === 'number' && Number.isFinite(v.stock)
+            ? Math.max(0, Math.round(v.stock))
+            : null,
+        ...(isVerifyMode ? { stockVerified: true, stockVerifiedAt: nowVerifiedIso } : {}),
       }));
       const prevMap = new Map<string, number>();
-      (product.variants || []).forEach((v) => prevMap.set(v.id, Number(v.stock) || 0));
+      (product.variants || []).forEach((v) =>
+        prevMap.set(v.id, typeof v.stock === 'number' && Number.isFinite(v.stock) ? v.stock : 0)
+      );
 
       variantChanges = cleanVariants
+        .filter((v) => typeof v.stock === 'number' && Number.isFinite(v.stock))
         .map((v) => {
           const prev = prevMap.has(v.id) ? prevMap.get(v.id)! : 0;
+          const nextNum = v.stock as number;
           return {
             variantId: v.id,
             variantName: v.name,
             previousStock: prev,
-            newStock: v.stock,
-            changeAmount: v.stock - prev,
+            newStock: nextNum,
+            changeAmount: nextNum - prev,
           };
         })
         .filter((vc) => vc.changeAmount !== 0 || isVerifyMode);
@@ -624,14 +634,21 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
                       <input
                         type="number"
                         min={0}
-                        value={variant.stock}
+                        placeholder="—"
+                        value={
+                          typeof variant.stock === 'number' && Number.isFinite(variant.stock)
+                            ? variant.stock
+                            : ''
+                        }
                         onChange={(e) => {
-                          const val = Math.max(0, Math.round(Number(e.target.value) || 0));
+                          const raw = e.target.value.trim();
+                          const val =
+                            raw === '' ? null : Math.max(0, Math.round(Number(raw) || 0));
                           setVariantDrafts((prev) =>
                             prev.map((item, i) => (i === idx ? { ...item, stock: val } : item))
                           );
                         }}
-                        className="w-24 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-right font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-white focus:border-[#0F766E] focus:outline-hidden"
+                        className="w-24 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-right font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-hidden"
                       />
                     </div>
                   ))}
@@ -672,7 +689,7 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
                     : 'Units to Deduct'}
                 </label>
 
-                <div className="flex items-center gap-2">
+                <div className="space-y-2">
                   <input
                     ref={qtyInputRef}
                     type="number"
@@ -686,22 +703,26 @@ export const AdjustStockDrawer: React.FC<AdjustStockDrawerProps> = ({
                       }
                       setErrorMsg('');
                     }}
-                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white focus:border-[#0F766E] focus:outline-hidden"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white focus:border-[#0F766E] focus:outline-hidden"
                   />
-                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-xs font-mono tabular-nums font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                    {formatInvNumber(currentPhysical, isBn)} → {formatInvNumber(previewNewStock, isBn)}
-                    <span
-                      className={`ml-1.5 ${
-                        previewDiff > 0
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : previewDiff < 0
-                          ? 'text-rose-700 dark:text-rose-400'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      ({previewDiff > 0 ? `+${formatInvNumber(previewDiff, isBn)}` : formatInvNumber(previewDiff, isBn)})
-                    </span>
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-xs font-mono tabular-nums font-bold flex flex-wrap items-center justify-between gap-1.5 ${
+                      previewDiff > 0
+                        ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                        : previewDiff < 0
+                        ? 'border-rose-200 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <span>{formatStockChangeSummary(currentPhysical, previewNewStock, isBn)}</span>
                   </div>
+                  {activeTypeConfig.direction === 'exact' && (
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {isBn
+                        ? 'আপনি যে সংখ্যাটি লিখবেন সেটিই চূড়ান্ত স্টক হিসেবে সেভ হবে (যেকোনো সংখ্যা: ৯৯৯, ২০০০, ২০০০০)।'
+                        : 'The number you enter will be saved as the exact final stock (any number: 999, 2000, 20000).'}
+                    </p>
+                  )}
                 </div>
               </div>
             )}

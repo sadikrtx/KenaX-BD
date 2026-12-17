@@ -48,11 +48,9 @@ import { Review } from '../types';
 import { uploadCustomerReviewPhoto, resolveGoogleDriveUrl, getDriveDirectImageUrl, handleImageErrorFallback } from '../lib/googleDriveService';
 import { ProductVideoPlayer } from './ProductVideoPlayer';
 import {
-  formatInsufficientStockMessage,
+  formatStorefrontUnavailableMessage,
   getProductStockStatus,
-  getProductTotalStock,
   getStockStatusInfo,
-  isPlaceholderStock999,
 } from '../utils/stockUtils';
 import { emitStorefrontToast } from './ProductCard';
 import { isGibberishOrEmptyText } from '../utils/catalogueSanitizer';
@@ -304,7 +302,8 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     allRequiredAxesSelected,
     effectivePrice: activeUnitPrice,
     effectiveOriginalPrice: activeOriginalPrice,
-    effectiveStock: activeStock,
+    effectiveTrackedStock,
+    isMatchedVariantUnavailable,
     effectiveSku: resolvedVariantSku,
   } = variantEval;
 
@@ -313,33 +312,24 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   const selectedColor = selectedColorAxis ? selectedAxes[selectedColorAxis.typeName] || '' : '';
   const selectedSize = selectedSizeAxis ? selectedAxes[selectedSizeAxis.typeName] || '' : '';
 
-  const isUnverifiedStock999 = useMemo(() => isPlaceholderStock999(product), [product]);
+  // Tracked stock cap (`null` when untracked or pre-order; `0` when manually stock-out or tracked at 0).
+  // Customers never see raw stock numbers anywhere on the storefront.
+  const effectiveTrackedCap = useMemo<number | null>(() => {
+    if (product?.isPreOrder) return null;
+    return effectiveTrackedStock;
+  }, [product?.isPreOrder, effectiveTrackedStock]);
 
-  // Single source of truth for real available stock cap (Admin === Storefront):
-  // - Placeholder 999 stock stays buyable on the storefront (flagged in Admin only)
-  // - Products with explicit variant rows use the matched variant's stock
-  // - Products without explicit variant rows use product total stock
-  const effectiveMaxStock = useMemo(() => {
-    if (axes.length > 0 && normalizedVariants.length > 0 && allRequiredAxesSelected) {
-      return Math.max(0, Number(matchedVariant ? matchedVariant.stock ?? activeStock : 0));
-    }
-    const raw = axes.length > 0 ? activeStock : getProductTotalStock(product);
-    return Math.max(0, Number(raw ?? getProductTotalStock(product) ?? 0));
-  }, [
-    axes.length,
-    normalizedVariants.length,
-    allRequiredAxesSelected,
-    matchedVariant,
-    activeStock,
-    product,
-  ]);
-
-  // Keep quantity clamped whenever the active variant or stock changes
+  // Keep quantity clamped ONLY when stock is explicitly tracked (> 0)
   useEffect(() => {
-    if (!product?.isPreOrder && effectiveMaxStock > 0 && quantity > effectiveMaxStock) {
-      setQuantity(effectiveMaxStock);
+    if (
+      !product?.isPreOrder &&
+      effectiveTrackedCap !== null &&
+      effectiveTrackedCap > 0 &&
+      quantity > effectiveTrackedCap
+    ) {
+      setQuantity(effectiveTrackedCap);
     }
-  }, [product?.isPreOrder, effectiveMaxStock, quantity]);
+  }, [product?.isPreOrder, effectiveTrackedCap, quantity]);
 
   const computedDiscountPct = useMemo(
     () => computeProductDiscountPercent(activeUnitPrice, activeOriginalPrice),
@@ -985,26 +975,19 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
     if (!product.isPreOrder) {
       if (
-        normalizedVariants.length > 0 &&
-        allRequiredAxesSelected &&
-        (!matchedVariant || effectiveMaxStock <= 0)
+        isMatchedVariantUnavailable ||
+        (normalizedVariants.length > 0 && allRequiredAxesSelected && !matchedVariant) ||
+        (effectiveTrackedCap !== null && effectiveTrackedCap <= 0)
       ) {
-        const msg = 'স্টকে নেই';
+        const msg = formatStorefrontUnavailableMessage(true);
         setVariationError(msg);
         emitStorefrontToast(msg);
         return false;
       }
 
-      if (effectiveMaxStock <= 0) {
-        const msg = 'স্টকে নেই';
-        setVariationError(msg);
-        emitStorefrontToast(msg);
-        return false;
-      }
-
-      if (quantity > effectiveMaxStock) {
-        setQuantity(effectiveMaxStock);
-        const msg = formatInsufficientStockMessage(effectiveMaxStock);
+      if (effectiveTrackedCap !== null && quantity > effectiveTrackedCap) {
+        setQuantity(effectiveTrackedCap);
+        const msg = formatStorefrontUnavailableMessage(false);
         setVariationError(msg);
         emitStorefrontToast(msg);
         return false;
@@ -1364,16 +1347,15 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   const productStockStatus = getProductStockStatus(product);
   const isVariantUnavailable =
     !isPreOrder &&
-    normalizedVariants.length > 0 &&
-    allRequiredAxesSelected &&
-    (!matchedVariant || effectiveMaxStock <= 0);
+    (isMatchedVariantUnavailable ||
+      (normalizedVariants.length > 0 && allRequiredAxesSelected && !matchedVariant));
   const effectiveStockStatus = isPreOrder
     ? 'in_stock'
     : productStockStatus === 'upcoming'
     ? 'upcoming'
-    : effectiveMaxStock > 0 && !isVariantUnavailable
-    ? 'in_stock'
-    : 'out_of_stock';
+    : isVariantUnavailable
+    ? 'out_of_stock'
+    : 'in_stock';
   const stockStatusInfo = getStockStatusInfo(effectiveStockStatus);
   const isOrderUnavailable = !isPreOrder && effectiveStockStatus !== 'in_stock';
   const effectiveZoomScale = enableImageZoom ? Math.max(isZooming ? 2.2 : 1, touchZoomScale) : 1;
@@ -2535,7 +2517,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 disabled={outOfStock && activeVal !== displayVal}
                               >
                                 {visibleLabel}
-                                {outOfStock ? ` (${t('স্টকে নেই', 'Out')})` : ''}
+                                {outOfStock ? ` (${t('স্টক আউট', 'Out')})` : ''}
                               </option>
                             );
                           })}
@@ -2619,7 +2601,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 </span>
                                 {outOfStock && (
                                   <span className="text-[9px] font-bold text-[#B91C1C]">
-                                    {t('স্টকে নেই', 'Out')}
+                                    {t('স্টক আউট', 'Out')}
                                   </span>
                                 )}
                               </button>
@@ -2657,7 +2639,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                                 </span>
                                 {outOfStock && (
                                   <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-[#B91C1C]">
-                                    {t('স্টকে নেই', 'Out')}
+                                    {t('স্টক আউট', 'Out')}
                                   </span>
                                 )}
                               </button>
@@ -2696,23 +2678,39 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                               setQuantity((prev) => prev + 1);
                               return;
                             }
-                            if (effectiveMaxStock <= 0) {
-                              setVariationError('স্টকে নেই');
-                              emitStorefrontToast('স্টকে নেই');
+                            if (
+                              isVariantUnavailable ||
+                              (effectiveTrackedCap !== null && effectiveTrackedCap <= 0)
+                            ) {
+                              const msg = formatStorefrontUnavailableMessage(true);
+                              setVariationError(msg);
+                              emitStorefrontToast(msg);
                               return;
                             }
-                            if (quantity >= effectiveMaxStock) {
-                              const msg = formatInsufficientStockMessage(effectiveMaxStock);
+                            if (effectiveTrackedCap !== null && quantity >= effectiveTrackedCap) {
+                              const msg = formatStorefrontUnavailableMessage(false);
                               setVariationError(msg);
                               emitStorefrontToast(msg);
                               return;
                             }
                             setVariationError(null);
-                            setQuantity((prev) => Math.min(effectiveMaxStock, prev + 1));
+                            setQuantity((prev) =>
+                              effectiveTrackedCap !== null
+                                ? Math.min(effectiveTrackedCap, prev + 1)
+                                : prev + 1
+                            );
                           }}
-                          aria-disabled={!isPreOrder && (effectiveMaxStock <= 0 || quantity >= effectiveMaxStock)}
+                          aria-disabled={
+                            !isPreOrder &&
+                            (isVariantUnavailable ||
+                              (effectiveTrackedCap !== null &&
+                                (effectiveTrackedCap <= 0 || quantity >= effectiveTrackedCap)))
+                          }
                           className={`w-8 h-8 flex items-center justify-center text-[#1B1B1B] hover:bg-white rounded-lg font-bold text-sm transition-colors ${
-                            !isPreOrder && (effectiveMaxStock <= 0 || quantity >= effectiveMaxStock)
+                            !isPreOrder &&
+                            (isVariantUnavailable ||
+                              (effectiveTrackedCap !== null &&
+                                (effectiveTrackedCap <= 0 || quantity >= effectiveTrackedCap)))
                               ? 'opacity-40 cursor-not-allowed'
                               : 'cursor-pointer'
                           }`}
@@ -2721,61 +2719,42 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                           +
                         </button>
                       </div>
-                      {(axes.length === 0 || allRequiredAxesSelected) &&
-                        (isPreOrder || stockDisplayMode !== 'hide') && (
-                          <span
-                            data-testid="product-stock-badge"
-                            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                              isPreOrder
-                                ? 'px-2.5 py-1 rounded-lg bg-[#F2A007] text-[#1B1B1B] font-bold'
-                                : effectiveStockStatus === 'in_stock'
-                                ? 'text-[#1E7A46]'
-                                : effectiveStockStatus === 'upcoming'
-                                ? 'text-[#B45309]'
-                                : 'text-[#B91C1C]'
-                            }`}
-                          >
-                            {isPreOrder ? (
-                              <Clock className="w-3.5 h-3.5 shrink-0" />
-                            ) : effectiveStockStatus === 'in_stock' ? (
-                              <CheckCircle className="w-3.5 h-3.5 shrink-0" />
-                            ) : effectiveStockStatus === 'upcoming' ? (
-                              <Clock className="w-3.5 h-3.5 shrink-0" />
-                            ) : (
-                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                            )}
-                            <span>
-                              {isPreOrder
-                                ? 'প্রি অর্ডার চলছে'
-                                : effectiveStockStatus === 'in_stock'
-                                ? stockDisplayMode === 'in_stock_only' || isUnverifiedStock999
-                                  ? t('ইন স্টক', 'In Stock')
-                                  : t(
-                                      `ইন স্টক: ${toBanglaDigits(effectiveMaxStock)}টি`,
-                                      `In Stock: ${effectiveMaxStock}`
-                                    )
-                                : effectiveStockStatus === 'upcoming'
-                                ? language === 'bn'
-                                  ? stockStatusInfo.labelBn
-                                  : stockStatusInfo.labelEn
-                                : t('স্টকে নেই', 'Out of stock')}
-                            </span>
-                          </span>
-                        )}
-                    </div>
-                    {showLowStockUrgency &&
-                      !isPreOrder &&
-                      !isUnverifiedStock999 &&
-                      effectiveMaxStock > 0 &&
-                      effectiveMaxStock <= lowStockThreshold &&
-                      (axes.length === 0 || allRequiredAxesSelected) && (
-                        <p
-                          data-testid="product-low-stock-urgency"
-                          className="text-xs font-bold text-[#B45309] mt-1.5"
+                      {(axes.length === 0 || allRequiredAxesSelected) && (
+                        <span
+                          data-testid="product-stock-badge"
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                            isPreOrder
+                              ? 'px-2.5 py-1 rounded-lg bg-[#F2A007] text-[#1B1B1B] font-bold'
+                              : effectiveStockStatus === 'upcoming'
+                              ? 'text-[#B45309]'
+                              : effectiveStockStatus === 'out_of_stock'
+                              ? 'text-[#B91C1C]'
+                              : 'text-[#0E6B5C]'
+                          }`}
                         >
-                          {t(`মাত্র ${toBanglaDigits(effectiveMaxStock)}টি বাকি`, `Only ${effectiveMaxStock} left`)}
-                        </p>
+                          {isPreOrder ? (
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                          ) : effectiveStockStatus === 'upcoming' ? (
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                          ) : effectiveStockStatus === 'out_of_stock' ? (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>
+                            {isPreOrder
+                              ? 'প্রি অর্ডার চলছে'
+                              : effectiveStockStatus === 'upcoming'
+                              ? language === 'bn'
+                                ? stockStatusInfo.labelBn
+                                : stockStatusInfo.labelEn
+                              : effectiveStockStatus === 'out_of_stock'
+                              ? t('স্টক আউট', 'Out of Stock')
+                              : t('ইন স্টক', 'In Stock')}
+                          </span>
+                        </span>
                       )}
+                    </div>
                   </div>
                 </div>
 
@@ -2804,7 +2783,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                         className="flex-1 py-3 sm:py-3.5 px-5 sm:px-6 rounded-xl bg-[#FAF6F0] text-[#9A968F] font-semibold text-sm flex items-center justify-center gap-2 border border-[#EDE7DD] cursor-not-allowed"
                       >
                         <AlertCircle className="w-4 h-4" />
-                        <span>{t('স্টকে নেই', 'Out of Stock')}</span>
+                        <span>{t('স্টক আউট', 'Out of Stock')}</span>
                       </button>
                       <button
                         type="button"
@@ -3333,7 +3312,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 ) : (
                   <>
                     <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{t('স্টকে নেই', 'Out of Stock')}</span>
+                    <span>{t('স্টক আউট', 'Out of Stock')}</span>
                   </>
                 )}
               </div>

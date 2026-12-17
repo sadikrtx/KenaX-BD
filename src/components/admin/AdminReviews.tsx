@@ -758,8 +758,8 @@ export const AdminReviews: React.FC<AdminReviewsProps> = ({
               onClick={openAddReviewModal}
               className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D5F58] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer shadow-xs"
             >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>{isBn ? '+ রিভিউ যোগ করুন' : '+ Add Review'}</span>
+              <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+              <span>{isBn ? 'রিভিউ যোগ করুন' : 'Add Review'}</span>
             </button>
           )}
           <button

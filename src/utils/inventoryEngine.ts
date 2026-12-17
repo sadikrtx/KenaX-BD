@@ -6,8 +6,21 @@ import {
   isUnifiedTestOrder,
 } from './salesAnalytics.ts';
 import type { Dealer } from '../types/dealer.ts';
-import { formatVariantValueDisplay, resolveProductVariantSchema } from './variantSystem.ts';
-import { getProductTotalStock, isPlaceholderStock999 } from './stockUtils.ts';
+import {
+  formatVariantValueDisplay,
+  isColorAxis,
+  isSizeAxis,
+  resolveProductVariantSchema,
+  resolveVariantColorHex,
+} from './variantSystem.ts';
+import { getLocalizedColorLabel } from './colorBilingual.ts';
+import {
+  areAllVariantsUntracked,
+  getProductTotalStock,
+  isPlaceholderStock999,
+  isProductStockUntracked,
+  isVariantStockTracked,
+} from './stockUtils.ts';
 
 // ============================================================================
 // Unified Inventory Threshold & Status Engine (Fix 3)
@@ -16,7 +29,7 @@ import { getProductTotalStock, isPlaceholderStock999 } from './stockUtils.ts';
 
 export const INVENTORY_LOW_STOCK_THRESHOLD = 10;
 
-export type InventoryStatus = 'healthy' | 'low' | 'out' | 'unverified';
+export type InventoryStatus = 'healthy' | 'low' | 'out' | 'unverified' | 'untracked';
 
 export interface ProductOrderMetrics {
   reserved: number;
@@ -35,6 +48,7 @@ export interface EnrichedInventoryRow {
   threshold: number;
   hasProductOverrideThreshold: boolean;
   isUnverified: boolean;
+  isUntracked: boolean;
   status: InventoryStatus;
   variants: ProductVariant[];
   hasVariantDefinitions: boolean;
@@ -135,12 +149,204 @@ export function formatInvShortDate(iso: string | null | undefined, isBn: boolean
 // ============================================================================
 
 /**
- * Determines whether a product's stock is flagged as unverified placeholder stock.
- * Existing 999 placeholders remain flagged until explicitly verified (`stockVerified === true`).
+ * Formats a clear, unambiguous before -> after stock summary.
+ * Example (bn): "আগে ৯৯৯ → পরে ১০০০ · পরিবর্তন +১"
+ * Example (en): "Before 999 → After 1000 · Change +1"
+ */
+export function formatStockChangeSummary(
+  oldStock: number,
+  newStock: number,
+  isBn: boolean
+): string {
+  const safeOld = Math.max(0, Math.round(Number(oldStock) || 0));
+  const safeNew = Math.max(0, Math.round(Number(newStock) || 0));
+  const diff = safeNew - safeOld;
+  if (isBn) {
+    const diffStr =
+      diff > 0
+        ? `+${toBnDigits(diff)}`
+        : diff < 0
+        ? `-${toBnDigits(Math.abs(diff))}`
+        : '০';
+    return `আগে ${toBnDigits(safeOld)} → পরে ${toBnDigits(safeNew)} · পরিবর্তন ${diffStr}`;
+  }
+  const diffStr = diff > 0 ? `+${diff}` : String(diff);
+  return `Before ${safeOld} → After ${safeNew} · Change ${diffStr}`;
+}
+
+export interface InventoryVariantColorGroupItem {
+  variant: ProductVariant;
+  sizeLabel: string;
+  tracked: boolean;
+  stock: number | null;
+  isManualOut: boolean;
+  isZeroTracked: boolean;
+}
+
+export interface InventoryVariantColorGroup {
+  colorKey: string;
+  colorLabel: string;
+  colorHex?: string;
+  hasColor: boolean;
+  items: InventoryVariantColorGroupItem[];
+  trackedTotal: number | null; // null when all sizes in this colour group are untracked
+  outCount: number;
+}
+
+/**
+ * Groups a product's variants by colour for clean expanded inventory rows.
+ * Variants without a colour fall into a single "সাধারণ" / "General" group.
+ */
+export function groupInventoryVariantsByColor(
+  product: Product,
+  variants: ProductVariant[],
+  isBn: boolean
+): InventoryVariantColorGroup[] {
+  if (!Array.isArray(variants) || variants.length === 0) return [];
+
+  const colorHexLookup = new Map<string, string>();
+  const colorLabelLookup = new Map<string, { labelBn?: string; labelEn?: string }>();
+
+  (product.colors || []).forEach((c) => {
+    const rawName = (c.name || c.colorName || '').trim();
+    const hex = (c.hexCode || c.colorCode || '').trim();
+    if (rawName) {
+      const k = rawName.toLowerCase();
+      if (hex) colorHexLookup.set(k, hex);
+      colorLabelLookup.set(k, { labelBn: c.nameBn, labelEn: c.nameEn });
+    }
+  });
+
+  (product.variationAxes || []).forEach((ax) => {
+    if (ax.kind === 'color' || isColorAxis(ax)) {
+      (ax.values || []).forEach((val) => {
+        const lbl = (val.label || '').trim();
+        if (lbl) {
+          const k = lbl.toLowerCase();
+          if (val.colorHex) colorHexLookup.set(k, val.colorHex);
+          colorLabelLookup.set(k, {
+            labelBn: val.labelBn || colorLabelLookup.get(k)?.labelBn,
+            labelEn: val.labelEn || colorLabelLookup.get(k)?.labelEn,
+          });
+        }
+      });
+    }
+  });
+
+  const groupMap = new Map<string, InventoryVariantColorGroup>();
+  const lang: 'bn' | 'en' = isBn ? 'bn' : 'en';
+
+  for (const v of variants) {
+    const attrs = v.attributes || {};
+    let rawColor = (v.color || '').trim();
+    let rawSize = (v.size || '').trim();
+
+    for (const [k, val] of Object.entries(attrs)) {
+      if (!val) continue;
+      if (!rawColor && isColorAxis(k)) rawColor = String(val).trim();
+      else if (!rawSize && isSizeAxis(k)) rawSize = String(val).trim();
+    }
+
+    // Fallback: parse "Color / Size" or "Color · Size" from variant.name if structured fields missing
+    if (!rawColor && !rawSize && v.name) {
+      const parts = v.name
+        .split(/\s*(?:\/|·|\||—|-)\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parts.length >= 2) {
+        if (colorHexLookup.has(parts[0].toLowerCase())) {
+          rawColor = parts[0];
+          rawSize = parts.slice(1).join(' / ');
+        } else if (colorHexLookup.has(parts[parts.length - 1].toLowerCase())) {
+          rawColor = parts[parts.length - 1];
+          rawSize = parts.slice(0, -1).join(' / ');
+        }
+      }
+    }
+
+    const hasColor = Boolean(rawColor);
+    const colorKey = hasColor ? rawColor.toLowerCase() : '__general__';
+    const meta = hasColor ? colorLabelLookup.get(colorKey) : undefined;
+    const displayColor = hasColor
+      ? getLocalizedColorLabel(
+          {
+            label: rawColor,
+            labelBn: v.colorBn || meta?.labelBn,
+            labelEn: v.colorEn || meta?.labelEn,
+          },
+          lang
+        ) || rawColor
+      : isBn
+      ? 'সাধারণ'
+      : 'General';
+
+    const colorHex = hasColor
+      ? colorHexLookup.get(colorKey) || resolveVariantColorHex(rawColor)
+      : undefined;
+
+    const tracked = isVariantStockTracked(v);
+    const numericStock = tracked ? Math.max(0, Math.round(Number(v.stock))) : null;
+    const isManualOut = Boolean(v.manualOutOfStock);
+    const isZeroTracked = tracked && numericStock === 0;
+
+    let sizeLabel = rawSize;
+    if (!sizeLabel) {
+      if (hasColor && v.name) {
+        const stripped = v.name
+          .replace(new RegExp(`^${rawColor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?:\\/|·|\\||—|-)?\\s*`, 'i'), '')
+          .trim();
+        sizeLabel = stripped || (isBn ? 'স্ট্যান্ডার্ড' : 'Standard');
+      } else {
+        sizeLabel = v.name?.trim() || (isBn ? 'স্ট্যান্ডার্ড' : 'Standard');
+      }
+    }
+
+    let group = groupMap.get(colorKey);
+    if (!group) {
+      group = {
+        colorKey,
+        colorLabel: displayColor,
+        colorHex,
+        hasColor,
+        items: [],
+        trackedTotal: null,
+        outCount: 0,
+      };
+      groupMap.set(colorKey, group);
+    }
+
+    group.items.push({
+      variant: v,
+      sizeLabel,
+      tracked,
+      stock: numericStock,
+      isManualOut,
+      isZeroTracked,
+    });
+    if (tracked && numericStock !== null) {
+      group.trackedTotal = (group.trackedTotal ?? 0) + numericStock;
+    }
+    if (isManualOut || isZeroTracked) {
+      group.outCount += 1;
+    }
+  }
+
+  return Array.from(groupMap.values());
+}
+
+/**
+ * Determines whether a product's stock is flagged as unverified.
+ * Explicit `stockVerified` flag ALWAYS takes precedence over numeric values (999, 2000, 20000, etc.).
+ * Legacy seed products without `stockVerified` carrying placeholder 999 remain flagged until verified once.
  */
 export function isUnverifiedStock(product: Product): boolean {
   if (!product) return false;
-  return isPlaceholderStock999(product) || product.stock === null || product.stock === undefined;
+  if (product.stockVerified === true) return false;
+  if (product.stockVerified === false) return true;
+  // Intentionally untracked variation products (all variants empty/null) are NOT 999 placeholders
+  if (areAllVariantsUntracked(product)) return false;
+  if (product.stock === null || product.stock === undefined) return false;
+  return isPlaceholderStock999(product);
 }
 
 /**
@@ -162,8 +368,10 @@ export function resolveProductThreshold(product: Product): {
 export function classifyStockStatus(
   available: number,
   threshold: number,
-  unverified: boolean
+  unverified: boolean,
+  untracked = false
 ): InventoryStatus {
+  if (untracked) return 'untracked';
   if (unverified) return 'unverified';
   if (available <= 0) return 'out';
   if (available <= threshold) return 'low';
@@ -476,13 +684,19 @@ export function buildInventoryDataset(
       deliveredLast30Days: 0,
       lastDeliveredAt: null,
     };
-    const unverified = isUnverifiedStock(product);
+    const untracked = isProductStockUntracked(product);
+    const unverified = !untracked && isUnverifiedStock(product);
     const physical = getEffectivePhysicalStock(product);
     const available = Math.max(0, physical - om.reserved);
     const { threshold, hasOverride } = resolveProductThreshold(product);
-    const status = classifyStockStatus(available, threshold, unverified);
+    const status = product.manualOutOfStock
+      ? 'out'
+      : classifyStockStatus(available, threshold, unverified, untracked);
 
-    if (unverified) {
+    if (untracked) {
+      // Untracked products are skipped from low-stock alerts and unverified 999 queues
+      if (product.manualOutOfStock) outCount += 1;
+    } else if (unverified) {
       unverifiedUnitsTotal += physical;
       unverifiedSkuCount += 1;
     } else {
@@ -496,7 +710,7 @@ export function buildInventoryDataset(
     // Cost value (N12): strictly from product.costPrice, never invented
     const rawCost = Number(product.costPrice);
     const unitCost = Number.isFinite(rawCost) && rawCost > 0 ? rawCost : null;
-    const costValue = !unverified && unitCost !== null ? physical * unitCost : null;
+    const costValue = !unverified && !untracked && unitCost !== null ? physical * unitCost : null;
     if (costValue !== null) {
       totalCostValue += costValue;
       costedSkuCount += 1;
@@ -542,7 +756,7 @@ export function buildInventoryDataset(
 
     // Days-of-stock estimate (N8) — velocity first, then all-time velocity, then holding/aging fallback
     let estimatedDaysOfStock: number | null = null;
-    if (!unverified) {
+    if (!unverified && !untracked) {
       if (available <= 0) {
         estimatedDaysOfStock = 0;
       } else if (om.deliveredLast30Days > 0) {
@@ -596,6 +810,7 @@ export function buildInventoryDataset(
       threshold,
       hasProductOverrideThreshold: hasOverride,
       isUnverified: unverified,
+      isUntracked: untracked,
       status,
       variants,
       hasVariantDefinitions: variants.length > 0 || variantOptionLabels.length > 0,
@@ -803,7 +1018,11 @@ function escapeCsvCell(val: string | number | null | undefined): string {
   return str;
 }
 
-export function exportInventoryToCsv(rows: EnrichedInventoryRow[], isBn: boolean): void {
+export function exportInventoryToCsv(
+  rows: EnrichedInventoryRow[],
+  isBn: boolean,
+  filenamePrefix = 'kenax-inventory'
+): void {
   const headers = isBn
     ? [
         'SKU',
@@ -836,15 +1055,19 @@ export function exportInventoryToCsv(rows: EnrichedInventoryRow[], isBn: boolean
         'Last Updated',
       ];
 
-  const statusText = (s: InventoryStatus) => {
+  const statusText = (r: EnrichedInventoryRow) => {
+    if (r.product.manualOutOfStock) return isBn ? 'স্টক আউট (ম্যানুয়াল)' : 'Out (Manual)';
+    const s = r.status;
     if (isBn) {
-      if (s === 'unverified') return 'যাচাই বাকি (৯৯৯)';
-      if (s === 'healthy') return 'স্বাভাবিক';
+      if (s === 'untracked') return 'ট্র্যাক নেই';
+      if (s === 'unverified') return 'যাচাই বাকি';
+      if (s === 'healthy') return 'ইন স্টক';
       if (s === 'low') return 'কম স্টক';
       return 'স্টক শেষ';
     }
-    if (s === 'unverified') return 'Verify Stock (999)';
-    if (s === 'healthy') return 'Healthy';
+    if (s === 'untracked') return 'Not Tracked';
+    if (s === 'unverified') return 'Verify Stock';
+    if (s === 'healthy') return 'In Stock';
     if (s === 'low') return 'Low Stock';
     return 'Out of Stock';
   };
@@ -856,11 +1079,11 @@ export function exportInventoryToCsv(rows: EnrichedInventoryRow[], isBn: boolean
         r.product.sku,
         r.product.name,
         r.product.category || '',
-        r.physical,
+        r.isUntracked ? '—' : r.physical,
         r.reserved,
-        r.isUnverified ? (isBn ? 'যাচাই বাকি' : 'Unverified') : r.available,
+        r.isUntracked ? '—' : r.isUnverified ? (isBn ? 'যাচাই বাকি' : 'Unverified') : r.available,
         r.delivered,
-        statusText(r.status),
+        statusText(r),
         r.estimatedDaysOfStock !== null ? r.estimatedDaysOfStock : '—',
         r.unitCost !== null ? r.unitCost : '—',
         r.costValue !== null ? r.costValue : '—',
@@ -877,7 +1100,7 @@ export function exportInventoryToCsv(rows: EnrichedInventoryRow[], isBn: boolean
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `kenax-inventory-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

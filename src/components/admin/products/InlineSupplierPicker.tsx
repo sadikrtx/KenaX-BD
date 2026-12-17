@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ExternalLink,
   Plus,
   Search,
   X,
@@ -85,6 +86,7 @@ interface InlineSupplierPickerProps {
   isBn: boolean;
   onSelectSupplier: (supplierId: string) => void;
   onAddSupplier?: (supplier: Supplier) => Promise<void> | void;
+  onOpenSuppliersPage?: () => void;
 }
 
 export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
@@ -96,6 +98,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
   isBn,
   onSelectSupplier,
   onAddSupplier,
+  onOpenSuppliersPage,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -280,10 +283,10 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
         <button
           type="button"
           onClick={openAddModal}
-          className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] hover:text-[#0B5D56] hover:underline cursor-pointer whitespace-nowrap"
+          className="h-8 px-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] active:scale-[0.98] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm shadow-[#0F766E]/20 transition-all cursor-pointer whitespace-nowrap"
         >
-          <Plus className="w-3.5 h-3.5 shrink-0" />
-          <span>{isBn ? 'নতুন সাপ্লায়ার যোগ করুন' : 'Add New Supplier'}</span>
+          <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+          <span>{isBn ? 'সাপ্লায়ার যোগ করুন' : 'Add Supplier'}</span>
         </button>
       </div>
 
@@ -292,12 +295,21 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
           <button
             type="button"
             onClick={() => setDropdownOpen((prev) => !prev)}
-            className="w-full min-h-[42px] px-3 py-2 text-left text-sm rounded-xl border border-slate-200 bg-white text-slate-900 hover:border-[#0F766E] focus:outline-none focus:border-[#0F766E] flex items-center justify-between gap-2 cursor-pointer"
+            className={`w-full min-h-[44px] px-3 py-2 text-left text-sm rounded-xl border bg-white text-slate-900 transition-all flex items-center justify-between gap-2 cursor-pointer ${
+              dropdownOpen
+                ? 'border-[#0F766E] ring-2 ring-[#0F766E]/15 shadow-xs'
+                : 'border-slate-200 hover:border-[#0F766E]/60'
+            }`}
           >
-            <span className="min-w-0 flex items-center gap-2 truncate">
+            <span className="min-w-0 flex items-center gap-2 truncate pr-6">
               {selectedOption ? (
                 <>
                   <span className="font-bold text-slate-900 truncate">{selectedOption.name}</span>
+                  {'phone' in selectedOption && selectedOption.phone ? (
+                    <span className="text-[11px] font-medium text-slate-500 tabular-nums shrink-0 hidden sm:inline">
+                      · {selectedOption.phone}
+                    </span>
+                  ) : null}
                   <span className="text-[11px] font-semibold text-[#0F766E] shrink-0">
                     ({selectedOption.typeLabelBn})
                   </span>
@@ -308,7 +320,11 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                 </span>
               )}
             </span>
-            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                dropdownOpen ? 'rotate-180 text-[#0F766E]' : ''
+              }`}
+            />
           </button>
 
           {selectedSupplierId && (
@@ -321,7 +337,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
               }}
               aria-label={isBn ? 'সাপ্লায়ার সরান' : 'Clear supplier'}
               title={isBn ? 'সাপ্লায়ার সরান' : 'Clear supplier'}
-              className="absolute right-8 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+              className="absolute right-8 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -342,22 +358,22 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
 
       {/* Searchable Dropdown List */}
       {dropdownOpen && (
-        <div className="absolute left-0 right-0 top-[70px] z-30 bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden">
-          <div className="p-2 border-b border-slate-100 bg-[#FFF9EC]/60">
+        <div className="absolute left-0 right-0 top-[82px] z-30 bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden">
+          <div className="p-2.5 border-b border-slate-100 bg-[#FFF9EC]/75">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={isBn ? 'সাপ্লায়ারের নাম বা ফোন খুঁজুন...' : 'Search supplier name or phone...'}
                 autoFocus
-                className="w-full h-9 pl-8 pr-2.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E]"
+                className="w-full h-10 pl-9 pr-3 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E]"
               />
             </div>
           </div>
 
-          <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
             <button
               type="button"
               onClick={() => {
@@ -365,27 +381,19 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                 setDropdownOpen(false);
                 setSearchQuery('');
               }}
-              className={`w-full px-3 py-2.5 text-left text-xs font-semibold flex items-center justify-between gap-2 hover:bg-[#FFF9EC] cursor-pointer ${
+              className={`w-full min-h-[40px] px-3.5 py-2.5 text-left text-xs font-semibold flex items-center justify-between gap-2 hover:bg-[#FFF9EC] cursor-pointer ${
                 !selectedSupplierId ? 'bg-teal-50/70 text-[#0F766E]' : 'text-slate-600'
               }`}
             >
               <span>{isBn ? 'সাপ্লায়ার নেই / সাফ করুন' : 'No supplier (Clear)'}</span>
-              {!selectedSupplierId && <Check className="w-3.5 h-3.5 shrink-0" />}
+              {!selectedSupplierId && <Check className="w-4 h-4 shrink-0" />}
             </button>
 
             {selectableOptions.length === 0 ? (
-              <div className="px-3 py-4 text-center space-y-2">
+              <div className="px-3.5 py-5 text-center space-y-2.5">
                 <div className="text-xs text-slate-500">
                   {isBn ? 'কোনো সাপ্লায়ার পাওয়া যায়নি।' : 'No matching suppliers found.'}
                 </div>
-                <button
-                  type="button"
-                  onClick={openAddModal}
-                  className="h-8 px-3 rounded-lg bg-[#0F766E] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{isBn ? '+ নতুন সাপ্লায়ার যোগ করুন' : '+ Add New Supplier'}</span>
-                </button>
               </div>
             ) : (
               selectableOptions.map((opt) => {
@@ -399,8 +407,8 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                       setDropdownOpen(false);
                       setSearchQuery('');
                     }}
-                    className={`w-full px-3 py-2.5 text-left text-xs flex items-center justify-between gap-2 hover:bg-[#FFF9EC] cursor-pointer ${
-                      isSelected ? 'bg-teal-50 text-[#0F766E] font-bold' : 'text-slate-800'
+                    className={`w-full min-h-[46px] px-3.5 py-2.5 text-left text-xs flex items-center justify-between gap-2 transition-colors hover:bg-[#FFF9EC] cursor-pointer ${
+                      isSelected ? 'bg-teal-50/90 text-[#0F766E] font-bold' : 'text-slate-800'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
@@ -408,46 +416,68 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                         {opt.name}
                         {opt.isInactive ? (isBn ? ' (নিষ্ক্রিয়)' : ' (Inactive)') : ''}
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {opt.typeLabelBn}
-                        {opt.phone ? ` · ${opt.phone}` : ''}
+                      <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
+                        {opt.phone ? opt.phone : opt.typeLabelBn}
+                        {opt.phone && opt.typeLabelBn ? ` · ${opt.typeLabelBn}` : ''}
                       </div>
                     </div>
-                    {isSelected && <Check className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />}
+                    {isSelected && <Check className="w-4 h-4 text-[#0F766E] shrink-0" />}
                   </button>
                 );
               })
             )}
           </div>
 
-          <div className="p-2 border-t border-slate-100 bg-slate-50/70">
+          {/* Dual Footer Actions: Inline Add + Open Suppliers Tab */}
+          <div className="p-2.5 border-t border-slate-100 bg-[#FFF9EC]/50 flex flex-col gap-2">
             <button
               type="button"
               onClick={openAddModal}
-              className="w-full h-9 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] active:scale-[0.99] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm shadow-[#0F766E]/20 transition-all cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{isBn ? '+ নতুন সাপ্লায়ার যোগ করুন' : '+ Add New Supplier'}</span>
+              <Plus className="w-4 h-4 shrink-0" strokeWidth={2.25} />
+              <span>{isBn ? 'নতুন সাপ্লায়ার যোগ করুন' : 'Add New Supplier'}</span>
             </button>
+
+            {onOpenSuppliersPage && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDropdownOpen(false);
+                  onOpenSuppliersPage();
+                }}
+                className="w-full min-h-[40px] px-3.5 rounded-xl bg-[#F2A007]/15 hover:bg-[#F2A007]/25 active:scale-[0.99] text-slate-900 border border-[#F2A007]/45 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                <span>{isBn ? 'সাপ্লায়ার পেজে যান' : 'Go to Suppliers Page'}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Popup Modal — Add New Supplier Without Leaving Product Form */}
+      {/* Popup Modal (Centered on Desktop, Bottom-Sheet on 375px Mobile) — Preserves All Product Form Data */}
       {isModalOpen && (
         <div
-          className="fixed inset-0 z-[120] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[120] bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => {
             if (!isSaving) setIsModalOpen(false);
           }}
         >
           <div
-            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 bg-[#FFF9EC] border-b border-slate-200 flex items-center justify-between gap-2">
+            {/* Mobile drag handle indicator */}
+            <div className="sm:hidden flex justify-center pt-2.5 pb-1 bg-[#FFF9EC]">
+              <span className="w-10 h-1 rounded-full bg-slate-300" />
+            </div>
+
+            <div className="px-5 py-3.5 sm:py-4 bg-[#FFF9EC] border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-[#0F766E]" />
+                <div className="w-8 h-8 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <Building2 className="w-4 h-4" />
+                </div>
                 <h4 className="text-sm font-extrabold text-slate-900">
                   {isBn ? 'নতুন সাপ্লায়ার যোগ করুন' : 'Add New Supplier'}
                 </h4>
@@ -457,13 +487,13 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                 disabled={isSaving}
                 onClick={() => setIsModalOpen(false)}
                 aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
-                className="w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 inline-flex items-center justify-center cursor-pointer"
+                className="w-9 h-9 rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-slate-800 inline-flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-3.5">
+            <div className="p-5 space-y-3.5 overflow-y-auto flex-1">
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-slate-700">
                   {isBn ? 'সাপ্লায়ারের নাম *' : 'Supplier Name *'}
@@ -478,7 +508,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                   }}
                   placeholder={isBn ? 'যেমন: মিরপুর ফ্যাশন হাউস' : 'e.g. Mirpur Fashion House'}
                   autoFocus
-                  className="w-full h-10 px-3 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E]"
+                  className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E]"
                 />
               </div>
 
@@ -494,7 +524,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                     setDuplicateWarning(null);
                   }}
                   placeholder="017XXXXXXXX"
-                  className="w-full h-10 px-3 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
+                  className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E]"
                 />
               </div>
 
@@ -507,7 +537,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                   value={supAddress}
                   onChange={(e) => setSupAddress(e.target.value)}
                   placeholder={isBn ? 'মার্কেট বা এলাকার নাম' : 'Market or area address'}
-                  className="w-full h-10 px-3 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E]"
+                  className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E]"
                 />
               </div>
 
@@ -520,7 +550,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                   value={supNotes}
                   onChange={(e) => setSupNotes(e.target.value)}
                   placeholder={isBn ? 'অতিরিক্ত তথ্য বা শর্ত...' : 'Extra details...'}
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E] resize-none"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-[#0F766E] resize-none"
                 />
               </div>
 
@@ -567,7 +597,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                             : `Selected existing supplier "${duplicateWarning.supplier.name}".`
                         );
                       }}
-                      className="h-8 px-3 rounded-lg bg-[#0F766E] text-white text-xs font-bold cursor-pointer"
+                      className="h-9 px-3 rounded-xl bg-[#0F766E] text-white text-xs font-bold cursor-pointer"
                     >
                       {isBn ? 'আগেরটি সিলেক্ট করুন' : 'Use Existing'}
                     </button>
@@ -575,7 +605,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                       type="button"
                       disabled={isSaving}
                       onClick={() => commitSaveSupplier(true)}
-                      className="h-8 px-3 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-bold cursor-pointer"
+                      className="h-9 px-3 rounded-xl border border-amber-400 bg-white text-amber-900 text-xs font-bold cursor-pointer"
                     >
                       {isBn ? 'তবুও নতুন যোগ করুন' : 'Create Anyway'}
                     </button>
@@ -588,12 +618,12 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
               )}
             </div>
 
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5 shrink-0">
               <button
                 type="button"
                 disabled={isSaving}
                 onClick={() => setIsModalOpen(false)}
-                className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                className="h-11 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
               >
                 {isBn ? 'বাতিল' : 'Cancel'}
               </button>
@@ -601,7 +631,7 @@ export const InlineSupplierPicker: React.FC<InlineSupplierPickerProps> = ({
                 type="button"
                 disabled={isSaving}
                 onClick={() => commitSaveSupplier(false)}
-                className="h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="h-11 px-5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] active:scale-[0.98] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm shadow-[#0F766E]/20 transition-all cursor-pointer disabled:opacity-60"
               >
                 <Check className="w-4 h-4" />
                 <span>

@@ -1101,6 +1101,7 @@ export interface EditorCombinationDraft {
   stock: string;
   sku: string;
   image?: string;
+  manualOutOfStock?: boolean;
 }
 
 function buildAttributeSignature(attributes: Record<string, string>): string {
@@ -1117,7 +1118,7 @@ function buildAttributeSignature(attributes: Record<string, string>): string {
 export function generateVariantCombinations(
   selectedAxes: ProductVariantAxis[],
   existingRows: EditorCombinationDraft[],
-  defaultRowStock = '10'
+  defaultRowStock = ''
 ): EditorCombinationDraft[] {
   const nonEmptyAxes = selectedAxes.filter((ax) => ax.values.length > 0);
   if (nonEmptyAxes.length === 0) return [];
@@ -1172,6 +1173,7 @@ export function generateVariantCombinations(
       stock: matched?.stock ?? defaultRowStock,
       sku: matched?.sku ?? '',
       image: matched?.image,
+      ...(matched?.manualOutOfStock ? { manualOutOfStock: true } : {}),
     };
   });
 }
@@ -1237,6 +1239,9 @@ export function findMatchingProductVariant(
   effectivePrice: number;
   effectiveOriginalPrice: number;
   effectiveStock: number;
+  effectiveTrackedStock: number | null;
+  isMatchedVariantUntracked: boolean;
+  isMatchedVariantUnavailable: boolean;
   effectiveSku: string;
 } {
   if (!product) {
@@ -1248,6 +1253,9 @@ export function findMatchingProductVariant(
       effectivePrice: 0,
       effectiveOriginalPrice: 0,
       effectiveStock: 0,
+      effectiveTrackedStock: 0,
+      isMatchedVariantUntracked: false,
+      isMatchedVariantUnavailable: true,
       effectiveSku: '',
     };
   }
@@ -1282,11 +1290,73 @@ export function findMatchingProductVariant(
     }
   }
 
+  const matchedIsTracked = Boolean(
+    matchedVariant && typeof matchedVariant.stock === 'number' && Number.isFinite(matchedVariant.stock)
+  );
+  const isMatchedVariantUntracked = Boolean(
+    matchedVariant
+      ? !matchedIsTracked
+      : variants.length > 0
+      ? variants.every((v) => !(typeof v.stock === 'number' && Number.isFinite(v.stock)))
+      : product.stock === null || product.stock === undefined
+  );
+
+  const isMatchedVariantUnavailable = (() => {
+    if (product.isPreOrder) return false;
+    if (product.manualOutOfStock) return true;
+    if (matchedVariant) {
+      if (matchedVariant.manualOutOfStock) return true;
+      if (!matchedIsTracked) return false;
+      return Math.round(matchedVariant.stock as number) <= 0;
+    }
+    if (variants.length > 0 && allRequiredAxesSelected && axes.length > 0) {
+      // Selected combination doesn't exist in explicit variants
+      return true;
+    }
+    if (variants.length > 0) {
+      return variants.every((v) => {
+        if (v.manualOutOfStock) return true;
+        const tracked = typeof v.stock === 'number' && Number.isFinite(v.stock);
+        return tracked ? Math.round(v.stock as number) <= 0 : false;
+      });
+    }
+    if (product.stock === null || product.stock === undefined) return false;
+    return getAuthoritativeProductStock(product) <= 0;
+  })();
+
+  const effectiveTrackedStock: number | null = (() => {
+    if (product.isPreOrder) return null;
+    if (product.manualOutOfStock) return 0;
+    if (matchedVariant) {
+      if (matchedVariant.manualOutOfStock) return 0;
+      return matchedIsTracked ? Math.max(0, Math.round(matchedVariant.stock as number)) : null;
+    }
+    if (variants.length > 0) {
+      if (variants.some((v) => !v.manualOutOfStock && !(typeof v.stock === 'number' && Number.isFinite(v.stock)))) {
+        return null;
+      }
+      return variants.reduce((sum, v) => {
+        if (v.manualOutOfStock) return sum;
+        const tracked = typeof v.stock === 'number' && Number.isFinite(v.stock);
+        return sum + (tracked ? Math.max(0, Math.round(v.stock as number)) : 0);
+      }, 0);
+    }
+    if (product.stock === null || product.stock === undefined) return null;
+    return getAuthoritativeProductStock(product);
+  })();
+
   const effectiveStock =
-    matchedVariant && typeof matchedVariant.stock === 'number'
-      ? Math.max(0, matchedVariant.stock)
+    matchedVariant && matchedIsTracked
+      ? Math.max(0, Math.round(matchedVariant.stock as number))
       : variants.length > 0 && !matchedVariant
-      ? variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0)
+      ? variants.reduce(
+          (sum, v) =>
+            sum +
+            (typeof v.stock === 'number' && Number.isFinite(v.stock) && v.stock > 0
+              ? Math.round(v.stock)
+              : 0),
+          0
+        )
       : getAuthoritativeProductStock(product);
 
   const effectiveSku = matchedVariant?.sku || product.sku || '';
@@ -1299,15 +1369,20 @@ export function findMatchingProductVariant(
     effectivePrice,
     effectiveOriginalPrice,
     effectiveStock,
+    effectiveTrackedStock,
+    isMatchedVariantUntracked,
+    isMatchedVariantUnavailable,
     effectiveSku,
   };
 }
 
 /**
- * Determines if a candidate option value on an axis has zero stock on the storefront:
- * - Only applies when product defines `variants` rows with stock numbers.
- * - Returns true if NO variant matching `(current other selections + this candidate)` has stock > 0.
- *   (When no other axes are selected, checks if ALL variants with this value have stock <= 0.)
+ * Determines if a candidate option value on an axis is unavailable on the storefront:
+ * - Pre-order products -> never out of stock (`false`).
+ * - Whole-product manual stock-out -> always `true`.
+ * - Untracked variation stock (`null` / `undefined`) -> NEVER out of stock unless `manualOutOfStock: true`.
+ * - Tracked variation stock -> out of stock ONLY when `<= 0` (or `manualOutOfStock: true`).
+ * - Returns true if NO variant matching `(current other selections + this candidate)` is orderable.
  */
 export function isVariantChoiceOutOfStock(
   product: Product | null | undefined,
@@ -1318,8 +1393,11 @@ export function isVariantChoiceOutOfStock(
 ): boolean {
   if (!product) return false;
   if (product.isPreOrder) return false;
+  if (product.manualOutOfStock) return true;
+
   const { axes, variants } = resolveProductVariantSchema(product, libraryTypes);
   if (variants.length === 0) {
+    if (product.stock === null || product.stock === undefined) return false;
     return (Number(product.stock) || 0) <= 0;
   }
 
@@ -1337,21 +1415,22 @@ export function isVariantChoiceOutOfStock(
   );
 
   // If no variant exists for the full partial combination:
-  // If user had another axis selected, check whether ANY variant at all with this candidate has stock > 0
   if (matchingVariants.length === 0) {
-    // If variants explicitly enumerate combinations and this combo doesn't exist, check base axis availability:
     const anyForCandidate = variants.filter((v) =>
       doesVariantMatchSelections(v, { [axisName]: candidateValueDisplay }, axes)
     );
     if (anyForCandidate.length === 0) {
-      // Product uses variants for another axis or partial migration; fall back to not blocking unless product stock is 0
       return false;
     }
-    // Combo doesn't exist in defined combinations -> treat as unavailable if another axis was picked
     return true;
   }
 
-  return matchingVariants.every((v) => Math.max(0, Number(v.stock) || 0) <= 0);
+  return matchingVariants.every((v) => {
+    if (v.manualOutOfStock) return true;
+    const isTracked = typeof v.stock === 'number' && Number.isFinite(v.stock);
+    if (!isTracked) return false;
+    return Math.round(v.stock as number) <= 0;
+  });
 }
 
 /**

@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   Download,
   Printer,
-  ChevronDown,
   ChevronRight,
   ChevronLeft,
   RotateCcw,
@@ -22,8 +21,9 @@ import {
   CheckSquare,
   Square,
   CalendarClock,
+  Undo2,
 } from 'lucide-react';
-import { Order, Product, StaffUser, StockLog, StockMovementType, Supplier, UserRole } from '../../../types';
+import { Category, Order, Product, StaffUser, StockLog, StockMovementType, Supplier, UserRole } from '../../../types';
 import { useLanguage } from '../../../context/LanguageContext';
 import {
   MobileActionOverflowMenu,
@@ -43,6 +43,7 @@ import {
   formatInvDateTime,
   formatInvNumber,
   formatInvTaka,
+  formatStockChangeSummary,
   inferLogMovementType,
 } from '../../../utils/inventoryEngine';
 import {
@@ -51,6 +52,13 @@ import {
   StockMovementChartCard,
 } from './InventoryCharts';
 import { AdjustStockDrawer, StockAdjustmentPayload } from './AdjustStockDrawer';
+import { QuickVerifyStockModal } from './QuickVerifyStockModal';
+import { ExpandedVariantPanel } from './ExpandedVariantPanel';
+import { InventoryBulkActionBar } from './InventoryBulkActionBar';
+import {
+  buildBulkUndoUpdates,
+  type InventoryBulkExecutionPayload,
+} from './inventoryBulkEngine';
 import { resolveOrderByAnyId } from '../../../utils/orderIntegrityAudit';
 import { useHistoryModal } from '../../../utils/navigationHistory';
 
@@ -59,12 +67,14 @@ export interface InventoryWorkspaceProps {
   orders?: Order[];
   stockLogs: StockLog[];
   suppliers?: Supplier[];
+  categories?: Category[];
   onAdjustStock: (
     productId: string,
     changeAmount: number,
     reason: string,
     details?: StockAdjustmentPayload
   ) => Promise<void> | void;
+  onBulkUpdateProducts?: (payload: InventoryBulkExecutionPayload) => Promise<void>;
   currentRole: UserRole;
   currentStaff: StaffUser | null;
   lowStockThreshold?: number;
@@ -80,7 +90,9 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
   orders = [],
   stockLogs,
   suppliers = [],
+  categories = [],
   onAdjustStock,
+  onBulkUpdateProducts,
   currentRole,
   currentStaff,
   lowStockThreshold = 5,
@@ -116,10 +128,19 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
   }, [initialStatusFilter, onClearInitialStatusFilter]);
   const [expandedProductIds, setExpandedProductIds] = useState<Set<string>>(new Set());
 
-  // Bulk Verify selection (N9)
-  const [selectedVerifyIds, setSelectedVerifyIds] = useState<Set<string>>(new Set());
-  const [bulkVerifyQueue, setBulkVerifyQueue] = useState<Product[]>([]);
-  const [bulkVerifyIndex, setBulkVerifyIndex] = useState<number>(0);
+  // Universal row selection for Bulk Actions (supports Select-All + Shift-Select)
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set());
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const [printSelectedOnly, setPrintSelectedOnly] = useState(false);
+
+  // Quick single-product Stock Verify Popup (Part 4)
+  const [verifyModalProduct, setVerifyModalProduct] = useState<Product | null>(null);
+
+  // Bulk Undo Toast state (Part 5)
+  const [lastBulkUndo, setLastBulkUndo] = useState<InventoryBulkExecutionPayload | null>(null);
+  const [isUndoingBulk, setIsUndoingBulk] = useState(false);
+  const undoTimerRef = useRef<number | null>(null);
 
   // Right-side Adjust / Verify Drawer state (E)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -142,7 +163,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
     setToastMessage(msg);
     window.setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3600);
+    }, 4200);
   }, []);
 
   // Store-wide Low Stock Threshold setting (same stored key lowStockThreshold, default 5)
@@ -212,10 +233,10 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
     [dataset.rows]
   );
 
-  // Keep selectedVerifyIds synced when products get verified
+  // Keep selectedProductIds synced only with existing product IDs
   useEffect(() => {
-    const validIds = new Set(unverifiedRows.map((r) => r.product.id));
-    setSelectedVerifyIds((prev) => {
+    const validIds = new Set(products.map((p) => p.id));
+    setSelectedProductIds((prev) => {
       let changed = false;
       const next = new Set<string>();
       prev.forEach((id) => {
@@ -224,7 +245,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
       });
       return changed ? next : prev;
     });
-  }, [unverifiedRows]);
+  }, [products]);
 
   // Filtered SKU rows
   const filteredRows = useMemo(() => {
@@ -251,82 +272,167 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
     });
   }, [dataset.rows, searchQuery, categoryFilter, statusFilter]);
 
-  const filteredCostTotal = useMemo(
-    () => filteredRows.reduce((sum, r) => sum + (r.costValue || 0), 0),
-    [filteredRows]
+  const selectedRows = useMemo(
+    () => dataset.rows.filter((r) => selectedProductIds.has(r.product.id)),
+    [dataset.rows, selectedProductIds]
   );
 
-  // Drawer helpers
+  const selectedFilteredCount = useMemo(
+    () => filteredRows.filter((r) => selectedProductIds.has(r.product.id)).length,
+    [filteredRows, selectedProductIds]
+  );
+
+  const allFilteredSelected =
+    filteredRows.length > 0 && selectedFilteredCount === filteredRows.length;
+  const someFilteredSelected =
+    selectedFilteredCount > 0 && selectedFilteredCount < filteredRows.length;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someFilteredSelected;
+    }
+  }, [someFilteredSelected]);
+
+  const rowsForPrint = printSelectedOnly && selectedRows.length > 0 ? selectedRows : filteredRows;
+
+  const filteredCostTotal = useMemo(
+    () => rowsForPrint.reduce((sum, r) => sum + (r.costValue || 0), 0),
+    [rowsForPrint]
+  );
+
+  // Drawer & Quick Verify Modal helpers
   const openAdjustDrawer = (product: Product, mode: StockMovementType = 'stock_in') => {
-    setBulkVerifyQueue([]);
-    setBulkVerifyIndex(0);
     setDrawerProduct(product);
     setDrawerMode(mode);
     setDrawerOpen(true);
   };
 
-  const openBulkVerifyQueue = () => {
-    const targets = unverifiedRows
-      .filter((r) => selectedVerifyIds.has(r.product.id))
-      .map((r) => r.product);
-    if (targets.length === 0) return;
-    setBulkVerifyQueue(targets);
-    setBulkVerifyIndex(0);
-    setDrawerProduct(targets[0]);
-    setDrawerMode('verification_correction');
-    setDrawerOpen(true);
+  const openQuickVerifyModal = (product: Product) => {
+    setVerifyModalProduct(product);
   };
 
   const handleCloseDrawer = () => {
     setDrawerOpen(false);
     setDrawerProduct(null);
-    setBulkVerifyQueue([]);
-    setBulkVerifyIndex(0);
   };
 
   useHistoryModal(drawerOpen, handleCloseDrawer, 'inventory-adjust-stock-drawer');
-
-  const handleSkipBulkItem = () => {
-    const nextIdx = bulkVerifyIndex + 1;
-    if (nextIdx < bulkVerifyQueue.length) {
-      setBulkVerifyIndex(nextIdx);
-      setDrawerProduct(bulkVerifyQueue[nextIdx]);
-    } else {
-      handleCloseDrawer();
-    }
-  };
+  useHistoryModal(
+    Boolean(verifyModalProduct),
+    () => setVerifyModalProduct(null),
+    'inventory-quick-verify-modal'
+  );
 
   const handleDrawerSubmit = async (payload: StockAdjustmentPayload) => {
     await onAdjustStock(payload.productId, payload.changeAmount, payload.reason, payload);
 
-    const targetName = drawerProduct?.name || '';
+    const targetName =
+      drawerProduct?.name ||
+      products.find((p) => p.id === payload.productId)?.name ||
+      '';
     const isVerify = payload.movementType === 'verification_correction';
 
     showToast(
       isVerify
         ? isBn
-          ? `স্টক যাচাই সম্পন্ন: ${targetName} (${formatInvNumber(payload.newStock, true)} ইউনিট)`
-          : `Stock verified: ${targetName} (${payload.newStock} units)`
+          ? `স্টক যাচাই সম্পন্ন: ${targetName} (${formatStockChangeSummary(payload.previousStock, payload.newStock, true)})`
+          : `Stock verified: ${targetName} (${formatStockChangeSummary(payload.previousStock, payload.newStock, false)})`
         : isBn
-        ? `স্টক আপডেট হয়েছে: ${targetName} (${formatInvNumber(payload.previousStock, true)} → ${formatInvNumber(payload.newStock, true)})`
-        : `Stock updated: ${targetName} (${payload.previousStock} → ${payload.newStock})`
+        ? `স্টক আপডেট হয়েছে: ${targetName} (${formatStockChangeSummary(payload.previousStock, payload.newStock, true)})`
+        : `Stock updated: ${targetName} (${formatStockChangeSummary(payload.previousStock, payload.newStock, false)})`
     );
 
-    if (bulkVerifyQueue.length > 0) {
-      setSelectedVerifyIds((prev) => {
-        const next = new Set(prev);
-        next.delete(payload.productId);
-        return next;
-      });
-      const nextIdx = bulkVerifyIndex + 1;
-      if (nextIdx < bulkVerifyQueue.length) {
-        setBulkVerifyIndex(nextIdx);
-        setDrawerProduct(bulkVerifyQueue[nextIdx]);
-        return;
+    handleCloseDrawer();
+  };
+
+  const handleQuickVerifyConfirm = async (payload: StockAdjustmentPayload) => {
+    await onAdjustStock(payload.productId, payload.changeAmount, payload.reason, payload);
+    const targetName = verifyModalProduct?.name || '';
+    showToast(
+      isBn
+        ? `স্টক যাচাই সম্পন্ন: ${targetName} (${formatStockChangeSummary(payload.previousStock, payload.newStock, true)})`
+        : `Stock verified: ${targetName} (${formatStockChangeSummary(payload.previousStock, payload.newStock, false)})`
+    );
+    setVerifyModalProduct(null);
+  };
+
+  // Bulk execution + Undo toast (Part 5)
+  const handleExecuteBulkAction = async (payload: InventoryBulkExecutionPayload) => {
+    if (!onBulkUpdateProducts) {
+      // Fallback: apply via onAdjustStock one by one if bulk handler wasn't wired
+      for (const item of payload.items) {
+        await onAdjustStock(
+          item.nextProduct.id,
+          item.log.quantityChanged,
+          item.log.reason,
+          {
+            productId: item.nextProduct.id,
+            movementType: item.log.movementType,
+            previousStock: item.log.previousStock,
+            newStock: item.log.newStock,
+            changeAmount: item.log.quantityChanged,
+            reason: item.log.reason,
+            markVerified: Boolean(item.log.isVerification),
+            variants: item.nextProduct.variants,
+            supplierId: item.log.supplierId,
+            supplierName: item.log.supplierName,
+          }
+        );
       }
+    } else {
+      await onBulkUpdateProducts(payload);
     }
 
-    handleCloseDrawer();
+    setSelectedProductIds(new Set());
+    lastSelectedIdRef.current = null;
+    setLastBulkUndo(payload);
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = window.setTimeout(() => {
+      setLastBulkUndo(null);
+    }, 10_000);
+  };
+
+  const handleUndoLastBulk = async () => {
+    if (!lastBulkUndo || isUndoingBulk) return;
+    setIsUndoingBulk(true);
+    try {
+      const undoItems = buildBulkUndoUpdates(
+        lastBulkUndo.items,
+        lastBulkUndo.actionLabel,
+        new Date().toISOString()
+      );
+      const undoPayload: InventoryBulkExecutionPayload = {
+        actionLabel: `Undo: ${lastBulkUndo.actionLabel}`,
+        auditAction: 'Bulk Inventory Undo',
+        items: undoItems,
+      };
+      if (onBulkUpdateProducts) {
+        await onBulkUpdateProducts(undoPayload);
+      }
+      setLastBulkUndo(null);
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      showToast(
+        isBn
+          ? `পূর্বের বাল্ক পরিবর্তন সফলভাবে ফিরিয়ে আনা হয়েছে (${formatInvNumber(undoItems.length, true)}টি পণ্য)`
+          : `Reverted last bulk action (${undoItems.length} products)`
+      );
+    } finally {
+      setIsUndoingBulk(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const handlePrintSelectedSheet = () => {
+    setPrintSelectedOnly(true);
+    window.setTimeout(() => {
+      window.print();
+      window.setTimeout(() => setPrintSelectedOnly(false), 400);
+    }, 60);
   };
 
   // N6: Rapid barcode-style SKU Enter shortcut
@@ -343,10 +449,11 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
     const targetRow = exactSkuMatch || (filteredRows.length === 1 ? filteredRows[0] : null);
     if (targetRow) {
       e.preventDefault();
-      openAdjustDrawer(
-        targetRow.product,
-        targetRow.isUnverified ? 'verification_correction' : 'stock_in'
-      );
+      if (targetRow.isUnverified) {
+        openQuickVerifyModal(targetRow.product);
+      } else {
+        openAdjustDrawer(targetRow.product, 'stock_in');
+      }
     }
   };
 
@@ -359,20 +466,72 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
     });
   };
 
-  const toggleSelectVerifyId = (productId: string) => {
-    setSelectedVerifyIds((prev) => {
+  // Universal checkbox toggle with Shift-Select range support (Part 5)
+  const handleRowSelectToggle = (
+    productId: string,
+    event?: React.MouseEvent | React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const shiftKey = Boolean(
+      event && 'nativeEvent' in event
+        ? (event.nativeEvent as MouseEvent)?.shiftKey
+        : (event as React.MouseEvent | undefined)?.shiftKey
+    );
+
+    if (shiftKey && lastSelectedIdRef.current) {
+      const ids = filteredRows.map((r) => r.product.id);
+      const startIdx = ids.indexOf(lastSelectedIdRef.current);
+      const endIdx = ids.indexOf(productId);
+      if (startIdx !== -1 && endIdx !== -1) {
+        const [low, high] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+        setSelectedProductIds((prev) => {
+          const next = new Set(prev);
+          for (let i = low; i <= high; i += 1) {
+            next.add(ids[i]);
+          }
+          return next;
+        });
+        lastSelectedIdRef.current = productId;
+        return;
+      }
+    }
+
+    setSelectedProductIds((prev) => {
       const next = new Set(prev);
       if (next.has(productId)) next.delete(productId);
       else next.add(productId);
       return next;
     });
+    lastSelectedIdRef.current = productId;
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedProductIds((prev) => {
+        const next = new Set(prev);
+        filteredRows.forEach((r) => next.delete(r.product.id));
+        return next;
+      });
+    } else {
+      setSelectedProductIds((prev) => {
+        const next = new Set(prev);
+        filteredRows.forEach((r) => next.add(r.product.id));
+        return next;
+      });
+    }
   };
 
   const toggleSelectAllUnverified = () => {
-    if (selectedVerifyIds.size === unverifiedRows.length && unverifiedRows.length > 0) {
-      setSelectedVerifyIds(new Set());
+    const allUnverifiedSelected =
+      unverifiedRows.length > 0 &&
+      unverifiedRows.every((r) => selectedProductIds.has(r.product.id));
+    if (allUnverifiedSelected) {
+      setSelectedProductIds((prev) => {
+        const next = new Set(prev);
+        unverifiedRows.forEach((r) => next.delete(r.product.id));
+        return next;
+      });
     } else {
-      setSelectedVerifyIds(new Set(unverifiedRows.map((r) => r.product.id)));
+      setSelectedProductIds(new Set(unverifiedRows.map((r) => r.product.id)));
     }
   };
 
@@ -502,16 +661,32 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
   }, [drawerProduct, dataset.rows]);
 
   const renderStatusCell = (row: EnrichedInventoryRow) => {
+    if (row.product.manualOutOfStock) {
+      return (
+        <span className="inline-flex items-center rounded-md border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 text-[11px] font-semibold text-rose-800 dark:text-rose-300 whitespace-nowrap">
+          {isBn ? 'স্টক আউট (ম্যানুয়াল)' : 'Out (Manual)'}
+        </span>
+      );
+    }
+
     if (row.isUnverified) {
       return (
         <button
           type="button"
-          onClick={() => openAdjustDrawer(row.product, 'verification_correction')}
+          onClick={() => openQuickVerifyModal(row.product)}
           className="inline-flex items-center gap-1 rounded-md border border-[#F2A007]/60 bg-[#FEF7E6] hover:bg-[#F2A007] px-2.5 py-1 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer whitespace-nowrap"
         >
           <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
           <span>স্টক যাচাই প্রয়োজন</span>
         </button>
+      );
+    }
+
+    if (row.isUntracked || row.status === 'untracked') {
+      return (
+        <span className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+          {isBn ? 'ট্র্যাক নেই' : 'Not Tracked'}
+        </span>
       );
     }
 
@@ -568,14 +743,42 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
   };
 
   return (
-    <div className="-m-4 sm:-m-6 lg:-m-8 p-4 sm:p-6 lg:p-8 min-h-full bg-[#FFF9EC] dark:bg-slate-950">
+    <div
+      className={`-m-4 sm:-m-6 lg:-m-8 p-4 sm:p-6 lg:p-8 min-h-full bg-[#FFF9EC] dark:bg-slate-950 ${
+        selectedRows.length > 0 ? 'pb-28 md:pb-24' : ''
+      }`}
+    >
       {/* Main Interactive Screen Content (hidden in Print mode) */}
       <div className="space-y-5 print:hidden max-w-full overflow-x-clip">
-        {/* Toast Feedback */}
-        {toastMessage && (
-          <div className="fixed top-5 right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-[#0F766E]/30 bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-            <span>{toastMessage}</span>
+        {/* Toast Feedback + Safe Undo Toast */}
+        {(toastMessage || lastBulkUndo) && (
+          <div className="fixed top-5 right-5 z-50 flex flex-col gap-2 max-w-sm">
+            {toastMessage && (
+              <div className="flex items-center gap-2.5 rounded-xl border border-[#0F766E]/30 bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span>{toastMessage}</span>
+              </div>
+            )}
+            {lastBulkUndo && (
+              <div
+                data-testid="inventory-bulk-undo-toast"
+                className="flex items-center justify-between gap-3 rounded-xl border border-[#F2A007]/50 bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-2xl"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">{lastBulkUndo.actionLabel}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isUndoingBulk}
+                  onClick={handleUndoLastBulk}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#F2A007] hover:bg-[#D98E04] px-2.5 py-1 text-[11px] font-extrabold text-slate-950 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  <span>{isBn ? 'পূর্বাবস্থায় ফেরান' : 'Undo'}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -789,21 +992,6 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
 
           {/* Desktop Actions (all visible on md+) */}
           <div className="hidden md:flex flex-wrap items-center gap-2">
-            {activeSubTab === 'skus' && selectedVerifyIds.size > 0 && (
-              <button
-                type="button"
-                onClick={openBulkVerifyQueue}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2A007] hover:bg-[#D98E04] px-3 py-2 text-xs font-bold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                <span>
-                  {isBn
-                    ? `একাধিক যাচাই (${formatInvNumber(selectedVerifyIds.size, true)})`
-                    : `Bulk Verify (${selectedVerifyIds.size})`}
-                </span>
-              </button>
-            )}
-
             {activeSubTab === 'skus' && (
               <>
                 <button
@@ -817,7 +1005,10 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    setPrintSelectedOnly(false);
+                    window.print();
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5DEC9] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Printer className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300" />
@@ -845,20 +1036,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
 
           {/* Mobile Actions: Primary Button + Single Overflow Menu ("⋯") */}
           <div className="flex md:hidden items-center gap-2 w-full sm:w-auto justify-end">
-            {activeSubTab === 'skus' && selectedVerifyIds.size > 0 ? (
-              <button
-                type="button"
-                onClick={openBulkVerifyQueue}
-                className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#F2A007] hover:bg-[#D98E04] px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>
-                  {isBn
-                    ? `একাধিক যাচাই (${formatInvNumber(selectedVerifyIds.size, true)})`
-                    : `Bulk Verify (${selectedVerifyIds.size})`}
-                </span>
-              </button>
-            ) : activeSubTab === 'skus' ? (
+            {activeSubTab === 'skus' ? (
               <button
                 type="button"
                 onClick={() => exportInventoryToCsv(filteredRows, isBn)}
@@ -874,23 +1052,28 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
               ariaLabel={isBn ? 'ইনভেন্টরির আরও অ্যাকশন' : 'More inventory actions'}
               sheetTitle={isBn ? 'ইনভেন্টরি অ্যাকশন' : 'Inventory Actions'}
               items={([
-                ...(activeSubTab === 'skus' && selectedVerifyIds.size > 0
-                  ? [
-                      {
-                        id: 'export-csv',
-                        label: isBn ? 'CSV রপ্তানি করুন' : 'Export CSV',
-                        icon: <Download className="h-4 w-4 text-[#0F766E]" />,
-                        onClick: () => exportInventoryToCsv(filteredRows, isBn),
-                      },
-                    ]
-                  : []),
                 ...(activeSubTab === 'skus'
                   ? [
+                      {
+                        id: 'select-all-mobile',
+                        label: allFilteredSelected
+                          ? isBn
+                            ? 'সব নির্বাচন বাতিল করুন'
+                            : 'Deselect All'
+                          : isBn
+                          ? `সব পণ্য নির্বাচন (${formatInvNumber(filteredRows.length, true)})`
+                          : `Select All (${filteredRows.length})`,
+                        icon: <CheckSquare className="h-4 w-4 text-[#0F766E]" />,
+                        onClick: toggleSelectAllFiltered,
+                      },
                       {
                         id: 'print-inventory',
                         label: isBn ? 'তালিকা প্রিন্ট করুন' : 'Print List',
                         icon: <Printer className="h-4 w-4 text-slate-600 dark:text-slate-300" />,
-                        onClick: () => window.print(),
+                        onClick: () => {
+                          setPrintSelectedOnly(false);
+                          window.print();
+                        },
                       },
                     ]
                   : []),
@@ -1014,19 +1197,19 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                     onClick={toggleSelectAllUnverified}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#F2A007]/60 bg-[#FEF7E6] hover:bg-[#FDECC4] px-3 py-2.5 text-xs font-bold text-amber-950 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {selectedVerifyIds.size === unverifiedRows.length ? (
+                    {unverifiedRows.every((r) => selectedProductIds.has(r.product.id)) ? (
                       <CheckSquare className="h-3.5 w-3.5" />
                     ) : (
                       <Square className="h-3.5 w-3.5" />
                     )}
                     <span>
-                      {selectedVerifyIds.size === unverifiedRows.length
+                      {unverifiedRows.every((r) => selectedProductIds.has(r.product.id))
                         ? isBn
-                          ? 'নির্বাচন সরান'
-                          : 'Deselect 999'
+                          ? 'যাচাই বাকি নির্বাচন সরান'
+                          : 'Deselect Unverified'
                         : isBn
-                        ? `সব ৯৯৯ নির্বাচন (${formatInvNumber(unverifiedRows.length, true)})`
-                        : `Select All 999 (${unverifiedRows.length})`}
+                        ? `সব যাচাই বাকি (${formatInvNumber(unverifiedRows.length, true)})`
+                        : `Select Unverified (${unverifiedRows.length})`}
                     </span>
                   </button>
                 )}
@@ -1040,19 +1223,16 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-[#FAF5E8] dark:bg-slate-800/80 border-b border-[#E5DEC9] dark:border-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                      <th className="py-3 pl-3.5 pr-1.5 w-8 text-center">
-                        {unverifiedRows.length > 0 && (
-                          <input
-                            type="checkbox"
-                            checked={
-                              selectedVerifyIds.size === unverifiedRows.length &&
-                              unverifiedRows.length > 0
-                            }
-                            onChange={toggleSelectAllUnverified}
-                            aria-label={isBn ? 'সব যাচাই বাকি নির্বাচন' : 'Select all unverified'}
-                            className="h-3.5 w-3.5 accent-[#F2A007] cursor-pointer"
-                          />
-                        )}
+                      <th className="py-3 pl-3.5 pr-1.5 w-9 text-center">
+                        <input
+                          ref={selectAllCheckboxRef}
+                          type="checkbox"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllFiltered}
+                          disabled={filteredRows.length === 0}
+                          aria-label={isBn ? 'সব পণ্য নির্বাচন করুন' : 'Select all products'}
+                          className="h-4 w-4 rounded accent-[#0F766E] cursor-pointer"
+                        />
                       </th>
                       <th className="py-3 px-3">{isBn ? 'পণ্য ও SKU' : 'Product & SKU'}</th>
                       <th className="py-3 px-3">{isBn ? 'ক্যাটাগরি' : 'Category'}</th>
@@ -1102,21 +1282,31 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                         const p = row.product;
                         const isExpanded = expandedProductIds.has(p.id);
                         const hasStoredVariants = row.variants.length > 0;
-                        const isChecked = selectedVerifyIds.has(p.id);
+                        const isChecked = selectedProductIds.has(p.id);
 
                         return (
                           <React.Fragment key={p.id}>
-                            <tr className="hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/40 transition-colors">
+                            <tr
+                              className={`transition-colors ${
+                                isChecked
+                                  ? 'bg-[#0F766E]/[0.06] dark:bg-teal-950/30'
+                                  : 'hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/40'
+                              }`}
+                            >
                               <td className="py-3 pl-3.5 pr-1.5 text-center">
-                                {row.isUnverified ? (
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={() => toggleSelectVerifyId(p.id)}
-                                    aria-label={isBn ? `${p.name} নির্বাচন` : `Select ${p.name}`}
-                                    className="h-3.5 w-3.5 accent-[#F2A007] cursor-pointer"
-                                  />
-                                ) : null}
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onClick={(e) => {
+                                    if (e.shiftKey) {
+                                      e.preventDefault();
+                                      handleRowSelectToggle(p.id, e);
+                                    }
+                                  }}
+                                  onChange={(e) => handleRowSelectToggle(p.id, e)}
+                                  aria-label={isBn ? `${p.name} নির্বাচন` : `Select ${p.name}`}
+                                  className="h-4 w-4 rounded accent-[#0F766E] cursor-pointer"
+                                />
                               </td>
 
                               <td className="py-3 px-3">
@@ -1125,14 +1315,19 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => toggleExpandVariants(p.id)}
+                                      aria-expanded={isExpanded}
                                       aria-label={isBn ? 'ভ্যারিয়েন্ট দেখুন' : 'Toggle variants'}
-                                      className="p-1 rounded text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                                      className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-all duration-200 cursor-pointer shrink-0 ${
+                                        isExpanded
+                                          ? 'border-[#0F766E] bg-[#0F766E] text-white shadow-xs'
+                                          : 'border-[#E5DEC9] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#0F766E]/50 hover:text-[#0F766E]'
+                                      }`}
                                     >
-                                      {isExpanded ? (
-                                        <ChevronDown className="h-3.5 w-3.5" />
-                                      ) : (
-                                        <ChevronRight className="h-3.5 w-3.5" />
-                                      )}
+                                      <ChevronRight
+                                        className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                                          isExpanded ? 'rotate-90' : ''
+                                        }`}
+                                      />
                                     </button>
                                   )}
                                   <img
@@ -1173,9 +1368,13 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
 
                               {/* Read-Only Physical Stock (Fix 2) */}
                               <td className="py-3 px-2.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                                <span className={row.isUnverified ? 'text-amber-700 dark:text-amber-400' : ''}>
-                                  {formatInvNumber(row.physical, isBn)}
-                                </span>
+                                {row.isUntracked ? (
+                                  <span className="text-slate-400 dark:text-slate-500">—</span>
+                                ) : (
+                                  <span className={row.isUnverified ? 'text-amber-700 dark:text-amber-400' : ''}>
+                                    {formatInvNumber(row.physical, isBn)}
+                                  </span>
+                                )}
                               </td>
 
                               {/* Consistent Reserved Column (Fix 5) */}
@@ -1185,7 +1384,9 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
 
                               {/* Available to Sell */}
                               <td className="py-3 px-2.5 text-right font-mono tabular-nums font-bold whitespace-nowrap">
-                                {row.isUnverified ? (
+                                {row.isUntracked ? (
+                                  <span className="text-slate-400 dark:text-slate-500">—</span>
+                                ) : row.isUnverified ? (
                                   <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
                                     {isBn ? 'যাচাই বাকি' : 'Unverified'}
                                   </span>
@@ -1267,27 +1468,22 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                               </td>
                             </tr>
 
-                            {/* Expandable Variant Breakdown Row (N1) */}
+                            {/* Expandable Variant Breakdown Row — Colour-Grouped with Size Chips (Part 5) */}
                             {hasStoredVariants && isExpanded && (
-                              <tr className="bg-[#FAF5E8]/55 dark:bg-slate-800/30">
-                                <td colSpan={12} className="px-6 py-2.5">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mr-1">
-                                      {isBn ? 'ভ্যারিয়েন্ট স্টক:' : 'Variant Stock:'}
-                                    </span>
-                                    {row.variants.map((v) => (
-                                      <span
-                                        key={v.id}
-                                        className="inline-flex items-center gap-1.5 rounded-md border border-[#E5DEC9] dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
-                                      >
-                                        <span>{v.name}</span>
-                                        <span className="font-mono text-slate-400">({v.sku})</span>
-                                        <span className="font-mono tabular-nums font-bold text-[#0F766E] dark:text-teal-400">
-                                          {formatInvNumber(v.stock, isBn)}
-                                        </span>
-                                      </span>
-                                    ))}
-                                  </div>
+                              <tr className="bg-[#FAF5E8]/45 dark:bg-slate-800/25">
+                                <td colSpan={12} className="px-5 py-3">
+                                  <ExpandedVariantPanel
+                                    product={p}
+                                    variants={row.variants}
+                                    lowStockThreshold={row.threshold}
+                                    isBn={isBn}
+                                    onAdjustProduct={() =>
+                                      openAdjustDrawer(
+                                        p,
+                                        row.isUnverified ? 'verification_correction' : 'stock_in'
+                                      )
+                                    }
+                                  />
                                 </td>
                               </tr>
                             )}
@@ -1301,6 +1497,34 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
 
               {/* Mobile Card List (Zero horizontal overflow at 360px) */}
               <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredRows.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#FAF5E8]/80 dark:bg-slate-800/60 border-b border-[#E5DEC9] dark:border-slate-800">
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAllFiltered}
+                        className="h-4 w-4 rounded accent-[#0F766E] cursor-pointer"
+                      />
+                      <span>
+                        {allFilteredSelected
+                          ? isBn
+                            ? 'সব নির্বাচন বাতিল'
+                            : 'Deselect All'
+                          : isBn
+                          ? `সব নির্বাচন (${formatInvNumber(filteredRows.length, true)})`
+                          : `Select All (${filteredRows.length})`}
+                      </span>
+                    </label>
+                    {selectedRows.length > 0 && (
+                      <span className="text-[11px] font-bold text-[#0F766E] dark:text-teal-400">
+                        {isBn
+                          ? `${formatInvNumber(selectedRows.length, true)}টি নির্বাচিত`
+                          : `${selectedRows.length} selected`}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {filteredRows.length === 0 ? (
                   <div className="p-8 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
                     {isBn
@@ -1310,22 +1534,26 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                 ) : (
                   filteredRows.map((row) => {
                     const p = row.product;
-                    const isChecked = selectedVerifyIds.has(p.id);
+                    const isChecked = selectedProductIds.has(p.id);
                     const hasStoredVariants = row.variants.length > 0;
                     const isExpanded = expandedProductIds.has(p.id);
 
                     return (
-                      <div key={p.id} className="p-3.5 space-y-3">
+                      <div
+                        key={p.id}
+                        className={`p-3.5 space-y-3 transition-colors ${
+                          isChecked ? 'bg-[#0F766E]/[0.06] dark:bg-teal-950/25' : ''
+                        }`}
+                      >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2.5 min-w-0">
-                            {row.isUnverified && (
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleSelectVerifyId(p.id)}
-                                className="mt-1 h-4 w-4 accent-[#F2A007] shrink-0"
-                              />
-                            )}
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => handleRowSelectToggle(p.id, e)}
+                              aria-label={isBn ? `${p.name} নির্বাচন` : `Select ${p.name}`}
+                              className="mt-1 h-4 w-4 rounded accent-[#0F766E] shrink-0 cursor-pointer"
+                            />
                             <img
                               src={getOptimizedImageUrl(p.images?.[0] || '', 80)}
                               alt={p.name}
@@ -1355,8 +1583,8 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                             <span className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                               {isBn ? 'ফিজিক্যাল' : 'Physical'}
                             </span>
-                            <span className="mt-0.5 block font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-white">
-                              {formatInvNumber(row.physical, isBn)}
+                            <span className={`mt-0.5 block font-mono text-xs font-bold tabular-nums ${row.isUntracked ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'}`}>
+                              {row.isUntracked ? '—' : formatInvNumber(row.physical, isBn)}
                             </span>
                           </div>
                           <div>
@@ -1371,7 +1599,9 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                             </span>
                             <span
                               className={`mt-0.5 block font-mono text-xs font-bold tabular-nums ${
-                                row.isUnverified
+                                row.isUntracked
+                                  ? 'text-slate-400 dark:text-slate-500'
+                                  : row.isUnverified
                                   ? 'text-amber-700 dark:text-amber-400'
                                   : row.status === 'healthy'
                                   ? 'text-emerald-700 dark:text-emerald-400'
@@ -1380,7 +1610,9 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                                   : 'text-rose-700 dark:text-rose-400'
                               }`}
                             >
-                              {row.isUnverified
+                              {row.isUntracked
+                                ? '—'
+                                : row.isUnverified
                                 ? isBn
                                   ? 'যাচাই বাকি'
                                   : 'Verify'
@@ -1422,40 +1654,45 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
                           </span>
                         </div>
 
-                        {/* Expandable Variant List on Mobile */}
+                        {/* Expandable Variant List on Mobile — Colour-Grouped with Size Chips */}
                         {hasStoredVariants && (
-                          <div>
+                          <div className="space-y-2">
                             <button
                               type="button"
                               onClick={() => toggleExpandVariants(p.id)}
-                              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E] dark:text-teal-400 cursor-pointer"
+                              aria-expanded={isExpanded}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                                isExpanded
+                                  ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                                  : 'border-[#E5DEC9] dark:border-slate-700 bg-[#FFF9EC] dark:bg-slate-800 text-[#0F766E] dark:text-teal-400'
+                              }`}
                             >
                               <Layers className="h-3.5 w-3.5" />
                               <span>
                                 {isBn
-                                  ? `${formatInvNumber(row.variants.length, true)}টি ভ্যারিয়েন্ট`
-                                  : `${row.variants.length} Variants`}
+                                  ? `${formatInvNumber(row.variants.length, true)}টি ভ্যারিয়েন্ট দেখুন`
+                                  : `View ${row.variants.length} Variants`}
                               </span>
-                              {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              )}
+                              <ChevronRight
+                                className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                                  isExpanded ? 'rotate-90' : ''
+                                }`}
+                              />
                             </button>
                             {isExpanded && (
-                              <div className="mt-2 flex flex-wrap gap-1.5">
-                                {row.variants.map((v) => (
-                                  <span
-                                    key={v.id}
-                                    className="inline-flex items-center gap-1 rounded border border-[#E5DEC9] dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-semibold"
-                                  >
-                                    <span>{v.name}:</span>
-                                    <span className="font-mono font-bold text-[#0F766E] dark:text-teal-400">
-                                      {formatInvNumber(v.stock, isBn)}
-                                    </span>
-                                  </span>
-                                ))}
-                              </div>
+                              <ExpandedVariantPanel
+                                product={p}
+                                variants={row.variants}
+                                lowStockThreshold={row.threshold}
+                                isBn={isBn}
+                                compact
+                                onAdjustProduct={() =>
+                                  openAdjustDrawer(
+                                    p,
+                                    row.isUnverified ? 'verification_correction' : 'stock_in'
+                                  )
+                                }
+                              />
                             )}
                           </div>
                         )}
@@ -1959,29 +2196,39 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
             </tr>
           </thead>
           <tbody>
-            {filteredRows.map((row) => (
+            {rowsForPrint.map((row) => (
               <tr key={row.product.id}>
                 <td className="font-mono">#{row.product.sku}</td>
                 <td>{row.product.name}</td>
                 <td>{row.product.category || '—'}</td>
-                <td className="text-right font-mono">{formatInvNumber(row.physical, isBn)}</td>
+                <td className="text-right font-mono">
+                  {row.isUntracked ? '—' : formatInvNumber(row.physical, isBn)}
+                </td>
                 <td className="text-right font-mono">{formatInvNumber(row.reserved, isBn)}</td>
                 <td className="text-right font-mono">
-                  {row.isUnverified ? '—' : formatInvNumber(row.available, isBn)}
+                  {row.isUntracked || row.isUnverified ? '—' : formatInvNumber(row.available, isBn)}
                 </td>
                 <td className="text-right font-mono">{formatInvNumber(row.delivered, isBn)}</td>
                 <td className="text-right font-mono">
                   {row.costValue !== null ? formatInvTaka(row.costValue, isBn) : '—'}
                 </td>
                 <td>
-                  {row.isUnverified
+                  {row.product.manualOutOfStock
+                    ? isBn
+                      ? 'স্টক আউট (ম্যানুয়াল)'
+                      : 'Out (Manual)'
+                    : row.isUnverified
                     ? isBn
                       ? 'যাচাই বাকি'
                       : 'Verify'
+                    : row.isUntracked
+                    ? isBn
+                      ? 'ট্র্যাক নেই'
+                      : 'Not Tracked'
                     : row.status === 'healthy'
                     ? isBn
-                      ? 'স্বাভাবিক'
-                      : 'Healthy'
+                      ? 'ইন স্টক'
+                      : 'In Stock'
                     : row.status === 'low'
                     ? isBn
                       ? 'কম স্টক'
@@ -1996,19 +2243,51 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
         </table>
       </div>
 
-      {/* 10. Right-Side Adjust / Verify Slide-Over Panel (E) */}
+      {/* 10. Sticky Bulk Action Bar + Modals (Part 5) */}
+      {activeSubTab === 'skus' && (
+        <InventoryBulkActionBar
+          selectedRows={selectedRows}
+          categories={categories}
+          existingCategoryNames={uniqueCategories}
+          suppliers={unifiedSuppliers}
+          staffName={currentStaff?.name || 'Admin'}
+          isBn={isBn}
+          onClearSelection={() => {
+            setSelectedProductIds(new Set());
+            lastSelectedIdRef.current = null;
+          }}
+          onExportSelectedCsv={() =>
+            exportInventoryToCsv(selectedRows, isBn, 'kenax-inventory-selected')
+          }
+          onPrintSelectedSheet={handlePrintSelectedSheet}
+          onExecuteBulk={handleExecuteBulkAction}
+        />
+      )}
+
+      {/* 11. Focused Single-Product Stock Verify Popup (Part 4) */}
+      <QuickVerifyStockModal
+        open={Boolean(verifyModalProduct)}
+        product={verifyModalProduct}
+        reservedQty={
+          verifyModalProduct
+            ? dataset.rows.find((r) => r.product.id === verifyModalProduct.id)?.reserved || 0
+            : 0
+        }
+        isBn={isBn}
+        onClose={() => setVerifyModalProduct(null)}
+        onConfirm={handleQuickVerifyConfirm}
+      />
+
+      {/* 12. Right-Side Adjust / Verify Slide-Over Panel (E) */}
       <AdjustStockDrawer
         open={drawerOpen}
         product={drawerProduct}
         reservedQty={drawerReservedQty}
         initialMode={drawerMode}
-        bulkVerifyQueue={bulkVerifyQueue}
-        bulkVerifyIndex={bulkVerifyIndex}
         suppliers={unifiedSuppliers}
         returnedOrders={returnedOrders}
         isBn={isBn}
         onClose={handleCloseDrawer}
-        onSkipBulkItem={bulkVerifyQueue.length > 0 ? handleSkipBulkItem : undefined}
         onSubmit={handleDrawerSubmit}
       />
     </div>

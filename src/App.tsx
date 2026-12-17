@@ -25,7 +25,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { resolveCartItemMaxStock } from './utils/deliveryZoneHelper';
 import {
-  formatInsufficientStockMessage,
+  formatStorefrontUnavailableMessage,
   runCatalogStockSingleSourceRepair,
 } from './utils/stockUtils';
 import { applyOrderPlacementStockDeduction } from './utils/inventoryLifecycle';
@@ -3272,14 +3272,14 @@ export default function App() {
     const itemMaxStock = resolveCartItemMaxStock(newItem, products);
     if (itemMaxStock !== null) {
       if (itemMaxStock <= 0) {
-        emitStorefrontToast('স্টকে নেই');
+        emitStorefrontToast(formatStorefrontUnavailableMessage(true));
         return;
       }
       const existingQty = cartRef.current
         .filter((it) => it.productId === newItem.productId && (it.variant || '') === (newItem.variant || ''))
         .reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
       if (existingQty + safeQty > itemMaxStock) {
-        emitStorefrontToast(formatInsufficientStockMessage(itemMaxStock));
+        emitStorefrontToast(formatStorefrontUnavailableMessage(false));
         if (existingQty >= itemMaxStock) {
           return;
         }
@@ -3363,11 +3363,11 @@ export default function App() {
     const maxStock = resolveCartItemMaxStock(singleItem, products);
     if (maxStock !== null) {
       if (maxStock <= 0) {
-        emitStorefrontToast('স্টকে নেই');
+        emitStorefrontToast(formatStorefrontUnavailableMessage(true));
         return;
       }
       if (singleItem.quantity > maxStock) {
-        emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+        emitStorefrontToast(formatStorefrontUnavailableMessage(false));
         singleItem.quantity = maxStock;
         singleItem.total = resolvedPrice * maxStock;
       }
@@ -3401,7 +3401,7 @@ export default function App() {
         const maxStock = resolveCartItemMaxStock(item, products);
         if (maxStock !== null && maxStock > 0 && quantity > maxStock) {
           if (notifyOverflow) {
-            emitStorefrontToast(formatInsufficientStockMessage(maxStock));
+            emitStorefrontToast(formatStorefrontUnavailableMessage(false));
           }
           return { ...item, quantity: maxStock, total: maxStock * item.price };
         }

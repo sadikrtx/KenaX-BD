@@ -14,7 +14,6 @@ import type {
   ActivityLog,
 } from '../types/index.ts';
 import {
-  DEFAULT_HERO_BANNERS,
   DEFAULT_HERO_SIDE_BANNER,
 } from '../types/index.ts';
 import { DEFAULT_PROMO_GRID_SETTINGS } from './defaultPromoBanners.ts';
@@ -484,7 +483,7 @@ export const INITIAL_WEBSITE_SETTINGS: WebsiteSettings = {
   enableFullPayment: true,
   enableDeliveryOnlyPayment: true,
   emailNotificationsEnabled: true,
-  heroBanners: DEFAULT_HERO_BANNERS,
+  heroBanners: [],
   heroSideBanner: DEFAULT_HERO_SIDE_BANNER,
   promoGrid: DEFAULT_PROMO_GRID_SETTINGS,
   seoSettings: DEFAULT_SEO_SETTINGS,
