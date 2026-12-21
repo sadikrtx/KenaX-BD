@@ -36,6 +36,7 @@ export default defineConfig(() => {
       outDir: 'dist',
       emptyOutDir: true,
       sourcemap: false,
+      reportCompressedSize: false,
       chunkSizeWarningLimit: 2000,
       rollupOptions: {
         output: {

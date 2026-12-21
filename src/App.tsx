@@ -5823,8 +5823,8 @@ export default function App() {
         )}
       </React.Suspense>
 
-      {/* 4. Footer (hidden on Order Tracking page V1 & distraction-free Dedicated Landing Pages) */}
-      {currentView !== 'track' && currentView !== 'track-order' && currentView !== 'landing-page' && currentView !== 'lp' && (
+      {/* 4. Footer (hidden on Order Tracking, Checkout, Order Success, and Landing Pages) */}
+      {currentView !== 'track' && currentView !== 'track-order' && currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'checkout' && currentView !== 'order-success' && !isCheckoutOpen && (
         <Footer
           onNavigate={handleNavigate}
           onSelectCategory={(cat) => handleSelectCategory(cat, 'All', 'All')}

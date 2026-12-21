@@ -121,6 +121,33 @@ const BUTTON_MODE_OPTIONS: Array<{ value: ProductCardButtonMode; labelBn: string
   { value: 'none', labelBn: 'কোনোটাই না' },
 ];
 
+const PRODUCT_LOADING_STYLE_OPTIONS: Array<{
+  value: 'fade_lazy' | 'fade_only' | 'infinite_scroll' | 'none';
+  labelBn: string;
+  descBn: string;
+}> = [
+  {
+    value: 'fade_lazy',
+    labelBn: 'Fade + Lazy Load (প্রস্তাবিত)',
+    descBn: 'প্রোডাক্ট স্ক্রল করার সময় সুন্দরভাবে ফেড/স্লাইড ইন হয়; ইমেজ ভিউপোর্টে আসার ঠিক আগে লোড হয় (ফাস্ট)।',
+  },
+  {
+    value: 'fade_only',
+    labelBn: 'শুধু Fade Animation',
+    descBn: 'সব প্রোডাক্ট একসাথে লোড হয়, শুধুমাত্র ফেড রিভিল অ্যানিমেশন দেখায়।',
+  },
+  {
+    value: 'infinite_scroll',
+    labelBn: 'Infinite Scroll',
+    descBn: 'স্ক্রল করার সাথে সাথে প্রোডাক্টগুলো ক্রমান্বয়ে ফেড সহ যোগ হতে থাকে।',
+  },
+  {
+    value: 'none',
+    labelBn: 'সাধারণ (কোনো animation নয়)',
+    descBn: 'ইনস্ট্যান্ট লোড, কোনো প্রকার অ্যানিমেশন নেই।',
+  },
+];
+
 export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
   settings,
   categories,
@@ -287,6 +314,17 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
       const patch = buildProductCardSettingsPatch(settings, nextCfg);
       await onSavePatch(patch);
       flashNotice('saved', 'সংরক্ষিত ✓');
+    } catch {
+      flashNotice('error', 'সংরক্ষণ করা যায়নি');
+    }
+  };
+
+  const handleSaveProductLoadingStyle = async (
+    style: 'fade_lazy' | 'fade_only' | 'infinite_scroll' | 'none'
+  ) => {
+    try {
+      await onSavePatch({ productLoadingStyle: style });
+      flashNotice('saved', 'লোডিং স্টাইল সংরক্ষিত ✓');
     } catch {
       flashNotice('error', 'সংরক্ষণ করা যায়নি');
     }
@@ -715,6 +753,50 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                     <span>সংরক্ষণ করুন</span>
                   </button>
                 )}
+              </div>
+
+              {/* Product Loading Style Card */}
+              <div className="bg-white border border-[#E7E0CF] rounded-[12px] p-4 space-y-3">
+                <div>
+                  <h4 className="text-[14px] font-bold text-slate-900 mb-1">
+                    Product লোডিং স্টাইল (Product Loading Style)
+                  </h4>
+                  <p className="text-xs text-slate-500 mb-3">
+                    স্টোরফন্টে প্রোডাক্ট কীভাবে লোড ও অ্যানিমেট হবে তা নির্বাচন করুন। পরিবর্তন করার সাথে সাথে স্টোরফন্টে কার্যকর হবে।
+                  </p>
+                  <div className="space-y-2.5">
+                    {PRODUCT_LOADING_STYLE_OPTIONS.map((opt) => {
+                      const selected = (settings.productLoadingStyle || 'fade_lazy') === opt.value;
+                      return (
+                        <label
+                          key={opt.value}
+                          onClick={() => handleSaveProductLoadingStyle(opt.value)}
+                          className={`flex items-start gap-3 p-3 rounded-[12px] border-2 transition-colors cursor-pointer ${
+                            selected
+                              ? 'border-[#0F766E] bg-[#0F766E]/5'
+                              : 'border-[#E7E0CF] bg-white hover:border-[#0F766E]/50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="productLoadingStyle"
+                            checked={selected}
+                            onChange={() => handleSaveProductLoadingStyle(opt.value)}
+                            className="mt-0.5 accent-[#0F766E]"
+                          />
+                          <div className="space-y-0.5">
+                            <span className="block text-xs font-bold text-slate-900">
+                              {opt.labelBn}
+                            </span>
+                            <span className="block text-[11px] text-slate-600">
+                              {opt.descBn}
+                            </span>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           ) : (

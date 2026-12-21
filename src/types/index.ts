@@ -1628,6 +1628,7 @@ export interface WebsiteSettings {
   showHeaderOpenStatusPill?: boolean;
   showTrustBadgesStrip?: boolean;
   productThumbnailPosition?: 'bottom' | 'left';
+  productLoadingStyle?: 'fade_lazy' | 'fade_only' | 'infinite_scroll' | 'none';
   brandColors?: BrandColorSettings;
   freeDeliveryThreshold?: number;
   bkashNumber?: string;
@@ -1990,6 +1991,7 @@ export interface SiteSettings {
   showHeaderOpenStatusPill?: boolean;
   showTrustBadgesStrip?: boolean;
   productThumbnailPosition?: 'bottom' | 'left';
+  productLoadingStyle?: 'fade_lazy' | 'fade_only' | 'infinite_scroll' | 'none';
   phone?: string;
   primaryPhoneLabel?: 'call' | 'whatsapp';
   secondaryPhone?: string;

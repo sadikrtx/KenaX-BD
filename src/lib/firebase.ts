@@ -981,11 +981,6 @@ export async function saveOriginalImageMedia(mediaId: string, base64Data: string
     await setIdbItem(`kenax_img_media_${mediaId}`, base64Data);
   } catch {}
 
-  // 3. LocalStorage for synchronous instant access if space allows
-  try {
-    safeSetLocalStorage(`kenax_img_media_${mediaId}`, base64Data);
-  } catch {}
-
   const CHUNK_SIZE = 600000; // ~600KB
   if (base64Data.length <= CHUNK_SIZE) {
     try {
@@ -1075,9 +1070,6 @@ export async function resolveOriginalImageMedia(mediaUrl: string, productId?: st
     const idbCached = await getIdbItem(`kenax_img_media_${mediaId}`);
     if (idbCached && idbCached.startsWith('data:image')) {
       imageMediaMemoryCache.set(mediaId, idbCached);
-      try {
-        safeSetLocalStorage(`kenax_img_media_${mediaId}`, idbCached);
-      } catch {}
       return idbCached;
     }
   } catch {}
@@ -1109,7 +1101,6 @@ export async function resolveOriginalImageMedia(mediaUrl: string, productId?: st
           imageMediaMemoryCache.set(mediaId, fullBase64);
           try {
             setIdbItem(`kenax_img_media_${mediaId}`, fullBase64);
-            safeSetLocalStorage(`kenax_img_media_${mediaId}`, fullBase64);
           } catch {}
           return fullBase64;
         }
