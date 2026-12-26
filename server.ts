@@ -18,6 +18,7 @@ import { registerTelegramAutomationRoutes } from "./src/server/telegramRoutes.ts
 import { registerSmsAutomationRoutes } from "./src/server/smsRoutes.ts";
 import { integrationsStore, sanitizeSiteSettingsPayload } from "./src/db/integrationsStore.ts";
 import {
+  MUSE_CLOUDFLARE_WORKER_ORIGIN,
   isCourierSandboxUrl,
   prefixAlertMessageForEnv,
   resolveServerRequestEnv,
@@ -267,6 +268,7 @@ import {
   getEligibleCatalogProducts,
   getProductRawImages,
   decodeProductImageDataUri,
+  parseCatalogFeedXmlForVerify,
 } from "./src/lib/metaCatalogService.ts";
 import {
   sendTikTokServerEvent,
@@ -1965,6 +1967,129 @@ async function startServer() {
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Server-side Meta Catalog Feed Verifier (avoids browser CORS blocks on external Worker feeds)
+  app.get("/api/meta/catalog/verify", async (req, res) => {
+    const verifiedAt = new Date().toISOString();
+    const defaultUrl = `${MUSE_CLOUDFLARE_WORKER_ORIGIN}/catalog.xml`;
+    const requestedRaw = String(req.query.url || defaultUrl).trim();
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(requestedRaw);
+    } catch {
+      return res.status(400).json({
+        ok: false,
+        status: 'offline',
+        url: requestedRaw,
+        httpStatus: null,
+        error: 'অবৈধ ফিড URL',
+        verifiedAt,
+      });
+    }
+
+    const allowedOrigin = new URL(MUSE_CLOUDFLARE_WORKER_ORIGIN).origin;
+    const reqHost = String(req.get('host') || '').toLowerCase();
+    const isAllowedFeedHost =
+      parsedUrl.protocol === 'https:' &&
+      (parsedUrl.origin === allowedOrigin ||
+        parsedUrl.hostname.toLowerCase().endsWith('.workers.dev') ||
+        (reqHost && parsedUrl.host.toLowerCase() === reqHost)) &&
+      /\/(?:api\/meta\/)?catalog\.xml$/i.test(parsedUrl.pathname);
+
+    if (!isAllowedFeedHost) {
+      return res.status(400).json({
+        ok: false,
+        status: 'offline',
+        url: parsedUrl.toString(),
+        httpStatus: null,
+        error: 'অননুমোদিত ফিড ডোমেইন',
+        verifiedAt,
+      });
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10_000);
+      let feedResp: globalThis.Response;
+      try {
+        feedResp = await fetch(parsedUrl.toString(), {
+          method: 'GET',
+          headers: {
+            Accept: 'application/xml, text/xml, */*',
+            'Cache-Control': 'no-cache',
+          },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      const contentType = String(feedResp.headers.get('content-type') || '').toLowerCase();
+      if (!feedResp.ok) {
+        return res.status(200).json({
+          ok: false,
+          status: 'offline',
+          url: parsedUrl.toString(),
+          httpStatus: feedResp.status,
+          contentType,
+          error: `HTTP ${feedResp.status}${feedResp.status === 404 ? ' — ফিড রুট পাওয়া যায়নি' : feedResp.status >= 500 ? ' — সার্ভার ত্রুটি' : ''}`,
+          verifiedAt,
+        });
+      }
+
+      const xmlText = await feedResp.text();
+      if (!contentType.includes('xml') && !/<rss[\s>]/i.test(xmlText)) {
+        return res.status(200).json({
+          ok: false,
+          status: 'offline',
+          url: parsedUrl.toString(),
+          httpStatus: feedResp.status,
+          contentType,
+          error: `XML পাওয়া যায়নি (${contentType || 'unknown content-type'})`,
+          verifiedAt,
+        });
+      }
+
+      const summary = parseCatalogFeedXmlForVerify(xmlText);
+      if (!summary) {
+        return res.status(200).json({
+          ok: false,
+          status: 'offline',
+          url: parsedUrl.toString(),
+          httpStatus: feedResp.status,
+          contentType,
+          error: 'অবৈধ RSS 2.0 XML স্ট্রাকচার (<rss>/<channel> নেই)',
+          verifiedAt,
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        status: 'live',
+        url: parsedUrl.toString(),
+        httpStatus: feedResp.status,
+        contentType,
+        itemCount: summary.itemCount,
+        validImageCount: summary.validImageCount,
+        missingImageCount: summary.missingImageItems.length,
+        missingImageItems: summary.missingImageItems,
+        hasBase64Image: summary.hasBase64Image,
+        verifiedAt,
+      });
+    } catch (err: any) {
+      const isTimeout = err?.name === 'AbortError' || /abort|timeout/i.test(String(err?.message || ''));
+      return res.status(200).json({
+        ok: false,
+        status: 'offline',
+        url: parsedUrl.toString(),
+        httpStatus: null,
+        error: isTimeout
+          ? 'ফিড রিকোয়েস্ট টাইমআউট (১০ সেকেন্ড)'
+          : `নেটওয়ার্ক ত্রুটি: ${String(err?.message || 'সংযোগ ব্যর্থ').slice(0, 120)}`,
+        verifiedAt,
+      });
     }
   });
 

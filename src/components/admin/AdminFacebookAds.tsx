@@ -9,6 +9,7 @@ import type {
   LandingPageRecord,
 } from '../../types/index.ts';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -472,31 +473,83 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   const [workerFeedCheck, setWorkerFeedCheck] = useState<{
     status: 'checking' | 'live' | 'offline';
     itemCount: number | null;
+    validImageCount: number | null;
     httpStatus: number | null;
-  }>({ status: 'checking', itemCount: null, httpStatus: null });
+    verifiedAt: string | null;
+    error: string | null;
+    missingImageItems: Array<{
+      id: string;
+      title: string;
+      rawImageLink?: string;
+      reason: 'missing' | 'base64' | 'non_http';
+    }>;
+    hasBase64Image: boolean;
+  }>({
+    status: 'checking',
+    itemCount: null,
+    validImageCount: null,
+    httpStatus: null,
+    verifiedAt: null,
+    error: null,
+    missingImageItems: [],
+    hasBase64Image: false,
+  });
 
   const checkWorkerFeed = async () => {
-    setWorkerFeedCheck((prev) => ({ ...prev, status: 'checking' }));
+    setWorkerFeedCheck((prev) => ({ ...prev, status: 'checking', error: null }));
     try {
-      const resp = await fetch(xmlFeedUrl, { cache: 'no-store' });
-      const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
-      if (!resp.ok || !contentType.includes('xml')) {
-        setWorkerFeedCheck({ status: 'offline', itemCount: null, httpStatus: resp.status });
+      const verifyEndpoint = `/api/meta/catalog/verify?url=${encodeURIComponent(xmlFeedUrl)}`;
+      const resp = await fetch(verifyEndpoint, { cache: 'no-store' });
+      const data = await resp.json().catch(() => null);
+      if (data && typeof data === 'object' && 'status' in data) {
+        if (data.status === 'live') {
+          setWorkerFeedCheck({
+            status: 'live',
+            itemCount: typeof data.itemCount === 'number' ? data.itemCount : 0,
+            validImageCount: typeof data.validImageCount === 'number' ? data.validImageCount : 0,
+            httpStatus: typeof data.httpStatus === 'number' ? data.httpStatus : 200,
+            verifiedAt: typeof data.verifiedAt === 'string' ? data.verifiedAt : new Date().toISOString(),
+            error: null,
+            missingImageItems: Array.isArray(data.missingImageItems) ? data.missingImageItems : [],
+            hasBase64Image: Boolean(data.hasBase64Image),
+          });
+          return;
+        }
+        setWorkerFeedCheck({
+          status: 'offline',
+          itemCount: null,
+          validImageCount: null,
+          httpStatus: typeof data.httpStatus === 'number' ? data.httpStatus : null,
+          verifiedAt: typeof data.verifiedAt === 'string' ? data.verifiedAt : new Date().toISOString(),
+          error: typeof data.error === 'string' && data.error.trim()
+            ? data.error.trim()
+            : `HTTP ${data.httpStatus || 'ত্রুটি'}`,
+          missingImageItems: [],
+          hasBase64Image: false,
+        });
         return;
       }
-      const xmlText = await resp.text();
-      if (!xmlText.includes('<rss') || !xmlText.includes('<channel>')) {
-        setWorkerFeedCheck({ status: 'offline', itemCount: null, httpStatus: resp.status });
-        return;
-      }
-      const itemMatches = xmlText.match(/<item>[\s\S]*?<\/item>/g) || [];
       setWorkerFeedCheck({
-        status: 'live',
-        itemCount: itemMatches.length,
-        httpStatus: resp.status,
+        status: 'offline',
+        itemCount: null,
+        validImageCount: null,
+        httpStatus: resp.status || null,
+        verifiedAt: new Date().toISOString(),
+        error: `যাচাই সার্ভার ত্রুটি (HTTP ${resp.status})`,
+        missingImageItems: [],
+        hasBase64Image: false,
       });
-    } catch {
-      setWorkerFeedCheck({ status: 'offline', itemCount: null, httpStatus: null });
+    } catch (err: any) {
+      setWorkerFeedCheck({
+        status: 'offline',
+        itemCount: null,
+        validImageCount: null,
+        httpStatus: null,
+        verifiedAt: new Date().toISOString(),
+        error: err?.message ? String(err.message).slice(0, 120) : t('নেটওয়ার্ক ত্রুটি', 'Network error'),
+        missingImageItems: [],
+        hasBase64Image: false,
+      });
     }
   };
 
@@ -504,6 +557,77 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     checkWorkerFeed();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [xmlFeedUrl]);
+
+  // Enrich feed items missing public http(s) image_link with local product inspection hint
+  const enrichedMissingImages = useMemo(() => {
+    const byKey = new Map<string, Product>();
+    for (const p of products || []) {
+      if (!p) continue;
+      if (p.id) byKey.set(String(p.id).trim().toLowerCase(), p);
+      if (p.sku) byKey.set(String(p.sku).trim().toLowerCase(), p);
+    }
+
+    return workerFeedCheck.missingImageItems.map((item) => {
+      const prod = byKey.get(String(item.id || '').trim().toLowerCase());
+      const rawImgs: string[] = [];
+      if (prod?.image) rawImgs.push(String(prod.image).trim());
+      if (Array.isArray(prod?.images)) {
+        for (const img of prod.images) {
+          if (img) rawImgs.push(String(img).trim());
+        }
+      }
+      if (prod && Array.isArray((prod as any).colors)) {
+        for (const c of (prod as any).colors) {
+          if (c?.image) rawImgs.push(String(c.image).trim());
+          if (Array.isArray(c?.images)) {
+            for (const ci of c.images) if (ci) rawImgs.push(String(ci).trim());
+          }
+        }
+      }
+      if (prod && Array.isArray((prod as any).variants)) {
+        for (const v of (prod as any).variants) {
+          if (v?.image) rawImgs.push(String(v.image).trim());
+          if (v?.imageUrl) rawImgs.push(String(v.imageUrl).trim());
+        }
+      }
+
+      const hasHttpInProduct = rawImgs.some((s) => /^https?:\/\//i.test(s));
+      const hasBase64 = rawImgs.some((s) => /^data:image\//i.test(s));
+      const hasRelative = rawImgs.some((s) => s.startsWith('/'));
+      const hasMediaRef = rawImgs.some((s) => s.startsWith('media://'));
+
+      let causeBn = 'কোনো পাবলিক ইমেজ URL নেই';
+      let causeEn = 'No public image URL';
+      if (item.reason === 'base64') {
+        causeBn = 'ফিডে base64 ছবি (অগ্রহণযোগ্য)';
+        causeEn = 'Base64 image in feed';
+      } else if (hasHttpInProduct) {
+        causeBn = 'প্রোডাক্টে http লিংক আছে — ফিড সিঙ্ক বাকি';
+        causeEn = 'Has http URL in product — pending sync';
+      } else if (hasBase64 && hasMediaRef) {
+        causeBn = 'শুধু base64 / media:// ছবি';
+        causeEn = 'Only base64 / media:// images';
+      } else if (hasBase64) {
+        causeBn = 'শুধু base64 ছবি (http URL দিন)';
+        causeEn = 'Only base64 image';
+      } else if (hasRelative) {
+        causeBn = 'রিল্যাটিভ পাথ (/images/...)';
+        causeEn = 'Relative path (/images/...)';
+      } else if (hasMediaRef) {
+        causeBn = 'শুধু media:// রেফারেন্স';
+        causeEn = 'Only media:// reference';
+      } else if (prod && rawImgs.length === 0) {
+        causeBn = 'কোনো ছবি আপলোড নেই';
+        causeEn = 'No image uploaded';
+      }
+
+      return {
+        ...item,
+        causeBn,
+        causeEn,
+      };
+    });
+  }, [workerFeedCheck.missingImageItems, products]);
 
   const handleCopyFeed = () => {
     navigator.clipboard.writeText(xmlFeedUrl);
@@ -1042,27 +1166,41 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
             {/* Catalog Feed Card (Worker-only URL) */}
             <section className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-baseline gap-2.5">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <h2 className="text-sm font-semibold text-slate-900">
                     {t('ক্যাটালগ ফিড', 'Catalog feed')}
                   </h2>
                   <span
-                    className={`text-xs font-semibold tabular-nums ${
+                    className={`inline-flex items-center gap-1.5 text-xs font-semibold tabular-nums ${
                       workerFeedCheck.status === 'live'
                         ? 'text-[#0F766E]'
                         : workerFeedCheck.status === 'checking'
                         ? 'text-slate-400'
-                        : 'text-amber-700'
+                        : 'text-rose-600'
                     }`}
                   >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        workerFeedCheck.status === 'live'
+                          ? 'bg-[#0F766E]'
+                          : workerFeedCheck.status === 'checking'
+                          ? 'bg-slate-300 animate-pulse'
+                          : 'bg-rose-500'
+                      }`}
+                    />
                     {workerFeedCheck.status === 'live' && workerFeedCheck.itemCount !== null
-                      ? `${formatAdsCount(workerFeedCheck.itemCount, isBn)} ${t('পণ্য', 'items')}`
+                      ? `${t('অনলাইন', 'Online')} · ${formatAdsCount(workerFeedCheck.itemCount, isBn)} ${t('পণ্য', 'items')}`
                       : workerFeedCheck.status === 'checking'
-                      ? t('যাচাই হচ্ছে...', 'Checking...')
+                      ? t('যাচাই হচ্ছে...', 'Verifying...')
                       : workerFeedCheck.httpStatus
                       ? `${t('অফলাইন', 'Offline')} (${formatAdsCount(workerFeedCheck.httpStatus, isBn)})`
                       : t('অফলাইন', 'Offline')}
                   </span>
+                  {workerFeedCheck.verifiedAt && workerFeedCheck.status !== 'checking' && (
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      {t('যাচাই:', 'Verified:')} {formatDateTimeShort(workerFeedCheck.verifiedAt, isBn)}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -1070,14 +1208,15 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                     type="button"
                     onClick={checkWorkerFeed}
                     disabled={workerFeedCheck.status === 'checking'}
-                    aria-label={t('ফিড যাচাই', 'Recheck feed')}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800 cursor-pointer"
+                    aria-label={t('ফিড যাচাই', 'Verify feed')}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${
                         workerFeedCheck.status === 'checking' ? 'animate-spin' : ''
                       }`}
                     />
+                    <span>{t('যাচাই', 'Verify')}</span>
                   </button>
                   <a
                     href={xmlFeedUrl}
@@ -1090,6 +1229,13 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                   </a>
                 </div>
               </div>
+
+              {workerFeedCheck.status === 'offline' && workerFeedCheck.error && (
+                <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                  <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                  <span>{workerFeedCheck.error}</span>
+                </div>
+              )}
 
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <div className="flex-1 min-w-0 h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 flex items-center text-xs font-mono text-slate-700 truncate">
@@ -1104,6 +1250,65 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                   <span>{copiedFeed ? t('কপি হয়েছে', 'Copied') : t('কপি', 'Copy')}</span>
                 </button>
               </div>
+
+              {/* Public Image Health & Missing image_link List */}
+              {workerFeedCheck.status === 'live' && workerFeedCheck.itemCount !== null && (
+                <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                      {enrichedMissingImages.length > 0 ? (
+                        <>
+                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                          <span>
+                            {t(
+                              `পাবলিক ছবি নেই (${formatAdsCount(enrichedMissingImages.length, isBn)}/${formatAdsCount(workerFeedCheck.itemCount, isBn)})`,
+                              `Missing public image (${enrichedMissingImages.length}/${workerFeedCheck.itemCount})`
+                            )}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[#0F766E]" />
+                          <span>
+                            {t(
+                              `সব পণ্যে পাবলিক ছবি আছে (${formatAdsCount(workerFeedCheck.itemCount, isBn)})`,
+                              `All items have a public image URL (${workerFeedCheck.itemCount})`
+                            )}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                    {workerFeedCheck.hasBase64Image && (
+                      <span className="font-semibold text-rose-600">
+                        {t('base64 শনাক্ত হয়েছে', 'Base64 detected')}
+                      </span>
+                    )}
+                  </div>
+
+                  {enrichedMissingImages.length > 0 && (
+                    <div className="rounded-lg border border-amber-200/80 bg-amber-50/40 divide-y divide-amber-100/80">
+                      {enrichedMissingImages.map((item) => (
+                        <div
+                          key={`${item.id}-${item.title}`}
+                          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-3 py-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-[11px] font-semibold text-slate-700 shrink-0">
+                              {item.id || '—'}
+                            </span>
+                            <span className="font-medium text-slate-900 truncate">
+                              {item.title}
+                            </span>
+                          </div>
+                          <span className="text-amber-800 shrink-0">
+                            {isBn ? item.causeBn : item.causeEn}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             {/* Event Delivery Summary Table + Drawer Trigger */}

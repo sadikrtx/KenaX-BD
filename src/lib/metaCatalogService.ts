@@ -83,11 +83,74 @@ export function getProductRawImages(product: Product): string[] {
 }
 
 /**
+ * Collect strictly public http(s):// image URLs from gallery, main image,
+ * colorImages map, colors[], and variants[] (NEVER base64 or media://).
+ */
+export function collectPublicHttpFallbackImages(product: any): string[] {
+  const candidates: unknown[] = [];
+  if (product?.image) candidates.push(product.image);
+  if (Array.isArray(product?.images)) {
+    for (const img of product.images) candidates.push(img);
+  }
+  if (product?.colorImages && typeof product.colorImages === 'object') {
+    for (const val of Object.values(product.colorImages)) {
+      if (Array.isArray(val)) {
+        for (const item of val) candidates.push(item);
+      } else {
+        candidates.push(val);
+      }
+    }
+  }
+  if (Array.isArray(product?.colors)) {
+    for (const c of product.colors) {
+      if (!c || typeof c !== 'object') continue;
+      if ((c as any).image) candidates.push((c as any).image);
+      if ((c as any).imageUrl) candidates.push((c as any).imageUrl);
+      if (Array.isArray((c as any).images)) {
+        for (const img of (c as any).images) candidates.push(img);
+      }
+    }
+  }
+  if (Array.isArray(product?.variants)) {
+    for (const v of product.variants) {
+      if (!v || typeof v !== 'object') continue;
+      if ((v as any).image) candidates.push((v as any).image);
+      if ((v as any).imageUrl) candidates.push((v as any).imageUrl);
+      if (Array.isArray((v as any).images)) {
+        for (const img of (v as any).images) candidates.push(img);
+      }
+    }
+  }
+
+  const out: string[] = [];
+  for (const raw of candidates) {
+    const clean = String(raw ?? '').trim();
+    if (!clean) continue;
+    if (/^https?:\/\//i.test(clean) && !out.includes(clean)) {
+      out.push(clean);
+    }
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/**
  * Resolve all valid public Meta-compatible image URLs for a product.
+ * Prefers first public http(s):// image from gallery/main/colour/variant images
+ * before falling back to rewritten raster endpoints — never emits base64 data URIs.
  */
 export function getValidCatalogImageUrls(product: Product, baseUrl: string): string[] {
-  const rawImages = getProductRawImages(product);
   const resolved: string[] = [];
+  const rawImages = getProductRawImages(product);
+  const directHttpFallbacks = collectPublicHttpFallbackImages(product);
+
+  for (const httpUrl of directHttpFallbacks) {
+    if (!resolved.includes(httpUrl)) {
+      resolved.push(httpUrl);
+    }
+    if (resolved.length >= 10) return resolved;
+  }
+
   for (let i = 0; i < rawImages.length; i++) {
     const url = resolvePublicCatalogImageUrl(rawImages[i], product.id, i, baseUrl);
     if (url && !resolved.includes(url)) {
@@ -96,6 +159,81 @@ export function getValidCatalogImageUrls(product: Product, baseUrl: string): str
     if (resolved.length >= 10) break;
   }
   return resolved;
+}
+
+function decodeXmlEntities(value: string): string {
+  return String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+export interface CatalogVerifyMissingItem {
+  id: string;
+  title: string;
+  rawImageLink?: string;
+  reason: 'missing' | 'base64' | 'non_http';
+}
+
+export interface CatalogFeedVerifySummary {
+  itemCount: number;
+  validImageCount: number;
+  missingImageItems: CatalogVerifyMissingItem[];
+  hasBase64Image: boolean;
+}
+
+/**
+ * Parse a live RSS 2.0 XML catalog feed and inspect every <item> for a valid
+ * public http(s):// <g:image_link> (flagging missing, non-http, or base64 values).
+ */
+export function parseCatalogFeedXmlForVerify(xmlText: string): CatalogFeedVerifySummary | null {
+  const text = String(xmlText || '');
+  if (!/<rss[\s>]/i.test(text) || !/<channel[\s>]/i.test(text)) {
+    return null;
+  }
+  const itemMatches = text.match(/<item\b[\s\S]*?<\/item>/gi) || [];
+  let validImageCount = 0;
+  let hasBase64Image = false;
+  const missingImageItems: CatalogVerifyMissingItem[] = [];
+
+  for (const itemXml of itemMatches) {
+    const idMatch = itemXml.match(/<g:id>([\s\S]*?)<\/g:id>/i) || itemXml.match(/<id>([\s\S]*?)<\/id>/i);
+    const titleMatch = itemXml.match(/<g:title>([\s\S]*?)<\/g:title>/i) || itemXml.match(/<title>([\s\S]*?)<\/title>/i);
+    const imgMatch =
+      itemXml.match(/<g:image_link>([\s\S]*?)<\/g:image_link>/i) ||
+      itemXml.match(/<image_link>([\s\S]*?)<\/image_link>/i);
+    const addImgMatches = itemXml.match(/<g:additional_image_link>([\s\S]*?)<\/g:additional_image_link>/gi) || [];
+
+    const id = decodeXmlEntities((idMatch?.[1] || '').trim());
+    const title = decodeXmlEntities((titleMatch?.[1] || '').trim()) || id || 'Untitled';
+    const rawImg = decodeXmlEntities((imgMatch?.[1] || '').trim());
+    const hasBase64InItem =
+      /^data:image\//i.test(rawImg) ||
+      addImgMatches.some((m) => /data:image\//i.test(m));
+
+    if (hasBase64InItem) {
+      hasBase64Image = true;
+    }
+
+    if (/^https?:\/\//i.test(rawImg)) {
+      validImageCount += 1;
+    } else if (/^data:image\//i.test(rawImg)) {
+      missingImageItems.push({ id, title, rawImageLink: 'data:image/*', reason: 'base64' });
+    } else if (rawImg) {
+      missingImageItems.push({ id, title, rawImageLink: rawImg.slice(0, 100), reason: 'non_http' });
+    } else {
+      missingImageItems.push({ id, title, reason: 'missing' });
+    }
+  }
+
+  return {
+    itemCount: itemMatches.length,
+    validImageCount,
+    missingImageItems,
+    hasBase64Image,
+  };
 }
 
 /**

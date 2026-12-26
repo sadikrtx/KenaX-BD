@@ -138,9 +138,63 @@ function resolvePublicImageUrl(rawImg, productId, index, workerOrigin, storefron
   return '';
 }
 
+function collectPublicHttpFallbackImages(product) {
+  const candidates = [];
+  if (product && product.image) candidates.push(product.image);
+  if (product && Array.isArray(product.images)) {
+    for (const img of product.images) candidates.push(img);
+  }
+  if (product && product.colorImages && typeof product.colorImages === 'object') {
+    for (const val of Object.values(product.colorImages)) {
+      if (Array.isArray(val)) {
+        for (const item of val) candidates.push(item);
+      } else {
+        candidates.push(val);
+      }
+    }
+  }
+  if (product && Array.isArray(product.colors)) {
+    for (const c of product.colors) {
+      if (!c || typeof c !== 'object') continue;
+      if (c.image) candidates.push(c.image);
+      if (c.imageUrl) candidates.push(c.imageUrl);
+      if (Array.isArray(c.images)) {
+        for (const img of c.images) candidates.push(img);
+      }
+    }
+  }
+  if (product && Array.isArray(product.variants)) {
+    for (const v of product.variants) {
+      if (!v || typeof v !== 'object') continue;
+      if (v.image) candidates.push(v.image);
+      if (v.imageUrl) candidates.push(v.imageUrl);
+      if (Array.isArray(v.images)) {
+        for (const img of v.images) candidates.push(img);
+      }
+    }
+  }
+
+  const out = [];
+  for (const raw of candidates) {
+    const clean = String(raw ?? '').trim();
+    if (!clean) continue;
+    if ((clean.startsWith('https://') || clean.startsWith('http://')) && !out.includes(clean)) {
+      out.push(clean);
+    }
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 function getValidCatalogImages(product, workerOrigin, storefrontUrl) {
   const raw = getProductRawImages(product);
   const out = [];
+  // Prefer first public http(s):// image from gallery / main / colour / variant fields
+  for (const httpUrl of collectPublicHttpFallbackImages(product)) {
+    if (!out.includes(httpUrl)) out.push(httpUrl);
+    if (out.length >= 10) return out;
+  }
+  // Then include resolved root-relative or raster /catalog-image URLs (never base64)
   for (let i = 0; i < raw.length; i++) {
     const resolved = resolvePublicImageUrl(raw[i], product.id, i, workerOrigin, storefrontUrl);
     if (resolved && !out.includes(resolved)) out.push(resolved);

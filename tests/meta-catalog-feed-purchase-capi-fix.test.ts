@@ -37,8 +37,11 @@ const mockWindow: any = {
 
 import {
   buildMetaCatalogXmlFromProducts,
+  collectPublicHttpFallbackImages,
   decodeProductImageDataUri,
   filterEligibleCatalogProducts,
+  getValidCatalogImageUrls,
+  parseCatalogFeedXmlForVerify,
   resolvePublicCatalogImageUrl,
 } from '../src/lib/metaCatalogService.ts';
 import {
@@ -347,7 +350,89 @@ async function main() {
   assert.ok(adminSrc.includes('if (!savedHasToken) {\n        bucket.serverCount = 0;'));
   console.log('✓ 6. Cloudflare Worker /catalog.xml, /catalog-image, worker-only admin URL & serverCount=0 verified');
 
-  console.log('\nALL 6 META CATALOG FEED, WORKER, PURCHASE & CAPI FIX CHECKS PASSED!');
+  // 7. Catalog Verify parser + gallery/color HTTP fallback (never base64)
+  const sampleFeedXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:g="http://base.google.com/ns/1.0" version="2.0"><channel>
+<item><g:id>KB-OK-1</g:id><g:title>Valid Item</g:title><g:image_link>https://drive.google.com/thumbnail?id=abc&amp;sz=w800</g:image_link></item>
+<item><g:id>KB-MISS-1</g:id><g:title>Missing Img</g:title></item>
+<item><g:id>KB-B64-1</g:id><g:title>Base64 Img</g:title><g:image_link>${sampleJpegDataUri}</g:image_link></item>
+</channel></rss>`;
+  const parsed = parseCatalogFeedXmlForVerify(sampleFeedXml);
+  assert.ok(parsed);
+  assert.equal(parsed.itemCount, 3);
+  assert.equal(parsed.validImageCount, 1);
+  assert.equal(parsed.missingImageItems.length, 2);
+  assert.equal(parsed.hasBase64Image, true);
+  assert.equal(parsed.missingImageItems[0].reason, 'missing');
+  assert.equal(parsed.missingImageItems[1].reason, 'base64');
+  assert.equal(parseCatalogFeedXmlForVerify('<html>not xml</html>'), null);
+
+  // Colour/variant HTTP fallback beats base64/empty primary image
+  const colorFallbackProduct: any = {
+    id: 'color-fb-1',
+    name: 'Color Fallback Shirt',
+    price: 950,
+    stock: 4,
+    images: [sampleJpegDataUri, 'media://productImageMedia/abc'],
+    colors: [{ name: 'Navy', image: 'https://cdn.example.com/navy.jpg' }],
+    variants: [{ color: 'Black', imageUrl: 'https://cdn.example.com/black.jpg' }],
+  };
+  const fallbackHttp = collectPublicHttpFallbackImages(colorFallbackProduct);
+  assert.deepEqual(fallbackHttp, [
+    'https://cdn.example.com/navy.jpg',
+    'https://cdn.example.com/black.jpg',
+  ]);
+  const validUrls = getValidCatalogImageUrls(colorFallbackProduct, baseUrl);
+  assert.equal(validUrls[0], 'https://cdn.example.com/navy.jpg', 'First public http colour image must be primary');
+  assert.ok(validUrls.every((u) => !u.startsWith('data:image/')), 'Never emit base64');
+
+  // Worker also uses colour HTTP fallback first
+  const wColorRes = await handleCatalogFeedRequest(
+    new Request('https://kenax-bd.sadikrtx3060.workers.dev/catalog.xml'),
+    {},
+    async () =>
+      new Response(
+        JSON.stringify({
+          documents: [
+            {
+              name: 'projects/p/databases/(default)/documents/products/w-color-1',
+              fields: {
+                id: { stringValue: 'w-color-1' },
+                name: { stringValue: 'Color Shirt' },
+                price: { integerValue: '950' },
+                images: { arrayValue: { values: [{ stringValue: sampleJpegDataUri }] } },
+                colors: {
+                  arrayValue: {
+                    values: [
+                      {
+                        mapValue: {
+                          fields: {
+                            name: { stringValue: 'Navy' },
+                            image: { stringValue: 'https://cdn.example.com/navy-worker.jpg' },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+  );
+  const wColorXml = await wColorRes!.text();
+  assert.ok(wColorXml.includes('<g:image_link>https://cdn.example.com/navy-worker.jpg</g:image_link>'));
+  assert.equal(wColorXml.includes('data:image/'), false);
+
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('app.get("/api/meta/catalog/verify"'), 'Server verify route must exist');
+  assert.ok(adminSrc.includes('/api/meta/catalog/verify'), 'Admin must verify via server endpoint');
+  assert.ok(adminSrc.includes('enrichedMissingImages'), 'Admin must list products missing public image URL');
+  console.log('✓ 7. Catalog Verify parser, gallery/color HTTP fallback & Admin missing-image list verified');
+
+  console.log('\nALL 7 META CATALOG FEED, WORKER, PURCHASE & CAPI FIX CHECKS PASSED!');
 }
 
 main().catch((err) => {
