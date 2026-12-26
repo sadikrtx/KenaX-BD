@@ -42,6 +42,7 @@ import {
   sanitizeTrackingEvent,
   type AggregatedTrackingEvent,
 } from "./src/utils/trackingAnalytics.ts";
+import { buildSitemapXml } from "./src/utils/urlRouter.ts";
 import {
   ACTION_LABELS_BN,
   computeFlaggedCustomersList,
@@ -449,7 +450,13 @@ async function startServer() {
     next();
   });
 
-  app.use(express.static(path.join(process.cwd(), "public")));
+  const publicStaticMiddleware = express.static(path.join(process.cwd(), "public"));
+  app.use((req, res, next) => {
+    if (req.path === "/sitemap.xml" || req.path === "/robots.txt") {
+      return next();
+    }
+    return publicStaticMiddleware(req, res, next);
+  });
 
   // Enable CORS for Netlify, custom domains, and cross-origin client requests
   app.use((req, res, next) => {
@@ -1933,6 +1940,53 @@ async function startServer() {
   };
   app.get("/api/meta/catalog.xml", handleServeCatalogXml);
   app.get("/catalog.xml", handleServeCatalogXml);
+
+  // Dynamic clean-URL XML sitemap (zero ?view= queries, zero raw product IDs)
+  app.get("/sitemap.xml", async (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const host = req.get('host') || 'gen-lang-client-0077501500.web.app';
+      const protocol =
+        req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https'
+          ? 'https'
+          : 'http';
+      const baseUrl = `${protocol}://${host}`;
+      const products = await getAllProductsFromSQL(isEnvPreview);
+      const categorySet = new Map<string, { name: string }>();
+      for (const p of products) {
+        if (p && !p.isDeleted && p.category && String(p.category).trim()) {
+          const catName = String(p.category).trim();
+          categorySet.set(catName.toLowerCase(), { name: catName });
+        }
+      }
+      const xml = buildSitemapXml({
+        baseUrl,
+        products: products.filter((p) => p && !p.isDeleted),
+        categories: Array.from(categorySet.values()),
+      });
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+      res.send(xml);
+    } catch {
+      const fallbackXml = buildSitemapXml({
+        baseUrl: 'https://gen-lang-client-0077501500.web.app',
+      });
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.send(fallbackXml);
+    }
+  });
+
+  app.get("/robots.txt", (req, res) => {
+    const host = req.get('host') || 'gen-lang-client-0077501500.web.app';
+    const protocol =
+      req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https'
+        ? 'https'
+        : 'http';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(
+      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nSitemap: ${protocol}://${host}/sitemap.xml\n`
+    );
+  });
 
   // Meta Product Catalog JSON Feed
   app.get("/api/meta/catalog.json", async (req, res) => {

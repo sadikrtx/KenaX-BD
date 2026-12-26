@@ -1,6 +1,7 @@
 import type { SEOSettings, Product } from '../types/index.ts';
 import { DEFAULT_SEO_SETTINGS } from '../data/initialSettings.ts';
 import { prefixTitleForEnv } from '../lib/appEnv.ts';
+import { buildCleanCategoryPath, buildCleanProductPath } from './urlRouter.ts';
 
 export interface KeywordFieldCheck {
   keyword: string;
@@ -291,11 +292,7 @@ export function applyCategorySEOMetaTags(
     subcategoryName && subcategoryName !== 'All' ? `${subcategoryName.trim()} - ` : '';
   const siteName = (baseSeo.ogSiteName || DEFAULT_SEO_SETTINGS.ogSiteName || 'KenaX BD').trim();
   const baseCanonical = (baseSeo.canonicalUrl || DEFAULT_SEO_SETTINGS.canonicalUrl).replace(/\/+$/, '');
-  const categoryUrl = `${baseCanonical}/?cat=${encodeURIComponent(cleanCat)}${
-    subcategoryName && subcategoryName !== 'All'
-      ? `&sub=${encodeURIComponent(subcategoryName.trim())}`
-      : ''
-  }`;
+  const categoryUrl = `${baseCanonical}${buildCleanCategoryPath(cleanCat, subcategoryName)}`;
 
   const categoryTitle = `${cleanSub}${cleanCat} | ${siteName}`;
   const categoryDescription = `Shop ${cleanSub}${cleanCat} collection in Bangladesh with fast Cash on Delivery across all 64 districts from ${siteName}.`;
@@ -364,7 +361,7 @@ export function applyProductOpenGraphMeta(
   const baseSeo = storeSeo || DEFAULT_SEO_SETTINGS;
   const siteName = (baseSeo.ogSiteName || DEFAULT_SEO_SETTINGS.ogSiteName || 'KenaX BD').trim();
   const baseCanonical = (baseSeo.canonicalUrl || DEFAULT_SEO_SETTINGS.canonicalUrl).replace(/\/+$/, '');
-  const productUrl = `${baseCanonical}/?product=${encodeURIComponent(product.id)}`;
+  const productUrl = `${baseCanonical}${buildCleanProductPath(product)}`;
   const fallbackStoreImage = (baseSeo.ogImage || DEFAULT_SEO_SETTINGS.ogImage).trim();
   const displayImage =
     activeCustomImage ||

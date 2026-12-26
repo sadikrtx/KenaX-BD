@@ -200,6 +200,7 @@ function normalizePageViewUrl(rawUrl: string): string {
 export function resetMetaPixelTrackerStateForTests(): void {
   isMetaInitialized = false;
   currentActivePixelId = '';
+  lastMetaAdvancedMatchingKey = '';
   lastMetaPageViewUrl = '';
   lastMetaPageViewAt = 0;
   lastMetaViewContentKey = '';
@@ -412,6 +413,145 @@ export function normalizeBdPhone(phone?: string): string {
 
 let isMetaInitialized = false;
 let currentActivePixelId = '';
+let lastMetaAdvancedMatchingKey = '';
+
+/**
+ * Resolves the canonical catalog item ID sent in Meta Pixel/CAPI `content_ids` and `contents[].id`.
+ * Strictly prefers `sku` to match the live Cloudflare Worker catalog feed `<g:id>` (e.g. `KB-0001`),
+ * falling back to `productId` or `id` only when a product has no SKU configured.
+ */
+export function resolveCatalogContentId(
+  item?: { sku?: string | null; productId?: string | null; id?: string | null } | null
+): string {
+  if (!item || typeof item !== 'object') return '';
+  const sku = String(item.sku || '').trim();
+  if (sku) return sku;
+  const productId = String(item.productId || '').trim();
+  if (productId) return productId;
+  return String(item.id || '').trim();
+}
+
+export interface MetaAdvancedMatchingInput {
+  phone?: string | null;
+  email?: string | null;
+  name?: string | null;
+  city?: string | null;
+  country?: string | null;
+}
+
+export function normalizeBdPhoneForMetaClient(phone?: string | null): string {
+  if (!phone) return '';
+  const digits = String(phone).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('8801') && digits.length === 13) return digits;
+  if (digits.startsWith('01') && digits.length === 11) return `88${digits}`;
+  if (digits.length === 10 && digits.startsWith('1')) return `880${digits}`;
+  return digits;
+}
+
+/**
+ * Pure normalizer for Meta Pixel Advanced Matching fields prior to SHA-256 hashing.
+ * Returns only clean, non-empty keys (`em`, `ph`, `fn`, `ln`, `ct`, `country`).
+ */
+export function buildMetaAdvancedMatchingPayload(
+  input?: MetaAdvancedMatchingInput | null
+): Record<string, string> {
+  if (!input || typeof input !== 'object') return {};
+  const out: Record<string, string> = {};
+
+  const email = String(input.email || '').trim().toLowerCase();
+  if (email && email.includes('@')) {
+    out.em = email;
+  }
+
+  const phone = normalizeBdPhoneForMetaClient(input.phone);
+  if (phone && phone.length >= 10) {
+    out.ph = phone;
+  }
+
+  const fullName = String(input.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (fullName) {
+    const parts = fullName.split(' ');
+    if (parts[0]) out.fn = parts[0];
+    if (parts.length > 1) out.ln = parts.slice(1).join(' ');
+  }
+
+  const city = String(input.city || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (city) {
+    out.ct = city;
+  }
+
+  if (Object.keys(out).length > 0) {
+    const country = String(input.country || 'bd').trim().toLowerCase().slice(0, 2);
+    out.country = country || 'bd';
+  }
+
+  return out;
+}
+
+async function sha256HexBrowser(value: string): Promise<string> {
+  const clean = String(value || '').trim().toLowerCase();
+  if (!clean) return '';
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.subtle) return '';
+  try {
+    const encoded = new TextEncoder().encode(clean);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return '';
+  }
+}
+
+async function hashMetaAdvancedMatchingObject(
+  normalized: Record<string, string>
+): Promise<Record<string, string>> {
+  const hashed: Record<string, string> = {};
+  const entries = Object.entries(normalized);
+  for (const [k, v] of entries) {
+    const h = await sha256HexBrowser(v);
+    if (h && h.length === 64) {
+      hashed[k] = h;
+    }
+  }
+  return hashed;
+}
+
+function scheduleMetaAdvancedMatchingUpdate(
+  pixelId: string,
+  settings?: SiteSettings | null,
+  explicitUserData?: MetaAdvancedMatchingInput
+): void {
+  if (typeof window === 'undefined' || typeof window.fbq !== 'function') return;
+  const adv = settings?.advertiserSettings;
+  if (adv?.meta?.enableAdvancedMatching === false) return;
+
+  const sessionData = getActiveCustomerMetaUserData();
+  const merged: MetaAdvancedMatchingInput = {
+    ...sessionData,
+    ...(explicitUserData || {}),
+  };
+  const normalized = buildMetaAdvancedMatchingPayload(merged);
+  const keys = Object.keys(normalized);
+  if (keys.length === 0) return;
+
+  // Deterministic non-PII signature to prevent duplicate fbq('init') calls for unchanged user data
+  const sig = `${pixelId}|${keys
+    .sort()
+    .map((k) => `${k}:${normalized[k].length}:${normalized[k].slice(-3)}`)
+    .join(',')}`;
+  if (sig === lastMetaAdvancedMatchingKey) return;
+  lastMetaAdvancedMatchingKey = sig;
+
+  hashMetaAdvancedMatchingObject(normalized)
+    .then((hashed) => {
+      if (Object.keys(hashed).length > 0 && typeof window !== 'undefined' && typeof window.fbq === 'function') {
+        window.fbq('init', pixelId, hashed);
+      }
+    })
+    .catch(() => {});
+}
 let currentTikTokPixelId = '';
 let currentGoogleConfigKey = '';
 
@@ -670,7 +810,10 @@ function sendFbqMetaEvent(
  * Synchronously guarantees Meta Pixel (single canonical ID 1860090335274653) is stubbed,
  * fbevents.js is loaded, and init has fired before any track call.
  */
-export function ensureMetaPixelInitialized(settings?: SiteSettings | null): boolean {
+export function ensureMetaPixelInitialized(
+  settings?: SiteSettings | null,
+  explicitUserData?: MetaAdvancedMatchingInput
+): boolean {
   if (typeof window === 'undefined') return false;
   const adv = settings?.advertiserSettings;
   if (adv?.meta) {
@@ -681,7 +824,11 @@ export function ensureMetaPixelInitialized(settings?: SiteSettings | null): bool
       ? ''
       : resolveSingleMetaPixelId(adv?.meta?.pixelId || CANONICAL_META_PIXEL_ID);
   if (!pixelId) return false;
-  return injectMetaPixelBootstrap(pixelId);
+  const ok = injectMetaPixelBootstrap(pixelId);
+  if (ok) {
+    scheduleMetaAdvancedMatchingUpdate(pixelId, settings, explicitUserData);
+  }
+  return ok;
 }
 
 /**
@@ -837,6 +984,7 @@ function getActiveCustomerMetaUserData(): {
   phone?: string;
   email?: string;
   name?: string;
+  city?: string;
 } {
   if (typeof window === 'undefined') return {};
   try {
@@ -852,11 +1000,13 @@ function getActiveCustomerMetaUserData(): {
         const phone = String(parsed.mobile || parsed.phone || '').trim();
         const email = String(parsed.email || '').trim();
         const name = String(parsed.name || parsed.fullName || '').trim();
+        const city = String(parsed.district || parsed.city || parsed.division || '').trim();
         if (phone || email || name) {
           return {
             ...(phone ? { phone } : {}),
             ...(email ? { email } : {}),
             ...(name ? { name } : {}),
+            ...(city ? { city } : {}),
           };
         }
       }
@@ -1194,9 +1344,17 @@ export async function trackPixelViewContent(
   const allowGoogle = platformFilter?.google !== false;
   const nowIso = new Date().toISOString();
 
+  const catalogId = resolveCatalogContentId(product);
   const metaPayload = {
     content_name: product.name,
-    content_ids: [product.id],
+    content_ids: [catalogId],
+    contents: [
+      {
+        id: catalogId,
+        quantity: 1,
+        item_price: Number(price) || 0,
+      },
+    ],
     content_type: 'product',
     content_category: product.category || 'General',
     value: Number(price) || 0,
@@ -1364,12 +1522,13 @@ export async function trackPixelAddToCart(
 
   const safeQty = Math.max(1, Number(quantity) || 1);
   const safeUnitPrice = Number(unitPrice) || 0;
+  const catalogId = resolveCatalogContentId(product);
   const metaPayload = {
     content_name: product.name,
-    content_ids: [product.id],
+    content_ids: [catalogId],
     contents: [
       {
-        id: product.id,
+        id: catalogId,
         quantity: safeQty,
         item_price: safeUnitPrice,
       },
@@ -1523,20 +1682,20 @@ export async function trackPixelAddToCart(
  * 4. TRACK INITIATE CHECKOUT
  */
 export async function trackPixelInitiateCheckout(
-  items: Array<{ id: string; name: string; price: number; quantity: number }>,
+  items: Array<{ id: string; sku?: string; productId?: string; name: string; price: number; quantity: number }>,
   totalAmount: number,
   settings?: SiteSettings | null
 ) {
   const eventId = generateMetaEventId('initcheckout');
   const adv = settings?.advertiserSettings;
-  const contentIds = items.map((i) => i.id);
+  const contentIds = items.map((i) => resolveCatalogContentId(i));
   const numItems = items.reduce((acc, curr) => acc + (curr.quantity || 1), 0);
   const nowIso = new Date().toISOString();
 
   const metaPayload = {
     content_ids: contentIds,
     contents: items.map((i) => ({
-      id: i.id,
+      id: resolveCatalogContentId(i),
       quantity: Math.max(1, Number(i.quantity) || 1),
       item_price: Number(i.price) || 0,
     })),
@@ -1733,9 +1892,9 @@ export async function trackPixelPurchase(
   const allowMeta = platformFilter?.facebook !== false;
   const allowTikTok = platformFilter?.tiktok !== false;
   const allowGoogle = platformFilter?.google !== false;
-  const contentIds = (order.items || []).map((i) => i.productId || i.id);
+  const contentIds = (order.items || []).map((i) => resolveCatalogContentId(i));
   const contents = (order.items || []).map((i) => ({
-    id: i.productId || i.id,
+    id: resolveCatalogContentId(i),
     quantity: Math.max(1, Number(i.quantity) || 1),
     item_price: Number(i.price) || 0,
   }));
@@ -1758,6 +1917,7 @@ export async function trackPixelPurchase(
     phone: order.customerMobile || order.deliveryMobile || order.phone,
     email: order.customerEmail,
     name: order.customerName || order.deliveryName,
+    city: order.district || order.division,
   };
 
   const safeLogPayload = {
@@ -1777,6 +1937,7 @@ export async function trackPixelPurchase(
     markMetaPurchaseFired(orderId);
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
+    ensureMetaPixelInitialized(settings, userData);
     const fbqRes = sendFbqMetaEvent('Purchase', metaPayload, eventId, settings);
 
     dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings).catch(() => {});

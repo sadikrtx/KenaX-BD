@@ -484,7 +484,9 @@ export async function sendServerPurchaseEvent(
 
   const eventId = String(order.id).trim();
   const totalAmount = order.totalAmount || order.subtotal || 0;
-  const contentIds = (order.items || []).map((i) => i.productId || i.id);
+  const resolveItemCatalogId = (i: any) =>
+    String(i?.sku || i?.productId || i?.id || '').trim();
+  const contentIds = (order.items || []).map(resolveItemCatalogId).filter(Boolean);
   const numItems = (order.items || []).reduce((acc, curr) => acc + (curr.quantity || 1), 0);
   const contentNames = (order.items || []).map((i) => i.productName || i.name).join(', ');
 
@@ -492,7 +494,7 @@ export async function sendServerPurchaseEvent(
     content_name: contentNames || 'Order Items',
     content_ids: contentIds,
     contents: (order.items || []).map((i) => ({
-      id: i.productId || i.id,
+      id: resolveItemCatalogId(i),
       quantity: Math.max(1, Number(i.quantity) || 1),
       item_price: Number(i.price) || 0,
     })),

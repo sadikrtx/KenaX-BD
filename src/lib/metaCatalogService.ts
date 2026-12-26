@@ -189,8 +189,10 @@ export interface CatalogFeedVerifySummary {
  * public http(s):// <g:image_link> (flagging missing, non-http, or base64 values).
  */
 export function parseCatalogFeedXmlForVerify(xmlText: string): CatalogFeedVerifySummary | null {
-  const text = String(xmlText || '');
-  if (!/<rss[\s>]/i.test(text) || !/<channel[\s>]/i.test(text)) {
+  const text = String(xmlText || '').replace(/^\uFEFF/, '');
+  const isRss = /<rss[\s>]/i.test(text) && /<channel[\s>]/i.test(text);
+  const isAtom = /<feed[\s>]/i.test(text);
+  if (!isRss && !isAtom) {
     return null;
   }
   const itemMatches = text.match(/<item\b[\s\S]*?<\/item>/gi) || [];
@@ -289,7 +291,7 @@ export function buildMetaCatalogXmlFromProducts(
 `;
 
   for (const product of products) {
-    const id = product.id;
+    const id = String(product.sku || product.id).trim();
     const title = sanitizeXml(String(product.name).trim());
     const description = sanitizeXml(
       (product.description || product.shortDescription || product.name || '').trim()
@@ -387,7 +389,7 @@ export async function generateMetaCatalogJson(
       const originalPriceNum = Number(p.originalPrice) || 0;
       const hasDiscount = originalPriceNum > sellPriceNum;
       return {
-        id: p.id,
+        id: String(p.sku || p.id).trim(),
         title: p.name,
         description: p.description || p.shortDescription || '',
         link: `${cleanBase}/?product=${encodeURIComponent(p.slug || p.id)}`,

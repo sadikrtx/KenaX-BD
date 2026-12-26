@@ -359,6 +359,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         trackPixelInitiateCheckout(
           initial.map((i) => ({
             id: i.productId,
+            productId: i.productId,
+            sku: i.sku || products?.find((p) => p.id === i.productId)?.sku,
             name: i.productName,
             price: i.price,
             quantity: i.quantity,

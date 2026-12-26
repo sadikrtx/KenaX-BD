@@ -136,6 +136,8 @@ export interface AnalyticsSummaryOptions {
   nowMs?: number;
   /** When true, strictly keeps only events whose traffic source/UTM belongs to `platform`. */
   strictSourceFilter?: boolean;
+  /** When true (and strictSourceFilter is false), excludes rival paid platforms (e.g. drops Google/TikTok from Facebook) while keeping Direct/own events so Overview never shows false zeros vs the event log. */
+  excludeRivalPlatforms?: boolean;
   productsCatalog?: Array<{
     id: string;
     name?: string;
@@ -505,6 +507,28 @@ export function isEventFromPlatformSource(
       effSource === 'Google / YouTube' ||
       /\b(google|youtube|youtu\.be|gads|adwords|gclid|gbraid|wbraid)\b/.test(raw)
     );
+  }
+  return false;
+}
+
+/**
+ * Checks whether an event's effective traffic source belongs to a RIVAL paid platform.
+ * Rewrites legacy preview-host referrers (`ref_aistudio.google.com`) to Direct first so
+ * internal preview traffic is never falsely classified as Google Ads.
+ */
+export function isRivalPlatformSource(
+  ev: Pick<AggregatedTrackingEvent, 'source' | 'sourceRaw'>,
+  platform: AnalyticsPlatform
+): boolean {
+  const effSource = getEffectiveEventSource(ev);
+  if (platform === 'meta') {
+    return effSource === 'Google / YouTube' || effSource === 'TikTok';
+  }
+  if (platform === 'tiktok') {
+    return effSource === 'Facebook' || effSource === 'Instagram' || effSource === 'Google / YouTube';
+  }
+  if (platform === 'google') {
+    return effSource === 'Facebook' || effSource === 'Instagram' || effSource === 'TikTok';
   }
   return false;
 }
@@ -929,16 +953,20 @@ export function computeTrackingAnalyticsSummary(
     period,
     nowMs = Date.now(),
     strictSourceFilter = false,
+    excludeRivalPlatforms = false,
     productsCatalog = [],
   } = options;
 
   const bounds = getPeriodBounds(period, nowMs);
   const catalogById = new Map(productsCatalog.map((p) => [p.id, p]));
 
-  // All events for selected platform (optionally strictly filtered by platform traffic source)
+  // All events for selected platform (strictly platform-only OR excluding rival paid platforms)
   const platformEvents = events.filter((ev) => {
     if (ev.platform !== platform) return false;
     if (strictSourceFilter && !isEventFromPlatformSource(ev, platform)) return false;
+    if (!strictSourceFilter && excludeRivalPlatforms && isRivalPlatformSource(ev, platform)) {
+      return false;
+    }
     return true;
   });
   const availableProductsSet = new Set<string>();

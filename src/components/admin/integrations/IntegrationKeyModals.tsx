@@ -28,40 +28,81 @@ import { IntegrationLogo } from './IntegrationLogo.tsx';
 // ---------------------------------------------------------------------------
 // 1. Key Management Modal (Masked ••••last4 only + Replace Key + 2-Step Revoke)
 // ---------------------------------------------------------------------------
+export interface KeyTokenStateChange {
+  integrationId: string;
+  configured: boolean;
+  last4: string;
+  verified?: boolean;
+  status?: string;
+  messageBn?: string;
+}
+
 interface KeyManagementModalProps {
   integration: IntegrationPublicState;
   onClose: () => void;
   onUpdated?: () => void;
+  onTokenStateChanged?: (state: KeyTokenStateChange) => void;
 }
 
 export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
   integration,
   onClose,
   onUpdated,
+  onTokenStateChanged,
 }) => {
-  const catFields = CATALOGUE_BY_ID[integration.id]?.fields || [];
-  const secretFieldDefs: Array<{ key: string; label: string; placeholder: string; configured: boolean; last4: string }> = [];
+  const baseIntegrationId = String(integration.id || '').replace(/_(test|production)$/i, '');
+  const isMetaAds = baseIntegrationId === 'meta_ads';
+
+  const [savedSecretOverrides, setSavedSecretOverrides] = useState<
+    Record<string, { configured: boolean; last4: string }>
+  >({});
+
+  const catFields =
+    CATALOGUE_BY_ID[integration.id]?.fields || CATALOGUE_BY_ID[baseIntegrationId]?.fields || [];
+  const secretFieldDefs: Array<{
+    key: string;
+    label: string;
+    placeholder: string;
+    configured: boolean;
+    last4: string;
+  }> = [];
   const seenKeys = new Set<string>();
   for (const f of catFields) {
     if (!f.secret) continue;
     seenKeys.add(f.key);
-    const meta = integration.secretMeta?.[f.key];
+    const meta = savedSecretOverrides[f.key] ?? integration.secretMeta?.[f.key];
     secretFieldDefs.push({
       key: f.key,
-      label: f.labelBn || f.key,
-      placeholder: f.placeholder || 'নতুন Key লিখুন',
+      label: isMetaAds && f.key === 'capiToken' ? 'CAPI Access Token' : f.labelBn || f.key,
+      placeholder:
+        isMetaAds && f.key === 'capiToken'
+          ? 'CAPI Access Token'
+          : f.placeholder || 'নতুন Key লিখুন',
       configured: Boolean(meta?.configured),
       last4: meta?.last4 || '',
     });
   }
   for (const [k, meta] of Object.entries(integration.secretMeta || {})) {
     if (seenKeys.has(k)) continue;
+    seenKeys.add(k);
+    const resolved = savedSecretOverrides[k] ?? meta;
     secretFieldDefs.push({
       key: k,
-      label: k,
-      placeholder: 'নতুন Key লিখুন',
-      configured: Boolean(meta?.configured),
-      last4: meta?.last4 || '',
+      label: isMetaAds && k === 'capiToken' ? 'CAPI Access Token' : k,
+      placeholder: isMetaAds && k === 'capiToken' ? 'CAPI Access Token' : 'নতুন Key লিখুন',
+      configured: Boolean(resolved?.configured),
+      last4: resolved?.last4 || '',
+    });
+  }
+  // Guarantee Meta CAPI token input is always available even if catalogue lookup fails
+  if (isMetaAds && !seenKeys.has('capiToken')) {
+    const resolved = savedSecretOverrides.capiToken ?? integration.secretMeta?.capiToken;
+    secretFieldDefs.push({
+      key: 'capiToken',
+      label: 'CAPI Access Token',
+      placeholder: 'CAPI Access Token',
+      configured: Boolean(resolved?.configured),
+      last4: resolved?.last4 || '',
     });
   }
   const hasAnyConfiguredSecret = secretFieldDefs.some((f) => f.configured);
@@ -79,33 +120,64 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
       if (v.trim()) cleaned[k] = v.trim();
     }
     if (Object.keys(cleaned).length === 0) {
-      setFeedback({ ok: false, text: 'নতুন Key দিন।' });
+      setFeedback({
+        ok: false,
+        text: isMetaAds
+          ? 'সঠিক CAPI Access Token দিন। (Enter a valid CAPI Access Token.)'
+          : 'নতুন Key দিন। (Enter a new key.)',
+      });
       return;
+    }
+    if (isMetaAds && cleaned.capiToken) {
+      if (cleaned.capiToken.length < 12 || /\s/.test(cleaned.capiToken)) {
+        setFeedback({
+          ok: false,
+          text: 'CAPI Access Token কমপক্ষে ১২ অক্ষরের হতে হবে এবং স্পেস থাকা যাবে না।',
+        });
+        return;
+      }
     }
 
     setSubmitting(true);
     setFeedback(null);
     try {
-      if (integration.id === 'meta_ads' && cleaned.capiToken) {
+      if (isMetaAds && cleaned.capiToken) {
         const res = await saveMetaCapiToken(
           cleaned.capiToken,
           String(integration.publicConfig?.pixelId || '')
         );
         const ok = Boolean(res.ok);
+        const savedLast4 = res.last4 || cleaned.capiToken.slice(-4);
         setFeedback({
           ok,
           text:
             res.messageBn ||
             res.error ||
-            (ok ? 'CAPI টোকেন সার্ভারে সংরক্ষিত হয়েছে।' : 'CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।'),
+            (ok
+              ? `CAPI Access Token সংরক্ষিত হয়েছে (Set ••••${savedLast4})।`
+              : 'CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।'),
         });
         if (ok) {
+          setSavedSecretOverrides((prev) => ({
+            ...prev,
+            capiToken: { configured: true, last4: savedLast4 },
+          }));
           setReplacementSecrets({});
+          setVisibleFields({});
+          setConfirmRevokeStep(0);
+          onTokenStateChanged?.({
+            integrationId: baseIntegrationId,
+            configured: true,
+            last4: savedLast4,
+            verified: Boolean(res.verified),
+            status: res.status || (res.verified ? 'connected' : 'partial'),
+            messageBn: res.messageBn,
+          });
           onUpdated?.();
         }
         return;
       }
-      const res = await replaceIntegrationKey(integration.id, cleaned);
+      const res = await replaceIntegrationKey(baseIntegrationId, cleaned);
       const ok = Boolean(res.ok && res.result?.ok);
       setFeedback({
         ok,
@@ -115,7 +187,14 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
           (ok ? 'নতুন Key যাচাই ও সংরক্ষণ হয়েছে।' : 'নতুন Key যাচাই ব্যর্থ হয়েছে।'),
       });
       if (ok) {
+        const nextOverrides: Record<string, { configured: boolean; last4: string }> = {};
+        for (const [k, val] of Object.entries(cleaned)) {
+          nextOverrides[k] = { configured: true, last4: val.slice(-4) };
+        }
+        setSavedSecretOverrides((prev) => ({ ...prev, ...nextOverrides }));
         setReplacementSecrets({});
+        setVisibleFields({});
+        setConfirmRevokeStep(0);
         onUpdated?.();
       }
     } catch (err: any) {
@@ -129,10 +208,25 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
-      const res = await revokeIntegrationKey(integration.id);
+      const res = await revokeIntegrationKey(baseIntegrationId);
       if (res.ok) {
         setConfirmRevokeStep(0);
+        const cleared: Record<string, { configured: boolean; last4: string }> = {};
+        for (const f of secretFieldDefs) {
+          cleared[f.key] = { configured: false, last4: '' };
+        }
+        setSavedSecretOverrides(cleared);
+        setReplacementSecrets({});
+        onTokenStateChanged?.({
+          integrationId: baseIntegrationId,
+          configured: false,
+          last4: '',
+          verified: false,
+          status: 'not_connected',
+          messageBn: 'Key মুছে ফেলা হয়েছে।',
+        });
         onUpdated?.();
+        setFeedback({ ok: true, text: 'Key স্থায়ীভাবে মুছে ফেলা হয়েছে।' });
         onClose();
       } else {
         setFeedback({ ok: false, text: res.error || 'Key মুছে ফেলা যায়নি।' });
@@ -152,6 +246,7 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
+        data-testid="key-management-modal"
         onClick={(e) => e.stopPropagation()}
         className="w-full sm:max-w-md max-h-[90vh] overflow-y-auto bg-[#FFF9EC] rounded-t-3xl sm:rounded-2xl border border-[#EAE0C8] shadow-2xl"
       >
@@ -160,9 +255,9 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
         </div>
         <div className="px-4 sm:px-5 pt-3.5 pb-3.5 border-b border-[#EAE0C8] bg-white sm:rounded-t-2xl flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <IntegrationLogo id={integration.id} size="sm" />
+            <IntegrationLogo id={baseIntegrationId} size="sm" />
             <h3 className="text-base font-extrabold text-slate-900 truncate">
-              {integration.name} — Key বদলান
+              {integration.name} — {hasAnyConfiguredSecret ? 'Replace Key' : 'Add Key'}
             </h3>
           </div>
           <button
@@ -186,24 +281,38 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
                 return (
                   <div key={field.key} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-bold text-slate-800 truncate">{field.label}</span>
+                      <label
+                        htmlFor={`key-modal-input-${field.key}`}
+                        className="font-bold text-slate-800 truncate"
+                      >
+                        {field.label}
+                      </label>
                       <span
+                        data-testid={`key-modal-status-${field.key}`}
                         className={`font-mono font-bold shrink-0 ${
                           field.configured ? 'text-[#0F766E]' : 'text-amber-700'
                         }`}
                       >
-                        {field.configured ? `সেট আছে ••••${field.last4}` : 'সেট নেই'}
+                        {field.configured
+                          ? `Set ••••${field.last4 || '••••'}`
+                          : 'Not set'}
                       </span>
                     </div>
                     <div className="relative">
                       <input
+                        id={`key-modal-input-${field.key}`}
+                        data-testid={`key-modal-input-${field.key}`}
                         type={isShown ? 'text' : 'password'}
                         autoComplete="new-password"
                         value={replacementSecrets[field.key] || ''}
-                        onChange={(e) =>
-                          setReplacementSecrets((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
-                        placeholder={field.configured ? 'নতুন Key লিখে বদলান' : field.placeholder}
+                        onChange={(e) => {
+                          setReplacementSecrets((prev) => ({
+                            ...prev,
+                            [field.key]: e.target.value,
+                          }));
+                          if (feedback && !feedback.ok) setFeedback(null);
+                        }}
+                        placeholder={field.placeholder}
                         className="w-full min-h-[44px] pl-3 pr-11 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
                       />
                       <button
@@ -225,11 +334,12 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
             {secretFieldDefs.length > 0 && (
               <button
                 type="submit"
+                data-testid="key-modal-save-btn"
                 disabled={submitting}
                 className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-                <span>{hasAnyConfiguredSecret ? 'Key বদলান ও সেভ করুন' : 'Key সংরক্ষণ করুন'}</span>
+                <span>Save Key</span>
               </button>
             )}
           </form>
@@ -237,26 +347,30 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
           {/* 2-Step Confirmed Revoke Key (only shown when a secret is stored) */}
           {hasAnyConfiguredSecret && (
             <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-4 space-y-2.5">
-              <div className="text-xs font-extrabold text-rose-900">Key স্থায়ীভাবে মুছে ফেলুন</div>
+              <div className="text-xs font-extrabold text-rose-900">
+                Delete saved key
+              </div>
               {confirmRevokeStep === 0 ? (
                 <button
                   type="button"
+                  data-testid="key-modal-delete-btn"
                   disabled={submitting}
                   onClick={() => setConfirmRevokeStep(1)}
                   className="min-h-[40px] px-4 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Key মুছুন</span>
+                  <span>Delete</span>
                 </button>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    data-testid="key-modal-confirm-delete-btn"
                     disabled={submitting}
                     onClick={handleRevoke}
                     className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                   >
-                    নিশ্চিত — মুছুন
+                    Confirm Delete
                   </button>
                   <button
                     type="button"
@@ -264,7 +378,7 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
                     onClick={() => setConfirmRevokeStep(0)}
                     className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
                   >
-                    বাতিল
+                    Cancel
                   </button>
                 </div>
               )}
@@ -273,6 +387,8 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
 
           {feedback && (
             <div
+              role="status"
+              data-testid="key-modal-feedback"
               className={`rounded-xl border p-3 text-xs font-semibold flex items-start gap-2 ${
                 feedback.ok
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'

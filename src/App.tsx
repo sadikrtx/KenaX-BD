@@ -256,6 +256,13 @@ import {
 } from './utils/navigationHistory';
 import { preloadProductThumbnailBatch } from './utils/imageOptimizer';
 import {
+  findCategoryBySlug,
+  findProductBySlugOrId,
+  parseStorefrontRoute,
+  resolveProductSlug,
+  updateDocumentCanonical,
+} from './utils/urlRouter';
+import {
   resolveUnifiedTrustStripEnabled,
   type HomepageSectionConfig,
 } from './utils/homepageSectionsEngine';
@@ -353,11 +360,19 @@ export default function App() {
       if (isAdminRoutePath(pathname)) {
         return 'admin-dashboard';
       }
+      if (pathname === '/login' || pathname === '/signin' || pathname === '/register' || pathname === '/signup') {
+        return 'auth';
+      }
+      if (pathname === '/cart') return 'home';
       if (pathname === '/checkout') return 'checkout';
       if (pathname === '/order-success') return 'order-success';
       if (pathname === '/track' || pathname === '/track-order') return 'track';
       if (pathname === '/about') return 'about';
       if (pathname === '/contact') return 'contact';
+      if (pathname === '/shop') return 'shop';
+      if (pathname === '/account') return 'customer-dashboard';
+      if (pathname.startsWith('/product/')) return 'product';
+      if (pathname.startsWith('/category/')) return 'shop';
       if (pathname.startsWith('/policy/') || pathname === '/policies') return 'policy';
       if (pathname.startsWith('/lp/')) return 'landing-page';
       if (params.has('policy') && !urlView) return 'policy';
@@ -469,6 +484,9 @@ export default function App() {
   });
   const [authPageTab, setAuthPageTab] = useState<'login' | 'register'>(() => {
     try {
+      const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+      if (pathname === '/register' || pathname === '/signup') return 'register';
+      if (pathname === '/login' || pathname === '/signin') return 'login';
       const params = new URLSearchParams(window.location.search);
       const urlView = (params.get('view') || '').toLowerCase();
       const tabParam = (params.get('tab') || '').toLowerCase();
@@ -1071,6 +1089,11 @@ export default function App() {
   });
   const [selectedCategory, setSelectedCategory] = useState<string>(() => {
     try {
+      const pathname = (window.location.pathname || '').replace(/\/+$/, '');
+      if (pathname.toLowerCase().startsWith('/category/')) {
+        const slug = decodeURIComponent(pathname.slice('/category/'.length)).trim();
+        if (slug) return slug;
+      }
       const params = new URLSearchParams(window.location.search);
       const cat = params.get('cat') || params.get('category');
       if (cat) return cat;
@@ -1528,7 +1551,14 @@ export default function App() {
   }, [wishlist, currentCustomer?.id]);
 
   // Modals
-  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isCartOpen, setIsCartOpen] = useState<boolean>(() => {
+    try {
+      const p = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+      return p === '/cart';
+    } catch {
+      return false;
+    }
+  });
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [checkoutOrderSource, setCheckoutOrderSource] = useState<'manual' | 'chatbot' | string>('manual');
   const [returnViewAfterCheckout, setReturnViewAfterCheckout] = useState<string>('home');
@@ -1709,6 +1739,12 @@ export default function App() {
       shopStateRef.current = { ...shopStateRef.current, searchQuery: '' };
     }
 
+    const resolvedProdForUrl =
+      cleanTarget === 'product'
+        ? (opts?.productId
+            ? productsRef.current.find((p) => p.id === opts.productId) || selectedProductForDetail
+            : selectedProductForDetail)
+        : null;
     const nextUrl = buildStorefrontUrl(window.location.href, cleanTarget, {
       category: nextCategory,
       subcategory: nextSubcategory,
@@ -1718,6 +1754,7 @@ export default function App() {
       policySlug: nextPolicy,
       authTab: nextAuthTab,
       productId: opts?.productId ?? selectedProductForDetail?.id ?? null,
+      productSlug: resolvedProdForUrl ? resolveProductSlug(resolvedProdForUrl) : null,
       lpSlug: opts?.lpSlug ?? activeLandingPageSlugRef.current ?? null,
       tab: opts?.tab,
     });
@@ -1797,6 +1834,14 @@ export default function App() {
 
     if (cleanView === 'cart' || cleanView === 'view:cart') {
       setIsCartOpen(true);
+      try {
+        if ((window.location.pathname || '').replace(/\/+$/, '') !== '/cart') {
+          pushNavHistory('/cart', {
+            routeKey: 'cart',
+            snapshotBeforeLeave: captureLeavingSnapshot(),
+          });
+        }
+      } catch {}
       return;
     }
 
@@ -2163,7 +2208,11 @@ export default function App() {
     setActiveLandingPageSlug('');
     activeLandingPageSlugRef.current = '';
     setSelectedProductForDetail(product);
-    const nextUrl = buildStorefrontUrl(window.location.href, 'product', { productId: product.id });
+    const productSlug = resolveProductSlug(product);
+    const nextUrl = buildStorefrontUrl(window.location.href, 'product', {
+      productId: product.id,
+      productSlug,
+    });
     pushNavHistory(nextUrl, {
       routeKey: 'product',
       snapshotBeforeLeave: captureLeavingSnapshot(),
@@ -2244,12 +2293,47 @@ export default function App() {
   useEffect(() => {
     const handleUrlProductCheck = () => {
       try {
+        const parsedRoute = parseStorefrontRoute(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash
+        );
         const urlParams = new URLSearchParams(window.location.search);
         const { slug: lpSlug, isLegacyQuery } = extractLandingPageRouteParam(
           window.location.pathname,
           window.location.search
         );
-        const prodId = urlParams.get('product') || urlParams.get('p') || urlParams.get('id');
+        const prodId =
+          parsedRoute.kind === 'product'
+            ? parsedRoute.productSlug || ''
+            : urlParams.get('product') || urlParams.get('p') || urlParams.get('id');
+
+        // Redirect legacy query routes (?view=login, ?view=register, ?view=checkout, ?view=cart, ?view=shop&cat=..., ?view=policy&policy=...) cleanly
+        if (
+          parsedRoute.canonicalRedirectPath &&
+          parsedRoute.kind !== 'admin' &&
+          parsedRoute.kind !== 'product' &&
+          parsedRoute.kind !== 'landing-page'
+        ) {
+          const currentFull = `${window.location.pathname}${window.location.search}`;
+          if (currentFull !== parsedRoute.canonicalRedirectPath) {
+            try {
+              window.history.replaceState(window.history.state, '', parsedRoute.canonicalRedirectPath);
+            } catch {}
+          }
+        }
+
+        // Resolve /category/<slug> to actual category name once categories load
+        if (parsedRoute.kind === 'category' && parsedRoute.categorySlug && categories.length > 0) {
+          const matchedCat = findCategoryBySlug(parsedRoute.categorySlug, categories);
+          if (matchedCat && selectedCategory !== matchedCat.name) {
+            setSelectedCategory(matchedCat.name);
+            shopStateRef.current = {
+              ...shopStateRef.current,
+              selectedCategory: matchedCat.name,
+            };
+          }
+        }
 
         const liveProducts = publishedProducts;
 
@@ -2295,17 +2379,11 @@ export default function App() {
             currentViewRef.current = 'product';
             setCurrentView('product');
             try {
-              const redirectUrl = new URL(window.location.href);
-              redirectUrl.pathname = '/';
-              redirectUrl.searchParams.delete('lp');
-              redirectUrl.searchParams.delete('landing');
-              redirectUrl.searchParams.delete('offer');
-              redirectUrl.searchParams.set('product', lpResolution.product.id);
-              window.history.replaceState(
-                window.history.state,
-                '',
-                redirectUrl.pathname + '?' + redirectUrl.searchParams.toString()
-              );
+              const cleanProdUrl = buildStorefrontUrl(window.location.href, 'product', {
+                productId: lpResolution.product.id,
+                productSlug: resolveProductSlug(lpResolution.product),
+              });
+              window.history.replaceState(window.history.state, '', cleanProdUrl);
             } catch {}
             return;
           }
@@ -2318,13 +2396,7 @@ export default function App() {
         }
 
         if (prodId && liveProducts.length > 0) {
-          const matchedProduct = liveProducts.find(
-            (p) =>
-              p.id === prodId ||
-              p.id.toLowerCase() === prodId.toLowerCase() ||
-              (p.slug && p.slug.toLowerCase() === prodId.toLowerCase()) ||
-              (p.sku && p.sku.toLowerCase() === prodId.toLowerCase())
-          );
+          const matchedProduct = findProductBySlugOrId(prodId, liveProducts);
           if (matchedProduct) {
             if (landingPagesLoaded) {
               const activeLp = findActiveLandingPageForProduct(matchedProduct.id, landingPages);
@@ -2349,6 +2421,17 @@ export default function App() {
             setSelectedProductForDetail(matchedProduct);
             currentViewRef.current = 'product';
             setCurrentView('product');
+            // Canonicalize legacy ?product=<id> or non-canonical slug to /product/<slug> (no IDs)
+            try {
+              const canonicalProdPath = buildStorefrontUrl(window.location.href, 'product', {
+                productId: matchedProduct.id,
+                productSlug: resolveProductSlug(matchedProduct),
+              });
+              const currentFull = `${window.location.pathname}${window.location.search}`;
+              if (currentFull !== canonicalProdPath) {
+                window.history.replaceState(window.history.state, '', canonicalProdPath);
+              }
+            } catch {}
           }
         }
       } catch (e) {}
@@ -2407,7 +2490,15 @@ export default function App() {
         const pathname = (window.location.pathname || '').toLowerCase().replace(/\/$/, '');
         const hash = (window.location.hash || '').toLowerCase();
         const urlParams = new URLSearchParams(window.location.search);
-        const prodId = urlParams.get('product') || urlParams.get('p') || urlParams.get('id');
+        const parsedPopRoute = parseStorefrontRoute(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash
+        );
+        const prodId =
+          parsedPopRoute.kind === 'product'
+            ? parsedPopRoute.productSlug || ''
+            : urlParams.get('product') || urlParams.get('p') || urlParams.get('id');
         const { slug: lpSlug, isLegacyQuery } = extractLandingPageRouteParam(
           window.location.pathname,
           window.location.search
@@ -2493,13 +2584,7 @@ export default function App() {
 
         if (prodId) {
           const liveProducts = productsRef.current.filter(isProductPublished);
-          const matchedProduct = liveProducts.find(
-            (p) =>
-              p.id === prodId ||
-              p.id.toLowerCase() === prodId.toLowerCase() ||
-              (p.slug && p.slug.toLowerCase() === prodId.toLowerCase()) ||
-              (p.sku && p.sku.toLowerCase() === prodId.toLowerCase())
-          );
+          const matchedProduct = findProductBySlugOrId(prodId, liveProducts);
           if (matchedProduct) {
             const activeLp = landingPagesLoadedRef.current
               ? findActiveLandingPageForProduct(matchedProduct.id, landingPagesRef.current)
@@ -2560,8 +2645,19 @@ export default function App() {
           return;
         }
 
-        if (urlView === 'login' || urlView === 'register' || urlView === 'auth') {
-          const tabMode = urlView === 'register' ? 'register' : 'login';
+        if (
+          pathname === '/login' ||
+          pathname === '/signin' ||
+          pathname === '/register' ||
+          pathname === '/signup' ||
+          urlView === 'login' ||
+          urlView === 'register' ||
+          urlView === 'auth'
+        ) {
+          const tabMode =
+            pathname === '/register' || pathname === '/signup' || urlView === 'register'
+              ? 'register'
+              : 'login';
           setAuthPageTab(tabMode);
           authPageTabRef.current = tabMode;
           currentViewRef.current = 'auth';
@@ -2570,8 +2666,23 @@ export default function App() {
           return;
         }
 
-        if (urlView === 'shop' || urlParams.has('cat') || urlParams.has('category')) {
-          setSelectedCategory(restoredCategory);
+        if (pathname === '/cart' || urlView === 'cart') {
+          setIsCartOpen(true);
+          return;
+        }
+
+        if (
+          pathname === '/shop' ||
+          pathname.startsWith('/category/') ||
+          urlView === 'shop' ||
+          urlParams.has('cat') ||
+          urlParams.has('category')
+        ) {
+          const popCat =
+            parsedPopRoute.kind === 'category' && parsedPopRoute.categorySlug
+              ? (findCategoryBySlug(parsedPopRoute.categorySlug, categories)?.name || parsedPopRoute.categorySlug)
+              : restoredCategory;
+          setSelectedCategory(popCat);
           setSelectedSubcategory(restoredSubcategory);
           setSelectedSubSubcategory(restoredSubSub);
           setSearchQuery(restoredSearch);
@@ -2627,7 +2738,7 @@ export default function App() {
           return;
         }
 
-        if (urlView === 'customer-dashboard') {
+        if (pathname === '/account' || urlView === 'customer-dashboard') {
           const dashTab = (urlParams.get('tab') || snap?.tab || 'orders') as any;
           if (['orders', 'cart', 'addresses', 'wishlist'].includes(dashTab)) {
             setCustomerDashboardTab(dashTab);
@@ -2676,6 +2787,10 @@ export default function App() {
         document.title = prefixTitleForEnv('Admin Portal - KenaX BD Management');
       } else if (document.title) {
         document.title = prefixTitleForEnv(document.title);
+      }
+      if (currentView !== 'product' && currentView !== 'landing-page' && currentView !== 'lp' && !(currentView === 'shop' && selectedCategory && selectedCategory !== 'All')) {
+        const cleanCanonical = `${window.location.origin}${window.location.pathname || '/'}`;
+        updateDocumentCanonical(cleanCanonical);
       }
       trackPixelPageView(document.title, window.location.href, siteSettingsRef.current);
     } catch {}
@@ -5773,7 +5888,14 @@ export default function App() {
         {isCartOpen && (
           <CartDrawer
             isOpen={isCartOpen}
-            onClose={() => setIsCartOpen(false)}
+            onClose={() => {
+              setIsCartOpen(false);
+              try {
+                if ((window.location.pathname || '').replace(/\/+$/, '') === '/cart') {
+                  replaceNavHistory('/', { routeKey: currentViewRef.current || 'home' });
+                }
+              } catch {}
+            }}
             cartItems={cart}
             onUpdateQuantity={handleUpdateCartQuantity}
             onRemoveItem={handleRemoveCartItem}

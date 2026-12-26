@@ -37,9 +37,9 @@ export function parseDeliverySectionFromLocation(
 }
 
 /**
- * Builds a safe internal URL preserving `view=admin`, the active tab, and
- * (when on `delivery`) the optional whitelisted `section` query parameter.
- * Never appends `#admin` over a delivery section, and never triggers a full page reload.
+ * Builds a clean internal admin URL path (`/admin`, `/admin/orders`,
+ * `/admin/products`, `/admin/facebook-ads`, etc.), stripping legacy `view` and
+ * `tab` query parameters while keeping optional whitelisted sub-params.
  */
 export function buildAdminUrlWithDestination(
   currentHref: string,
@@ -50,18 +50,25 @@ export function buildAdminUrlWithDestination(
   }
 ): string {
   const url = new URL(currentHref, 'https://kenax.local');
-  url.searchParams.set('view', 'admin');
-  if (options.tab) {
-    url.searchParams.set('tab', options.tab);
-  }
-  const activeTab = options.tab || url.searchParams.get('tab') || '';
+  const existingTab = parseAdminTabFromLocation(url.pathname, url.search);
+  const rawActiveTab = options.tab !== undefined ? options.tab : existingTab;
+  const activeTab = resolveAdminTabAlias(rawActiveTab || '');
+
+  // Remove legacy query parameters so URLs stay clean
+  url.searchParams.delete('view');
+  url.searchParams.delete('tab');
+
+  const cleanPath =
+    !activeTab || activeTab === 'overview' || activeTab === 'dashboard'
+      ? '/admin'
+      : `/admin/${encodeURIComponent(activeTab)}`;
+
   if (activeTab === 'delivery') {
     if (options.section && ALLOWED_DELIVERY_SECTIONS.has(options.section)) {
       url.searchParams.set('section', options.section);
     } else if (options.section === null) {
       url.searchParams.delete('section');
     } else {
-      // Preserve an already-present whitelisted section if caller didn't specify one
       const existing = parseDeliverySectionFromLocation(url.search, url.hash);
       if (existing) {
         url.searchParams.set('section', existing);
@@ -75,13 +82,14 @@ export function buildAdminUrlWithDestination(
 
   if (options.extraParams) {
     for (const [k, v] of Object.entries(options.extraParams)) {
+      if (k === 'view' || k === 'tab') continue;
       if (v) url.searchParams.set(k, v);
       else url.searchParams.delete(k);
     }
   }
 
   const searchStr = url.searchParams.toString();
-  return `${url.pathname}${searchStr ? `?${searchStr}` : ''}`;
+  return `${cleanPath}${searchStr ? `?${searchStr}` : ''}`;
 }
 
 /**

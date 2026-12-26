@@ -244,7 +244,7 @@ export function buildEligibleCatalogItems(rawProducts, workerOrigin, storefrontU
       p.stockStatus === 'out_of_stock' || (typeof p.stock === 'number' && p.stock <= 0);
 
     items.push({
-      id: String(p.id),
+      id: String(p.sku || p.id).trim(),
       title: String(p.name).trim(),
       description: String(p.description || p.shortDescription || p.name).trim(),
       link: `${cleanStorefront}/?product=${encodeURIComponent(p.slug || p.id)}`,

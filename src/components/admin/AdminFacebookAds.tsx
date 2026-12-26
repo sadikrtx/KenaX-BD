@@ -45,6 +45,8 @@ import {
 import { MUSE_CLOUDFLARE_WORKER_ORIGIN } from '../../lib/appEnv.ts';
 import { AdsPlatformOverviewSection } from './ads/AdsPlatformOverviewSection.tsx';
 import { formatAdsCount, toBnDigits } from './ads/AdsCharts.tsx';
+import { KeyManagementModal, type KeyTokenStateChange } from './integrations/IntegrationKeyModals.tsx';
+import type { IntegrationPublicState } from '../../lib/integrationCatalogue.ts';
 
 interface AdminFacebookAdsProps {
   siteSettings: SiteSettings;
@@ -325,6 +327,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   const [isReplacingCapiToken, setIsReplacingCapiToken] = useState(false);
   const [isSavingCapiToken, setIsSavingCapiToken] = useState(false);
   const [confirmDeleteCapiStep, setConfirmDeleteCapiStep] = useState<0 | 1>(0);
+  const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
   const [capiActionFeedback, setCapiActionFeedback] = useState<{
     tone: 'success' | 'error';
     text: string;
@@ -971,6 +974,63 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     }
   };
 
+  const handleKeyModalStateChange = async (next: KeyTokenStateChange) => {
+    setVaultCapiMeta({
+      configured: next.configured,
+      last4: next.last4,
+      status: next.configured ? next.status || (next.verified ? 'connected' : 'partial') : 'not_connected',
+    });
+    const nextMeta: MetaPixelSettings = {
+      ...savedMeta,
+      ...draftMeta,
+      capiEnabled: next.configured ? true : false,
+      hasCapiToken: next.configured,
+      capiTokenLast4: next.configured ? next.last4 : '',
+      pixelId: draftPixelTrimmed || savedPixelTrimmed,
+      status: next.configured && next.verified ? 'connected' : 'not_configured',
+    };
+    delete (nextMeta as any).capiToken;
+    setDraftMeta(nextMeta);
+    try {
+      await onUpdateSettings({
+        ...siteSettings,
+        advertiserSettings: {
+          ...(siteSettings.advertiserSettings || {}),
+          meta: nextMeta,
+        },
+      });
+    } catch {}
+    showNotice(
+      next.configured
+        ? t(`CAPI টোকেন সেভ হয়েছে (••••${next.last4})`, `CAPI token saved (••••${next.last4})`)
+        : t('CAPI টোকেন মুছে ফেলা হয়েছে', 'CAPI token deleted'),
+      'success'
+    );
+  };
+
+  const metaIntegrationPublicState: IntegrationPublicState = {
+    id: 'meta_ads',
+    name: 'Facebook Pixel + CAPI',
+    kind: 'ads',
+    kindLabelBn: 'বিজ্ঞাপন',
+    status: savedHasToken && vaultCapiMeta.status === 'connected' ? 'connected' : savedPixelValid ? 'partial' : 'not_connected',
+    disconnected: false,
+    lastTestedAt: null,
+    lastTestOk: savedHasToken && vaultCapiMeta.status === 'connected' ? true : null,
+    lastTestMessageBn: savedHasToken
+      ? `Set ••••${vaultCapiMeta.last4 || '••••'}`
+      : 'Not set',
+    lastActivityAt: null,
+    lastActivitySummary: null,
+    publicConfig: {
+      pixelId: draftPixelTrimmed || savedPixelTrimmed,
+    },
+    secretMeta: savedHasToken
+      ? { capiToken: { configured: true, last4: vaultCapiMeta.last4 || '' } }
+      : {},
+    permissionsSectionKey: 'FacebookAds',
+  };
+
   // Save handler (never sends raw token in client settings)
   const handleSave = async () => {
     if (!canManageMeta || !isDirty || isSaving) return;
@@ -1234,7 +1294,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                       }`}
                     >
                       {savedPixelValid
-                        ? t('সংযুক্ত', 'Set')
+                        ? t('সেট আছে', 'Set')
                         : t('সেট নেই', 'Not set')}
                     </span>
                     {pixelScriptBlocked && (
@@ -1290,8 +1350,19 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                     </span>
                   </div>
 
-                  {/* Server CAPI Toggle — enabled ONLY when a token is saved */}
-                  <div className="flex items-center gap-2.5">
+                  {/* Manage Key Modal trigger + Server CAPI Toggle (ON only when token saved) */}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {canManageMeta && (
+                      <button
+                        type="button"
+                        data-testid="setup-manage-capi-btn"
+                        onClick={() => setIsKeyModalOpen(true)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] cursor-pointer whitespace-nowrap"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>{t('ম্যানেজ', 'Manage')}</span>
+                      </button>
+                    )}
                     <span
                       className={`text-xs font-semibold ${
                         !savedHasToken
@@ -1380,7 +1451,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                             aria-label={t('Meta CAPI Access Token', 'Meta CAPI Access Token')}
                             value={capiTokenInput}
                             onChange={(e) => setCapiTokenInput(e.target.value)}
-                            placeholder="EAAG..."
+                            placeholder="CAPI Access Token"
                             className="w-full h-10 rounded-lg border border-slate-200 bg-white pl-3 pr-10 text-xs font-mono text-slate-900 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15"
                           />
                           <button
@@ -2005,6 +2076,15 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Direct CAPI Key Management Modal (opens directly from Setup Row 2 Manage button) */}
+      {isKeyModalOpen && canManageMeta && (
+        <KeyManagementModal
+          integration={metaIntegrationPublicState}
+          onClose={() => setIsKeyModalOpen(false)}
+          onTokenStateChanged={handleKeyModalStateChange}
+        />
       )}
     </div>
   );

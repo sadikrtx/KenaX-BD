@@ -10,11 +10,19 @@ function main() {
     'utf8'
   );
   assert.ok(keyModalSrc.includes('CATALOGUE_BY_ID[integration.id]?.fields'), 'KeyManagementModal must load secret fields from catalogue');
+  assert.ok(keyModalSrc.includes('baseIntegrationId'), 'KeyManagementModal must strip _test/_production suffixes');
+  assert.ok(keyModalSrc.includes("placeholder: 'CAPI Access Token'") || keyModalSrc.includes("'CAPI Access Token'"), 'Exact placeholder "CAPI Access Token" required');
+  assert.ok(keyModalSrc.includes('<span>Save Key</span>'), 'Save Key button label required');
   assert.equal(keyModalSrc.includes('কোনো গোপন Key সংরক্ষিত নেই।'), false, 'Broken dead-end message must be removed');
   assert.ok(keyModalSrc.includes('saveMetaCapiToken'), 'KeyManagementModal must route meta_ads capiToken through server vault endpoint');
   assert.ok(keyModalSrc.includes('autoComplete="new-password"'), 'Secret inputs must use password autocomplete protection');
   assert.ok(keyModalSrc.includes('hasAnyConfiguredSecret && ('), 'Revoke section must only appear when a secret is stored');
-  console.log('✓ 1. Replace Key modal renders password input + show/hide + Save even when no secret is stored');
+  const intSettingsSrc = fs.readFileSync(
+    path.resolve('src/components/admin/AdminIntegrationSettings.tsx'),
+    'utf8'
+  );
+  assert.ok(intSettingsSrc.includes("metaExisting.status === 'connected'") && intSettingsSrc.includes("integration-replace-key-"), 'AdminIntegrationSettings must prevent false Connected without token and expose Replace Key on partial cards');
+  console.log('✓ 1. Replace Key modal renders CAPI Access Token password input + Save Key + Delete only when saved');
 
   // 2. AdminFacebookAds Setup Row 2 has full Password + Save + Replace + Delete + gated Server CAPI toggle
   const adminFbSrc = fs.readFileSync(

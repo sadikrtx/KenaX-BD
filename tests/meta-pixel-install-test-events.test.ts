@@ -280,10 +280,10 @@ async function main() {
 
   assert.equal(pvCalls.length, 2);
   assert.equal(pvCalls[0][3]?.test_event_code, 'TEST12345');
-  assert.deepEqual(vcCalls[0][2].content_ids, ['prod-abc-123']);
+  assert.deepEqual(vcCalls[0][2].content_ids, ['SKU-99']);
   assert.equal(vcCalls[0][2].value, 1650);
   assert.equal(vcCalls[0][2].currency, 'BDT');
-  assert.deepEqual(atcCalls[0][2].contents, [{ id: 'prod-abc-123', quantity: 2, item_price: 1650 }]);
+  assert.deepEqual(atcCalls[0][2].contents, [{ id: 'SKU-99', quantity: 2, item_price: 1650 }]);
   assert.equal(atcCalls[0][2].value, 3300);
   assert.equal(atcCalls[0][2].currency, 'BDT');
   assert.equal(icCalls[0][2].value, 3750);

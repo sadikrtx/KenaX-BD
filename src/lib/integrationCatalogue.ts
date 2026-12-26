@@ -1663,7 +1663,7 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
     testMethodBn: 'Meta Graph API দিয়ে Pixel আইডি ও CAPI টোকেন ফরম্যাট/অথেনটিকেশন যাচাই',
     fields: [
       { key: 'pixelId', labelBn: 'Pixel ID (এটা কী: আপনার সাইটের ভিজিটর মাপার কোড)', type: 'text', required: true, placeholder: 'যেমন: 123456789012345' },
-      { key: 'capiToken', labelBn: 'CAPI Access Token (সার্ভার-সাইড)', type: 'password', secret: true, required: true, placeholder: 'EAAG...' },
+      { key: 'capiToken', labelBn: 'CAPI Access Token (সার্ভার-সাইড)', type: 'password', secret: true, required: true, placeholder: 'CAPI Access Token' },
       { key: 'testEventCode', labelBn: 'Test Event Code (ঐচ্ছিক)', type: 'text', placeholder: 'যেমন: TEST12345' },
     ],
   },

@@ -727,6 +727,7 @@ export interface BuildStorefrontUrlOptions {
   productId?: string | null;
   lpSlug?: string | null;
   tag?: string | null;
+  productSlug?: string | null;
   category?: string | null;
   subcategory?: string | null;
   subSubcategory?: string | null;
@@ -734,6 +735,20 @@ export interface BuildStorefrontUrlOptions {
   policySlug?: string | null;
   authTab?: 'login' | 'register';
   tab?: string | null;
+}
+
+function cleanRouteSlug(raw?: string | null, fallback = 'item'): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/['"`’‘“”]+/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\u0980-\u09FF\s-]+/g, ' ')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!cleaned) return fallback;
+  return cleaned.slice(0, 96).replace(/-+$/g, '') || fallback;
 }
 
 export function buildStorefrontUrl(
@@ -744,7 +759,7 @@ export function buildStorefrontUrl(
   const url = new URL(currentHref || '/', 'https://kenax.local');
   const lowerView = (targetView || 'home').trim();
 
-  // Clear cross-route query params cleanly
+  // Clear cross-route query params cleanly (preserving UTM/click IDs)
   const staleKeys = [
     'view',
     'product',
@@ -774,50 +789,35 @@ export function buildStorefrontUrl(
     'portal',
   ];
   staleKeys.forEach((k) => url.searchParams.delete(k));
-
-  const lowerPath = (url.pathname || '/').toLowerCase();
-  const isSpecialPath =
-    lowerPath === '/order-success' ||
-    lowerPath.startsWith('/admin') ||
-    lowerPath.startsWith('/policy/') ||
-    lowerPath === '/policies' ||
-    lowerPath === '/lp' ||
-    lowerPath.startsWith('/lp/') ||
-    lowerPath === '/checkout' ||
-    lowerPath === '/track' ||
-    lowerPath === '/track-order' ||
-    lowerPath === '/about' ||
-    lowerPath === '/contact';
-  const basePath = isSpecialPath ? '/' : url.pathname || '/';
+  const preservedQs = url.searchParams.toString();
+  const withQs = (path: string) => `${path}${preservedQs ? `?${preservedQs}` : ''}`;
 
   if (lowerView === 'order-success') {
     return '/order-success';
   }
   if (lowerView === 'home') {
-    const qs = url.searchParams.toString();
-    return `${basePath}${qs ? `?${qs}` : ''}`;
+    return withQs('/');
   }
   if (lowerView === 'product') {
-    if (opts?.productId) url.searchParams.set('product', opts.productId);
-    return `${basePath}${url.searchParams.toString() ? `?${url.searchParams.toString()}` : ''}`;
+    const slug = opts?.productSlug
+      ? cleanRouteSlug(opts.productSlug, 'product')
+      : opts?.productId
+        ? cleanRouteSlug(opts.productId, 'product')
+        : '';
+    return slug ? withQs(`/product/${encodeURIComponent(slug)}`) : withQs('/');
   }
   if (lowerView === 'landing-page' || lowerView === 'lp') {
-    const qs = url.searchParams.toString();
     if (opts?.lpSlug) {
-      return `/lp/${encodeURIComponent(opts.lpSlug)}${qs ? `?${qs}` : ''}`;
+      return withQs(`/lp/${encodeURIComponent(opts.lpSlug)}`);
     }
-    return `${basePath}${qs ? `?${qs}` : ''}`;
+    return withQs('/');
   }
   if (lowerView.startsWith('tag:')) {
     const tagVal = opts?.tag || lowerView.replace(/^tag:/i, '').trim();
     if (tagVal) url.searchParams.set('tag', tagVal);
-    return `${basePath}${url.searchParams.toString() ? `?${url.searchParams.toString()}` : ''}`;
+    return `/${url.searchParams.toString() ? `?${url.searchParams.toString()}` : ''}`;
   }
   if (lowerView === 'shop') {
-    url.searchParams.set('view', 'shop');
-    if (opts?.category && opts.category !== 'All') {
-      url.searchParams.set('cat', opts.category);
-    }
     if (opts?.subcategory && opts.subcategory !== 'All') {
       url.searchParams.set('sub', opts.subcategory);
     }
@@ -827,16 +827,31 @@ export function buildStorefrontUrl(
     if (opts?.searchQuery && opts.searchQuery.trim()) {
       url.searchParams.set('q', opts.searchQuery.trim());
     }
-    return `${basePath}?${url.searchParams.toString()}`;
+    const qs = url.searchParams.toString();
+    if (opts?.category && opts.category !== 'All') {
+      const catSlug = cleanRouteSlug(opts.category, 'category');
+      return `/category/${encodeURIComponent(catSlug)}${qs ? `?${qs}` : ''}`;
+    }
+    return `/shop${qs ? `?${qs}` : ''}`;
   }
   if (lowerView === 'auth' || lowerView === 'login' || lowerView === 'register') {
     const mode = opts?.authTab === 'register' || lowerView === 'register' ? 'register' : 'login';
-    url.searchParams.set('view', mode);
-    return `${basePath}?${url.searchParams.toString()}`;
+    return withQs(`/${mode}`);
+  }
+  if (lowerView === 'cart') {
+    return withQs('/cart');
   }
   if (lowerView === 'checkout') {
-    url.searchParams.set('view', 'checkout');
-    return `${basePath}?${url.searchParams.toString()}`;
+    return withQs('/checkout');
+  }
+  if (lowerView === 'track' || lowerView === 'track-order') {
+    return withQs('/track');
+  }
+  if (lowerView === 'about') {
+    return withQs('/about');
+  }
+  if (lowerView === 'contact') {
+    return withQs('/contact');
   }
   if (
     lowerView === 'policy' ||
@@ -856,15 +871,26 @@ export function buildStorefrontUrl(
         : lowerView === 'help'
           ? 'faq'
           : lowerView);
-    url.searchParams.set('view', 'policy');
-    url.searchParams.set('policy', slug);
-    return `${basePath}?${url.searchParams.toString()}`;
+    return withQs(`/policy/${encodeURIComponent(slug)}`);
+  }
+  if (lowerView === 'customer-dashboard') {
+    if (opts?.tab && opts.tab !== 'orders') {
+      url.searchParams.set('tab', opts.tab);
+    }
+    const qs = url.searchParams.toString();
+    return `/account${qs ? `?${qs}` : ''}`;
+  }
+  if (lowerView === 'admin' || lowerView === 'admin-dashboard') {
+    const adminTab = String(opts?.tab || '').trim().toLowerCase();
+    return adminTab && adminTab !== 'overview'
+      ? `/admin/${encodeURIComponent(adminTab)}`
+      : '/admin';
   }
   url.searchParams.set('view', lowerView);
   if (opts?.tab) {
     url.searchParams.set('tab', opts.tab);
   }
-  return `${basePath}?${url.searchParams.toString()}`;
+  return `/?${url.searchParams.toString()}`;
 }
 
 /**
