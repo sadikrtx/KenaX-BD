@@ -38,6 +38,10 @@ import {
   resolveVariantStockForProduct,
 } from "./src/utils/stockUtils.ts";
 import {
+  sanitizeTrackingEvent,
+  type AggregatedTrackingEvent,
+} from "./src/utils/trackingAnalytics.ts";
+import {
   ACTION_LABELS_BN,
   computeFlaggedCustomersList,
   evaluateOrderProtectionForCustomer,
@@ -261,6 +265,8 @@ import {
   generateMetaCatalogXml,
   generateMetaCatalogJson,
   getEligibleCatalogProducts,
+  getProductRawImages,
+  decodeProductImageDataUri,
 } from "./src/lib/metaCatalogService.ts";
 import {
   sendTikTokServerEvent,
@@ -1722,16 +1728,24 @@ async function startServer() {
   app.post("/api/meta/events", async (req, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
-      const { eventName, eventId, customData, userData, eventSourceUrl, testEventCode } = req.body;
+      const { eventName, eventId, customData, userData, eventSourceUrl, testEventCode } = req.body || {};
+      const cleanEventName = String(eventName || '').trim();
+      const cleanEventId = String(eventId || '').trim();
+      if (!cleanEventName || !cleanEventId) {
+        return res.status(400).json({
+          success: false,
+          message: 'eventName and eventId are required',
+        });
+      }
       const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress;
       const clientUserAgent = req.headers['user-agent'];
 
       const result = await sendMetaServerEvent({
-        eventName,
-        eventId,
-        customData,
+        eventName: cleanEventName,
+        eventId: cleanEventId,
+        customData: customData && typeof customData === 'object' ? customData : {},
         userData: {
-          ...userData,
+          ...(userData && typeof userData === 'object' ? userData : {}),
           clientIp,
           clientUserAgent,
         },
@@ -1788,6 +1802,118 @@ async function startServer() {
     res.json(getMetaConnectionStatus(isEnvPreview));
   });
 
+  // ==========================================
+  // Privacy-Safe Tracking Analytics Events (Aggregated, Zero PII)
+  // ==========================================
+  const ANALYTICS_DATA_DIR = path.resolve(process.cwd(), "data");
+  const ANALYTICS_MAX_EVENTS = 5000;
+
+  function resolveAnalyticsEventsFile(isEnvPreview: boolean): string {
+    const fileName = isEnvPreview ? "preview_analytics_events.json" : "analytics_events.json";
+    const resolved = path.resolve(ANALYTICS_DATA_DIR, fileName);
+    if (!resolved.startsWith(ANALYTICS_DATA_DIR + path.sep)) {
+      throw new Error("Invalid analytics storage path");
+    }
+    return resolved;
+  }
+
+  function readServerAnalyticsEvents(isEnvPreview: boolean): AggregatedTrackingEvent[] {
+    try {
+      const filePath = resolveAnalyticsEventsFile(isEnvPreview);
+      if (!fs.existsSync(filePath)) return [];
+      const raw = fs.readFileSync(filePath, "utf-8");
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const env: AppEnv = isEnvPreview ? "test" : "production";
+      return parsed
+        .map((item) => sanitizeTrackingEvent(item, env))
+        .filter((x): x is AggregatedTrackingEvent => x !== null);
+    } catch {
+      return [];
+    }
+  }
+
+  function writeServerAnalyticsEvents(
+    isEnvPreview: boolean,
+    events: AggregatedTrackingEvent[]
+  ): void {
+    const filePath = resolveAnalyticsEventsFile(isEnvPreview);
+    fs.mkdirSync(ANALYTICS_DATA_DIR, { recursive: true });
+    const trimmed = events.slice(0, ANALYTICS_MAX_EVENTS);
+    fs.writeFileSync(filePath, JSON.stringify(trimmed), "utf-8");
+  }
+
+  app.post("/api/analytics/events", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const env: AppEnv = isEnvPreview ? "test" : "production";
+      const sanitized = sanitizeTrackingEvent(
+        {
+          ...(req.body && typeof req.body === "object" ? req.body : {}),
+          env,
+          isTest: isEnvPreview,
+        },
+        env
+      );
+      if (!sanitized) {
+        return res.status(400).json({ ok: false, error: "Invalid analytics event payload" });
+      }
+      const existing = readServerAnalyticsEvents(isEnvPreview);
+      const dedupeKey = `${sanitized.platform}:${sanitized.eventName}:${sanitized.eventId}`;
+      const alreadyExists = existing.some(
+        (ev) => `${ev.platform}:${ev.eventName}:${ev.eventId}` === dedupeKey
+      );
+      if (!alreadyExists) {
+        writeServerAnalyticsEvents(isEnvPreview, [sanitized, ...existing]);
+      }
+      return res.status(201).json({ ok: true, deduplicated: alreadyExists });
+    } catch {
+      return res.status(500).json({ ok: false, error: "Failed to record analytics event" });
+    }
+  });
+
+  app.get("/api/analytics/events", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const events = readServerAnalyticsEvents(isEnvPreview);
+      return res.json({
+        ok: true,
+        env: isEnvPreview ? "test" : "production",
+        events,
+      });
+    } catch {
+      return res.status(500).json({ ok: false, error: "Failed to load analytics events", events: [] });
+    }
+  });
+
+  // Serve base64 raster product photos as real HTTP image bytes for Meta Commerce Catalog XML
+  app.get("/api/meta/product-image/:productId/:idx", async (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const productId = String(req.params.productId || '').trim();
+      const idx = Number.parseInt(String(req.params.idx || '0'), 10);
+      if (!productId || !Number.isInteger(idx) || idx < 0 || idx > 50) {
+        return res.status(404).end();
+      }
+      const allProducts = await getAllProductsFromSQL(isEnvPreview);
+      const product = allProducts.find((p) => p && String(p.id) === productId && !p.isDeleted);
+      if (!product) {
+        return res.status(404).end();
+      }
+      const rawImages = getProductRawImages(product);
+      const decoded = decodeProductImageDataUri(rawImages[idx]);
+      if (!decoded) {
+        return res.status(404).end();
+      }
+      res.setHeader('Content-Type', decoded.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(decoded.buffer);
+    } catch {
+      return res.status(500).end();
+    }
+  });
+
   // Meta / Facebook Product Catalog XML Feed (RSS 2.0 / Google Merchant Feed)
   app.get("/api/meta/catalog.xml", async (req, res) => {
     try {
@@ -1797,7 +1923,7 @@ async function startServer() {
       const baseUrl = `${protocol}://${host}`;
       const xml = await generateMetaCatalogXml(baseUrl, isEnvPreview);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
       res.send(xml);
     } catch (err: any) {
       res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><error>${err.message}</error>`);
@@ -1812,6 +1938,7 @@ async function startServer() {
       const protocol = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
       const baseUrl = `${protocol}://${host}`;
       const json = await generateMetaCatalogJson(baseUrl, isEnvPreview);
+      res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
       res.json(json);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -1822,7 +1949,10 @@ async function startServer() {
   app.get("/api/meta/catalog/status", async (req, res) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
-      const eligible = await getEligibleCatalogProducts(isEnvPreview);
+      const host = req.get('host') || 'kenaxbd.com';
+      const protocol = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+      const baseUrl = `${protocol}://${host}`;
+      const eligible = await getEligibleCatalogProducts(isEnvPreview, baseUrl);
       res.json({
         totalEligibleProducts: eligible.length,
         inStockCount: eligible.filter((p) => getProductStockStatus(p) === 'in_stock').length,
@@ -4267,7 +4397,11 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
 
       // Trigger Server-Side Meta Purchase event (CAPI) with full idempotency & deduplication protection
       const clientUserAgent = req.headers['user-agent'];
-      sendServerPurchaseEvent(saved, clientIp, clientUserAgent, isEnvPreview).catch((capiErr) => {
+      const orderTestEventCode =
+        isEnvPreview && (req.body?.testEventCode || req.body?.attribution?.testEventCode)
+          ? String(req.body?.testEventCode || req.body?.attribution?.testEventCode).trim()
+          : undefined;
+      sendServerPurchaseEvent(saved, clientIp, clientUserAgent, isEnvPreview, orderTestEventCode).catch((capiErr) => {
         console.warn(`[Order ${saved.id} Meta CAPI notice]:`, capiErr?.message);
       });
 

@@ -2795,32 +2795,46 @@ function createIntegrationApp(adapterOverride) {
   function buildEligibleCatalogItems(rawProducts, baseUrl) {
     const cleanBase = String(baseUrl || "https://kenaxbd.com").replace(/\/$/, "");
     const resolveAbs = (url) => {
-      if (!url) return "";
-      if (String(url).startsWith("http://") || String(url).startsWith("https://")) return String(url);
-      if (String(url).startsWith("/")) return `${cleanBase}${url}`;
-      return `${cleanBase}/${url}`;
+      const clean = String(url || "").trim();
+      if (!clean) return "";
+      if (/^data:/i.test(clean)) return "";
+      if (clean.startsWith("http://") || clean.startsWith("https://")) return clean;
+      if (clean.startsWith("/")) return `${cleanBase}${clean}`;
+      return `${cleanBase}/${clean}`;
+    };
+
+    const getValidImages = (p) => {
+      const raw = Array.isArray(p.images) && p.images.length > 0
+        ? p.images
+        : p.image
+          ? [p.image]
+          : [];
+      const out = [];
+      for (const entry of raw) {
+        const resolved = resolveAbs(entry);
+        if (resolved && !out.includes(resolved)) out.push(resolved);
+        if (out.length >= 10) break;
+      }
+      return out;
     };
 
     const eligible = (Array.isArray(rawProducts) ? rawProducts : []).filter((p) => {
-      if (!p || p.isDeleted || p.isHidden) return false;
+      if (!p || p.isDeleted || p.isHidden || p.isPublished === false) return false;
+      const statusLower = String(p.status || "").trim().toLowerCase();
+      if (statusLower === "draft" || statusLower === "archived" || statusLower === "deleted") return false;
       const hasName = Boolean(p.name && String(p.name).trim());
       const hasPrice = Number(p.price) > 0;
-      const primaryImg =
-        (Array.isArray(p.images) && p.images.find((img) => img && String(img).trim())) ||
-        (p.image && String(p.image).trim()) ||
-        "";
-      return hasName && hasPrice && Boolean(primaryImg);
+      const validImgs = getValidImages(p);
+      return hasName && hasPrice && validImgs.length > 0;
     });
 
     return eligible.map((p) => {
-      const primaryImage =
-        resolveAbs(
-          (Array.isArray(p.images) && p.images.find((img) => img && String(img).trim())) || p.image || ""
-        );
-      const additionalImages = (Array.isArray(p.images) ? p.images.slice(1, 10) : [])
-        .map((img) => resolveAbs(img))
-        .filter(Boolean);
-      const availability = Number(p.stock) > 0 ? "in stock" : "out of stock";
+      const validImgs = getValidImages(p);
+      const primaryImage = validImgs[0] || "";
+      const additionalImages = validImgs.slice(1, 10);
+      const isOutOfStock =
+        p.stockStatus === "out_of_stock" || (typeof p.stock === "number" && p.stock <= 0);
+      const availability = isOutOfStock ? "out of stock" : "in stock";
       const hasDiscount = Number(p.originalPrice) > Number(p.price);
       const regularPriceNum = hasDiscount ? Number(p.originalPrice) : Number(p.price);
       const salePriceNum = hasDiscount ? Number(p.price) : undefined;
@@ -2886,7 +2900,7 @@ ${itemsXml}
 </rss>`;
 
       res.setHeader("Content-Type", "application/xml; charset=utf-8");
-      res.setHeader("Cache-Control", "public, max-age=300");
+      res.setHeader("Cache-Control", "public, max-age=60, must-revalidate");
       return res.status(200).send(xml);
     } catch (err) {
       return res.status(500).json({
@@ -2906,7 +2920,7 @@ ${itemsXml}
       const baseUrl = `${protocol}://${host}`;
       const items = buildEligibleCatalogItems(rawProducts, baseUrl);
       res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Cache-Control", "public, max-age=300");
+      res.setHeader("Cache-Control", "public, max-age=60, must-revalidate");
       return res.status(200).json({
         title: "KenaX BD - Meta Commerce Catalog Feed",
         generated_at: new Date().toISOString(),

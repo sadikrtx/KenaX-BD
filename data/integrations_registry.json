@@ -52,11 +52,11 @@
     },
     "meta_ads": {
       "id": "meta_ads",
-      "status": "connected",
+      "status": "partial",
       "disconnected": false,
       "lastTestedAt": null,
-      "lastTestOk": true,
-      "lastTestMessageBn": "Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)",
+      "lastTestOk": null,
+      "lastTestMessageBn": "শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি",
       "lastActivityAt": null,
       "lastActivitySummary": null,
       "publicConfig": {

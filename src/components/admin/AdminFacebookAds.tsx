@@ -7,6 +7,7 @@ import type {
   MetaPixelSettings,
   MetaPixelEventToggles,
   ActivityLog,
+  LandingPageRecord,
 } from '../../types/index.ts';
 import {
   CheckCircle2,
@@ -57,12 +58,14 @@ import {
 import { getActivityLogsFromDB } from '../../lib/firebase.ts';
 import { useLanguage } from '../../context/LanguageContext.tsx';
 import { fetchIntegrationsSummary, INTEGRATIONS_UPDATED_EVENT } from '../../lib/integrationsApiClient.ts';
+import { AdminTrackingAnalytics } from './AdminTrackingAnalytics.tsx';
 
 interface AdminFacebookAdsProps {
   siteSettings: SiteSettings;
   onUpdateSettings: (newSettings: SiteSettings) => Promise<void> | void;
   products: Product[];
   orders: Order[];
+  landingPages?: LandingPageRecord[];
   currentRole?: UserRole;
   onRecordAudit?: (action: string, module: string, targetId?: string, details?: string) => void;
   onNavigateToIntegration?: () => void;
@@ -469,6 +472,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   onUpdateSettings,
   products,
   orders,
+  landingPages = [],
   currentRole,
   onRecordAudit,
   onNavigateToIntegration,
@@ -524,6 +528,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       datasetId: raw?.datasetId || canonicalPixelId,
       domainVerification: raw?.domainVerification ?? '',
       enableAdvancedMatching: raw?.enableAdvancedMatching ?? true,
+      excludeAdminStaffTraffic: raw?.excludeAdminStaffTraffic ?? true,
       events: {
         pageView: raw?.events?.pageView ?? DEFAULT_META_EVENTS.pageView,
         viewContent: raw?.events?.viewContent ?? DEFAULT_META_EVENTS.viewContent,
@@ -618,6 +623,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       (draftMeta.pixelId || '').trim() !== (savedMeta.pixelId || '').trim() ||
       (draftMeta.testEventCode || '').trim() !== (savedMeta.testEventCode || '').trim() ||
       Boolean(draftMeta.enableAdvancedMatching) !== Boolean(savedMeta.enableAdvancedMatching) ||
+      (draftMeta.excludeAdminStaffTraffic !== false) !== (savedMeta.excludeAdminStaffTraffic !== false) ||
       Boolean(draftEvents.pageView) !== Boolean(savedEvents.pageView) ||
       Boolean(draftEvents.viewContent) !== Boolean(savedEvents.viewContent) ||
       Boolean(draftEvents.addToCart) !== Boolean(savedEvents.addToCart) ||
@@ -827,6 +833,10 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         reasonsBn.push('পণ্যটি লুকানো (Hidden) আছে');
         reasonsEn.push('Product is hidden');
       }
+      if (p.isPublished === false || String((p as any).status || '').trim().toLowerCase() === 'draft') {
+        reasonsBn.push('পণ্যটি খসড়া (Draft/Unpublished) অবস্থায় আছে');
+        reasonsEn.push('Product is draft or unpublished');
+      }
       if (!p.name || !String(p.name).trim()) {
         reasonsBn.push('পণ্যের নাম দেওয়া নেই');
         reasonsEn.push('Missing product name');
@@ -835,13 +845,26 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         reasonsBn.push('দাম দেওয়া নেই');
         reasonsEn.push('Missing or zero price');
       }
-      const hasImage = Boolean(
-        (Array.isArray(p.images) && p.images.some((img) => img && String(img).trim())) ||
-          (p.image && String(p.image).trim())
-      );
-      if (!hasImage) {
-        reasonsBn.push('ছবি দেওয়া নেই');
-        reasonsEn.push('Missing product image');
+      const rawImgs =
+        Array.isArray(p.images) && p.images.length > 0
+          ? p.images
+          : p.image
+            ? [p.image]
+            : [];
+      const hasValidImage = rawImgs.some((img) => {
+        const clean = String(img ?? '').trim();
+        if (!clean) return false;
+        if (/^data:image\/svg\+xml/i.test(clean)) return false;
+        return (
+          clean.startsWith('https://') ||
+          clean.startsWith('http://') ||
+          clean.startsWith('/') ||
+          /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(clean)
+        );
+      });
+      if (!hasValidImage) {
+        reasonsBn.push('বৈধ ছবি নেই (শুধু প্লেসহোল্ডার/খালি)');
+        reasonsEn.push('Missing valid product image (SVG placeholder or empty)');
       }
 
       if (reasonsBn.length === 0) {
@@ -920,7 +943,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         ...draftMeta,
         pixelId: draftPixelTrimmed,
         testEventCode: (draftMeta.testEventCode || '').trim(),
-        status: draftPixelIsValid ? 'connected' : 'not_configured',
+        status: draftPixelIsValid && savedHasToken ? 'connected' : 'not_configured',
       };
       delete (cleanedMeta as any).capiToken;
 
@@ -954,6 +977,16 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         Boolean(savedMeta.enableAdvancedMatching)
       ) {
         changedFields.push('Advanced Matching পরিবর্তন হয়েছে');
+      }
+      if (
+        (cleanedMeta.excludeAdminStaffTraffic !== false) !==
+        (savedMeta.excludeAdminStaffTraffic !== false)
+      ) {
+        changedFields.push(
+          cleanedMeta.excludeAdminStaffTraffic !== false
+            ? 'অ্যাডমিন ও স্টাফ ব্রাউজিং বাদ দেওয়া চালু'
+            : 'অ্যাডমিন ও স্টাফ ব্রাউজিং বাদ দেওয়া বন্ধ'
+        );
       }
       const sEv = savedMeta.events || DEFAULT_META_EVENTS;
       const cEv = cleanedMeta.events || DEFAULT_META_EVENTS;
@@ -1564,6 +1597,26 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         )}
 
         {/* ===================================================================
+            ANALYTICS & TRACKING DASHBOARD (TOP — CLEAN, PRIVACY-SAFE, REAL)
+           =================================================================== */}
+        <AdminTrackingAnalytics
+          siteSettings={siteSettings}
+          products={products}
+          landingPages={landingPages}
+          isBn={isBn}
+        />
+
+        {/* Clear Visual Divider Before Existing Pixel & Ads Settings */}
+        <div className="pt-2 border-t border-amber-200/80 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sliders className="h-4 w-4 text-[#0F766E]" />
+            <h2 className="text-sm font-bold text-slate-700 tracking-wide">
+              {t('পিক্সেল ও অ্যাডস সেটিংস', 'Pixel & Ads Settings')}
+            </h2>
+          </div>
+        </div>
+
+        {/* ===================================================================
             SECTION 1: সংযোগ (CONNECTING MADE EASY — ONE CARD)
            =================================================================== */}
         <section
@@ -1604,7 +1657,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                 {t('CAPI টোকেন:', 'CAPI Token:')}{' '}
                 <strong className={savedHasToken ? 'text-emerald-800' : 'text-amber-800'}>
                   {savedHasToken
-                    ? t('সংযুক্ত', 'Connected')
+                    ? t('টোকেন সেট আছে', 'Token set')
                     : t('সেট করা নেই', 'Not set')}
                 </strong>
               </span>
@@ -1894,7 +1947,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                   <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900 flex-wrap">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
                     <span>
-                      {t('২. CAPI টোকেন দিন — টোকেন সংযুক্ত আছে', '2. Add CAPI Token — Connected')}
+                      {t('২. CAPI টোকেন দিন — টোকেন সেট আছে', '2. Add CAPI Token — Token set')}
                     </span>
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10.5px] font-bold">
                       {t('সেট আছে', 'Set')}
@@ -2395,6 +2448,35 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                     }))
                   }
                   ariaLabel={t('অ্যাডভান্সড ম্যাচিং চালু বা বন্ধ', 'Toggle Advanced Matching')}
+                />
+              </div>
+
+              {/* 1(g) Exclude Admin / Staff / Test Browsing Toggle (Default ON) */}
+              <div className="flex items-center justify-between gap-4 rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3.5">
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                    <span>{t('অ্যাডমিন ও স্টাফ ব্রাউজিং বাদ দিন', 'Exclude admin & staff browsing')}</span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10.5px] font-bold">
+                      {t('ডিফল্ট চালু', 'ON by default')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {t(
+                      'চালু থাকলে অ্যাডমিন বা স্টাফ লগইন অবস্থায় ওয়েবসাইট ঘুরলে সাধারণ Meta Pixel ও CAPI ইভেন্ট পাঠানো হবে না, যাতে আপনার বিজ্ঞাপনের ডেটা পরিষ্কার থাকে। (TEST হোস্টনেমে explicit Test Event Code দিলে টেস্ট করা যাবে।)',
+                      'When enabled, browsing while signed in as admin or staff will not fire normal Meta Pixel or CAPI events so ad data stays clean. (Explicit Test Event Code still works on TEST hostnames.)'
+                    )}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={draftMeta.excludeAdminStaffTraffic !== false}
+                  disabled={!canManageMeta}
+                  onChange={(next) =>
+                    setDraftMeta((prev) => ({
+                      ...prev,
+                      excludeAdminStaffTraffic: next,
+                    }))
+                  }
+                  ariaLabel={t('অ্যাডমিন ও স্টাফ ব্রাউজিং বাদ দিন', 'Toggle exclude admin and staff browsing')}
                 />
               </div>
             </div>

@@ -341,11 +341,11 @@ async function buildIntegrationsFromFirestoreAndSnapshot(
       const pixelId = String(metaCfg?.pixelId || publicConfig.pixelId || '').trim();
       const hasCapi = Boolean(secretMeta.capiToken?.configured || (metaCfg?.capiToken && metaCfg.capiToken.trim()));
       if (!disconnected && pixelId && metaCfg?.enabled !== false) {
-        status = 'connected';
-        lastTestOk = lastTestOk ?? true;
+        status = hasCapi ? 'connected' : 'partial';
+        lastTestOk = hasCapi ? lastTestOk : null;
         lastTestMessageBn = hasCapi
-          ? 'Facebook Pixel ও CAPI সংযুক্ত'
-          : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)';
+          ? 'Facebook Pixel ও CAPI টোকেন সেট আছে'
+          : 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি';
         publicConfig = { ...publicConfig, pixelId };
       }
     } else if (cat.id === 'tiktok_ads') {

@@ -1,6 +1,11 @@
 import type { Order, Product, SiteSettings } from '../types/index.ts';
 import { captureUrlAttribution, getMetaFbp, getMetaFbc } from './attribution.ts';
 import { getEnvStorageKey, resolveAppEnvForHost, type AppEnv } from '../lib/appEnv.ts';
+import {
+  recordAnalyticsEvent,
+  extractLandingPageSlugFromUrl,
+  getActiveLandingPageContext,
+} from './trackingAnalytics.ts';
 
 // Declare global window interfaces for Meta fbq, TikTok ttq, Google gtag, dataLayer
 declare global {
@@ -410,7 +415,48 @@ let currentActivePixelId = '';
 let currentTikTokPixelId = '';
 let currentGoogleConfigKey = '';
 
+export function isAdminOrStaffBrowsingSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const search = String(window.location?.search || '');
+    if (search) {
+      const params = new URLSearchParams(search);
+      const view = String(params.get('view') || '').toLowerCase();
+      if (view === 'admin' || view === 'staff') return true;
+    }
+    const staffKeys = [
+      'kenax_active_staff',
+      'kenax_staff_token',
+      'kenax_current_staff',
+      'kenax_admin_session',
+    ];
+    for (const key of staffKeys) {
+      const val =
+        window.localStorage?.getItem(key) || window.sessionStorage?.getItem(key);
+      if (val && val !== 'null' && val !== 'false' && val !== '""') {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+export function shouldSuppressAdminStaffMetaTraffic(
+  adv?: SiteSettings['advertiserSettings']
+): boolean {
+  // Default ON (true) unless admin explicitly turned the toggle OFF
+  if (adv?.meta?.excludeAdminStaffTraffic === false) return false;
+  if (!isAdminOrStaffBrowsingSession()) return false;
+  // On TEST hostnames, allow explicit Test Events verification when a test_event_code is active
+  const { isTest } = resolveMetaEnvironment();
+  if (isTest && resolveEffectiveMetaTestCode(adv)) {
+    return false;
+  }
+  return true;
+}
+
 function isMetaPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {
+  if (shouldSuppressAdminStaffMetaTraffic(adv)) return false;
   if (!adv?.meta) return true; // Guest fast-load before Firestore hydrates still uses canonical 1860090335274653
   if (adv.meta.enabled === false) return false;
   if (adv.meta.pixelId === '') return false; // Honor explicit disconnect/cleared pixel
@@ -807,6 +853,13 @@ async function dispatchServerCAPI(
   } = {},
   settings?: SiteSettings | null
 ): Promise<{ success: boolean; message?: string }> {
+  if (shouldSuppressAdminStaffMetaTraffic(settings?.advertiserSettings)) {
+    return {
+      success: false,
+      message: 'Admin/staff browsing excluded from Meta CAPI',
+    };
+  }
+
   const { isTest, env } = resolveMetaEnvironment();
   const testEventCode = resolveEffectiveMetaTestCode(settings?.advertiserSettings);
 
@@ -965,6 +1018,15 @@ export async function trackPixelPageView(
         capiStatus: 'skipped',
         ...(isBlocked ? { errorMessage: 'fbevents.js blocked by browser/ad-blocker or network' } : {}),
       });
+
+      recordAnalyticsEvent({
+        eventId: bootEventId,
+        platform: 'meta',
+        eventName: 'PageView',
+        timestamp: nowIso,
+        landingPageSlug: extractLandingPageSlugFromUrl(normalizedUrl) || getActiveLandingPageContext() || undefined,
+        isTest,
+      });
     } else {
       const isDuplicatePageView =
         normalizedUrl === lastMetaPageViewUrl &&
@@ -997,6 +1059,15 @@ export async function trackPixelPageView(
           capiStatus: 'skipped',
           ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
         });
+
+        recordAnalyticsEvent({
+          eventId,
+          platform: 'meta',
+          eventName: 'PageView',
+          timestamp: nowIso,
+          landingPageSlug: extractLandingPageSlugFromUrl(normalizedUrl) || getActiveLandingPageContext() || undefined,
+          isTest,
+        });
       }
     }
   }
@@ -1021,6 +1092,14 @@ export async function trackPixelPageView(
       deduplicated: true,
       capiStatus: 'skipped',
     });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'tiktok',
+      eventName: 'PageView',
+      timestamp: nowIso,
+      landingPageSlug: extractLandingPageSlugFromUrl(url) || getActiveLandingPageContext() || undefined,
+    });
   }
 
   // Google Analytics / GTM
@@ -1043,6 +1122,14 @@ export async function trackPixelPageView(
       payload: { pageTitle, url },
       status: 'sent',
       eventId,
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'google',
+      eventName: 'PageView',
+      timestamp: nowIso,
+      landingPageSlug: extractLandingPageSlugFromUrl(url) || getActiveLandingPageContext() || undefined,
     });
   }
 }
@@ -1108,6 +1195,19 @@ export async function trackPixelViewContent(
         capiStatus: 'skipped',
         ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
+
+      recordAnalyticsEvent({
+        eventId,
+        platform: 'meta',
+        eventName: 'ViewContent',
+        timestamp: nowIso,
+        productId: product.id,
+        productName: product.banglaName || product.name,
+        value: Number(price) || 0,
+        quantity: 1,
+        landingPageSlug: getActiveLandingPageContext() || undefined,
+        isTest,
+      });
     }
   }
 
@@ -1138,6 +1238,18 @@ export async function trackPixelViewContent(
       eventId,
       deduplicated: true,
       capiStatus: 'skipped',
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'tiktok',
+      eventName: 'ViewContent',
+      timestamp: nowIso,
+      productId: product.id,
+      productName: product.banglaName || product.name,
+      value: Number(price) || 0,
+      quantity: 1,
+      landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
 
@@ -1175,6 +1287,18 @@ export async function trackPixelViewContent(
       payload: metaPayload,
       status: 'sent',
       eventId,
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'google',
+      eventName: 'ViewContent',
+      timestamp: nowIso,
+      productId: product.id,
+      productName: product.banglaName || product.name,
+      value: Number(price) || 0,
+      quantity: 1,
+      landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
 }
@@ -1242,6 +1366,20 @@ export async function trackPixelAddToCart(
       capiStatus: 'skipped',
       ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'meta',
+      eventName: 'AddToCart',
+      timestamp: nowIso,
+      productId: product.id,
+      productName: product.banglaName || product.name,
+      items: [{ id: product.id, name: product.banglaName || product.name, quantity: safeQty, price: safeUnitPrice }],
+      value: Number(totalValue) || 0,
+      quantity: safeQty,
+      landingPageSlug: getActiveLandingPageContext() || undefined,
+      isTest,
+    });
   }
 
   // TikTok Pixel
@@ -1271,6 +1409,19 @@ export async function trackPixelAddToCart(
       eventId,
       deduplicated: true,
       capiStatus: 'skipped',
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'tiktok',
+      eventName: 'AddToCart',
+      timestamp: nowIso,
+      productId: product.id,
+      productName: product.banglaName || product.name,
+      items: [{ id: product.id, name: product.banglaName || product.name, quantity: safeQty, price: safeUnitPrice }],
+      value: Number(totalValue) || 0,
+      quantity: safeQty,
+      landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
 
@@ -1308,6 +1459,19 @@ export async function trackPixelAddToCart(
       payload: metaPayload,
       status: 'sent',
       eventId,
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'google',
+      eventName: 'AddToCart',
+      timestamp: nowIso,
+      productId: product.id,
+      productName: product.banglaName || product.name,
+      items: [{ id: product.id, name: product.banglaName || product.name, quantity: safeQty, price: safeUnitPrice }],
+      value: Number(totalValue) || 0,
+      quantity: safeQty,
+      landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
 }
@@ -1375,6 +1539,25 @@ export async function trackPixelInitiateCheckout(
         capiStatus: 'skipped',
         ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
+
+      recordAnalyticsEvent({
+        eventId,
+        platform: 'meta',
+        eventName: 'InitiateCheckout',
+        timestamp: nowIso,
+        productIds: contentIds,
+        productNames: items.map((i) => i.name),
+        items: items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          quantity: Math.max(1, Number(i.quantity) || 1),
+          price: Number(i.price) || 0,
+        })),
+        value: Number(totalAmount) || 0,
+        quantity: numItems,
+        landingPageSlug: getActiveLandingPageContext() || undefined,
+        isTest,
+      });
     }
   }
 
@@ -1408,6 +1591,24 @@ export async function trackPixelInitiateCheckout(
       deduplicated: true,
       capiStatus: 'skipped',
     });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'tiktok',
+      eventName: 'InitiateCheckout',
+      timestamp: nowIso,
+      productIds: contentIds,
+      productNames: items.map((i) => i.name),
+      items: items.map((i) => ({
+        id: i.id,
+        name: i.name,
+        quantity: Math.max(1, Number(i.quantity) || 1),
+        price: Number(i.price) || 0,
+      })),
+      value: Number(totalAmount) || 0,
+      quantity: numItems,
+      landingPageSlug: getActiveLandingPageContext() || undefined,
+    });
   }
 
   // Google Analytics / GA4
@@ -1440,6 +1641,24 @@ export async function trackPixelInitiateCheckout(
       payload: metaPayload,
       status: 'sent',
       eventId,
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'google',
+      eventName: 'InitiateCheckout',
+      timestamp: nowIso,
+      productIds: contentIds,
+      productNames: items.map((i) => i.name),
+      items: items.map((i) => ({
+        id: i.id,
+        name: i.name,
+        quantity: Math.max(1, Number(i.quantity) || 1),
+        price: Number(i.price) || 0,
+      })),
+      value: Number(totalAmount) || 0,
+      quantity: numItems,
+      landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
 }
@@ -1538,6 +1757,25 @@ export async function trackPixelPurchase(
       capiStatus: 'skipped',
       ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'meta',
+      eventName: 'Purchase',
+      timestamp: nowIso,
+      productIds: contentIds,
+      productNames: (order.items || []).map((i) => i.productName || i.name).filter(Boolean),
+      items: (order.items || []).map((i) => ({
+        id: i.productId || i.id,
+        name: i.productName || i.name,
+        quantity: Math.max(1, Number(i.quantity) || 1),
+        price: Number(i.price) || 0,
+      })),
+      value: totalAmount,
+      quantity: numItems,
+      landingPageSlug: (order as any).landingPageSlug || getActiveLandingPageContext() || undefined,
+      isTest,
+    });
   }
 
   // TikTok Pixel
@@ -1566,6 +1804,24 @@ export async function trackPixelPurchase(
       eventId,
       deduplicated: true,
       capiStatus: 'skipped',
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'tiktok',
+      eventName: 'Purchase',
+      timestamp: nowIso,
+      productIds: contentIds,
+      productNames: (order.items || []).map((i) => i.productName || i.name).filter(Boolean),
+      items: (order.items || []).map((i) => ({
+        id: i.productId || i.id,
+        name: i.productName || i.name,
+        quantity: Math.max(1, Number(i.quantity) || 1),
+        price: Number(i.price) || 0,
+      })),
+      value: totalAmount,
+      quantity: numItems,
+      landingPageSlug: (order as any).landingPageSlug || getActiveLandingPageContext() || undefined,
     });
   }
 
@@ -1608,6 +1864,24 @@ export async function trackPixelPurchase(
       payload: safeLogPayload,
       status: 'sent',
       eventId,
+    });
+
+    recordAnalyticsEvent({
+      eventId,
+      platform: 'google',
+      eventName: 'Purchase',
+      timestamp: nowIso,
+      productIds: contentIds,
+      productNames: (order.items || []).map((i) => i.productName || i.name).filter(Boolean),
+      items: (order.items || []).map((i) => ({
+        id: i.productId || i.id,
+        name: i.productName || i.name,
+        quantity: Math.max(1, Number(i.quantity) || 1),
+        price: Number(i.price) || 0,
+      })),
+      value: totalAmount,
+      quantity: numItems,
+      landingPageSlug: (order as any).landingPageSlug || getActiveLandingPageContext() || undefined,
     });
   }
 }

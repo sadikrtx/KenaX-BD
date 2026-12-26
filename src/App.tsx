@@ -268,6 +268,7 @@ import {
   trackPixelPurchase,
 } from './utils/pixelTracker';
 import { getAttributionForOrder } from './utils/attribution';
+import { setActiveLandingPageContext } from './utils/trackingAnalytics';
 import type { ReturnStockDisposition } from './utils/inventoryLifecycle';
 
 export default function App() {
@@ -1264,6 +1265,14 @@ export default function App() {
   authPageTabRef.current = authPageTab;
   const activeLandingPageSlugRef = useRef(activeLandingPageSlug);
   activeLandingPageSlugRef.current = activeLandingPageSlug;
+
+  useEffect(() => {
+    if (currentView === 'landing-page' && activeLandingPageSlug) {
+      setActiveLandingPageContext(activeLandingPageSlug);
+    } else if (currentView !== 'landing-page') {
+      setActiveLandingPageContext(null);
+    }
+  }, [currentView, activeLandingPageSlug]);
 
   useEffect(() => {
     if (siteSettings.homeTabs?.hiddenTabs?.includes(selectedHomeTab)) {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   User,
   Mail,
@@ -6,13 +6,11 @@ import {
   Phone,
   ArrowRight,
   AlertCircle,
-  CheckCircle,
+  CheckCircle2,
   X,
-  ShieldCheck,
   Eye,
   EyeOff,
-  Truck,
-  RotateCcw,
+  Loader2,
 } from 'lucide-react';
 import { CustomerRecord, StaffUser } from '../types';
 import {
@@ -30,7 +28,6 @@ import {
 } from '../utils/phoneUtils';
 import { getEmailValidationError } from '../utils/emailValidator';
 import { trackPixelCompleteRegistration } from '../utils/pixelTracker';
-import { useLanguage } from '../context/LanguageContext';
 import { TurnstileWidget, verifyTurnstileToken } from './TurnstileWidget';
 
 interface CustomerAuthModalProps {
@@ -42,52 +39,130 @@ interface CustomerAuthModalProps {
   initialTab?: 'login' | 'register';
 }
 
+type FieldErrors = {
+  identifier?: string;
+  name?: string;
+  mobile?: string;
+  email?: string;
+  password?: string;
+  terms?: string;
+};
+
+function mapLoginErrorBn(errorCode?: string, fallbackMessage?: string): string {
+  if (errorCode === 'wrong_password') {
+    return 'পাসওয়ার্ড ভুল হয়েছে। আবার চেষ্টা করুন।';
+  }
+  if (errorCode === 'account_not_found') {
+    return 'এই মোবাইল নম্বর বা ইমেইলে কোনো অ্যাকাউন্ট পাওয়া যায়নি।';
+  }
+  if (errorCode === 'network_error') {
+    return 'ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
+  }
+  return fallbackMessage || 'লগইন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+}
+
+function mapRegisterErrorBn(errorCode?: string, fallbackMessage?: string): string {
+  if (errorCode === 'duplicate_account') {
+    return 'এই মোবাইল বা ইমেইল দিয়ে আগেই অ্যাকাউন্ট খোলা আছে। লগইন করুন।';
+  }
+  if (errorCode === 'network_error') {
+    return 'ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
+  }
+  return fallbackMessage || 'অ্যাকাউন্ট তৈরি করা যায়নি। আবার চেষ্টা করুন।';
+}
+
 export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   isOpen,
   onClose,
   onCustomerLogin,
   initialTab = 'login',
 }) => {
-  const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'login' | 'register'>(initialTab);
-
-  useEffect(() => {
-    if (isOpen) {
-      setActiveTab(initialTab);
-      setErrorMessage(null);
-      setSuccessMessage(null);
-    }
-  }, [isOpen, initialTab]);
-
+  const [identifier, setIdentifier] = useState('');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
   const [mobile, setMobile] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileRequired, setTurnstileRequired] = useState(false);
   const [turnstileReset, setTurnstileReset] = useState(0);
 
+  const firstInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      setFieldErrors({});
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      setShowPassword(false);
+      const timer = window.setTimeout(() => firstInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isLoading) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isLoading, onClose]);
+
   if (!isOpen) return null;
+
+  const switchTab = (next: 'login' | 'register') => {
+    setActiveTab(next);
+    setFieldErrors({});
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setShowPassword(false);
+  };
+
+  const clearFieldError = (key: keyof FieldErrors) => {
+    if (fieldErrors[key]) {
+      setFieldErrors((prev) => ({ ...prev, [key]: undefined }));
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
 
+    const rawInput = identifier.trim();
+    const errs: FieldErrors = {};
+    if (!rawInput) {
+      errs.identifier = 'মোবাইল নম্বর বা ইমেইল লিখুন।';
+    }
+    if (!password) {
+      errs.password = 'পাসওয়ার্ড লিখুন।';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      setErrorMessage('দয়া করে লাল চিহ্নিত ঘরগুলো পূরণ করুন।');
+      return;
+    }
+    setFieldErrors({});
+
     if (turnstileRequired) {
       if (!turnstileToken) {
-        setErrorMessage(t('দয়া করে নিরাপত্তা যাচাই (Turnstile) সম্পূর্ণ করুন।', 'Please complete the security check.'));
+        setErrorMessage('দয়া করে নিরাপত্তা যাচাইটি সম্পূর্ণ করুন।');
         return;
       }
       setIsLoading(true);
       const tv = await verifyTurnstileToken(turnstileToken);
       if (!tv.ok) {
-        setErrorMessage(tv.error || t('নিরাপত্তা যাচাই ব্যর্থ হয়েছে।', 'Security verification failed.'));
+        setErrorMessage(tv.error || 'নিরাপত্তা যাচাই ব্যর্থ হয়েছে। আবার চেষ্টা করুন।');
         setTurnstileReset((r) => r + 1);
         setIsLoading(false);
         return;
@@ -97,22 +172,9 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     }
 
     try {
-      const rawInput = email.trim();
-      if (!rawInput || !password) {
-        setErrorMessage(t('ইমেইল/মোবাইল এবং পাসওয়ার্ড উভয়ই প্রয়োজন।', 'Email/mobile and password are required.'));
-        setIsLoading(false);
-        return;
-      }
-
       const res = await loginCustomerViaServer({ identifier: rawInput, password });
       if (!res.ok || !res.customer) {
-        if (res.error === 'wrong_password') {
-          setErrorMessage(t('পাসওয়ার্ড ভুল হয়েছে', 'Incorrect password'));
-        } else if (res.error === 'account_not_found') {
-          setErrorMessage(t('এই ইমেইল/মোবাইল দিয়ে কোনো অ্যাকাউন্ট নেই', 'No account exists with this email or mobile number'));
-        } else {
-          setErrorMessage(res.message || t('লগইন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to sign in. Please try again.'));
-        }
+        setErrorMessage(mapLoginErrorBn(res.error, res.message));
         setIsLoading(false);
         return;
       }
@@ -120,10 +182,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       const existingCustomer = res.customer;
       if (existingCustomer.isBlocked) {
         setErrorMessage(
-          t(
-            `অ্যাকাউন্ট সাময়িকভাবে বন্ধ আছে। কারণ: ${existingCustomer.blockReason || 'নিয়ম লঙ্ঘন'}`,
-            `This account has been restricted. Reason: ${existingCustomer.blockReason || 'Manual restriction'}`
-          )
+          `আপনার অ্যাকাউন্টটি সাময়িকভাবে বন্ধ আছে। কারণ: ${existingCustomer.blockReason || 'নিয়ম লঙ্ঘন'}`
         );
         setIsLoading(false);
         return;
@@ -136,13 +195,12 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
       localStorage.setItem('kenax_current_customer', JSON.stringify(existingCustomer));
       setIsLoading(false);
-      setSuccessMessage(t('স্বাগতম! সফলভাবে লগইন হয়েছে।', 'Welcome back! Signed in successfully.'));
+      setSuccessMessage('স্বাগতম! সফলভাবে লগইন হয়েছে।');
       onCustomerLogin(existingCustomer);
       onClose();
       fetchCustomerOrdersFromDB(existingCustomer).catch(() => {});
-    } catch (err) {
-      console.error('Sign in error:', err);
-      setErrorMessage(t('লগইন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to sign in. Please try again.'));
+    } catch {
+      setErrorMessage('লগইন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
       setIsLoading(false);
     }
   };
@@ -152,50 +210,50 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     setErrorMessage(null);
     setSuccessMessage(null);
 
+    const errs: FieldErrors = {};
     if (!name.trim()) {
-      setErrorMessage(t('অনুগ্রহ করে আপনার পুরো নাম লিখুন।', 'Please enter your full name.'));
-      return;
+      errs.name = 'আপনার পুরো নাম লিখুন।';
     }
-    const emailValidationErr = getEmailValidationError(email);
-    if (emailValidationErr) {
-      setErrorMessage(emailValidationErr);
-      return;
-    }
-
     const cleanMobileDigits = cleanBDPhoneNumber(mobile);
     if (!cleanMobileDigits || !isValidBDMobileNumber(cleanMobileDigits)) {
-      setErrorMessage(
+      errs.mobile =
         getBDPhoneValidationError(cleanMobileDigits) ||
-          t('অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।', 'Please enter a valid 11-digit mobile number starting with 013 to 019.')
-      );
-      return;
+        'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।';
+    }
+    const emailErr = getEmailValidationError(email);
+    if (emailErr) {
+      errs.email = emailErr;
     }
     if (!password || password.length < 6) {
-      setErrorMessage(t('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।', 'Password must be at least 6 characters.'));
-      return;
+      errs.password = 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের দিন।';
     }
     if (!acceptedTerms) {
-      setErrorMessage(t('শর্তাবলী ও গোপনীয়তা নীতি মেনে নিন।', 'Please agree to the Terms and Privacy Policy.'));
-      return;
+      errs.terms = 'শর্তাবলী ও গোপনীয়তা নীতি মেনে নিন।';
     }
 
-    if (turnstileRequired) {
-      if (!turnstileToken) {
-        setErrorMessage(t('দয়া করে নিরাপত্তা যাচাই (Turnstile) সম্পূর্ণ করুন।', 'Please complete the security check.'));
-        return;
-      }
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      setErrorMessage('দয়া করে তথ্যগুলো ঠিকমতো পূরণ করুন।');
+      return;
+    }
+    setFieldErrors({});
+
+    if (turnstileRequired && !turnstileToken) {
+      setErrorMessage('দয়া করে নিরাপত্তা যাচাইটি সম্পূর্ণ করুন।');
+      return;
     }
 
     setIsLoading(true);
     if (turnstileRequired) {
       const tv = await verifyTurnstileToken(turnstileToken);
       if (!tv.ok) {
-        setErrorMessage(tv.error || t('নিরাপত্তা যাচাই ব্যর্থ হয়েছে।', 'Security verification failed.'));
+        setErrorMessage(tv.error || 'নিরাপত্তা যাচাই ব্যর্থ হয়েছে। আবার চেষ্টা করুন।');
         setTurnstileReset((r) => r + 1);
         setIsLoading(false);
         return;
       }
     }
+
     try {
       const cleanEmail = email.trim().toLowerCase();
       const res = await registerCustomerViaServer({
@@ -206,11 +264,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       });
 
       if (!res.ok || !res.customer) {
-        if (res.error === 'duplicate_account') {
-          setErrorMessage(t('এই ইমেইল/মোবাইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট আছে', 'An account already exists with this email or mobile number'));
-        } else {
-          setErrorMessage(res.message || t('অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to create account. Please try again.'));
-        }
+        setErrorMessage(mapRegisterErrorBn(res.error, res.message));
         setIsLoading(false);
         return;
       }
@@ -238,12 +292,11 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       }).catch(() => {});
 
       setIsLoading(false);
-      setSuccessMessage(t('অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে!', 'Account created successfully!'));
+      setSuccessMessage('অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে!');
       onCustomerLogin(newCustomer);
       onClose();
-    } catch (err) {
-      console.error('Customer registration error:', err);
-      setErrorMessage(t('অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'Failed to create account. Please try again.'));
+    } catch {
+      setErrorMessage('অ্যাকাউন্ট তৈরি করা যায়নি। আবার চেষ্টা করুন।');
       setIsLoading(false);
     }
   };
@@ -251,115 +304,176 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-[#1B1B1B]/45 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label={activeTab === 'login' ? 'কাস্টমার লগইন' : 'নতুন অ্যাকাউন্ট তৈরি'}
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4 overflow-y-auto"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white rounded-xl border border-[#EDE7DD] shadow-2xl overflow-hidden my-auto"
+        className="w-full sm:max-w-[440px] bg-white rounded-t-3xl sm:rounded-3xl border border-[#E6DFD3] shadow-2xl overflow-hidden sm:my-auto"
       >
-        {/* Warm Ivory Header */}
-        <div className="px-6 py-4 bg-[#FAF6F0] border-b border-[#EDE7DD] flex items-center justify-between">
-          <h2 className="sf-serif text-lg font-bold text-[#1B1B1B]">
-            {activeTab === 'login' ? t('লগইন করুন', 'Sign In') : t('নতুন অ্যাকাউন্ট', 'Create Account')}
-          </h2>
+        {/* Mobile grab handle */}
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 bg-[#FAF8F4]">
+          <span className="h-1 w-10 rounded-full bg-slate-300" />
+        </div>
+
+        {/* Clean Ivory Header */}
+        <div className="px-5 sm:px-6 pt-3 pb-4 sm:py-5 bg-[#FAF8F4] border-b border-[#E6DFD3] flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 leading-snug">
+              {activeTab === 'login' ? 'লগইন করুন' : 'নতুন অ্যাকাউন্ট খুলুন'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+              {activeTab === 'login'
+                ? 'সহজে অর্ডার দেখুন ও দ্রুত কেনাকাটা করুন'
+                : 'মাত্র ১ মিনিটে আপনার ফ্রি অ্যাকাউন্ট তৈরি করুন'}
+            </p>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-[#5C5A57] hover:text-[#1B1B1B] hover:bg-white cursor-pointer"
-            aria-label="Close"
+            aria-label="বন্ধ করুন"
+            className="w-11 h-11 -mr-2 -mt-1 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-white transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-5">
-          {/* Deep Teal Underline Toggle */}
-          <div className="flex border-b border-[#EDE7DD]">
+        <div className="p-5 sm:p-6 space-y-5 max-h-[82vh] overflow-y-auto">
+          {/* Clean Segmented Tab Switch */}
+          <div
+            role="tablist"
+            aria-label="লগইন বা রেজিস্টার"
+            className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#FAF8F4] border border-[#E6DFD3]"
+          >
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('login');
-                setErrorMessage(null);
-              }}
-              className={`flex-1 pb-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+              role="tab"
+              aria-selected={activeTab === 'login'}
+              onClick={() => switchTab('login')}
+              className={`min-h-[44px] rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
                 activeTab === 'login'
-                  ? 'border-[#0E6B5C] text-[#0E6B5C]'
-                  : 'border-transparent text-[#9A968F] hover:text-[#1B1B1B]'
+                  ? 'bg-[#0F766E] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {t('লগইন', 'Sign In')}
+              লগইন
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('register');
-                setErrorMessage(null);
-              }}
-              className={`flex-1 pb-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+              role="tab"
+              aria-selected={activeTab === 'register'}
+              onClick={() => switchTab('register')}
+              className={`min-h-[44px] rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
                 activeTab === 'register'
-                  ? 'border-[#0E6B5C] text-[#0E6B5C]'
-                  : 'border-transparent text-[#9A968F] hover:text-[#1B1B1B]'
+                  ? 'bg-[#0F766E] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {t('রেজিস্টার', 'Register')}
+              নতুন অ্যাকাউন্ট
             </button>
           </div>
 
           {errorMessage && (
-            <div className="p-3 rounded-xl bg-[#FDF5E4] border border-[#E9A426]/50 text-[#1B1B1B] text-xs flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9A6708]" />
+            <div
+              role="alert"
+              aria-live="polite"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-rose-600" />
               <span>{errorMessage}</span>
             </div>
           )}
 
           {successMessage && (
-            <div className="p-3 rounded-xl bg-[#ECF5F3] border border-[#0E6B5C]/30 text-[#1E7A46] text-xs flex items-center gap-2">
-              <CheckCircle className="w-4 h-4 shrink-0" />
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900"
+            >
+              <CheckCircle2 className="w-5 h-5 shrink-0 text-[#0F766E]" />
               <span>{successMessage}</span>
             </div>
           )}
 
           {activeTab === 'login' ? (
-            <form onSubmit={handleLogin} className="space-y-4">
+            <form onSubmit={handleLogin} noValidate className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#1B1B1B] mb-1.5">
-                  {t('ইমেইল বা মোবাইল নম্বর', 'Email or Mobile Number')}
+                <label
+                  htmlFor="modal-login-identifier"
+                  className="block text-sm font-semibold text-slate-800 mb-1.5"
+                >
+                  মোবাইল নম্বর বা ইমেইল
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                  <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
+                    ref={firstInputRef}
+                    id="modal-login-identifier"
                     type="text"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="017XXXXXXXX / yourname@gmail.com"
-                    className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                    autoComplete="username"
+                    value={identifier}
+                    onChange={(e) => {
+                      setIdentifier(e.target.value);
+                      clearFieldError('identifier');
+                    }}
+                    placeholder="017XXXXXXXX বা yourname@gmail.com"
+                    aria-invalid={Boolean(fieldErrors.identifier)}
+                    className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
+                      fieldErrors.identifier
+                        ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
+                        : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
+                    }`}
                   />
                 </div>
+                {fieldErrors.identifier && (
+                  <p className="text-xs font-medium text-rose-700 mt-1.5">
+                    {fieldErrors.identifier}
+                  </p>
+                )}
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#1B1B1B] mb-1.5">
-                  {t('পাসওয়ার্ড', 'Password')}
+                <label
+                  htmlFor="modal-login-password"
+                  className="block text-sm font-semibold text-slate-800 mb-1.5"
+                >
+                  পাসওয়ার্ড
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
+                    id="modal-login-password"
                     type={showPassword ? 'text' : 'password'}
-                    required
+                    autoComplete="current-password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      clearFieldError('password');
+                    }}
+                    placeholder="আপনার পাসওয়ার্ড লিখুন"
+                    aria-invalid={Boolean(fieldErrors.password)}
+                    className={`w-full h-12 pl-10 pr-12 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
+                      fieldErrors.password
+                        ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
+                        : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
+                    }`}
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9A968F] hover:text-[#1B1B1B] p-1 cursor-pointer"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                   </button>
                 </div>
+                {fieldErrors.password && (
+                  <p className="text-xs font-medium text-rose-700 mt-1.5">
+                    {fieldErrors.password}
+                  </p>
+                )}
               </div>
 
               <TurnstileWidget
@@ -372,129 +486,230 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full py-3 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                className="w-full h-[52px] rounded-2xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white font-bold text-base flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
               >
-                <span>{isLoading ? t('যাচাই হচ্ছে...', 'Signing in...') : t('লগইন করুন', 'Sign In')}</span>
-                <ArrowRight className="w-4 h-4" />
+                {isLoading ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span>যাচাই হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>লগইন করুন</span>
+                    <ArrowRight className="w-5 h-5" />
+                  </>
+                )}
               </button>
+
+              <p className="text-center text-sm text-slate-600 pt-1">
+                নতুন কাস্টমার?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchTab('register')}
+                  className="font-bold text-[#0F766E] hover:underline cursor-pointer"
+                >
+                  অ্যাকাউন্ট খুলুন
+                </button>
+              </p>
             </form>
           ) : (
-            <form onSubmit={handleRegister} className="space-y-3.5">
+            <form onSubmit={handleRegister} noValidate className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#1B1B1B] mb-1">
-                  {t('আপনার নাম', 'Full Name')}
+                <label
+                  htmlFor="modal-reg-name"
+                  className="block text-sm font-semibold text-slate-800 mb-1.5"
+                >
+                  পুরো নাম
                 </label>
                 <div className="relative">
-                  <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                  <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
+                    ref={firstInputRef}
+                    id="modal-reg-name"
                     type="text"
-                    required
+                    autoComplete="name"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder={t('আপনার পুরো নাম লিখুন', 'Enter your full name')}
-                    className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      clearFieldError('name');
+                    }}
+                    placeholder="যেমন: তানভির হোসেন"
+                    aria-invalid={Boolean(fieldErrors.name)}
+                    className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
+                      fieldErrors.name
+                        ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
+                        : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
+                    }`}
                   />
                 </div>
+                {fieldErrors.name && (
+                  <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.name}</p>
+                )}
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#1B1B1B] mb-1">
-                  {t('মোবাইল নম্বর', 'Mobile Number')}
+                <label
+                  htmlFor="modal-reg-mobile"
+                  className="block text-sm font-semibold text-slate-800 mb-1.5"
+                >
+                  মোবাইল নম্বর
                 </label>
                 <div className="relative">
-                  <Phone className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                  <Phone className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
+                    id="modal-reg-mobile"
                     type="tel"
                     inputMode="numeric"
+                    autoComplete="tel"
                     maxLength={11}
-                    required
                     value={mobile}
-                    onChange={(e) => setMobile(cleanBDPhoneNumber(e.target.value))}
+                    onChange={(e) => {
+                      setMobile(cleanBDPhoneNumber(e.target.value));
+                      clearFieldError('mobile');
+                    }}
                     placeholder="017XXXXXXXX"
-                    className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                    aria-invalid={Boolean(fieldErrors.mobile)}
+                    className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 tabular-nums focus:outline-none focus:ring-2 transition-colors ${
+                      fieldErrors.mobile
+                        ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
+                        : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
+                    }`}
                   />
                 </div>
+                {fieldErrors.mobile && (
+                  <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.mobile}</p>
+                )}
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#1B1B1B] mb-1">
-                  {t('ইমেইল ঠিকানা', 'Email Address')}
+                <label
+                  htmlFor="modal-reg-email"
+                  className="block text-sm font-semibold text-slate-800 mb-1.5"
+                >
+                  ইমেইল
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                  <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
+                    id="modal-reg-email"
                     type="email"
-                    required
+                    autoComplete="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      clearFieldError('email');
+                    }}
                     placeholder="yourname@gmail.com"
-                    className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] placeholder:text-[#9A968F] focus:outline-none focus:border-[#0E6B5C]"
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
+                      fieldErrors.email
+                        ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
+                        : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
+                    }`}
                   />
                 </div>
+                {fieldErrors.email && (
+                  <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.email}</p>
+                )}
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#1B1B1B] mb-1">
-                  {t('পাসওয়ার্ড', 'Password')}
+                <label
+                  htmlFor="modal-reg-password"
+                  className="block text-sm font-semibold text-slate-800 mb-1.5"
+                >
+                  পাসওয়ার্ড
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A968F]" />
+                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
+                    id="modal-reg-password"
                     type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
+                    autoComplete="new-password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t('কমপক্ষে ৬ অক্ষর', 'Minimum 6 characters')}
-                    className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-sm text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      clearFieldError('password');
+                    }}
+                    placeholder="কমপক্ষে ৬ অক্ষর"
+                    aria-invalid={Boolean(fieldErrors.password)}
+                    className={`w-full h-12 pl-10 pr-12 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
+                      fieldErrors.password
+                        ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
+                        : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
+                    }`}
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9A968F] hover:text-[#1B1B1B] p-1 cursor-pointer"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                   </button>
                 </div>
+                {fieldErrors.password && (
+                  <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.password}</p>
+                )}
               </div>
 
-              <label className="flex items-start gap-2 text-xs text-[#5C5A57] cursor-pointer">
-                <input
-                  type="checkbox"
-                  required
-                  checked={acceptedTerms}
-                  onChange={(e) => setAcceptedTerms(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-[#0E6B5C] cursor-pointer"
-                />
-                <span>{t('আমি শর্তাবলী ও গোপনীয়তা নীতি মেনে নিচ্ছি।', 'I agree to the Terms of Service and Privacy Policy.')}</span>
-              </label>
+              <div>
+                <label className="flex items-center gap-3 min-h-[44px] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => {
+                      setAcceptedTerms(e.target.checked);
+                      clearFieldError('terms');
+                    }}
+                    className="w-5 h-5 rounded accent-[#0F766E] cursor-pointer shrink-0"
+                  />
+                  <span className="text-xs sm:text-sm text-slate-600 leading-snug">
+                    আমি শর্তাবলী ও গোপনীয়তা নীতি মেনে নিচ্ছি
+                  </span>
+                </label>
+                {fieldErrors.terms && (
+                  <p className="text-xs font-medium text-rose-700 mt-0.5">{fieldErrors.terms}</p>
+                )}
+              </div>
+
+              <TurnstileWidget
+                purpose="login"
+                onTokenChange={setTurnstileToken}
+                onRequiredChange={setTurnstileRequired}
+                resetSignal={turnstileReset}
+              />
 
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full py-3 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                className="w-full h-[52px] rounded-2xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white font-bold text-base flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
               >
-                <span>{isLoading ? t('তৈরি হচ্ছে...', 'Creating...') : t('অ্যাকাউন্ট তৈরি করুন', 'Create Account')}</span>
-                <ArrowRight className="w-4 h-4" />
+                {isLoading ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span>তৈরি হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>অ্যাকাউন্ট তৈরি করুন</span>
+                    <ArrowRight className="w-5 h-5" />
+                  </>
+                )}
               </button>
+
+              <p className="text-center text-sm text-slate-600 pt-1">
+                আগেই অ্যাকাউন্ট আছে?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchTab('login')}
+                  className="font-bold text-[#0F766E] hover:underline cursor-pointer"
+                >
+                  লগইন করুন
+                </button>
+              </p>
             </form>
           )}
-
-          {/* 3 Trust Points Row */}
-          <div className="pt-4 border-t border-[#EDE7DD] grid grid-cols-3 gap-2 text-center text-[11px] text-[#5C5A57]">
-            <span className="inline-flex flex-col items-center gap-1">
-              <Truck className="w-3.5 h-3.5 text-[#0E6B5C]" />
-              <span>{t('ক্যাশ অন ডেলিভারি', 'COD')}</span>
-            </span>
-            <span className="inline-flex flex-col items-center gap-1">
-              <RotateCcw className="w-3.5 h-3.5 text-[#0E6B5C]" />
-              <span>{t('৭ দিনে রিটার্ন', '7-Day Return')}</span>
-            </span>
-            <span className="inline-flex flex-col items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#0E6B5C]" />
-              <span>{t('নিরাপদ তথ্য', 'Secure')}</span>
-            </span>
-          </div>
         </div>
       </div>
     </div>

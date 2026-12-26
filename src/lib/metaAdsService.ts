@@ -403,7 +403,8 @@ export async function sendServerPurchaseEvent(
   order: Order,
   clientIp?: string,
   clientUserAgent?: string,
-  isEnvPreview: boolean = false
+  isEnvPreview: boolean = false,
+  testEventCodeOverride?: string
 ): Promise<{ success: boolean; message: string; eventId?: string }> {
   if (!order || !order.id) {
     return { success: false, message: 'Invalid order object' };
@@ -418,12 +419,13 @@ export async function sendServerPurchaseEvent(
     };
   }
 
-  // 2. Do not fire for cancelled, rejected or explicit fake test orders
-  const statusLower = (order.orderStatus || order.status || '').toLowerCase();
-  if (statusLower === 'cancelled' || statusLower === 'rejected' || order.isFakeOrder) {
+  // 2. Do not fire for cancelled, rejected, spam, failed, or explicit fake orders
+  const statusLower = String(order.orderStatus || order.status || '').trim().toLowerCase();
+  const excludedStatuses = new Set(['cancelled', 'canceled', 'rejected', 'spam', 'fake', 'fake order', 'failed']);
+  if (excludedStatuses.has(statusLower) || order.isFakeOrder === true) {
     return {
       success: false,
-      message: `Order ${order.id} is in status "${order.orderStatus}", skipping Meta Purchase event`,
+      message: `Order ${order.id} is in status "${order.orderStatus || order.status}", skipping Meta Purchase event`,
     };
   }
 
@@ -463,6 +465,10 @@ export async function sendServerPurchaseEvent(
   };
 
   try {
+    const cleanOverrideCode =
+      isEnvPreview && typeof testEventCodeOverride === 'string' && testEventCodeOverride.trim()
+        ? testEventCodeOverride.trim()
+        : undefined;
     const result = await sendMetaServerEvent({
       eventName: 'Purchase',
       eventId,
@@ -470,6 +476,7 @@ export async function sendServerPurchaseEvent(
       userData,
       actionSource: 'website',
       isEnvPreview,
+      ...(cleanOverrideCode ? { testEventCode: cleanOverrideCode } : {}),
       eventSourceUrl: `https://kenaxbd.web.app/order-success?id=${encodeURIComponent(eventId)}`,
     });
 
@@ -509,8 +516,11 @@ export function getMetaConnectionStatus(isEnvPreview: boolean = false) {
   const recentLogs = getMetaServerLogs();
   const lastEvent = recentLogs[0];
 
+  const pixelOnlyConfigured = Boolean(config.pixelId && !config.accessToken);
+  const capiConfigured = Boolean(config.pixelId && config.accessToken);
+
   let connectionStatus: 'connected' | 'not_configured' | 'error' = 'not_configured';
-  if (config.pixelId && config.accessToken) {
+  if (capiConfigured) {
     if (lastEvent?.status === 'failed') {
       connectionStatus = 'error';
     } else {
@@ -520,6 +530,8 @@ export function getMetaConnectionStatus(isEnvPreview: boolean = false) {
 
   return {
     status: connectionStatus,
+    capiStatus: capiConfigured ? connectionStatus : 'not_configured',
+    pixelOnlyConfigured,
     enabled: config.enabled,
     pixelId: config.pixelId ? `${config.pixelId.slice(0, 4)}••••${config.pixelId.slice(-4)}` : '',
     hasToken: Boolean(config.accessToken),

@@ -86,6 +86,7 @@ import {
 import { getOptimizedImageUrl, handleImageError } from '../utils/imageOptimizer.ts';
 import { getAttributionForOrder } from '../utils/attribution.ts';
 import { trackPixelPurchase, trackPixelViewContent } from '../utils/pixelTracker.ts';
+import { setActiveLandingPageContext } from '../utils/trackingAnalytics.ts';
 import { getStorefrontFooterPolicies } from '../utils/policyRichTextEngine.ts';
 import {
   DEFAULT_VARIANT_TYPES,
@@ -665,15 +666,24 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
   );
 
   useEffect(() => {
+    if (isPreviewMode || page.status !== 'active' || !page.slug) return;
+    setActiveLandingPageContext(page.slug);
+    return () => {
+      setActiveLandingPageContext(null);
+    };
+  }, [isPreviewMode, page.status, page.slug]);
+
+  useEffect(() => {
     if (isPreviewMode || page.status !== 'active' || !page.id || !product) return;
     if (trackedVisitPageIdRef.current === page.id) return;
     trackedVisitPageIdRef.current = page.id;
 
+    setActiveLandingPageContext(page.slug);
     incrementLandingPageVisitInDB(page.id).catch(() => {});
     try {
       trackPixelViewContent(product, siteSettings, effectiveTrackingFilter);
     } catch {}
-  }, [isPreviewMode, page.status, page.id, product?.id]);
+  }, [isPreviewMode, page.status, page.id, page.slug, product?.id]);
 
   // Silent Debounced Incomplete Order Capture (IP + progress + variant)
   const incompleteSessionRef = useRef<{
@@ -1252,6 +1262,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       } catch {}
 
       try {
+        setActiveLandingPageContext(page.slug);
         trackPixelPurchase(confirmed, siteSettings, effectiveTrackingFilter);
       } catch {}
 

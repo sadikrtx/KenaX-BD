@@ -1208,13 +1208,13 @@ export class IntegrationsStore {
           const meta = capiToken ? this.setSecrets('meta_ads', { capiToken }) : {};
           reg.records.meta_ads = {
             id: 'meta_ads',
-            status: 'connected',
+            status: capiToken ? 'connected' : 'partial',
             disconnected: false,
             lastTestedAt: null,
-            lastTestOk: true,
+            lastTestOk: null,
             lastTestMessageBn: capiToken
-              ? 'সংযুক্ত (মাইগ্রেটেড)'
-              : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
+              ? 'Facebook Pixel ও CAPI টোকেন সেট আছে (যাচাই বাকি)'
+              : 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি',
             lastActivityAt: null,
             lastActivitySummary: null,
             publicConfig: {
@@ -1570,15 +1570,16 @@ export class IntegrationsStore {
         const md = mainDoc.data() || {};
         const metaSet = md?.advertiserSettings?.meta;
         if (metaSet?.pixelId && metaSet?.enabled !== false && !reg.records.meta_ads) {
+          const hasCapiToken = Boolean(metaSet.capiToken && String(metaSet.capiToken).trim());
           reg.records.meta_ads = {
             id: 'meta_ads',
-            status: 'connected',
+            status: hasCapiToken ? 'connected' : 'partial',
             disconnected: false,
-            lastTestedAt: now,
-            lastTestOk: true,
-            lastTestMessageBn: metaSet.capiToken
-              ? 'Facebook Pixel ও CAPI সংযুক্ত'
-              : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
+            lastTestedAt: null,
+            lastTestOk: null,
+            lastTestMessageBn: hasCapiToken
+              ? 'Facebook Pixel ও CAPI টোকেন সেট আছে (যাচাই বাকি)'
+              : 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি',
             lastActivityAt: null,
             lastActivitySummary: null,
             publicConfig: {

@@ -275,15 +275,17 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         metaExisting?.secretMeta?.capiToken?.configured ||
           (metaCfg?.capiToken && metaCfg.capiToken.trim())
       );
+      const desiredStatus = hasCapi ? 'connected' : 'partial';
+      const honestMessage = hasCapi
+        ? 'Facebook Pixel ও CAPI টোকেন সেট আছে'
+        : 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি';
       if (metaExisting) {
-        if (metaExisting.status !== 'connected') {
+        if (metaExisting.status !== desiredStatus || (!hasCapi && metaExisting.lastTestOk === true)) {
           byId.set('meta_ads', {
             ...metaExisting,
-            status: 'connected',
-            lastTestOk: metaExisting.lastTestOk ?? true,
-            lastTestMessageBn: hasCapi
-              ? 'Facebook Pixel ও CAPI সংযুক্ত'
-              : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
+            status: desiredStatus,
+            lastTestOk: hasCapi ? metaExisting.lastTestOk : null,
+            lastTestMessageBn: honestMessage,
             publicConfig: { ...metaExisting.publicConfig, pixelId: metaPixelId },
           });
         }
@@ -293,13 +295,11 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           name: metaCat.name,
           kind: metaCat.kind,
           kindLabelBn: metaCat.kindLabelBn,
-          status: 'connected',
+          status: desiredStatus,
           disconnected: false,
           lastTestedAt: null,
-          lastTestOk: true,
-          lastTestMessageBn: hasCapi
-            ? 'Facebook Pixel ও CAPI সংযুক্ত'
-            : 'Facebook Pixel সংযুক্ত (CAPI ঐচ্ছিক)',
+          lastTestOk: null,
+          lastTestMessageBn: honestMessage,
           lastActivityAt: null,
           lastActivitySummary: null,
           publicConfig: { pixelId: metaPixelId },

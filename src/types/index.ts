@@ -1255,6 +1255,7 @@ export interface MetaPixelSettings {
   datasetId?: string;
   domainVerification?: string;
   enableAdvancedMatching?: boolean;
+  excludeAdminStaffTraffic?: boolean;
   events?: MetaPixelEventToggles;
   catalogFeedEnabled?: boolean;
   catalogUpdateFrequency?: 'hourly' | 'daily' | 'realtime';
