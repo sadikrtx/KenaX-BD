@@ -1,14 +1,141 @@
 import type { Order, Product, SiteSettings } from '../types/index.ts';
 import { captureUrlAttribution, getMetaFbp, getMetaFbc } from './attribution.ts';
+import { getEnvStorageKey, resolveAppEnvForHost, type AppEnv } from '../lib/appEnv.ts';
 
 // Declare global window interfaces for Meta fbq, TikTok ttq, Google gtag, dataLayer
 declare global {
   interface Window {
     fbq?: any;
     _fbq?: any;
+    __kenaxMetaPixelInitializedId?: string;
     ttq?: any;
     gtag?: any;
     dataLayer?: any[];
+  }
+}
+
+export const CANONICAL_META_PIXEL_ID = '1860090335274653';
+export const CANONICAL_META_DATASET_NAME = 'KenaX BD Website';
+export const DEPRECATED_META_PIXEL_IDS: ReadonlySet<string> = new Set(['666689477545450']);
+
+const FIRED_PURCHASES_BASE_KEY = 'kenax_meta_purchase_fired_ids';
+const DEDUP_WINDOW_MS = 1500;
+const CANCELLED_OR_FAKE_STATUSES = new Set([
+  'cancelled',
+  'canceled',
+  'rejected',
+  'fake order',
+  'fake',
+  'spam',
+  'failed',
+]);
+
+let lastMetaPageViewUrl = '';
+let lastMetaPageViewAt = 0;
+let lastMetaViewContentKey = '';
+let lastMetaViewContentAt = 0;
+let lastMetaInitiateCheckoutKey = '';
+let lastMetaInitiateCheckoutAt = 0;
+let lastMetaSearchKey = '';
+let lastMetaSearchAt = 0;
+const firedPurchaseIdsMemory = new Set<string>();
+
+/**
+ * Resolves a single canonical Meta Pixel ID.
+ * - Migrates deprecated ID 666689477545450 -> 1860090335274653.
+ * - Never returns a second pixel ID.
+ */
+export function resolveSingleMetaPixelId(rawId?: string | null): string {
+  const clean = String(rawId || '').trim();
+  if (!clean) return '';
+  if (DEPRECATED_META_PIXEL_IDS.has(clean)) return CANONICAL_META_PIXEL_ID;
+  if (/^\d{10,20}$/.test(clean)) return clean;
+  return '';
+}
+
+export function resolveMetaEnvironment(hostname?: string): { env: AppEnv; isTest: boolean } {
+  const host =
+    typeof hostname === 'string'
+      ? hostname
+      : typeof window !== 'undefined' && window.location
+        ? window.location.hostname
+        : '';
+  const env = resolveAppEnvForHost(host);
+  return { env, isTest: env === 'test' };
+}
+
+export function resolveEffectiveMetaTestCode(
+  adv?: SiteSettings['advertiserSettings'],
+  hostname?: string
+): string | undefined {
+  const { isTest } = resolveMetaEnvironment(hostname);
+  if (!isTest) return undefined;
+  const code = String(adv?.meta?.testEventCode || '').trim();
+  return code || undefined;
+}
+
+function getFiredPurchasesStorageKey(): string {
+  const { env } = resolveMetaEnvironment();
+  return getEnvStorageKey(FIRED_PURCHASES_BASE_KEY, env);
+}
+
+export function hasMetaPurchaseFired(orderId: string): boolean {
+  const id = String(orderId || '').trim();
+  if (!id) return false;
+  if (firedPurchaseIdsMemory.has(id)) return true;
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    const raw = window.localStorage.getItem(getFiredPurchasesStorageKey());
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.includes(id)) {
+      firedPurchaseIdsMemory.add(id);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function markMetaPurchaseFired(orderId: string): void {
+  const id = String(orderId || '').trim();
+  if (!id) return;
+  firedPurchaseIdsMemory.add(id);
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const key = getFiredPurchasesStorageKey();
+    const raw = window.localStorage.getItem(key);
+    const existing: string[] = raw ? JSON.parse(raw) : [];
+    const list = Array.isArray(existing) ? existing : [];
+    if (!list.includes(id)) {
+      const next = [id, ...list].slice(0, 200);
+      window.localStorage.setItem(key, JSON.stringify(next));
+    }
+  } catch {}
+}
+
+function normalizePageViewUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'https://kenaxbd.web.app');
+    return `${parsed.pathname}${parsed.search}`.trim() || '/';
+  } catch {
+    return String(rawUrl || '/').split('#')[0].trim() || '/';
+  }
+}
+
+export function resetMetaPixelTrackerStateForTests(): void {
+  isMetaInitialized = false;
+  currentActivePixelId = '';
+  lastMetaPageViewUrl = '';
+  lastMetaPageViewAt = 0;
+  lastMetaViewContentKey = '';
+  lastMetaViewContentAt = 0;
+  lastMetaInitiateCheckoutKey = '';
+  lastMetaInitiateCheckoutAt = 0;
+  lastMetaSearchKey = '';
+  lastMetaSearchAt = 0;
+  firedPurchaseIdsMemory.clear();
+  if (typeof window !== 'undefined') {
+    delete window.__kenaxMetaPixelInitializedId;
   }
 }
 
@@ -139,7 +266,7 @@ let currentTikTokPixelId = '';
 let currentGoogleConfigKey = '';
 
 function isMetaPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {
-  return Boolean(adv?.meta?.enabled && adv.meta.pixelId && adv.meta.pixelId.trim());
+  return Boolean(adv?.meta?.enabled && resolveSingleMetaPixelId(adv.meta.pixelId));
 }
 
 function isTikTokPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {
@@ -176,13 +303,15 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
   const adv = settings?.advertiserSettings;
   if (!adv) return;
 
-  // 1. Meta Pixel Script Injection
+  // 1. Meta Pixel Script Injection (SINGLE PIXEL RULE — strictly one Pixel ID, never additionalPixelIds)
   const meta = adv.meta;
-  if (meta?.enabled && meta?.pixelId && meta.pixelId.trim()) {
-    const pixelId = meta.pixelId.trim();
-    if (!isMetaInitialized || currentActivePixelId !== pixelId) {
+  const pixelId = meta?.enabled ? resolveSingleMetaPixelId(meta.pixelId) : '';
+  if (pixelId) {
+    const alreadyInitedId = window.__kenaxMetaPixelInitializedId || (isMetaInitialized ? currentActivePixelId : '');
+    if (!alreadyInitedId) {
       currentActivePixelId = pixelId;
       isMetaInitialized = true;
+      window.__kenaxMetaPixelInitializedId = pixelId;
 
       try {
         if (!window.fbq) {
@@ -201,21 +330,16 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
             t.async = !0;
             t.src = v;
             s = b.getElementsByTagName(e)[0];
-            s.parentNode.insertBefore(t, s);
+            if (s && s.parentNode) {
+              s.parentNode.insertBefore(t, s);
+            } else if (b.head) {
+              b.head.appendChild(t);
+            }
           })(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
           /* eslint-enable */
         }
 
         window.fbq('init', pixelId);
-
-        // Additional pixel IDs if configured
-        if (meta.additionalPixelIds && meta.additionalPixelIds.length > 0) {
-          meta.additionalPixelIds.forEach((addId) => {
-            if (addId && addId.trim()) {
-              window.fbq('init', addId.trim());
-            }
-          });
-        }
       } catch (err) {
         console.warn('[Meta Pixel Init Error]', err);
       }
@@ -372,15 +496,30 @@ async function dispatchServerCAPI(
     phone?: string;
     email?: string;
     name?: string;
-  } = {}
+  } = {},
+  settings?: SiteSettings | null
 ): Promise<{ success: boolean; message?: string }> {
+  const { isTest, env } = resolveMetaEnvironment();
+  const testEventCode = resolveEffectiveMetaTestCode(settings?.advertiserSettings);
+
+  // Protect production dataset quality: on TEST hostnames, only send CAPI when test_event_code is explicitly set
+  if (isTest && !testEventCode) {
+    return {
+      success: false,
+      message: 'TEST environment: server CAPI skipped (no test_event_code configured)',
+    };
+  }
+
   try {
     const attribution = captureUrlAttribution();
-    const payload = {
+    const payload: Record<string, any> = {
       eventName,
       eventId,
-      eventSourceUrl: typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.com',
+      eventSourceUrl: typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app',
       customData,
+      appEnv: env,
+      isTestEnv: isTest,
+      ...(testEventCode ? { testEventCode } : {}),
       userData: {
         ...userData,
         fbp: attribution.fbp || getMetaFbp(),
@@ -473,28 +612,48 @@ export async function trackPixelPageView(
   // Capture URL Attribution on each page view
   captureUrlAttribution();
 
-  // Meta Pixel (Browser + Server CAPI)
+  // Meta Pixel (Browser + Server CAPI) — deduplicated per page view URL
   if (isMetaPixelReady(adv) && adv?.meta?.events?.pageView !== false) {
-    try {
-      if (window.fbq) {
-        window.fbq('track', 'PageView', {}, { eventID: eventId });
-      }
-    } catch {}
+    const normalizedUrl = normalizePageViewUrl(url);
+    const nowMs = Date.now();
+    const isDuplicatePageView =
+      normalizedUrl === lastMetaPageViewUrl &&
+      (nowMs - lastMetaPageViewAt < DEDUP_WINDOW_MS || Boolean(lastMetaPageViewAt));
+    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }).catch(() => {});
+    if (hasFbq && !isDuplicatePageView) {
+      lastMetaPageViewUrl = normalizedUrl;
+      lastMetaPageViewAt = nowMs;
 
-    addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: 'PageView',
-      platform: 'meta',
-      channel: 'Meta Pixel + CAPI',
-      timestamp: nowIso,
-      payload: { pageTitle, url },
-      status: 'sent',
-      eventId,
-      deduplicated: true,
-      capiStatus: 'skipped',
-    });
+      const { isTest } = resolveMetaEnvironment();
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const pvOptions: Record<string, any> = { eventID: eventId };
+      if (testEventCode) pvOptions.test_event_code = testEventCode;
+
+      try {
+        window.fbq('track', 'PageView', {}, pvOptions);
+      } catch {}
+
+      dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }, {}, settings).catch(() => {});
+
+      addEventLog({
+        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        eventName: 'PageView',
+        platform: 'meta',
+        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+        timestamp: nowIso,
+        payload: {
+          pageTitle,
+          url: normalizedUrl,
+          env: isTest ? 'test' : 'production',
+          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        },
+        status: 'sent',
+        eventId,
+        deduplicated: true,
+        capiStatus: 'skipped',
+      });
+    }
   }
 
   // TikTok Pixel
@@ -562,35 +721,52 @@ export async function trackPixelViewContent(
 
   const metaPayload = {
     content_name: product.name,
-    content_ids: [product.id, product.sku || product.id],
+    content_ids: [product.id],
     content_type: 'product',
     content_category: product.category || 'General',
-    value: price,
+    value: Number(price) || 0,
     currency: 'BDT',
   };
 
-  // Meta Pixel (Browser)
+  // Meta Pixel (Browser) — deduplicated per product within short window
   if (allowMeta && isMetaPixelReady(adv) && adv?.meta?.events?.viewContent !== false) {
-    try {
-      if (window.fbq) {
-        window.fbq('track', 'ViewContent', metaPayload, { eventID: eventId });
-      }
-    } catch {}
+    const nowMs = Date.now();
+    const vcKey = String(product.id || '').trim();
+    const isDupVc = vcKey && vcKey === lastMetaViewContentKey && nowMs - lastMetaViewContentAt < DEDUP_WINDOW_MS;
+    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    dispatchServerCAPI('ViewContent', eventId, metaPayload).catch(() => {});
+    if (hasFbq && !isDupVc) {
+      lastMetaViewContentKey = vcKey;
+      lastMetaViewContentAt = nowMs;
 
-    addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: 'ViewContent',
-      platform: 'meta',
-      channel: 'Meta Pixel + CAPI',
-      timestamp: nowIso,
-      payload: metaPayload,
-      status: 'sent',
-      eventId,
-      deduplicated: true,
-      capiStatus: 'skipped',
-    });
+      const { isTest } = resolveMetaEnvironment();
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const vcOptions: Record<string, any> = { eventID: eventId };
+      if (testEventCode) vcOptions.test_event_code = testEventCode;
+
+      try {
+        window.fbq('track', 'ViewContent', metaPayload, vcOptions);
+      } catch {}
+
+      dispatchServerCAPI('ViewContent', eventId, metaPayload, {}, settings).catch(() => {});
+
+      addEventLog({
+        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        eventName: 'ViewContent',
+        platform: 'meta',
+        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+        timestamp: nowIso,
+        payload: {
+          ...metaPayload,
+          env: isTest ? 'test' : 'production',
+          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        },
+        status: 'sent',
+        eventId,
+        deduplicated: true,
+        capiStatus: 'skipped',
+      });
+    }
   }
 
   // TikTok Pixel
@@ -677,39 +853,58 @@ export async function trackPixelAddToCart(
   const totalValue = unitPrice * quantity;
   const nowIso = new Date().toISOString();
 
+  const safeQty = Math.max(1, Number(quantity) || 1);
+  const safeUnitPrice = Number(unitPrice) || 0;
   const metaPayload = {
     content_name: product.name,
-    content_ids: [product.id, product.sku || product.id],
+    content_ids: [product.id],
+    contents: [
+      {
+        id: product.id,
+        quantity: safeQty,
+        item_price: safeUnitPrice,
+      },
+    ],
     content_type: 'product',
     content_category: product.category || 'General',
-    value: totalValue,
+    value: Number(totalValue) || 0,
     currency: 'BDT',
-    num_items: quantity,
-    variant: variant || undefined,
+    num_items: safeQty,
+    ...(variant ? { variant } : {}),
   };
 
   // Meta Pixel (Browser)
   if (isMetaPixelReady(adv) && adv?.meta?.events?.addToCart !== false) {
-    try {
-      if (window.fbq) {
-        window.fbq('track', 'AddToCart', metaPayload, { eventID: eventId });
-      }
-    } catch {}
+    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
+    if (hasFbq) {
+      const { isTest } = resolveMetaEnvironment();
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const atcOptions: Record<string, any> = { eventID: eventId };
+      if (testEventCode) atcOptions.test_event_code = testEventCode;
 
-    dispatchServerCAPI('AddToCart', eventId, metaPayload).catch(() => {});
+      try {
+        window.fbq('track', 'AddToCart', metaPayload, atcOptions);
+      } catch {}
 
-    addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: 'AddToCart',
-      platform: 'meta',
-      channel: 'Meta Pixel + CAPI',
-      timestamp: nowIso,
-      payload: metaPayload,
-      status: 'sent',
-      eventId,
-      deduplicated: true,
-      capiStatus: 'skipped',
-    });
+      dispatchServerCAPI('AddToCart', eventId, metaPayload, {}, settings).catch(() => {});
+
+      addEventLog({
+        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        eventName: 'AddToCart',
+        platform: 'meta',
+        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+        timestamp: nowIso,
+        payload: {
+          ...metaPayload,
+          env: isTest ? 'test' : 'production',
+          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        },
+        status: 'sent',
+        eventId,
+        deduplicated: true,
+        capiStatus: 'skipped',
+      });
+    }
   }
 
   // TikTok Pixel
@@ -796,34 +991,57 @@ export async function trackPixelInitiateCheckout(
 
   const metaPayload = {
     content_ids: contentIds,
+    contents: items.map((i) => ({
+      id: i.id,
+      quantity: Math.max(1, Number(i.quantity) || 1),
+      item_price: Number(i.price) || 0,
+    })),
     content_type: 'product',
     num_items: numItems,
-    value: totalAmount,
+    value: Number(totalAmount) || 0,
     currency: 'BDT',
   };
 
-  // Meta Pixel (Browser)
+  // Meta Pixel (Browser) — deduplicated against StrictMode double-effect
   if (isMetaPixelReady(adv) && adv?.meta?.events?.initiateCheckout !== false) {
-    try {
-      if (window.fbq) {
-        window.fbq('track', 'InitiateCheckout', metaPayload, { eventID: eventId });
-      }
-    } catch {}
+    const nowMs = Date.now();
+    const icKey = `${contentIds.join(',')}:${Number(totalAmount) || 0}`;
+    const isDupIc =
+      icKey === lastMetaInitiateCheckoutKey && nowMs - lastMetaInitiateCheckoutAt < DEDUP_WINDOW_MS;
+    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    dispatchServerCAPI('InitiateCheckout', eventId, metaPayload).catch(() => {});
+    if (hasFbq && !isDupIc) {
+      lastMetaInitiateCheckoutKey = icKey;
+      lastMetaInitiateCheckoutAt = nowMs;
 
-    addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: 'InitiateCheckout',
-      platform: 'meta',
-      channel: 'Meta Pixel + CAPI',
-      timestamp: nowIso,
-      payload: metaPayload,
-      status: 'sent',
-      eventId,
-      deduplicated: true,
-      capiStatus: 'skipped',
-    });
+      const { isTest } = resolveMetaEnvironment();
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const icOptions: Record<string, any> = { eventID: eventId };
+      if (testEventCode) icOptions.test_event_code = testEventCode;
+
+      try {
+        window.fbq('track', 'InitiateCheckout', metaPayload, icOptions);
+      } catch {}
+
+      dispatchServerCAPI('InitiateCheckout', eventId, metaPayload, {}, settings).catch(() => {});
+
+      addEventLog({
+        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        eventName: 'InitiateCheckout',
+        platform: 'meta',
+        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+        timestamp: nowIso,
+        payload: {
+          ...metaPayload,
+          env: isTest ? 'test' : 'production',
+          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        },
+        status: 'sent',
+        eventId,
+        deduplicated: true,
+        capiStatus: 'skipped',
+      });
+    }
   }
 
   // TikTok Pixel
@@ -901,13 +1119,30 @@ export async function trackPixelPurchase(
   platformFilter?: { facebook?: boolean; tiktok?: boolean; google?: boolean }
 ) {
   if (!order || !order.id) return;
-  const eventId = `purchase-${order.id}`;
+  const orderId = String(order.id).trim();
+  if (!orderId) return;
+
+  // COD fake-order & invalid status protection
+  const normalizedStatus = String(order.orderStatus || order.status || '').trim().toLowerCase();
+  if (order.isFakeOrder === true || CANCELLED_OR_FAKE_STATUSES.has(normalizedStatus)) {
+    return;
+  }
+
+  const totalAmount = Number(order.totalAmount ?? order.subtotal ?? 0);
+  if (!Number.isFinite(totalAmount) || totalAmount <= 0) return;
+
+  // Exact event_id = order.id for future server-side Conversions API deduplication
+  const eventId = orderId;
   const adv = settings?.advertiserSettings;
   const allowMeta = platformFilter?.facebook !== false;
   const allowTikTok = platformFilter?.tiktok !== false;
   const allowGoogle = platformFilter?.google !== false;
-  const totalAmount = order.totalAmount || order.subtotal || 0;
   const contentIds = (order.items || []).map((i) => i.productId || i.id);
+  const contents = (order.items || []).map((i) => ({
+    id: i.productId || i.id,
+    quantity: Math.max(1, Number(i.quantity) || 1),
+    item_price: Number(i.price) || 0,
+  }));
   const numItems = (order.items || []).reduce((acc, curr) => acc + (curr.quantity || 1), 0);
   const contentNames = (order.items || []).map((i) => i.productName || i.name).join(', ');
   const nowIso = new Date().toISOString();
@@ -915,11 +1150,12 @@ export async function trackPixelPurchase(
   const metaPayload = {
     content_name: contentNames || 'Order Items',
     content_ids: contentIds,
+    contents,
     content_type: 'product',
     value: totalAmount,
     currency: 'BDT',
     num_items: numItems,
-    order_id: order.id,
+    order_id: orderId,
   };
 
   const userData = {
@@ -932,32 +1168,48 @@ export async function trackPixelPurchase(
     ...metaPayload,
     customerPhone: userData.phone ? `${userData.phone.slice(0, 5)}***` : 'N/A',
     customerName: userData.name,
-    orderId: order.id,
+    orderId,
   };
 
-  // Meta Pixel (Browser)
-  if (allowMeta && isMetaPixelReady(adv) && adv?.meta?.events?.purchase !== false) {
-    try {
-      if (window.fbq) {
-        window.fbq('track', 'Purchase', metaPayload, { eventID: eventId });
-      }
-    } catch (e) {
-      console.warn('[Meta Pixel Purchase Error]', e);
-    }
-    dispatchServerCAPI('Purchase', eventId, metaPayload, userData).catch(() => {});
+  // Meta Pixel (Browser) — strictly ONCE per order id across refreshes
+  if (
+    allowMeta &&
+    isMetaPixelReady(adv) &&
+    adv?.meta?.events?.purchase !== false &&
+    !hasMetaPurchaseFired(orderId)
+  ) {
+    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
+    if (hasFbq) {
+      markMetaPurchaseFired(orderId);
+      const { isTest } = resolveMetaEnvironment();
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const pOptions: Record<string, any> = { eventID: eventId };
+      if (testEventCode) pOptions.test_event_code = testEventCode;
 
-    addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: 'Purchase',
-      platform: 'meta',
-      channel: 'Meta Pixel + CAPI (Deduplicated)',
-      timestamp: nowIso,
-      payload: safeLogPayload,
-      status: 'sent',
-      eventId,
-      deduplicated: true,
-      capiStatus: 'skipped',
-    });
+      try {
+        window.fbq('track', 'Purchase', metaPayload, pOptions);
+      } catch (e) {
+        console.warn('[Meta Pixel Purchase Error]', e);
+      }
+      dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings).catch(() => {});
+
+      addEventLog({
+        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        eventName: 'Purchase',
+        platform: 'meta',
+        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI (Deduplicated)',
+        timestamp: nowIso,
+        payload: {
+          ...safeLogPayload,
+          env: isTest ? 'test' : 'production',
+          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        },
+        status: 'sent',
+        eventId,
+        deduplicated: true,
+        capiStatus: 'skipped',
+      });
+    }
   }
 
   // TikTok Pixel
@@ -1042,25 +1294,43 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
   const nowIso = new Date().toISOString();
 
   if (isMetaPixelReady(adv) && adv?.meta?.events?.search !== false) {
-    try {
-      if (window.fbq) {
-        window.fbq('track', 'Search', { search_string: query }, { eventID: eventId });
-      }
-    } catch {}
+    const nowMs = Date.now();
+    const searchKey = query.trim().toLowerCase();
+    const isDupSearch = searchKey === lastMetaSearchKey && nowMs - lastMetaSearchAt < DEDUP_WINDOW_MS;
+    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    dispatchServerCAPI('Search', eventId, { search_string: query, resultsCount }).catch(() => {});
+    if (hasFbq && !isDupSearch) {
+      lastMetaSearchKey = searchKey;
+      lastMetaSearchAt = nowMs;
 
-    addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: 'Search',
-      platform: 'meta',
-      channel: 'Meta Pixel + CAPI',
-      timestamp: nowIso,
-      payload: { search_string: query, resultsCount },
-      status: 'sent',
-      eventId,
-      deduplicated: true,
-    });
+      const { isTest } = resolveMetaEnvironment();
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const sOptions: Record<string, any> = { eventID: eventId };
+      if (testEventCode) sOptions.test_event_code = testEventCode;
+
+      try {
+        window.fbq('track', 'Search', { search_string: query.trim() }, sOptions);
+      } catch {}
+
+      dispatchServerCAPI('Search', eventId, { search_string: query.trim(), resultsCount }, {}, settings).catch(() => {});
+
+      addEventLog({
+        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        eventName: 'Search',
+        platform: 'meta',
+        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+        timestamp: nowIso,
+        payload: {
+          search_string: query.trim(),
+          resultsCount,
+          env: isTest ? 'test' : 'production',
+          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        },
+        status: 'sent',
+        eventId,
+        deduplicated: true,
+      });
+    }
   }
 
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.search !== false) {
@@ -1200,26 +1470,35 @@ export async function trackPixelContact(
   const customData = { channel, details };
 
   if (isMetaPixelReady(adv) && adv?.meta?.events?.contact !== false) {
-    try {
-      if (window.fbq) {
-        window.fbq('track', 'Contact', customData, { eventID: eventId });
-        window.fbq('track', 'Lead', customData, { eventID: `${eventId}-lead` });
-      }
-    } catch {}
+    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
+    if (hasFbq) {
+      const { isTest } = resolveMetaEnvironment();
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const cOptions: Record<string, any> = { eventID: eventId };
+      if (testEventCode) cOptions.test_event_code = testEventCode;
 
-    dispatchServerCAPI('Contact', eventId, customData).catch(() => {});
+      try {
+        window.fbq('track', 'Contact', customData, cOptions);
+      } catch {}
 
-    addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      eventName: 'Contact',
-      platform: 'meta',
-      channel: 'Meta Pixel + CAPI',
-      timestamp: nowIso,
-      payload: customData,
-      status: 'sent',
-      eventId,
-      deduplicated: true,
-    });
+      dispatchServerCAPI('Contact', eventId, customData, {}, settings).catch(() => {});
+
+      addEventLog({
+        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        eventName: 'Contact',
+        platform: 'meta',
+        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+        timestamp: nowIso,
+        payload: {
+          ...customData,
+          env: isTest ? 'test' : 'production',
+          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        },
+        status: 'sent',
+        eventId,
+        deduplicated: true,
+      });
+    }
   }
 
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.contact !== false) {

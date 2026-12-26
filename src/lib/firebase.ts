@@ -1344,6 +1344,18 @@ export async function fetchServerDeletedIds(): Promise<string[]> {
   return [];
 }
 
+function dedupeRecordsById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    if (!item || !item.id) continue;
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
 // Fetch products directly from Cloud Firestore (Single Source of Truth)
 export async function getProductsFromDB(): Promise<Product[]> {
   const firestoreItems: Product[] = [];
@@ -1367,13 +1379,15 @@ export async function getProductsFromDB(): Promise<Product[]> {
     throw err;
   }
 
+  const dedupedItems = dedupeRecordsById(firestoreItems);
+
   // Honest empty state: empty Firestore products collection MUST return [] in BOTH production and test.
   // Never auto-seed or inject bundled INITIAL_PRODUCTS on read.
-  if (firestoreItems.length === 0) {
+  if (dedupedItems.length === 0) {
     return [];
   }
 
-  const resolved = await Promise.all(firestoreItems.map((p) => resolveProductPrimaryThumbnail(p)));
+  const resolved = await Promise.all(dedupedItems.map((p) => resolveProductPrimaryThumbnail(p)));
   return resolved.sort(
     (a, b) => new Date(b.createdAt || b.updatedAt || 0).getTime() - new Date(a.createdAt || a.updatedAt || 0).getTime()
   );
@@ -1543,15 +1557,15 @@ export function subscribeToProducts(onProductsChanged: (products: Product[]) => 
         const seq = ++snapshotSeq;
         const cachedDeletedSet = new Set<string>(deletedProductsCache?.ids || []);
 
-        const immediateItems: Product[] = [];
+        const rawItems: Product[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as Product;
           const id = data?.id || docSnap.id;
           if (data && id && !cachedDeletedSet.has(id)) {
-            immediateItems.push(applySyncCachedProductImages({ ...data, id }));
+            rawItems.push(applySyncCachedProductImages({ ...data, id }));
           }
         });
-        immediateItems.sort(
+        const immediateItems = dedupeRecordsById(rawItems).sort(
           (a, b) => new Date(b.createdAt || b.updatedAt || 0).getTime() - new Date(a.createdAt || a.updatedAt || 0).getTime()
         );
 
@@ -5407,7 +5421,7 @@ export async function getCategoriesFromDB(): Promise<Category[]> {
   }
 
   // Honest empty state: never auto-seed or return hardcoded INITIAL_CATEGORIES when Firestore is empty.
-  return firestoreItems.sort((a, b) => ((a as any).order ?? (a as any).sortOrder ?? 999) - ((b as any).order ?? (b as any).sortOrder ?? 999));
+  return dedupeRecordsById(firestoreItems).sort((a, b) => ((a as any).order ?? (a as any).sortOrder ?? 999) - ((b as any).order ?? (b as any).sortOrder ?? 999));
 }
 
 export async function saveCategoryToDB(category: Category): Promise<void> {
@@ -5453,8 +5467,8 @@ export function subscribeToCategories(onCategoriesChanged: (categories: Category
           }
         });
 
-        firestoreItems.sort((a, b) => ((a as any).order ?? (a as any).sortOrder ?? 999) - ((b as any).order ?? (b as any).sortOrder ?? 999));
-        onCategoriesChanged(firestoreItems);
+        const deduped = dedupeRecordsById(firestoreItems).sort((a, b) => ((a as any).order ?? (a as any).sortOrder ?? 999) - ((b as any).order ?? (b as any).sortOrder ?? 999));
+        onCategoriesChanged(deduped);
       },
       (error) => {
         console.error('[KenaX BD] Categories real-time listener error:', error);
@@ -5578,8 +5592,8 @@ export function subscribeToVariantTypes(
             });
           }
         });
-        items.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
-        onVariantTypesChanged(items);
+        const deduped = dedupeRecordsById(items).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+        onVariantTypesChanged(deduped);
       },
       (error) => {
         console.warn('[KenaX BD] VariantTypes real-time listener notice:', error);
@@ -5631,9 +5645,9 @@ export async function getBrandsFromDB(): Promise<BrandRecord[]> {
         });
       }
     });
-    items.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-    writeCachedBrands(items);
-    return items;
+    const deduped = dedupeRecordsById(items).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    writeCachedBrands(deduped);
+    return deduped;
   } catch (err) {
     console.warn('[KenaX BD] getBrandsFromDB fallback to cache:', err);
     return readCachedBrands();
@@ -5733,9 +5747,9 @@ export function subscribeToBrands(
             });
           }
         });
-        items.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-        writeCachedBrands(items);
-        onBrandsChanged(items);
+        const deduped = dedupeRecordsById(items).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+        writeCachedBrands(deduped);
+        onBrandsChanged(deduped);
       },
       (error) => {
         console.warn('[KenaX BD] Brands real-time listener notice:', error);
@@ -6321,9 +6335,10 @@ export function subscribeToReviews(
           }
         });
 
-        normalizeReviewPhotos(items);
-        items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-        onReviewsChanged(items);
+        const deduped = dedupeRecordsById(items);
+        normalizeReviewPhotos(deduped);
+        deduped.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        onReviewsChanged(deduped);
       },
       (error) => {
         console.warn('[KenaX BD] subscribeToReviews listener notice:', error);

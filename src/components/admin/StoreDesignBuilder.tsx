@@ -43,6 +43,7 @@ import {
   type AddableBlockOption,
   type ProductCardButtonMode,
   type ProductCardDesignConfig,
+  type StoreDesignPageGroup,
   type StoreDesignPageKey,
   type StorePageBlock,
 } from '../../utils/storePageBuilder';
@@ -59,10 +60,12 @@ export interface StoreDesignBuilderProps {
   categories: CategoryItem[];
   products: Product[];
   initialPage?: StoreDesignPageKey;
+  pageGroupFilter?: StoreDesignPageGroup;
+  onOpenStoreProfile?: () => void;
   onSavePatch: (patch: Partial<SiteSettings>) => Promise<void>;
   onSaveHeroBanners: (
     slides: HeroBannerItem[],
-    extra?: { heroTransition?: 'fade' | 'slide' | 'zoom'; heroRotationSeconds?: number }
+    extra?: { heroTransition?: 'fade' | 'slide' | 'zoom'; heroRotationSeconds?: number; heroShowDots?: boolean }
   ) => Promise<void>;
   onSaveNavItems: (items: NavItem[], headerStyle?: 'classic' | 'fimon') => Promise<void>;
 }
@@ -148,18 +151,138 @@ const PRODUCT_LOADING_STYLE_OPTIONS: Array<{
   },
 ];
 
+function isBlockContentEmpty(block: StorePageBlock, settings: SiteSettings): boolean {
+  if (!block.enabled && !block.mandatory) return false;
+  switch (block.type) {
+    case 'hero_slider': {
+      const slides = block.useStoreNative ? settings.heroBanners || [] : block.heroSlidesData || [];
+      return slides.filter((s) => s && s.enabled !== false && Boolean(s.image?.trim())).length === 0;
+    }
+    case 'header_announcement':
+    case 'top_offer_bar': {
+      const txt = (block.topOfferBarData?.text ?? (block.useStoreNative ? settings.announcementBarText : '') ?? '').trim();
+      return !txt;
+    }
+    case 'about_story':
+      return !(settings.ourStory || block.body || '').trim();
+    case 'text_announcement':
+      return !(block.textData?.title || block.textData?.body || block.heading || block.body || '').trim();
+    case 'footer_info_block':
+      return !(block.heading || block.body || '').trim();
+    case 'footer_copyright':
+      return !(settings.copyrightText || block.heading || '').trim() && !(settings.footerNote || block.body || '').trim();
+    default:
+      return false;
+  }
+}
+
+function renderAddBlockThumbnail(opt: AddableBlockOption): React.ReactNode {
+  switch (opt.type) {
+    case 'hero_slider':
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#0F766E]/25 bg-gradient-to-br from-[#0F766E]/15 to-[#F2A007]/20 p-1.5 flex flex-col justify-between shrink-0">
+          <div className="w-7 h-1.5 rounded bg-[#0F766E]/70" />
+          <div className="flex items-center justify-between">
+            <div className="w-5 h-2 rounded bg-[#F2A007]" />
+            <div className="flex gap-0.5">
+              <span className="w-2 h-1 rounded-full bg-[#0F766E]" />
+              <span className="w-1 h-1 rounded-full bg-slate-300" />
+            </div>
+          </div>
+        </div>
+      );
+    case 'product_slider':
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#E7E0CF] bg-[#FFF9EC] p-1.5 flex flex-col justify-between shrink-0">
+          <div className="w-8 h-1 rounded bg-slate-400" />
+          <div className="grid grid-cols-3 gap-1">
+            <div className="h-4 rounded bg-white border border-[#E7E0CF]" />
+            <div className="h-4 rounded bg-white border border-[#E7E0CF]" />
+            <div className="h-4 rounded bg-white border border-[#E7E0CF]" />
+          </div>
+        </div>
+      );
+    case 'mid_promo_banner':
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#0F766E]/25 bg-[#0F766E]/10 p-1.5 flex items-center justify-between gap-1 shrink-0">
+          <div className="space-y-1 flex-1">
+            <div className="w-6 h-1.5 rounded bg-[#0F766E]/75" />
+            <div className="w-5 h-1.5 rounded bg-[#F2A007]" />
+          </div>
+          <div className="w-4 h-6 rounded bg-white/80 border border-[#0F766E]/20" />
+        </div>
+      );
+    case 'promo_grid':
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#E7E0CF] bg-[#FFF9EC] p-1.5 grid grid-cols-2 gap-1 shrink-0">
+          <div className="rounded bg-[#0F766E]/20" />
+          <div className="rounded bg-[#F2A007]/30" />
+          <div className="rounded bg-[#F2A007]/30" />
+          <div className="rounded bg-[#0F766E]/20" />
+        </div>
+      );
+    case 'category_showcase':
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#E7E0CF] bg-[#FFF9EC] p-1.5 flex items-center justify-around gap-1 shrink-0">
+          <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]/30 border border-[#0F766E]/40" />
+          <span className="w-2.5 h-2.5 rounded-full bg-[#F2A007]/40 border border-[#F2A007]/60" />
+          <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]/30 border border-[#0F766E]/40" />
+        </div>
+      );
+    case 'why_shop_with_us':
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#E7E0CF] bg-white p-1.5 grid grid-cols-3 gap-1 items-center shrink-0">
+          <div className="h-5 rounded bg-[#0F766E]/10 border border-[#0F766E]/25" />
+          <div className="h-5 rounded bg-[#0F766E]/10 border border-[#0F766E]/25" />
+          <div className="h-5 rounded bg-[#0F766E]/10 border border-[#0F766E]/25" />
+        </div>
+      );
+    case 'mobile_nav_button':
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#E7E0CF] bg-white p-1.5 flex flex-col justify-end shrink-0">
+          <div className="h-3.5 rounded bg-[#0F766E]/15 border border-[#0F766E]/30 flex items-center justify-around px-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E]" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E]" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#F2A007]" />
+          </div>
+        </div>
+      );
+    default:
+      return (
+        <div className="w-14 h-10 rounded-lg border border-[#E7E0CF] bg-[#FFF9EC] p-1.5 flex flex-col justify-center gap-1 shrink-0">
+          <div className="w-8 h-1.5 rounded bg-slate-500/60" />
+          <div className="w-10 h-1 rounded bg-slate-300" />
+        </div>
+      );
+  }
+}
+
 export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
   settings,
   categories,
   products,
   initialPage = 'home',
+  pageGroupFilter,
+  onOpenStoreProfile,
   onSavePatch,
   onSaveHeroBanners,
   onSaveNavItems,
 }) => {
-  const [activePage, setActivePage] = useState<StoreDesignPageKey>(initialPage);
+  const visiblePages = useMemo(
+    () =>
+      pageGroupFilter
+        ? STORE_DESIGN_PAGES.filter((p) => p.pageGroup === pageGroupFilter)
+        : STORE_DESIGN_PAGES,
+    [pageGroupFilter]
+  );
+
+  const [activePage, setActivePage] = useState<StoreDesignPageKey>(() => {
+    if (visiblePages.some((p) => p.key === initialPage)) return initialPage;
+    return visiblePages[0]?.key || 'home';
+  });
   const [expandedBlockId, setExpandedBlockId] = useState<string | null>(null);
   const [pendingDeleteBlockId, setPendingDeleteBlockId] = useState<string | null>(null);
+  const [pendingSwitchPage, setPendingSwitchPage] = useState<StoreDesignPageKey | null>(null);
   const [brandColorsOpen, setBrandColorsOpen] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{
@@ -169,12 +292,16 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
 
   const resolvedColors = useMemo(() => resolveBrandColors(settings), [settings]);
 
-  // Sync if parent explicitly switches initialPage (e.g. nav_items -> header)
+  // Sync if parent explicitly switches initialPage or pageGroupFilter
   useEffect(() => {
-    setActivePage(initialPage);
+    const next = visiblePages.some((p) => p.key === initialPage)
+      ? initialPage
+      : visiblePages[0]?.key || 'home';
+    setActivePage(next);
     setExpandedBlockId(null);
     setPendingDeleteBlockId(null);
-  }, [initialPage]);
+    setPendingSwitchPage(null);
+  }, [initialPage, visiblePages]);
 
   // Drag & Drop state (HTML5 + Pointer/Touch)
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
@@ -195,6 +322,22 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
   useEffect(() => {
     setCardConfig(resolvedProductCard);
   }, [resolvedProductCard]);
+
+  const isProductCardTextDirty =
+    activePage === 'productCard' &&
+    (cardConfig.orderButtonLabel !== resolvedProductCard.orderButtonLabel ||
+      cardConfig.cartButtonLabel !== resolvedProductCard.cartButtonLabel);
+
+  const handleRequestPageSwitch = (nextPage: StoreDesignPageKey) => {
+    if (nextPage === activePage) return;
+    if (isProductCardTextDirty) {
+      setPendingSwitchPage(nextPage);
+      return;
+    }
+    setActivePage(nextPage);
+    setExpandedBlockId(null);
+    setPendingDeleteBlockId(null);
+  };
 
   // Active page's resolved block list
   const activeBlocks = useMemo(() => {
@@ -382,14 +525,15 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
   };
 
   const activePageMeta =
-    STORE_DESIGN_PAGES.find((p) => p.key === activePage) || STORE_DESIGN_PAGES[0];
+    visiblePages.find((p) => p.key === activePage) || visiblePages[0] || STORE_DESIGN_PAGES[0];
 
   return (
     <div
       data-testid="store-design-builder"
       className="rounded-2xl bg-[#FFF9EC] border border-[#E7E0CF] p-3 sm:p-4 space-y-3"
     >
-      {/* Brand Colors Control Group (Part E) */}
+      {/* Brand Colors Control Group (only under ওয়েবসাইট সাজানো) */}
+      {pageGroupFilter !== 'other' && (
       <div
         data-testid="brand-colors-card"
         className="bg-white border border-[#E7E0CF] rounded-[12px] overflow-hidden"
@@ -551,15 +695,16 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
           </div>
         )}
       </div>
+      )}
 
-      {/* Mobile: Horizontal Scrollable Page Chips (Exact 11 Names) */}
+      {/* Mobile: Horizontal Scrollable Page Chips */}
       <div className="lg:hidden">
         <div
           role="tablist"
           aria-label="পেজ তালিকা"
           className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1"
         >
-          {STORE_DESIGN_PAGES.map((page) => {
+          {visiblePages.map((page) => {
             const isSelected = activePage === page.key;
             return (
               <button
@@ -568,10 +713,7 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                 role="tab"
                 aria-selected={isSelected}
                 data-testid={`design-page-chip-${page.key}`}
-                onClick={() => {
-                  setActivePage(page.key);
-                  setExpandedBlockId(null);
-                }}
+                onClick={() => handleRequestPageSwitch(page.key)}
                 className={`h-9 px-3.5 rounded-[12px] text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
                   isSelected
                     ? 'bg-[#0F766E] text-white border-[#0F766E]'
@@ -587,19 +729,16 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
 
       {/* Desktop: Left Page List + Right Block Workspace */}
       <div className="flex flex-col lg:flex-row gap-4 items-start">
-        {/* Desktop Left Column Page List (Exact 11 Names) */}
+        {/* Desktop Left Column Page List */}
         <aside className="hidden lg:flex flex-col w-56 shrink-0 bg-white border border-[#E7E0CF] rounded-[12px] p-2 space-y-1 sticky top-4">
-          {STORE_DESIGN_PAGES.map((page) => {
+          {visiblePages.map((page) => {
             const isSelected = activePage === page.key;
             return (
               <button
                 key={page.key}
                 type="button"
                 data-testid={`design-page-nav-${page.key}`}
-                onClick={() => {
-                  setActivePage(page.key);
-                  setExpandedBlockId(null);
-                }}
+                onClick={() => handleRequestPageSwitch(page.key)}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-[10px] text-[13px] font-semibold text-left transition-colors cursor-pointer ${
                   isSelected
                     ? 'bg-[#0F766E] text-white'
@@ -744,14 +883,30 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                 )}
 
                 {cardConfig.buttonMode !== 'none' && (
-                  <button
-                    type="button"
-                    onClick={() => handleSaveProductCard(cardConfig)}
-                    className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-[10px] bg-[#0F766E] hover:bg-[#0B564A] text-white text-xs font-bold cursor-pointer"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>সংরক্ষণ করুন</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSaveProductCard(cardConfig)}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-[10px] bg-[#0F766E] hover:bg-[#0B564A] text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>প্রকাশ ও সংরক্ষণ করুন</span>
+                    </button>
+                    {isProductCardTextDirty && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setCardConfig(resolvedProductCard)}
+                          className="inline-flex items-center justify-center gap-1 h-10 px-3.5 rounded-[10px] border border-[#E7E0CF] bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                        >
+                          <span>বাতিল</span>
+                        </button>
+                        <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg">
+                          সংরক্ষণ বাকি
+                        </span>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -759,7 +914,7 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
               <div className="bg-white border border-[#E7E0CF] rounded-[12px] p-4 space-y-3">
                 <div>
                   <h4 className="text-[14px] font-bold text-slate-900 mb-1">
-                    Product লোডিং স্টাইল (Product Loading Style)
+                    প্রোডাক্ট লোডিং স্টাইল
                   </h4>
                   <p className="text-xs text-slate-500 mb-3">
                     স্টোরফন্টে প্রোডাক্ট কীভাবে লোড ও অ্যানিমেট হবে তা নির্বাচন করুন। পরিবর্তন করার সাথে সাথে স্টোরফন্টে কার্যকর হবে।
@@ -871,8 +1026,15 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                         className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
                       >
                         <div className="min-w-0">
-                          <div className="text-[14px] font-semibold text-slate-900 truncate">
-                            {block.nameBn}
+                          <div className="flex items-center gap-2">
+                            <span className="text-[14px] font-semibold text-slate-900 truncate">
+                              {block.nameBn}
+                            </span>
+                            {isBlockContentEmpty(block, settings) && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold shrink-0">
+                                খালি আছে
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 truncate">
                             {block.typeLabelBn}
@@ -891,26 +1053,34 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                       {block.mandatory ? (
                         <span
                           title="আবশ্যিক"
-                          className="w-9 h-9 rounded-[10px] flex items-center justify-center bg-[#FFF9EC] border border-[#E7E0CF] text-[#F2A007] shrink-0"
+                          className="h-9 px-2.5 rounded-[10px] inline-flex items-center gap-1 bg-[#FFF9EC] border border-[#E7E0CF] text-[#9A6708] text-[11px] font-bold shrink-0"
                         >
-                          <Lock className="w-4 h-4" />
+                          <Lock className="w-3.5 h-3.5 text-[#F2A007]" />
+                          <span className="hidden sm:inline">আবশ্যিক</span>
                         </span>
                       ) : (
                         <button
                           type="button"
                           data-testid={`block-toggle-${block.id}`}
                           onClick={() => handleToggleBlock(block.id)}
-                          aria-label={block.enabled ? 'লুকান' : 'দেখান'}
-                          className={`w-9 h-9 rounded-[10px] flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
+                          aria-label={block.enabled ? 'দেখাচ্ছে — ক্লিক করে লুকান' : 'লুকানো — ক্লিক করে দেখান'}
+                          title={block.enabled ? 'দেখাচ্ছে (লুকাতে ক্লিক করুন)' : 'লুকানো (দেখাতে ক্লিক করুন)'}
+                          className={`h-9 px-2.5 rounded-[10px] inline-flex items-center justify-center gap-1.5 border transition-colors cursor-pointer shrink-0 text-[11px] font-bold ${
                             block.enabled
                               ? 'bg-[#0F766E]/10 border-[#0F766E]/30 text-[#0F766E]'
-                              : 'bg-slate-100 border-slate-200 text-slate-400'
+                              : 'bg-slate-100 border-slate-200 text-slate-500'
                           }`}
                         >
                           {block.enabled ? (
-                            <Eye className="w-4 h-4" />
+                            <>
+                              <Eye className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">দেখাচ্ছে</span>
+                            </>
                           ) : (
-                            <EyeOff className="w-4 h-4" />
+                            <>
+                              <EyeOff className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">লুকানো</span>
+                            </>
                           )}
                         </button>
                       )}
@@ -983,6 +1153,7 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                           onSaveHeroBanners={onSaveHeroBanners}
                           onSaveNavItems={onSaveNavItems}
                           onJumpToBlock={handleJumpToBlock}
+                          onOpenStoreProfile={onOpenStoreProfile}
                         />
                       </div>
                     )}
@@ -1039,15 +1210,58 @@ export const StoreDesignBuilder: React.FC<StoreDesignBuilderProps> = ({
                     onClick={() => handleAddBlock(opt)}
                     className="w-full flex items-center gap-3 p-3 rounded-[12px] border border-[#E7E0CF] bg-white hover:bg-[#FFF9EC] hover:border-[#0F766E] text-left transition-colors cursor-pointer"
                   >
-                    <span className="w-9 h-9 rounded-[10px] bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
-                      <Icon className="w-4 h-4" />
-                    </span>
-                    <span className="text-[14px] font-semibold text-slate-900">
-                      {opt.labelBn}
-                    </span>
+                    {renderAddBlockThumbnail(opt)}
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="w-7 h-7 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                        <Icon className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="text-[14px] font-semibold text-slate-900 truncate">
+                        {opt.labelBn}
+                      </span>
+                    </div>
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unsaved Product Card Switch Guard */}
+      {pendingSwitchPage && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
+          onClick={() => setPendingSwitchPage(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white border border-[#E7E0CF] shadow-xl p-5 space-y-3"
+          >
+            <h4 className="text-sm font-bold text-slate-900">পরিবর্তন সংরক্ষণ করা হয়নি</h4>
+            <p className="text-xs text-slate-600">
+              কার্ড বাটনের লেখায় পরিবর্তন করা হয়েছে। সেভ না করে অন্য পেজে গেলে পরিবর্তন হারিয়ে যাবে।
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingSwitchPage(null)}
+                className="h-9 px-3.5 rounded-xl border border-[#E7E0CF] text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                থাকুন
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingSwitchPage;
+                  setCardConfig(resolvedProductCard);
+                  setPendingSwitchPage(null);
+                  setActivePage(target);
+                  setExpandedBlockId(null);
+                }}
+                className="h-9 px-3.5 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer"
+              >
+                বাতিল করে যান
+              </button>
             </div>
           </div>
         </div>

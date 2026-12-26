@@ -1,6 +1,16 @@
 import type { PromoBannerItem, PromoGridPlacementSettings, PromoGridSettings } from '../types/index.ts';
 import { normalizePromoGridSettings } from '../utils/promoGridEngine.ts';
 
+const defaultPromoImg1 = new URL('../assets/images/hero_editorial_fashion_1795335559008.jpg', import.meta.url).href;
+const defaultPromoImg2 = new URL('../assets/images/contact_dhaka_showroom_1795335564305.jpg', import.meta.url).href;
+const defaultPromoImg3 = new URL('../assets/images/about_studio_packing_1795335564505.jpg', import.meta.url).href;
+
+const DEFAULT_PROMO_IMAGE_BY_ID: Record<string, string> = {
+  'promo-banner-1': defaultPromoImg1,
+  'promo-banner-2': defaultPromoImg2,
+  'promo-banner-3': defaultPromoImg3,
+};
+
 export const DEFAULT_PROMO_GRID_PLACEMENTS: PromoGridPlacementSettings = {
   // Homepage
   showOnHomepage: true,
@@ -45,7 +55,8 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerItem[] = [
     destinationLabel: 'শপ',
     buttonVariant: 'primary',
     gradientTheme: 'from-blue-900 to-sky-900',
-    overlayOpacity: 20,
+    backgroundImage: defaultPromoImg1,
+    overlayOpacity: 28,
     enabled: true,
     showOnDesktop: true,
     showOnMobile: true,
@@ -70,7 +81,8 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerItem[] = [
     destinationLabel: 'Fashion & Clothing',
     buttonVariant: 'secondary',
     gradientTheme: 'from-slate-900 via-sky-950 to-slate-900',
-    overlayOpacity: 20,
+    backgroundImage: defaultPromoImg2,
+    overlayOpacity: 28,
     enabled: true,
     showOnDesktop: true,
     showOnMobile: true,
@@ -95,7 +107,8 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerItem[] = [
     destinationLabel: 'Home & Living',
     buttonVariant: 'primary',
     gradientTheme: 'from-amber-700 via-amber-800 to-slate-900',
-    overlayOpacity: 20,
+    backgroundImage: defaultPromoImg3,
+    overlayOpacity: 28,
     enabled: true,
     showOnDesktop: true,
     showOnMobile: true,
@@ -139,6 +152,15 @@ export function getCleanPromoGridSettings(
 
   return {
     ...normalized,
+    banners: normalized.banners.map((card) => {
+      if (!card.backgroundImage && !card.customBgColor && DEFAULT_PROMO_IMAGE_BY_ID[card.id]) {
+        return {
+          ...card,
+          backgroundImage: DEFAULT_PROMO_IMAGE_BY_ID[card.id],
+        };
+      }
+      return card;
+    }),
     placements: {
       ...DEFAULT_PROMO_GRID_PLACEMENTS,
       ...(rawPlacements || {}),

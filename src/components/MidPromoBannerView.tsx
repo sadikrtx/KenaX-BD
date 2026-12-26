@@ -618,6 +618,17 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
       : 'h-[300px] sm:h-[330px] lg:h-[360px]';
 
     const alpha = Math.max(0, Math.min(1, banner.overlayOpacity / 100));
+    const strongStop = Math.max(alpha, 0.56);
+    const midStop = Math.max(alpha * 0.72, 0.34);
+    const lightStop = Math.max(alpha * 0.38, 0.16);
+    const gradientDirection = effectivePos.includes('right')
+      ? '270deg'
+      : effectivePos.includes('left')
+      ? '90deg'
+      : effectivePos.startsWith('top')
+      ? '180deg'
+      : '0deg';
+    const scrimGradient = `linear-gradient(${gradientDirection}, rgba(15, 23, 42, ${strongStop}) 0%, rgba(15, 23, 42, ${midStop}) 54%, rgba(15, 23, 42, ${lightStop}) 100%)`;
 
     return (
       <div
@@ -630,12 +641,13 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
         {/* Background Image */}
         <div className="absolute inset-0">{renderImageElement(banner.title)}</div>
 
-        {/* Live Overlay Scrim */}
+        {/* Live Overlay Scrim (directional readability gradient) */}
         <div
           data-testid="mid-promo-overlay"
           className="absolute inset-0 pointer-events-none"
           style={{
-            backgroundColor: `rgba(15, 23, 42, ${alpha})`,
+            backgroundColor: `rgba(15, 23, 42, ${Math.max(alpha * 0.4, 0.18)})`,
+            backgroundImage: scrimGradient,
           }}
         />
 
@@ -648,8 +660,8 @@ export const MidPromoBannerView: React.FC<MidPromoBannerViewProps> = ({
           {renderTextBlock(
             'dark',
             effectiveAlign,
-            banner.customTextColor || undefined,
-            banner.customTextColor || undefined
+            banner.customTextColor || '#FFFFFF',
+            banner.customTextColor || '#F8FAFC'
           )}
         </div>
       </div>

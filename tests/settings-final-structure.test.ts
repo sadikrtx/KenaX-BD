@@ -11,18 +11,16 @@ function read(relPath: string): string {
 
 async function runTests() {
   console.log(
-    '1. Verifying সেটিংস (AdminSettings.tsx) has ONE Store Design group with 5 sections in exact order and NO SEO & Meta or second tab...'
+    '1. Verifying সেটিংস (AdminSettings.tsx) has clean 4+1 Bangla tabs (দোকানের তথ্য, ওয়েবসাইট সাজানো, অন্যান্য পেজ, গুগল ও শেয়ার, নীতিমালা) and NO system-only tabs...'
   );
   const settingsSrc = read('src/components/admin/AdminSettings.tsx');
 
-  // Exact allowed sub-tabs in exact order:
-  // 1. Hero Slides, 2. Promo Grid, 3. Mid Promo Banner, 4. Header Navigation, 5. Store Profile
   const orderedSubtabs = [
-    'settings-subtab-hero',
-    'settings-subtab-promo-grid',
-    'settings-subtab-mid-promo',
-    'settings-subtab-nav',
     'settings-subtab-profile',
+    'settings-subtab-hero',
+    'settings-subtab-other-pages',
+    'settings-subtab-seo',
+    'settings-subtab-policies',
   ];
 
   let prevIdx = -1;
@@ -37,25 +35,22 @@ async function runTests() {
   }
 
   assert.ok(settingsSrc.includes('data-testid="settings-store-design-group"'));
-  assert.ok(settingsSrc.includes("t('স্টোর ডিজাইন', 'Store Design')"));
-  assert.ok(settingsSrc.includes('AdminHeroSlidesManager'));
-  assert.ok(settingsSrc.includes('AdminPromoGridManager'));
-  assert.ok(settingsSrc.includes('AdminMidPromoBanner'));
-  assert.ok(settingsSrc.includes('AdminNavItemsManager'));
+  assert.ok(settingsSrc.includes('দোকানের তথ্য'));
+  assert.ok(settingsSrc.includes('ওয়েবসাইট সাজানো'));
+  assert.ok(settingsSrc.includes('অন্যান্য পেজ'));
+  assert.ok(settingsSrc.includes('গুগল ও শেয়ার'));
+  assert.ok(settingsSrc.includes('নীতিমালা'));
+  assert.ok(settingsSrc.includes('StoreDesignBuilder'));
   assert.ok(settingsSrc.includes('AdminStoreProfile'));
+  assert.ok(settingsSrc.includes('AdminSEOSettings'));
+  assert.ok(settingsSrc.includes('AdminPoliciesSettings'));
 
-  // SEO & Meta inside Settings + System items & duplicate link cards MUST NOT exist in AdminSettings.tsx
+  // System items & duplicate link cards MUST NOT exist in AdminSettings.tsx
   for (const forbidden of [
-    'settings-subtab-seo',
-    "activeTab === 'seo'",
-    "'seo'",
-    'SEO ও মেটা',
-    'SEO & Meta',
     'AdminMusePermissions',
     'AdminAlertCenter',
     'AdminIntegrationSettings',
     'AdminMaintenanceSettings',
-    'AdminPoliciesSettings',
     'tab-muse-integration',
     'tab-muse-permissions',
     'tab-alert-center',
@@ -64,7 +59,6 @@ async function runTests() {
     'muse_integration',
     'muse_permissions',
     'alert_center',
-    "activeTab === 'policies'",
     'onNavigateToIntegration',
     'onNavigateToPolicies',
   ]) {
@@ -97,19 +91,19 @@ async function runTests() {
   console.log('3. Verifying Mid Promo Banner opens with editor CLOSED by default...');
   const midPromoSrc = read('src/components/admin/AdminMidPromoBanner.tsx');
   assert.ok(
-    midPromoSrc.includes('const [isEditorOpen, setIsEditorOpen] = useState(false);'),
-    'AdminMidPromoBanner must default isEditorOpen to false'
+    midPromoSrc.includes('const [editingBannerId, setEditingBannerId] = useState<string | null>(null);'),
+    'AdminMidPromoBanner must default editingBannerId to null'
   );
   assert.ok(
-    midPromoSrc.includes('data-testid="mid-promo-edit-button"'),
-    'AdminMidPromoBanner must provide an explicit Edit/Add button to open the editor'
+    midPromoSrc.includes('data-testid={`mid-promo-edit-${b.id}`}'),
+    'AdminMidPromoBanner must provide an explicit Edit button to open the editor'
   );
   assert.ok(
-    midPromoSrc.includes('{isEditorOpen && ('),
-    'AdminMidPromoBanner must gate editor rendering behind isEditorOpen'
+    midPromoSrc.includes('if (!editingBannerId) {'),
+    'AdminMidPromoBanner must gate editor rendering behind editingBannerId'
   );
   assert.ok(
-    midPromoSrc.includes('setIsEditorOpen(false);'),
+    midPromoSrc.includes('setEditingBannerId(null);'),
     'AdminMidPromoBanner must close editor on save/close'
   );
 
@@ -133,15 +127,13 @@ async function runTests() {
     );
   }
 
-  console.log('5. Verifying AdminPortal preserves SYSTEM SEO tab and Super Admin gating...');
+  console.log('5. Verifying AdminPortal preserves SYSTEM routing and Super Admin gating...');
   const portalSrc = read('src/components/AdminPortal.tsx');
   assert.ok(portalSrc.includes("currentTab === 'integration-settings' && activeRole === 'super_admin'"));
   assert.ok(portalSrc.includes("currentTab === 'muse-permissions' && activeRole === 'super_admin'"));
   assert.ok(portalSrc.includes("currentTab === 'alert-center' && activeRole === 'super_admin'"));
   assert.ok(portalSrc.includes("currentTab === 'system-maintenance' && activeRole === 'super_admin'"));
-  assert.ok(portalSrc.includes("currentTab === 'policies'"));
-  assert.ok(portalSrc.includes("currentTab === 'seo-settings'"));
-  assert.ok(portalSrc.includes("currentTab === 'settings'"));
+  assert.ok(portalSrc.includes('isRelocatedSettingsTab(currentTab)'));
 
   console.log('6. Verifying zero settings data loss across all stored settings objects...');
   const sampleOwnerSettings = {

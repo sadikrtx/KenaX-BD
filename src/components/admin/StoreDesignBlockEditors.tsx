@@ -26,7 +26,6 @@ import {
 } from 'lucide-react';
 import type {
   CategoryItem,
-  FooterPaymentMethodId,
   HeroBannerItem,
   NavItem,
   Product,
@@ -35,7 +34,6 @@ import type {
 } from '../../types';
 import {
   FOOTER_PAYMENT_METHODS_ORDER,
-  getUploadedPaymentLogoUrl,
   isMethodSelectedInPaymentBadges,
 } from '../../utils/footerPaymentStripHelper';
 import {
@@ -74,10 +72,11 @@ export interface StoreDesignBlockEditorProps {
   onSavePatch: (patch: Partial<SiteSettings>) => Promise<void>;
   onSaveHeroBanners: (
     slides: HeroBannerItem[],
-    extra?: { heroTransition?: 'fade' | 'slide' | 'zoom'; heroRotationSeconds?: number }
+    extra?: { heroTransition?: 'fade' | 'slide' | 'zoom'; heroRotationSeconds?: number; heroShowDots?: boolean }
   ) => Promise<void>;
   onSaveNavItems: (items: NavItem[], headerStyle?: 'classic' | 'fimon') => Promise<void>;
   onJumpToBlock?: (targetPage: StoreDesignPageKey, targetBlockId: string) => void;
+  onOpenStoreProfile?: () => void;
 }
 
 const INPUT_CLS =
@@ -739,144 +738,40 @@ const FooterColumnsEditor: React.FC<{
   );
 };
 
-// Footer Uploaded-Only Payment Logos Editor (NO auto-generated badges)
-const FooterPaymentLogosEditor: React.FC<{
-  settings: SiteSettings;
-  onSavePatch: (patch: Partial<SiteSettings>) => Promise<void>;
-}> = ({ settings, onSavePatch }) => {
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-
-  const fieldKeyForMethod = (id: FooterPaymentMethodId): keyof SiteSettings => {
-    switch (id) {
-      case 'bkash':
-        return 'footerShowBkash';
-      case 'nagad':
-        return 'footerShowNagad';
-      case 'rocket':
-        return 'footerShowRocket';
-      case 'upay':
-        return 'footerShowUpay';
-      case 'cod':
-        return 'footerShowCod';
-      case 'payverify':
-        return 'footerShowPayVerify';
-    }
-  };
-
-  const handleToggle = async (id: FooterPaymentMethodId) => {
-    const currentlyOn = isMethodSelectedInPaymentBadges(settings, id);
-    const key = fieldKeyForMethod(id);
-    setBusyId(id);
-    try {
-      await onSavePatch({ [key]: !currentlyOn });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleUpload = async (id: FooterPaymentMethodId, file: File) => {
-    setBusyId(id);
-    try {
-      const dataUrl = await readImageFileAsDataUrl(file);
-      const nextLogos = { ...(settings.footerPaymentLogos || {}), [id]: dataUrl };
-      const key = fieldKeyForMethod(id);
-      await onSavePatch({
-        footerPaymentLogos: nextLogos,
-        [key]: true,
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleRemoveLogo = async (id: FooterPaymentMethodId) => {
-    setBusyId(id);
-    try {
-      const nextLogos = { ...(settings.footerPaymentLogos || {}) };
-      delete nextLogos[id];
-      await onSavePatch({ footerPaymentLogos: nextLogos });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
+const EmptyFieldBadge: React.FC<{ value?: string | null }> = ({ value }) => {
+  if (String(value ?? '').trim().length > 0) return null;
   return (
-    <div className="space-y-2">
-      {FOOTER_PAYMENT_METHODS_ORDER.map((method) => {
-        const isOn = isMethodSelectedInPaymentBadges(settings, method.id);
-        const logoUrl = getUploadedPaymentLogoUrl(settings, method.id);
-        const busy = busyId === method.id;
-        return (
-          <div
-            key={method.id}
-            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[#E7E0CF] bg-white p-2.5"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleToggle(method.id)}
-                className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer shrink-0 ${
-                  isOn ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
-                }`}
-              >
-                {isOn ? 'চালু' : 'বন্ধ'}
-              </button>
-              <span className="text-xs font-semibold text-slate-900 truncate">
-                {method.labelBn}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {logoUrl ? (
-                <>
-                  <img
-                    src={logoUrl}
-                    alt={method.labelBn}
-                    className="h-7 w-auto max-w-[84px] object-contain rounded border border-[#E7E0CF] bg-white px-1"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleRemoveLogo(method.id)}
-                    aria-label="লোগো মুছুন"
-                    className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              ) : null}
-
-              <input
-                ref={(el) => {
-                  fileInputRefs.current[method.id] = el;
-                }}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) handleUpload(method.id, file);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => fileInputRefs.current[method.id]?.click()}
-                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#E7E0CF] bg-[#FFF9EC] text-slate-800 text-[11px] font-semibold hover:border-[#0F766E] cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{logoUrl ? 'বদলান' : 'লোগো আপলোড'}</span>
-              </button>
-            </div>
-          </div>
-        );
-      })}
-    </div>
+    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 text-[10px] font-bold">
+      খালি আছে — পূরণ করুন
+    </span>
   );
 };
+
+const StoreProfileSourceCard: React.FC<{
+  title: string;
+  onOpenStoreProfile?: () => void;
+  actionLabel?: string;
+  children?: React.ReactNode;
+}> = ({ title, onOpenStoreProfile, actionLabel = 'দোকানের তথ্য থেকে সম্পাদনা করুন', children }) => (
+  <div className="rounded-[12px] border border-[#E7E0CF] bg-[#FFF9EC]/70 p-3.5 space-y-2.5">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F766E]">
+        <span>এখান থেকে আসছে: দোকানের তথ্য · {title}</span>
+      </span>
+      {onOpenStoreProfile && (
+        <button
+          type="button"
+          onClick={onOpenStoreProfile}
+          className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0B564A] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+        >
+          <span>{actionLabel}</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      )}
+    </div>
+    {children}
+  </div>
+);
 
 // Main In-Place Block Editor Dispatcher (ZERO subtitles, ZERO helper paragraphs)
 export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
@@ -889,11 +784,10 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
   onSaveHeroBanners,
   onSaveNavItems,
   onJumpToBlock,
+  onOpenStoreProfile,
 }) => {
   const [draft, setDraft] = useState<StorePageBlock>(block);
   const [saving, setSaving] = useState(false);
-  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [logoUploading, setLogoUploading] = useState(false);
 
   const commitDraft = async (
     nextBlock: StorePageBlock,
@@ -916,6 +810,7 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
           slides={settings.heroBanners}
           heroTransition={settings.heroTransition}
           heroRotationSeconds={settings.heroRotationSeconds}
+          heroShowDots={settings.heroShowDots}
           categories={categories}
           products={products}
           onSave={async (slides, extra) => {
@@ -939,6 +834,7 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
           slides={draft.heroSlidesData || []}
           heroTransition={settings.heroTransition}
           heroRotationSeconds={settings.heroRotationSeconds}
+          heroShowDots={settings.heroShowDots}
           categories={categories}
           products={products}
           onSave={async (slides) => {
@@ -2014,7 +1910,10 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     return (
       <div className="space-y-3">
         <div>
-          <label className={LABEL_CLS}>শিরোনাম</label>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <label className="text-xs font-semibold text-slate-700">শিরোনাম</label>
+            <EmptyFieldBadge value={draft.heading} />
+          </div>
           <input
             type="text"
             value={draft.heading || ''}
@@ -2024,7 +1923,10 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
         </div>
         {block.type === 'about_hero' && (
           <div>
-            <label className={LABEL_CLS}>ট্যাগলাইন</label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="text-xs font-semibold text-slate-700">ট্যাগলাইন</label>
+              <EmptyFieldBadge value={draft.tagline} />
+            </div>
             <input
               type="text"
               value={draft.tagline || ''}
@@ -2034,25 +1936,19 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
           </div>
         )}
         {block.type === 'about_story' && (
-          <div>
-            <label className={LABEL_CLS}>গল্পের লেখা</label>
-            <textarea
-              rows={4}
-              value={draft.body ?? settings.ourStory ?? ''}
-              onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-              className={TEXTAREA_CLS}
-            />
-          </div>
+          <StoreProfileSourceCard
+            title="আমাদের গল্প"
+            onOpenStoreProfile={onOpenStoreProfile}
+          >
+            <div className="text-xs text-slate-700 bg-white rounded-lg border border-[#E7E0CF] p-2.5 whitespace-pre-line line-clamp-4">
+              {(settings.ourStory || '').trim() || 'কোনো গল্প লেখা হয়নি'}
+            </div>
+          </StoreProfileSourceCard>
         )}
         <button
           type="button"
           disabled={saving}
-          onClick={() =>
-            commitDraft(
-              draft,
-              block.type === 'about_story' ? { ourStory: draft.body ?? '' } : undefined
-            )
-          }
+          onClick={() => commitDraft(draft)}
           className={SAVE_BTN_CLS}
         >
           <Check className="w-4 h-4" />
@@ -2108,7 +2004,10 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     return (
       <div className="space-y-3">
         <div>
-          <label className={LABEL_CLS}>শিরোনাম</label>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <label className="text-xs font-semibold text-slate-700">শিরোনাম</label>
+            <EmptyFieldBadge value={draft.heading} />
+          </div>
           <input
             type="text"
             value={draft.heading || ''}
@@ -2116,55 +2015,29 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
             className={INPUT_CLS}
           />
         </div>
-        <div>
-          <label className={LABEL_CLS}>ঠিকানা</label>
-          <input
-            type="text"
-            value={draft.address ?? settings.address ?? ''}
-            onChange={(e) => setDraft({ ...draft, address: e.target.value })}
-            className={INPUT_CLS}
-          />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className={LABEL_CLS}>ফোন</label>
-            <input
-              type="text"
-              value={draft.phone ?? settings.phone ?? ''}
-              onChange={(e) => setDraft({ ...draft, phone: e.target.value })}
-              className={INPUT_CLS}
-            />
+        <StoreProfileSourceCard
+          title="ফোন, ইমেইল ও ঠিকানা"
+          onOpenStoreProfile={onOpenStoreProfile}
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 bg-white rounded-lg border border-[#E7E0CF] p-2.5">
+            <div>
+              <span className="font-semibold text-slate-500">ফোন:</span>{' '}
+              {(settings.phone || '').trim() || '—'}
+            </div>
+            <div>
+              <span className="font-semibold text-slate-500">WhatsApp:</span>{' '}
+              {(settings.whatsappNumber || '').trim() || '—'}
+            </div>
+            <div>
+              <span className="font-semibold text-slate-500">ইমেইল:</span>{' '}
+              {(settings.email || '').trim() || '—'}
+            </div>
+            <div className="sm:col-span-2">
+              <span className="font-semibold text-slate-500">ঠিকানা:</span>{' '}
+              {(settings.address || '').trim() || '—'}
+            </div>
           </div>
-          <div>
-            <label className={LABEL_CLS}>দ্বিতীয় ফোন</label>
-            <input
-              type="text"
-              value={draft.secondaryPhone ?? settings.secondaryPhone ?? ''}
-              onChange={(e) => setDraft({ ...draft, secondaryPhone: e.target.value })}
-              className={INPUT_CLS}
-            />
-          </div>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className={LABEL_CLS}>ইমেইল</label>
-            <input
-              type="email"
-              value={draft.email ?? settings.email ?? ''}
-              onChange={(e) => setDraft({ ...draft, email: e.target.value })}
-              className={INPUT_CLS}
-            />
-          </div>
-          <div>
-            <label className={LABEL_CLS}>WhatsApp নম্বর</label>
-            <input
-              type="text"
-              value={draft.whatsapp ?? settings.whatsappNumber ?? ''}
-              onChange={(e) => setDraft({ ...draft, whatsapp: e.target.value })}
-              className={INPUT_CLS}
-            />
-          </div>
-        </div>
+        </StoreProfileSourceCard>
         <div>
           <label className={LABEL_CLS}>ম্যাপ / লোকেশন লিংক</label>
           <input
@@ -2187,15 +2060,7 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
         <button
           type="button"
           disabled={saving}
-          onClick={() =>
-            commitDraft(draft, {
-              ...(draft.address !== undefined ? { address: draft.address } : {}),
-              ...(draft.phone !== undefined ? { phone: draft.phone } : {}),
-              ...(draft.secondaryPhone !== undefined ? { secondaryPhone: draft.secondaryPhone } : {}),
-              ...(draft.email !== undefined ? { email: draft.email } : {}),
-              ...(draft.whatsapp !== undefined ? { whatsappNumber: draft.whatsapp } : {}),
-            })
-          }
+          onClick={() => commitDraft(draft)}
           className={SAVE_BTN_CLS}
         >
           <Check className="w-4 h-4" />
@@ -2851,27 +2716,13 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     const style = settings.headerStyle || 'classic';
     const existingLogo = (settings.customLogo || '').trim();
 
-    const handleLogoFilePick = async (file: File | undefined) => {
-      if (!file) return;
-      setLogoUploading(true);
-      try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('File read failed'));
-          reader.readAsDataURL(file);
-        });
-        if (dataUrl) {
-          await onSavePatch({ customLogo: dataUrl });
-        }
-      } finally {
-        setLogoUploading(false);
-      }
-    };
-
     return (
       <div className="space-y-3" data-testid="editor-header-logo">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#E7E0CF] bg-[#FFF9EC]/50 p-3">
+        <StoreProfileSourceCard
+          title="দোকানের লোগো"
+          onOpenStoreProfile={onOpenStoreProfile}
+          actionLabel="দোকানের তথ্য থেকে পরিবর্তন করুন"
+        >
           <div className="flex items-center gap-3 min-w-0">
             {existingLogo ? (
               <img
@@ -2884,36 +2735,11 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
                 {settings.siteName || 'KenaX BD'}
               </span>
             )}
+            <span className="text-xs font-semibold text-slate-600 truncate">
+              {settings.siteName || 'KenaX BD'}
+            </span>
           </div>
-          <div className="flex items-center gap-2">
-            <input
-              ref={logoFileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                handleLogoFilePick(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              disabled={logoUploading}
-              data-testid="header-logo-change-btn"
-              onClick={() => logoFileInputRef.current?.click()}
-              className="h-9 px-3.5 rounded-[10px] bg-[#0F766E] hover:bg-[#0B564A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>
-                {logoUploading
-                  ? 'আপলোড হচ্ছে...'
-                  : existingLogo
-                  ? 'পরিবর্তন করুন'
-                  : 'লোগো আপলোড'}
-              </span>
-            </button>
-          </div>
-        </div>
+        </StoreProfileSourceCard>
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-slate-700">হেডার স্টাইল:</span>
@@ -2946,7 +2772,12 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     return (
       <div className="space-y-3" data-testid="editor-header-trust-strip">
         <div>
-          <label className={LABEL_CLS}>ট্রাস্ট স্ট্রিপ লেখা (| দিয়ে আলাদা করুন)</label>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <label className="text-xs font-semibold text-slate-700">
+              ট্রাস্ট স্ট্রিপ লেখা (| দিয়ে আলাদা করুন)
+            </label>
+            <EmptyFieldBadge value={stripText} />
+          </div>
           <input
             type="text"
             value={stripText}
@@ -2973,18 +2804,64 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
     );
   }
 
-  if (block.type === 'header_search' || block.type === 'header_icons') {
+  if (block.type === 'header_search') {
     return (
-      <div className="space-y-3">
+      <div className="space-y-3" data-testid="editor-header-search">
         <div>
-          <label className={LABEL_CLS}>ব্লকের নাম</label>
+          <label className={LABEL_CLS}>সার্চ বক্সের প্লেসহোল্ডার লেখা</label>
           <input
             type="text"
-            value={draft.nameBn}
-            onChange={(e) => setDraft({ ...draft, nameBn: e.target.value })}
+            value={draft.placeholder || ''}
+            onChange={(e) => setDraft({ ...draft, placeholder: e.target.value })}
+            placeholder="পণ্য, ফ্যাশন বা ক্যাটাগরি খুঁজুন..."
             className={INPUT_CLS}
           />
         </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => commitDraft(draft)}
+          className={SAVE_BTN_CLS}
+        >
+          <Check className="w-4 h-4" />
+          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (block.type === 'header_icons') {
+    const iconToggles: Array<{
+      key: 'showTrackOrderBtn' | 'showWishlistIcon' | 'showCartIcon' | 'showAccountIcon';
+      label: string;
+    }> = [
+      { key: 'showTrackOrderBtn', label: 'অর্ডার ট্র্যাক বাটন' },
+      { key: 'showWishlistIcon', label: 'উইশলিস্ট আইকন' },
+      { key: 'showCartIcon', label: 'কার্ট আইকন' },
+      { key: 'showAccountIcon', label: 'অ্যাকাউন্ট / লগইন' },
+    ];
+    return (
+      <div className="space-y-2.5" data-testid="editor-header-icons">
+        {iconToggles.map((item) => {
+          const isOn = draft[item.key] !== false;
+          return (
+            <div
+              key={item.key}
+              className="flex items-center justify-between rounded-[10px] border border-[#E7E0CF] bg-white px-3 py-2"
+            >
+              <span className="text-xs font-semibold text-slate-800">{item.label}</span>
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, [item.key]: !isOn })}
+                className={`h-7 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                  isOn ? 'bg-[#0F766E] text-white' : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                {isOn ? 'চালু' : 'বন্ধ'}
+              </button>
+            </div>
+          );
+        })}
         <button
           type="button"
           disabled={saving}
@@ -3108,45 +2985,49 @@ export const StoreDesignBlockEditor: React.FC<StoreDesignBlockEditorProps> = ({
   }
 
   if (block.type === 'footer_payment_logos') {
-    return <FooterPaymentLogosEditor settings={settings} onSavePatch={onSavePatch} />;
+    const activeMethods = FOOTER_PAYMENT_METHODS_ORDER.filter((m) =>
+      isMethodSelectedInPaymentBadges(settings, m.id)
+    );
+    return (
+      <StoreProfileSourceCard
+        title="পেমেন্ট লোগো"
+        onOpenStoreProfile={onOpenStoreProfile}
+      >
+        <div className="flex flex-wrap gap-1.5">
+          {activeMethods.length > 0 ? (
+            activeMethods.map((m) => (
+              <span
+                key={m.id}
+                className="px-2 py-0.5 rounded-md bg-white border border-[#E7E0CF] text-[11px] font-semibold text-slate-700"
+              >
+                {m.labelBn}
+              </span>
+            ))
+          ) : (
+            <span className="text-xs text-slate-500">কোনো পেমেন্ট লোগো চালু নেই</span>
+          )}
+        </div>
+      </StoreProfileSourceCard>
+    );
   }
 
   if (block.type === 'footer_copyright') {
     return (
-      <div className="space-y-3">
-        <div>
-          <label className={LABEL_CLS}>কপিরাইট লেখা</label>
-          <input
-            type="text"
-            value={draft.heading ?? settings.copyrightText ?? ''}
-            onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
-            className={INPUT_CLS}
-          />
+      <StoreProfileSourceCard
+        title="কপিরাইট ও ফুটার নোট"
+        onOpenStoreProfile={onOpenStoreProfile}
+      >
+        <div className="space-y-1.5 text-xs text-slate-700 bg-white rounded-lg border border-[#E7E0CF] p-2.5">
+          <div>
+            <span className="font-semibold text-slate-500">কপিরাইট:</span>{' '}
+            {(settings.copyrightText || '').trim() || '—'}
+          </div>
+          <div>
+            <span className="font-semibold text-slate-500">ফুটার নোট:</span>{' '}
+            {(settings.footerNote || '').trim() || '—'}
+          </div>
         </div>
-        <div>
-          <label className={LABEL_CLS}>ফুটার নোট</label>
-          <input
-            type="text"
-            value={draft.body ?? settings.footerNote ?? ''}
-            onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-            className={INPUT_CLS}
-          />
-        </div>
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() =>
-            commitDraft(draft, {
-              copyrightText: draft.heading ?? '',
-              footerNote: draft.body ?? '',
-            })
-          }
-          className={SAVE_BTN_CLS}
-        >
-          <Check className="w-4 h-4" />
-          <span>{saving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
-        </button>
-      </div>
+      </StoreProfileSourceCard>
     );
   }
 

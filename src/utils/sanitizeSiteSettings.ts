@@ -69,13 +69,16 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
   // 1. Hero Banners: strictly owner-configured slides only (empty stays empty — never inject default/product slides)
   let cleanHeroBanners: HeroBannerItem[] = [];
   if (Array.isArray(raw.heroBanners)) {
+    const seenSlideIds = new Set<string>();
     cleanHeroBanners = raw.heroBanners
       .filter((b: any) => b && typeof b === 'object')
       .map((b: any, idx: number) => {
         const rawImg = b.image || '';
         const rawMobImg = b.mobileImage || '';
+        const baseId = String(b.id || `slide-${idx + 1}`).trim() || `slide-${idx + 1}`;
+        const uniqueId = seenSlideIds.has(baseId) ? `${baseId}-${idx}` : baseId;
+        seenSlideIds.add(uniqueId);
         return {
-          id: b.id || `slide-${idx + 1}`,
           title: b.title || '',
           subtitle: b.subtitle || '',
           description: b.description || '',
@@ -88,6 +91,7 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
           badges: Array.isArray(b.badges) ? b.badges.filter(Boolean) : [],
           buttons: Array.isArray(b.buttons) ? b.buttons.filter(Boolean) : [],
           ...b,
+          id: uniqueId,
           image: isDisallowedExternalHeroImage(rawImg) ? '' : rawImg,
           mobileImage: isDisallowedExternalHeroImage(rawMobImg) ? '' : rawMobImg,
         };
@@ -97,7 +101,15 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
   // 2. Hero Features Tags
   let cleanHeroFeatures: HeroFeatureTag[] = DEFAULT_HERO_FEATURES;
   if (Array.isArray(raw.heroFeatures) && raw.heroFeatures.length > 0) {
-    cleanHeroFeatures = raw.heroFeatures.filter((f: any) => f && typeof f === 'object');
+    const seenFeatureIds = new Set<string>();
+    cleanHeroFeatures = raw.heroFeatures
+      .filter((f: any) => f && typeof f === 'object')
+      .map((f: any, idx: number) => {
+        const baseId = String(f.id || `feature-${idx + 1}`).trim() || `feature-${idx + 1}`;
+        const uniqueId = seenFeatureIds.has(baseId) ? `${baseId}-${idx}` : baseId;
+        seenFeatureIds.add(uniqueId);
+        return { ...f, id: uniqueId };
+      });
   }
 
   // 3. Hero Side Banner
@@ -119,7 +131,14 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
   const rawNavigationItems = (Array.isArray(raw.navigationItems) && raw.navigationItems.length > 0)
     ? raw.navigationItems.filter((n: any) => n && typeof n === 'object')
     : (INITIAL_WEBSITE_SETTINGS.navigationItems || DEFAULT_NAV_ITEMS);
-  const cleanNavigationItems = enforceSingleHotNavItems(rawNavigationItems);
+  const seenNavIds = new Set<string>();
+  const dedupedNavItems = rawNavigationItems.map((n: any, idx: number) => {
+    const baseId = String(n.id || `nav-${idx + 1}`).trim() || `nav-${idx + 1}`;
+    const uniqueId = seenNavIds.has(baseId) ? `${baseId}-${idx}` : baseId;
+    seenNavIds.add(uniqueId);
+    return { ...n, id: uniqueId };
+  });
+  const cleanNavigationItems = enforceSingleHotNavItems(dedupedNavItems);
 
   // 7. Authoritative Delivery & Couriers tab zones (Inside ৳60 / Sub-Dhaka ৳100 / Outside ৳120)
   const rawZones = Array.isArray(raw.deliveryZones) ? raw.deliveryZones : [];
@@ -228,6 +247,7 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     heroBanners: cleanHeroBanners,
     heroFeatures: cleanHeroFeatures,
     heroSideBanner: cleanHeroSideBanner,
+    heroShowDots: Boolean(raw.heroShowDots),
     flashSaleBanner: cleanFlashSaleBanner,
     promoGrid: restoredPromoGrid,
     navigationItems: cleanNavigationItems,

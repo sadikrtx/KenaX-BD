@@ -1187,30 +1187,30 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
               <span>প্রিভিউ (ডেস্কটপ / মোবাইল)</span>
             </button>
 
-            {/* Save as Draft */}
+            {/* Cancel */}
             <button
               type="button"
-              disabled={isSaving || duplicateNameCheck.isDuplicate}
-              onClick={() => handleSaveFromEditor('draft')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#F2A007] bg-[#FFF9EC] hover:bg-amber-100/70 text-amber-900 text-sm font-bold transition-colors disabled:opacity-50"
+              onClick={handleAttemptLeaveEditor}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold transition-colors cursor-pointer"
             >
-              <Save className="w-4 h-4" />
-              <span>খসড়া সেভ</span>
+              <span>বাতিল</span>
             </button>
 
-            {/* Publish / Save Published */}
+            {/* Primary Publish / Save Draft */}
             <button
               type="button"
               disabled={
                 isSaving ||
                 duplicateNameCheck.isDuplicate ||
-                !prePublishCheck.canPublish
+                (editorStatus === 'published' && !prePublishCheck.canPublish)
               }
-              onClick={() => handleSaveFromEditor('published')}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-sm font-bold shadow-sm transition-colors disabled:opacity-50"
+              onClick={() => handleSaveFromEditor(editorStatus)}
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-sm font-bold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>প্রকাশ ও সেভ করুন</span>
+              <span>
+                {editorStatus === 'draft' ? 'খসড়া সংরক্ষণ করুন' : 'প্রকাশ ও সংরক্ষণ করুন'}
+              </span>
             </button>
           </div>
         </div>
@@ -2003,7 +2003,11 @@ export const AdminPoliciesSettings: React.FC<AdminPoliciesSettingsProps> = ({
             </button>
             <button
               type="button"
-              disabled={isSaving || duplicateNameCheck.isDuplicate || !prePublishCheck.canPublish}
+              disabled={
+                isSaving ||
+                duplicateNameCheck.isDuplicate ||
+                (editorStatus === 'published' && !prePublishCheck.canPublish)
+              }
               onClick={() => handleSaveFromEditor(editorStatus)}
               className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >

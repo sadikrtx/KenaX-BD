@@ -20,6 +20,7 @@ import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
 import { useLanguage } from '../context/LanguageContext';
 import { resolvePageBlocks, DEFAULT_CONTACT_FORM_FIELDS, type StorePageBlock } from '../utils/storePageBuilder';
 import { StorefrontContentBlock } from './StorefrontContentBlock';
+import { trackPixelContact } from '../utils/pixelTracker';
 import showroomImg from '../assets/images/contact_dhaka_showroom_1795335564305.jpg';
 
 interface ContactViewProps {
@@ -147,6 +148,9 @@ export const ContactView: React.FC<ContactViewProps> = ({
     setLastSubmittedSummary(
       dest ? { destination: dest, whatsappHref: waLink, mailtoHref: mailtoLink } : null
     );
+    try {
+      trackPixelContact('lead_form', subject.trim() || 'Contact Form', siteSettings);
+    } catch {}
     setIsSent(true);
     setTimeout(() => {
       setName('');
@@ -159,11 +163,11 @@ export const ContactView: React.FC<ContactViewProps> = ({
   };
 
   const renderDetailsCard = (block: StorePageBlock, colSpanClass: string) => {
-    const resolvedAddress = (block.address ?? contact.address ?? '').trim();
-    const resolvedPhone = (block.phone ?? contact.phone ?? '').trim();
+    const resolvedAddress = (block.useStoreNative ? contact.address : block.address ?? contact.address ?? '').trim();
+    const resolvedPhone = (block.useStoreNative ? contact.phone : block.phone ?? contact.phone ?? '').trim();
     const resolvedPhoneRaw = resolvedPhone.replace(/[^0-9+]/g, '');
-    const resolvedSecondaryPhone = (block.secondaryPhone ?? contact.secondaryPhone ?? '').trim();
-    const resolvedEmail = (block.email ?? contact.email ?? '').trim();
+    const resolvedSecondaryPhone = (block.useStoreNative ? contact.secondaryPhone : block.secondaryPhone ?? contact.secondaryPhone ?? '').trim();
+    const resolvedEmail = (block.useStoreNative ? contact.email : block.email ?? contact.email ?? '').trim();
     const resolvedMapUrl = (block.mapUrl || '').trim();
     const resolvedNote = (block.customNote || '').trim();
 

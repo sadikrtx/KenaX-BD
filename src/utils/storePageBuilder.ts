@@ -27,23 +27,26 @@ export type StoreDesignPageKey =
   | 'footer'
   | 'mobileNav';
 
+export type StoreDesignPageGroup = 'website' | 'other';
+
 export interface StoreDesignPageEntryMeta {
   key: StoreDesignPageKey;
   labelBn: string;
+  pageGroup: StoreDesignPageGroup;
 }
 
 export const STORE_DESIGN_PAGES: StoreDesignPageEntryMeta[] = [
-  { key: 'home', labelBn: 'হোমপেজ' },
-  { key: 'product', labelBn: 'প্রোডাক্ট পেজ' },
-  { key: 'productCard', labelBn: 'প্রোডাক্ট কার্ড' },
-  { key: 'about', labelBn: 'About পেজ' },
-  { key: 'contact', labelBn: 'Contact পেজ' },
-  { key: 'trackOrder', labelBn: 'ট্র্যাক অর্ডার' },
-  { key: 'checkout', labelBn: 'চেকআউট' },
-  { key: 'orderSuccess', labelBn: 'অর্ডার সাকসেস' },
-  { key: 'header', labelBn: 'হেডার' },
-  { key: 'footer', labelBn: 'ফুটার' },
-  { key: 'mobileNav', labelBn: 'মোবাইল নেভ (নিচের বার)' },
+  { key: 'home', labelBn: 'হোমপেজ', pageGroup: 'website' },
+  { key: 'product', labelBn: 'প্রোডাক্ট পেজ', pageGroup: 'website' },
+  { key: 'productCard', labelBn: 'প্রোডাক্ট কার্ড', pageGroup: 'website' },
+  { key: 'header', labelBn: 'হেডার', pageGroup: 'website' },
+  { key: 'footer', labelBn: 'ফুটার', pageGroup: 'website' },
+  { key: 'mobileNav', labelBn: 'মোবাইল নেভ (নিচের বার)', pageGroup: 'website' },
+  { key: 'about', labelBn: 'আমাদের সম্পর্কে', pageGroup: 'other' },
+  { key: 'contact', labelBn: 'যোগাযোগ পেজ', pageGroup: 'other' },
+  { key: 'trackOrder', labelBn: 'ট্র্যাক অর্ডার', pageGroup: 'other' },
+  { key: 'checkout', labelBn: 'চেকআউট', pageGroup: 'other' },
+  { key: 'orderSuccess', labelBn: 'অর্ডার সফল পেজ', pageGroup: 'other' },
 ];
 
 // ============================================================================
@@ -336,6 +339,11 @@ export interface StorePageBlock {
   validateBdPhone?: boolean;
   // Footer newsletter incentive line (Part H7)
   incentiveText?: string;
+  // Header icon & track-order sub-toggles
+  showWishlistIcon?: boolean;
+  showAccountIcon?: boolean;
+  showTrackOrderBtn?: boolean;
+  showCartIcon?: boolean;
   // Use store-level legacy data when true (e.g. home native Hero, Mid Promo, Promo Grid, Sliders)
   useStoreNative?: boolean;
 }
@@ -441,22 +449,9 @@ export function buildHomeStartingBlocks(
       useStoreNative: true,
     },
     {
-      id: 'home-top-offer-bar',
-      type: 'top_offer_bar',
-      nameBn: 'টপ অফার বার',
-      typeLabelBn: 'অ্যানাউন্সমেন্ট',
-      enabled: s.announcementBarEnabled !== false,
-      useStoreNative: true,
-      topOfferBarData: {
-        text: s.announcementBarText ?? '',
-        bgColor: s.announcementBarBgColor || '',
-        style: s.announcementBarStyle || 'normal',
-      },
-    },
-    {
       id: 'home-slider-1',
       type: 'product_slider',
-      nameBn: 'পণ্য স্লাইডার (Popular / Trending / Fashion)',
+      nameBn: 'পণ্য স্লাইডার (জনপ্রিয় ও ট্রেন্ডিং)',
       typeLabelBn: 'পণ্য স্লাইডার',
       enabled: s.homeSliderSections?.section1?.enabled !== false,
       useStoreNative: true,
@@ -469,7 +464,7 @@ export function buildHomeStartingBlocks(
     {
       id: 'home-slider-2',
       type: 'product_slider',
-      nameBn: 'পণ্য স্লাইডার (Best Sell / Hot Deals)',
+      nameBn: 'পণ্য স্লাইডার (সেরা বিক্রয় ও হট ডিল)',
       typeLabelBn: 'পণ্য স্লাইডার',
       enabled: s.homeSliderSections?.section2?.enabled !== false,
       useStoreNative: true,
@@ -498,10 +493,10 @@ export function buildHomeStartingBlocks(
     {
       id: 'home-why-shop',
       type: 'why_shop_with_us',
-      nameBn: 'Why Shop at KenaX BD',
+      nameBn: 'কেন KenaX BD থেকে কিনবেন',
       typeLabelBn: 'ট্রাস্ট সেকশন',
       enabled: true,
-      heading: 'Why Shop at KenaX BD',
+      heading: 'কেন KenaX BD থেকে কিনবেন',
       whyShopItems: DEFAULT_WHY_SHOP_ITEMS.map((item) => ({ ...item })),
       useStoreNative: true,
     },
@@ -547,12 +542,12 @@ export function buildProductPageStartingBlocks(): StorePageBlock[] {
     {
       id: 'prod-similar',
       type: 'product_similar',
-      nameBn: 'Similar Products',
+      nameBn: 'একই ধরনের পণ্য',
       typeLabelBn: 'প্রোডাক্ট ব্লক',
       enabled: true,
       useStoreNative: true,
       similarData: {
-        title: 'সম্পর্কিত পণ্যসমূহ',
+        title: 'একই ধরনের পণ্য',
         mode: 'auto',
         pickedProductIds: [],
         limit: 8,
@@ -721,21 +716,21 @@ export function buildCheckoutStartingBlocks(): StorePageBlock[] {
     {
       id: 'chk-division',
       type: 'checkout_division',
-      nameBn: 'Division',
+      nameBn: 'বিভাগ',
       typeLabelBn: 'লোকেশন সিলেক্টর',
       enabled: true,
     },
     {
       id: 'chk-district',
       type: 'checkout_district',
-      nameBn: 'District',
+      nameBn: 'জেলা',
       typeLabelBn: 'লোকেশন সিলেক্টর',
       enabled: true,
     },
     {
       id: 'chk-thana',
       type: 'checkout_thana',
-      nameBn: 'Thana',
+      nameBn: 'থানা/উপজেলা',
       typeLabelBn: 'লোকেশন সিলেক্টর',
       enabled: true,
     },
@@ -1086,17 +1081,35 @@ export function resolvePageBlocks(
 ): StorePageBlock[] {
   const stored = settings?.storePageBuilder?.[pageKey];
   if (Array.isArray(stored) && stored.length > 0) {
+    const LEGACY_BLOCK_NAME_BN: Record<string, string> = {
+      'Why Shop at KenaX BD': 'কেন KenaX BD থেকে কিনবেন',
+      'Similar Products': 'একই ধরনের পণ্য',
+      Division: 'বিভাগ',
+      District: 'জেলা',
+      Thana: 'থানা/উপজেলা',
+      'পণ্য স্লাইডার (Popular / Trending / Fashion)': 'পণ্য স্লাইডার (জনপ্রিয় ও ট্রেন্ডিং)',
+      'পণ্য স্লাইডার (Best Sell / Hot Deals)': 'পণ্য স্লাইডার (সেরা বিক্রয় ও হট ডিল)',
+    };
+
     // Sync top-level mirrored switches on native blocks so external edits stay consistent
-    const mapped = stored.map((block) => {
+    const mapped = stored.map((rawBlock) => {
+      const block =
+        LEGACY_BLOCK_NAME_BN[rawBlock.nameBn] || rawBlock.heading === 'Why Shop at KenaX BD'
+          ? {
+              ...rawBlock,
+              nameBn: LEGACY_BLOCK_NAME_BN[rawBlock.nameBn] || rawBlock.nameBn,
+              ...(rawBlock.heading === 'Why Shop at KenaX BD'
+                ? { heading: 'কেন KenaX BD থেকে কিনবেন' }
+                : {}),
+            }
+          : rawBlock;
+
       if (pageKey === 'checkout' && block.mandatory) {
         return { ...block, enabled: true, mandatory: true };
       }
       if (pageKey === 'home' && block.useStoreNative) {
         if (block.id === 'home-hero' && typeof (settings as any)?.heroSectionEnabled === 'boolean') {
           return { ...block, enabled: (settings as any).heroSectionEnabled };
-        }
-        if (block.id === 'home-top-offer-bar' && typeof settings?.announcementBarEnabled === 'boolean') {
-          return { ...block, enabled: settings.announcementBarEnabled };
         }
         if (block.id === 'home-mid-promo' && typeof settings?.flashSaleBanner?.enabled === 'boolean') {
           return { ...block, enabled: settings.flashSaleBanner.enabled };
@@ -1120,7 +1133,10 @@ export function resolvePageBlocks(
     );
 
     if (pageKey === 'home') {
-      let nextHome = [...mapped];
+      // Remove duplicate native top offer bar (Header owns hdr-announcement)
+      let nextHome = mapped.filter(
+        (b) => !(b.id === 'home-top-offer-bar' && b.useStoreNative)
+      );
       if (
         !nextHome.some((b) => b.type === 'category_showcase') &&
         !deletedForPage.has('home-category-showcase')
@@ -1229,11 +1245,10 @@ export function getAddableBlockOptions(
       return [
         { key: 'hero_slider', labelBn: 'হিরো স্লাইডার', type: 'hero_slider' },
         { key: 'category_showcase', labelBn: 'ক্যাটাগরি অনুযায়ী শপ করুন', type: 'category_showcase' },
-        { key: 'top_offer_bar', labelBn: 'টপ অফার বার / অ্যানাউন্সমেন্ট', type: 'top_offer_bar' },
         { key: 'product_slider', labelBn: 'পণ্য স্লাইডার', type: 'product_slider' },
         { key: 'mid_promo_banner', labelBn: 'মিড প্রোমো ব্যানার', type: 'mid_promo_banner' },
         { key: 'promo_grid', labelBn: 'প্রোমো কার্ড (গ্রিড)', type: 'promo_grid' },
-        { key: 'why_shop_with_us', labelBn: 'Why Shop at KenaX BD', type: 'why_shop_with_us' },
+        { key: 'why_shop_with_us', labelBn: 'কেন KenaX BD থেকে কিনবেন', type: 'why_shop_with_us' },
         { key: 'text_announcement', labelBn: 'টেক্সট / অ্যানাউন্সমেন্ট ব্লক', type: 'text_announcement' },
       ];
     case 'product':
@@ -1422,11 +1437,11 @@ export function createBlockFromOption(
       return {
         id: uid,
         type: 'why_shop_with_us',
-        nameBn: `Why Shop at KenaX BD${suffix}`,
+        nameBn: `কেন KenaX BD থেকে কিনবেন${suffix}`,
         typeLabelBn: 'ট্রাস্ট সেকশন',
         enabled: true,
         ownerAdded: true,
-        heading: 'Why Shop at KenaX BD',
+        heading: 'কেন KenaX BD থেকে কিনবেন',
         whyShopItems: DEFAULT_WHY_SHOP_ITEMS.map((item, i) => ({
           ...item,
           id: `${uid}-w${i + 1}`,

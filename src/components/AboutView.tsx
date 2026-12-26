@@ -150,7 +150,11 @@ export const AboutView: React.FC<AboutViewProps> = ({
         }
 
         if (block.type === 'about_story') {
-          const customPlain = typeof block.body === 'string' && block.body.trim().length > 0 && block.body.trim() !== (siteSettings?.ourStory || '').trim();
+          const customPlain =
+            !block.useStoreNative &&
+            typeof block.body === 'string' &&
+            block.body.trim().length > 0 &&
+            block.body.trim() !== (siteSettings?.ourStory || '').trim();
           return (
             <div key={block.id} className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
               <section

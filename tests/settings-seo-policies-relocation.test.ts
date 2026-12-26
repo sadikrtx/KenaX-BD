@@ -48,20 +48,18 @@ console.log('Running SEO & Store Policies relocation into Settings verification.
   console.log('  PASS 1: SEO & Store Policies removed from সিস্টেম; all other System items untouched');
 }
 
-// 2. Exact 7-area order inside AdminSettings.tsx + single SEO editor across the entire admin
+// 2. Exact 4+1 area order inside AdminSettings.tsx + single SEO & Policies mount
 {
   assert.deepEqual(
     [...ORDERED_SETTINGS_SUBTABS],
-    ['hero', 'promo_grid', 'promo', 'nav_items', 'profile', 'seo', 'policies']
+    ['profile', 'hero', 'other_pages', 'seo', 'policies']
   );
 
   const settingsSrc = readSrc('src/components/admin/AdminSettings.tsx');
   const orderedTestIds = [
-    'settings-subtab-hero',
-    'settings-subtab-promo-grid',
-    'settings-subtab-mid-promo',
-    'settings-subtab-nav',
     'settings-subtab-profile',
+    'settings-subtab-hero',
+    'settings-subtab-other-pages',
     'settings-subtab-seo',
     'settings-subtab-policies',
   ];
@@ -75,13 +73,11 @@ console.log('Running SEO & Store Policies relocation into Settings verification.
   }
 
   // Clean Bangla labels
-  assert.ok(settingsSrc.includes('হিরো স্লাইড'));
-  assert.ok(settingsSrc.includes('প্রোমো গ্রিড'));
-  assert.ok(settingsSrc.includes('মিড প্রোমো ব্যানার'));
-  assert.ok(settingsSrc.includes('হেডার মেনু ও প্রাধান্য'));
-  assert.ok(settingsSrc.includes('স্টোর প্রোফাইল'));
-  assert.ok(settingsSrc.includes('SEO ও মেটা ট্যাগ'));
-  assert.ok(settingsSrc.includes('স্টোর পলিসি'));
+  assert.ok(settingsSrc.includes('দোকানের তথ্য'));
+  assert.ok(settingsSrc.includes('ওয়েবসাইট সাজানো'));
+  assert.ok(settingsSrc.includes('অন্যান্য পেজ'));
+  assert.ok(settingsSrc.includes('গুগল ও শেয়ার'));
+  assert.ok(settingsSrc.includes('নীতিমালা'));
 
   // Full SEO and Policies components mounted inside AdminSettings, and NOT duplicated in AdminPortal
   assert.ok(settingsSrc.includes('<AdminSEOSettings'));
@@ -98,7 +94,7 @@ console.log('Running SEO & Store Policies relocation into Settings verification.
     false,
     'Policies editor must live inside AdminSettings only'
   );
-  console.log('  PASS 2: All 7 Settings sub-tabs exist in exact order; single SEO & Policies mount inside AdminSettings');
+  console.log('  PASS 2: All 4+1 Settings sub-tabs exist in exact order; single SEO & Policies mount inside AdminSettings');
 }
 
 // 3. Old routes & links redirect cleanly into Settings sub-tabs (zero dead links)
@@ -159,7 +155,7 @@ console.log('Running SEO & Store Policies relocation into Settings verification.
   assert.equal(noSeoPerms.canViewPolicies, true);
   assert.equal(noSeoPerms.canViewSeo, false);
   assert.equal(noSeoPerms.canViewSettingsTab, true);
-  assert.equal(resolveAllowedSettingsSubTab('seo', noSeoPerms), 'hero');
+  assert.equal(resolveAllowedSettingsSubTab('seo', noSeoPerms), 'profile');
   assert.equal(resolveAllowedSettingsSubTab('policies', noSeoPerms), 'policies');
 
   // Role with neither settings.view nor seo.*: Settings hidden completely
@@ -182,7 +178,7 @@ console.log('Running SEO & Store Policies relocation into Settings verification.
   assert.ok(promoGridSrc.includes('useState<string | null>(null)'));
 
   const midPromoSrc = readSrc('src/components/admin/AdminMidPromoBanner.tsx');
-  assert.ok(midPromoSrc.includes('const [isEditorOpen, setIsEditorOpen] = useState(false);'));
+  assert.ok(midPromoSrc.includes('const [editingBannerId, setEditingBannerId] = useState<string | null>(null);'));
 
   const policiesSrc = readSrc('src/components/admin/AdminPoliciesSettings.tsx');
   assert.ok(policiesSrc.includes("const [viewMode, setViewMode] = useState<'list' | 'editor'>('list');"));
@@ -198,7 +194,8 @@ console.log('Running SEO & Store Policies relocation into Settings verification.
     storePolicies: [
       {
         id: 'privacy-policy',
-        title: 'গোপনীয়তা নীতিমালা',
+        title: 'প্রাইভেসি পলিসি',
+        titleBn: 'প্রাইভেসি পলিসি',
         slug: 'privacy-policy',
         content: '<p>Saved policy body</p>',
         published: true,
@@ -210,7 +207,7 @@ console.log('Running SEO & Store Policies relocation into Settings verification.
   const preserved = sanitizeSiteSettings(sampleSettings as any);
   assert.equal(preserved.seoSettings?.metaTitle, 'KenaX BD Official Store');
   assert.equal(preserved.seoSettings?.googleSiteVerification, 'abc-verify-123');
-  assert.equal(preserved.storePolicies?.[0]?.title, 'গোপনীয়তা নীতিমালা');
+  assert.equal(preserved.storePolicies?.[0]?.titleBn, 'প্রাইভেসি পলিসি');
   assert.ok(String(preserved.storePolicies?.[0]?.content || '').includes('Saved policy body'));
   console.log('  PASS 5: Editors-closed-by-default & SEO/Policies saved data preservation verified');
 }

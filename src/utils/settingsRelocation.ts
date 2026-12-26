@@ -3,26 +3,28 @@ import { hasPermission } from '../lib/permissions.ts';
 import type { AdminTab } from '../components/admin/AdminSidebar.tsx';
 
 export type SettingsSubTab =
+  | 'profile'
   | 'hero'
+  | 'other_pages'
   | 'sections'
   | 'promo_grid'
   | 'promo'
   | 'nav_items'
-  | 'profile'
   | 'seo'
   | 'policies';
 
 export const ORDERED_SETTINGS_SUBTABS: readonly SettingsSubTab[] = [
-  'hero',
-  'sections',
-  'nav_items',
   'profile',
+  'hero',
+  'other_pages',
   'seo',
   'policies',
 ] as const;
 
 export const VALID_SETTINGS_SUBTABS: ReadonlySet<SettingsSubTab> = new Set([
   ...ORDERED_SETTINGS_SUBTABS,
+  'sections',
+  'nav_items',
   'promo_grid',
   'promo',
 ]);
@@ -45,6 +47,9 @@ export function normalizeSettingsSubTab(tab?: string | null): SettingsSubTab | n
   if (tab === 'seo-settings') return 'seo';
   if (tab === 'header') return 'nav_items';
   if (tab === 'homepage') return 'hero';
+  if (tab === 'about' || tab === 'contact' || tab === 'trackOrder' || tab === 'checkout' || tab === 'orderSuccess') {
+    return 'other_pages';
+  }
   if (tab === 'section' || tab === 'sections' || tab === 'promo_grid' || tab === 'promo') {
     return 'sections';
   }

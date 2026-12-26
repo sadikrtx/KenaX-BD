@@ -578,14 +578,16 @@ export const Footer: React.FC<FooterProps> = React.memo(({
     }
 
     if (block.type === 'footer_copyright') {
-      const resolvedNote =
-        typeof block.body === 'string' && block.body.trim()
-          ? block.body.trim()
-          : facts.footerNote;
-      const resolvedCopy =
-        typeof block.heading === 'string' && block.heading.trim()
-          ? block.heading.trim()
-          : facts.copyrightText;
+      const resolvedNote = block.useStoreNative
+        ? facts.footerNote
+        : typeof block.body === 'string' && block.body.trim()
+        ? block.body.trim()
+        : facts.footerNote;
+      const resolvedCopy = block.useStoreNative
+        ? facts.copyrightText
+        : typeof block.heading === 'string' && block.heading.trim()
+        ? block.heading.trim()
+        : facts.copyrightText;
 
       footerNodes.push(
         <div key={block.id} className="pt-4 flex flex-col items-center gap-2.5">

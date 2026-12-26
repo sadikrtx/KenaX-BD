@@ -815,6 +815,24 @@ export const AdminStoreProfile: React.FC<AdminStoreProfileProps> = ({
                   {formData.footerAboutLine || '—'}
                 </span>
               </div>
+              <div className="py-2 flex items-start justify-between gap-3">
+                <span className="text-slate-500 font-semibold shrink-0">আমাদের গল্প</span>
+                <span className="font-bold text-slate-900 text-right line-clamp-2">
+                  {formData.ourStory || '—'}
+                </span>
+              </div>
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-slate-500 font-semibold">কপিরাইট</span>
+                <span className="font-bold text-slate-900 text-right truncate max-w-[220px]">
+                  {formData.copyrightText || '—'}
+                </span>
+              </div>
+              <div className="py-2 flex items-start justify-between gap-3">
+                <span className="text-slate-500 font-semibold shrink-0">ফুটার নোট</span>
+                <span className="font-bold text-slate-900 text-right line-clamp-2">
+                  {formData.footerNote || '—'}
+                </span>
+              </div>
               <div className="py-2 flex items-center justify-between gap-2">
                 <span className="text-slate-500 font-semibold">ট্রেড লাইসেন্স</span>
                 <span className="font-bold text-slate-900">
@@ -1292,12 +1310,53 @@ export const AdminStoreProfile: React.FC<AdminStoreProfileProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                ট্রেড লাইসেন্স
+                আমাদের গল্প (About Us পেজের জন্য)
               </label>
+              <textarea
+                rows={3}
+                data-testid="input-our-story"
+                value={formData.ourStory || ''}
+                onChange={(e) => updateField('ourStory', e.target.value)}
+                placeholder="দোকানের গল্প লিখুন..."
+                className="w-full p-3 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  কপিরাইট লেখা
+                </label>
+                <input
+                  type="text"
+                  data-testid="input-copyright-text"
+                  value={formData.copyrightText || ''}
+                  onChange={(e) => updateField('copyrightText', e.target.value)}
+                  placeholder="© ২০২৬ কেনাক্স বিডি"
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  ট্রেড লাইসেন্স
+                </label>
+                <input
+                  type="text"
+                  value={formData.tradeLicenceNumber || ''}
+                  onChange={(e) => updateField('tradeLicenceNumber', e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">ফুটার নোট</label>
               <input
                 type="text"
-                value={formData.tradeLicenceNumber || ''}
-                onChange={(e) => updateField('tradeLicenceNumber', e.target.value)}
+                data-testid="input-footer-note"
+                value={formData.footerNote || ''}
+                onChange={(e) => updateField('footerNote', e.target.value)}
+                placeholder="ঐচ্ছিক ফুটার নোট"
                 className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs"
               />
             </div>

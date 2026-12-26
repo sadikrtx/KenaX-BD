@@ -64,6 +64,7 @@ export interface AdminHeroSlidesManagerProps {
   slides?: HeroBannerItem[];
   heroTransition?: 'fade' | 'slide' | 'zoom';
   heroRotationSeconds?: number;
+  heroShowDots?: boolean;
   categories?: CategoryItem[];
   products?: Product[];
   onSave: (
@@ -71,6 +72,7 @@ export interface AdminHeroSlidesManagerProps {
     extraSettings?: {
       heroTransition?: 'fade' | 'slide' | 'zoom';
       heroRotationSeconds?: number;
+      heroShowDots?: boolean;
     }
   ) => Promise<void> | void;
   showToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -89,6 +91,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
   slides,
   heroTransition: initialTransition = 'fade',
   heroRotationSeconds: initialRotationSeconds = 5,
+  heroShowDots: initialShowDots = false,
   categories = [],
   products = [],
   onSave,
@@ -103,11 +106,13 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
   const [globalDurationSec, setGlobalDurationSec] = useState<number>(
     initialRotationSeconds || 5
   );
+  const [showDots, setShowDots] = useState<boolean>(Boolean(initialShowDots));
 
   const [selectedSlideId, setSelectedSlideId] = useState<string>('');
 
-  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
-  const [focalPickMode, setFocalPickMode] = useState<boolean>(false);
+  const [showSafeZoneGuide, setShowSafeZoneGuide] = useState<boolean>(false);
+  const [focalPickMode, setFocalPickMode] = useState<boolean>(true);
+  const [confirmCloseUnsaved, setConfirmCloseUnsaved] = useState<boolean>(false);
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveErrorBn, setSaveErrorBn] = useState<string | null>(null);
@@ -144,6 +149,31 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
       setTransitionMode(initialTransition);
     }
   }, [initialTransition, isDirty]);
+
+  useEffect(() => {
+    if (!isDirty) {
+      setShowDots(Boolean(initialShowDots));
+    }
+  }, [initialShowDots, isDirty]);
+
+  const attemptCloseSlideModal = () => {
+    if (isDirty) {
+      setConfirmCloseUnsaved(true);
+      return;
+    }
+    setConfirmCloseUnsaved(false);
+    setSelectedSlideId('');
+  };
+
+  const handleDiscardAndCloseModal = () => {
+    setLocalSlides(Array.isArray(slides) ? slides : []);
+    setTransitionMode(initialTransition || 'fade');
+    setGlobalDurationSec(initialRotationSeconds || 5);
+    setShowDots(Boolean(initialShowDots));
+    setIsDirty(false);
+    setConfirmCloseUnsaved(false);
+    setSelectedSlideId('');
+  };
 
   const activeSlideIndex = useMemo(() => {
     if (!selectedSlideId) return -1;
@@ -418,6 +448,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
       await onSave(normalized, {
         heroTransition: transitionMode,
         heroRotationSeconds: globalDurationSec,
+        heroShowDots: showDots,
       });
       const nowStr = new Date().toLocaleTimeString('bn-BD', {
         hour: '2-digit',
@@ -549,7 +580,28 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Hero Pagination Dots Toggle ("স্লাইড ডট দেখান") */}
+            <label
+              data-testid="hero-show-dots-toggle"
+              className="min-h-[40px] inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 cursor-pointer select-none"
+            >
+              <span className="text-xs font-semibold text-slate-700">স্লাইড ডট দেখান</span>
+              <input
+                type="checkbox"
+                checked={showDots}
+                onChange={(e) => {
+                  setShowDots(e.target.checked);
+                  markModified();
+                }}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all relative peer-checked:bg-[#0F766E]" />
+              <span className="text-[11px] font-bold text-slate-700">
+                {showDots ? 'চালু' : 'বন্ধ'}
+              </span>
+            </label>
+
             {/* U3: Hero-Level Transition Picker */}
             <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
               <span className="text-xs font-semibold text-slate-600 px-2">স্লাইড বদল:</span>
@@ -614,23 +666,55 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
           </button>
         </div>
 
-        {/* 4 One-Tap Ready Templates */}
-        <div className="flex flex-wrap items-center gap-2 bg-[#FFF9EC] border border-[#F2A007]/30 rounded-xl p-3">
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 mr-1">
+        {/* 4 One-Tap Ready Templates with Visual Layout Thumbnails */}
+        <div className="bg-[#FFF9EC] border border-[#F2A007]/30 rounded-xl p-3 space-y-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
             <Sparkles className="w-3.5 h-3.5 text-[#F2A007]" />
-            রেডি টেমপ্লেট:
-          </span>
-          {HERO_READY_TEMPLATES.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => handleApplyReadyTemplate(tpl.id)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-teal-50 text-slate-800 hover:text-[#0F766E] border border-slate-200 hover:border-teal-300 text-xs font-semibold transition-all cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 text-[#0F766E]" />
-              <span>{tpl.nameBn}</span>
-            </button>
-          ))}
+            <span>রেডি টেমপ্লেট (এক ক্লিকে যোগ করুন):</span>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {HERO_READY_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => handleApplyReadyTemplate(tpl.id)}
+                className="group text-left rounded-xl bg-white hover:bg-teal-50/70 border border-slate-200 hover:border-[#0F766E] p-2.5 transition-all cursor-pointer flex items-center gap-2.5"
+              >
+                {/* Miniature visual thumbnail */}
+                <div className="w-14 h-10 rounded-lg overflow-hidden border border-slate-200 bg-[#0E6B5C] shrink-0 relative">
+                  {tpl.id === 'new_collection' ? (
+                    <div className="w-full h-full grid grid-cols-2">
+                      <div className="bg-[#FAF6F0] flex flex-col justify-center gap-1 p-1">
+                        <span className="h-1 w-4 bg-slate-700 rounded" />
+                        <span className="h-1 w-3 bg-[#0E6B5C] rounded" />
+                      </div>
+                      <img src={heroEditorialImg} alt="" className="w-full h-full object-cover" />
+                    </div>
+                  ) : tpl.id === 'image_only' ? (
+                    <img src={heroEditorialImg} alt="" className="w-full h-full object-cover" />
+                  ) : (
+                    <>
+                      <img src={heroEditorialImg} alt="" className="w-full h-full object-cover opacity-80" />
+                      <div className="absolute inset-0 bg-slate-900/40 flex flex-col justify-center p-1.5 gap-1">
+                        <span
+                          className={`h-1 w-5 rounded ${
+                            tpl.id === 'flash_sale' ? 'bg-[#F2A007]' : 'bg-white'
+                          }`}
+                        />
+                        <span className="h-1 w-3 bg-white/75 rounded" />
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 group-hover:text-[#0F766E] truncate">
+                    {tpl.nameBn}
+                  </div>
+                  <div className="text-[10px] font-medium text-slate-500 truncate">{tpl.tagBn}</div>
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Slide Cards Grid/List */}
@@ -893,12 +977,52 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
       {currentSlide && (
         <div
           className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-slate-900/60 backdrop-blur-xs md:p-5"
-          onClick={() => setSelectedSlideId('')}
+          onClick={attemptCloseSlideModal}
         >
           <div
-            className="w-full md:max-w-6xl bg-[#F8FAFC] rounded-t-2xl md:rounded-2xl border border-slate-200 shadow-2xl h-[92vh] md:max-h-[90vh] flex flex-col overflow-hidden"
+            className="w-full md:max-w-7xl bg-[#F8FAFC] rounded-t-2xl md:rounded-2xl border border-slate-200 shadow-2xl h-[92vh] md:max-h-[90vh] flex flex-col overflow-hidden relative"
             onClick={(e) => e.stopPropagation()}
           >
+            {/* Unsaved Changes Confirmation Guard */}
+            {confirmCloseUnsaved && (
+              <div
+                data-testid="hero-unsaved-close-confirm"
+                className="absolute inset-0 z-40 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+              >
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-sm w-full p-5 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-bold text-slate-900">
+                        সংরক্ষণ না করা পরিবর্তন আছে
+                      </h4>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        আপনি কি সেভ না করেই স্লাইড এডিটর বন্ধ করতে চান? তাহলে সাম্প্রতিক পরিবর্তনগুলো হারিয়ে যাবে।
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCloseUnsaved(false)}
+                      className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      ফিরে যান
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDiscardAndCloseModal}
+                      className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      পরিবর্তন বাদ দিন
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="bg-white px-4 sm:px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="px-2.5 py-1 rounded-lg bg-[#0F766E] text-white text-xs font-bold shrink-0">
@@ -907,6 +1031,11 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
                   {(currentSlide.title || '').trim() || 'স্লাইড সম্পাদনা'}
                 </h3>
+                {isDirty && (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                    অসেভ করা পরিবর্তন
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -923,7 +1052,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedSlideId('')}
+                  onClick={attemptCloseSlideModal}
                   aria-label="বন্ধ করুন"
                   className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
                 >
@@ -1160,7 +1289,75 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                     >
                       স্টোর মিডিয়া
                     </button>
+                    {currentSlide.mobileImage && (
+                      <button
+                        type="button"
+                        data-testid="hero-mobile-image-delete"
+                        onClick={() => updateCurrentSlide({ mobileImage: '' })}
+                        title="মোবাইল ছবি সরান"
+                        aria-label="মোবাইল ছবি সরান"
+                        className="py-1.5 px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold cursor-pointer"
+                      >
+                        মুছুন
+                      </button>
+                    )}
                   </div>
+                </div>
+              </div>
+
+              {/* Per-Device Crop Zoom + Image Alt Text */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                    <span>ডেস্কটপ জুম</span>
+                    <span className="text-[#0F766E]">
+                      {toBanglaNumber((currentSlide.cropZoom || 1).toFixed(2))}×
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={1.8}
+                    step={0.05}
+                    value={currentSlide.cropZoom ?? 1}
+                    onChange={(e) =>
+                      updateCurrentSlide({ cropZoom: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#0F766E] cursor-pointer"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                    <span>মোবাইল জুম</span>
+                    <span className="text-[#0F766E]">
+                      {toBanglaNumber((currentSlide.mobileCropZoom || 1).toFixed(2))}×
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={1.8}
+                    step={0.05}
+                    value={currentSlide.mobileCropZoom ?? 1}
+                    onChange={(e) =>
+                      updateCurrentSlide({ mobileCropZoom: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#0F766E] cursor-pointer"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 pt-1">
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    ছবির বর্ণনা / Alt Text (গুগল ও স্ক্রিন-রিডারের জন্য, ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="text"
+                    value={currentSlide.altText || ''}
+                    onChange={(e) => updateCurrentSlide({ altText: e.target.value })}
+                    placeholder="যেমন: ঈদের পাঞ্জাবি ও শাড়ির নতুন কালেকশন ব্যানার"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white focus:border-[#0F766E] focus:outline-none text-xs text-slate-900"
+                  />
                 </div>
               </div>
 
@@ -1175,7 +1372,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    ছবির মূল অংশে (মুখ বা পণ্য) ফোকাস রাখলে মোবাইলে সেটি কখনো কেটে যাবে না।
+                    ডানপাশের প্রিভিউ ছবিতে ট্যাপ বা টেনে ফোকাস ঠিক করুন — মূল বিষয় মোবাইলেও কেটে যাবে না।
                   </p>
                 </div>
 
@@ -1191,9 +1388,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                   >
                     <Crosshair className="w-3.5 h-3.5" />
                     <span>
-                      {focalPickMode
-                        ? 'ডানপাশের প্রিভিউ ছবিতে ট্যাপ করুন'
-                        : 'প্রিভিউতে ট্যাপ করে ফোকাস ঠিক করুন'}
+                      {focalPickMode ? 'ড্র্যাগ ফোকাস চালু' : 'ফোকাস পিকার চালু করুন'}
                     </span>
                   </button>
                   {(currentFocal.x !== 50 || currentFocal.y !== 50) && (
@@ -1885,13 +2080,13 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
             </div>
           </div>
 
-          {/* RIGHT PANE: Sticky Pixel-Faithful Live Preview (§3 & Addendum S1) */}
-          <div className="lg:col-span-5 lg:sticky lg:top-6 space-y-4">
-            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4">
+          {/* RIGHT PANE: Side-by-Side Live Desktop (16:7) & Mobile (3:4) Previews */}
+          <div className="lg:col-span-5 lg:sticky lg:top-4 space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]" />
-                  <h3 className="text-sm font-bold text-slate-900">লাইভ প্রিভিউ</h3>
+                  <h3 className="text-sm font-bold text-slate-900">পাশাপাশি লাইভ প্রিভিউ</h3>
                   {(() => {
                     const st = getHeroSlideLifecycleStatus(currentSlide);
                     return (
@@ -1904,52 +2099,67 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                   })()}
                 </div>
 
-                {/* ডেস্কটপ / মোবাইল Toggle */}
-                <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewDevice('desktop')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      previewDevice === 'desktop'
-                        ? 'bg-[#0F766E] text-white shadow-xs'
-                        : 'text-slate-700 hover:bg-white'
-                    }`}
-                  >
-                    <Monitor className="w-3.5 h-3.5" />
-                    <span>ডেস্কটপ</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewDevice('mobile')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      previewDevice === 'mobile'
-                        ? 'bg-[#0F766E] text-white shadow-xs'
-                        : 'text-slate-700 hover:bg-white'
-                    }`}
-                  >
-                    <Smartphone className="w-3.5 h-3.5" />
-                    <span>মোবাইল (৩৬০px)</span>
-                  </button>
-                </div>
+                {/* Safe-Zone Guide Toggle */}
+                <button
+                  type="button"
+                  data-testid="hero-safe-zone-toggle"
+                  onClick={() => setShowSafeZoneGuide((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                    showSafeZoneGuide
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-white'
+                  }`}
+                >
+                  <Layout className="w-3.5 h-3.5" />
+                  <span>টেক্সট নিরাপদ জোন</span>
+                </button>
               </div>
 
-              {/* Exact Shared HeroSlideFrame Renderer */}
-              <div className="bg-[#FAF6F0] p-3 rounded-2xl border border-[#EDE7DD]">
-                <HeroSlideFrame
-                  slide={currentSlide}
-                  previewMode={previewDevice}
-                  isFirstSlide={true}
-                  interactiveFocalPicker={focalPickMode}
-                  onPickFocalPoint={(pt) => {
-                    updateCurrentSlide({ focalPoint: pt });
-                    showToast?.(
-                      `ছবির ফোকাস পয়েন্ট (${toBanglaNumber(pt.x)}%, ${toBanglaNumber(
-                        pt.y
-                      )}%) সেট করা হয়েছে।`,
-                      'info'
-                    );
-                  }}
-                />
+              {/* Simultaneous Side-by-Side Desktop + Mobile Frames */}
+              <div
+                data-testid="hero-side-by-side-previews"
+                className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start"
+              >
+                <div className="sm:col-span-7 bg-[#FAF6F0] p-2.5 rounded-xl border border-[#EDE7DD] space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 px-0.5">
+                    <span className="inline-flex items-center gap-1">
+                      <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
+                      ডেস্কটপ (১৬০০×৭০০)
+                    </span>
+                    <span className="text-[10px] text-slate-500 font-medium">ট্যাপ/ড্র্যাগ ফোকাস</span>
+                  </div>
+                  <HeroSlideFrame
+                    slide={currentSlide}
+                    previewMode="desktop"
+                    isFirstSlide={true}
+                    interactiveFocalPicker={focalPickMode}
+                    showSafeZoneGuide={showSafeZoneGuide}
+                    hasBottomDotsOverlay={showDots}
+                    onPickFocalPoint={(pt) => {
+                      updateCurrentSlide({ focalPoint: pt });
+                    }}
+                  />
+                </div>
+
+                <div className="sm:col-span-5 bg-[#FAF6F0] p-2.5 rounded-xl border border-[#EDE7DD] space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 px-0.5">
+                    <span className="inline-flex items-center gap-1">
+                      <Smartphone className="w-3.5 h-3.5 text-[#0F766E]" />
+                      মোবাইল (৯০০×১২০০)
+                    </span>
+                  </div>
+                  <HeroSlideFrame
+                    slide={currentSlide}
+                    previewMode="mobile"
+                    isFirstSlide={true}
+                    interactiveFocalPicker={focalPickMode}
+                    showSafeZoneGuide={showSafeZoneGuide}
+                    hasBottomDotsOverlay={showDots}
+                    onPickFocalPoint={(pt) => {
+                      updateCurrentSlide({ focalPoint: pt });
+                    }}
+                  />
+                </div>
               </div>
 
               {!hasValidOwnerHeroImage(currentSlide) && (
@@ -1961,7 +2171,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
               {/* Preview Footer Metadata */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
                 <span>
-                  ফোকাস পয়েন্ট: {toBanglaNumber(currentFocal.x)}% ×{' '}
+                  ফোকাস: {toBanglaNumber(currentFocal.x)}% ×{' '}
                   {toBanglaNumber(currentFocal.y)}%
                 </span>
                 <span>গন্তব্য: {parsedDestination.displayLabelBn}</span>

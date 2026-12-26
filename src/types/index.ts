@@ -1673,6 +1673,7 @@ export interface WebsiteSettings {
   categoryDisplayStyle?: CategoryDisplayStyle;
   heroTransition?: 'fade' | 'slide' | 'zoom';
   heroRotationSeconds?: number;
+  heroShowDots?: boolean;
   [key: string]: any;
 }
 
@@ -1719,6 +1720,9 @@ export interface HeroBannerItem {
   theme?: string;
   image: string; // Desktop View Image (recommended 1600x700)
   mobileImage?: string; // Mobile View Image (recommended 900x1200)
+  altText?: string; // Optional image alt text for accessibility & SEO
+  cropZoom?: number; // Optional desktop crop zoom (1.0 - 1.8)
+  mobileCropZoom?: number; // Optional mobile crop zoom (1.0 - 1.8)
   mediaType?: 'image' | 'video' | 'youtube'; // Type of background media
   videoUrl?: string; // Direct video file Data URL or MP4/WebM URL
   youtubeUrl?: string; // YouTube video link or ID

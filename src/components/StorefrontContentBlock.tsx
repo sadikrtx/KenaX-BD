@@ -242,6 +242,7 @@ export const StorefrontContentBlock: React.FC<StorefrontContentBlockProps> = Rea
               heroBanners={slides}
               heroTransition={siteSettings.heroTransition}
               heroRotationSeconds={siteSettings.heroRotationSeconds}
+              heroShowDots={Boolean(siteSettings.heroShowDots)}
               categories={categories}
               products={publishedProducts}
               siteName={siteSettings.siteName}
@@ -501,7 +502,7 @@ export const StorefrontContentBlock: React.FC<StorefrontContentBlockProps> = Rea
           Array.isArray(block.whyShopItems) && block.whyShopItems.length > 0
             ? block.whyShopItems
             : DEFAULT_WHY_SHOP_ITEMS;
-        const heading = (block.heading || '').trim() || 'Why Shop at KenaX BD';
+        const heading = (block.heading || '').trim() || 'কেন KenaX BD থেকে কিনবেন';
 
         return (
           <section

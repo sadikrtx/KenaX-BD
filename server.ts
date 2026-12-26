@@ -1721,6 +1721,7 @@ async function startServer() {
   // ==========================================
   app.post("/api/meta/events", async (req, res) => {
     try {
+      const isEnvPreview = checkIsEnvPreview(req);
       const { eventName, eventId, customData, userData, eventSourceUrl, testEventCode } = req.body;
       const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress;
       const clientUserAgent = req.headers['user-agent'];
@@ -1736,6 +1737,7 @@ async function startServer() {
         },
         eventSourceUrl,
         testEventCode,
+        isEnvPreview,
       });
 
       res.json(result);
@@ -1746,6 +1748,7 @@ async function startServer() {
 
   app.post("/api/meta/test-event", async (req, res) => {
     try {
+      const isEnvPreview = checkIsEnvPreview(req);
       const { eventName, eventId, customData, testEventCode } = req.body;
       const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress;
       const clientUserAgent = req.headers['user-agent'];
@@ -1762,6 +1765,7 @@ async function startServer() {
           clientUserAgent,
         },
         testEventCode,
+        isEnvPreview,
       });
 
       res.json(result);
@@ -1780,7 +1784,8 @@ async function startServer() {
   });
 
   app.get("/api/meta/status", (req, res) => {
-    res.json(getMetaConnectionStatus());
+    const isEnvPreview = checkIsEnvPreview(req);
+    res.json(getMetaConnectionStatus(isEnvPreview));
   });
 
   // Meta / Facebook Product Catalog XML Feed (RSS 2.0 / Google Merchant Feed)

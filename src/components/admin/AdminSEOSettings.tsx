@@ -22,9 +22,12 @@ import {
   computeSEOCompleteness,
   evaluateAllKeywords,
   parseKeywordsList,
-  formatRobotsDirective,
   isValidCanonicalUrl,
 } from '../../utils/seo';
+import {
+  getSynchronouslyResolvedMedia,
+  resolveOriginalImageMedia,
+} from '../../lib/firebase';
 
 interface AdminSEOSettingsProps {
   siteSettings: WebsiteSettings;
@@ -82,7 +85,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     currentSeo.canonicalUrl ?? DEFAULT_SEO_SETTINGS.canonicalUrl
   );
 
-  // Card 2: সোশ্যাল শেয়ার (ONE share/OG image for the whole store)
+  // Card 2: ফেসবুকে শেয়ার (ONE share/OG image for the whole store)
   const [ogTitle, setOgTitle] = useState<string>(
     currentSeo.ogTitle ?? DEFAULT_SEO_SETTINGS.ogTitle
   );
@@ -92,37 +95,22 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
   const [ogImage, setOgImage] = useState<string>(
     currentSeo.ogImage ?? DEFAULT_SEO_SETTINGS.ogImage
   );
-  const [ogType, setOgType] = useState<string>(
-    currentSeo.ogType || DEFAULT_SEO_SETTINGS.ogType || 'website'
-  );
-  const [ogUrl, setOgUrl] = useState<string>(
-    currentSeo.ogUrl || currentSeo.canonicalUrl || DEFAULT_SEO_SETTINGS.ogUrl
-  );
-  const [ogSiteName, setOgSiteName] = useState<string>(
-    currentSeo.ogSiteName || DEFAULT_SEO_SETTINGS.ogSiteName || 'KenaX BD'
-  );
-  const [ogLocale, setOgLocale] = useState<string>(
-    currentSeo.ogLocale || DEFAULT_SEO_SETTINGS.ogLocale || 'bn_BD'
-  );
-  const [ogImageAlt, setOgImageAlt] = useState<string>(
-    currentSeo.ogImageAlt || DEFAULT_SEO_SETTINGS.ogImageAlt || 'KenaX BD Logo'
-  );
 
-  const [twitterCard, setTwitterCard] = useState<string>(
-    currentSeo.twitterCard || DEFAULT_SEO_SETTINGS.twitterCard || 'summary_large_image'
-  );
-  const [twitterTitle, setTwitterTitle] = useState<string>(currentSeo.twitterTitle ?? '');
-  const [twitterDescription, setTwitterDescription] = useState<string>(
-    currentSeo.twitterDescription ?? ''
-  );
-  const [twitterImage, setTwitterImage] = useState<string>(currentSeo.twitterImage ?? '');
-
-  // Card 4: যাচাই ও ইনডেক্সিং
+  // Card 3: গুগল যাচাই ও সার্চ দৃশ্যমানতা
   const [robotsIndex, setRobotsIndex] = useState<boolean>(currentSeo.robotsIndex !== false);
   const [robotsFollow, setRobotsFollow] = useState<boolean>(currentSeo.robotsFollow !== false);
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [savedTick, setSavedTick] = useState<boolean>(false);
+  const [showChecklistDetails, setShowChecklistDetails] = useState<boolean>(false);
+  const [resolvedOgImageUrl, setResolvedOgImageUrl] = useState<string>(() => {
+    const raw = (currentSeo.ogImage || '').trim();
+    if (!raw) return DEFAULT_SEO_SETTINGS.ogImage;
+    if (raw.startsWith('media://')) {
+      return getSynchronouslyResolvedMedia(raw) || DEFAULT_SEO_SETTINGS.ogImage;
+    }
+    return raw;
+  });
 
   const ogFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -135,15 +123,6 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     setOgTitle(currentSeo.ogTitle ?? DEFAULT_SEO_SETTINGS.ogTitle);
     setOgDescription(currentSeo.ogDescription ?? DEFAULT_SEO_SETTINGS.ogDescription);
     setOgImage(currentSeo.ogImage ?? DEFAULT_SEO_SETTINGS.ogImage);
-    setOgType(currentSeo.ogType || DEFAULT_SEO_SETTINGS.ogType || 'website');
-    setOgUrl(currentSeo.ogUrl || currentSeo.canonicalUrl || DEFAULT_SEO_SETTINGS.ogUrl);
-    setOgSiteName(currentSeo.ogSiteName || DEFAULT_SEO_SETTINGS.ogSiteName || 'KenaX BD');
-    setOgLocale(currentSeo.ogLocale || DEFAULT_SEO_SETTINGS.ogLocale || 'bn_BD');
-    setOgImageAlt(currentSeo.ogImageAlt || DEFAULT_SEO_SETTINGS.ogImageAlt || 'KenaX BD Logo');
-    setTwitterCard(currentSeo.twitterCard || DEFAULT_SEO_SETTINGS.twitterCard || 'summary_large_image');
-    setTwitterTitle(currentSeo.twitterTitle ?? '');
-    setTwitterDescription(currentSeo.twitterDescription ?? '');
-    setTwitterImage(currentSeo.twitterImage ?? '');
     setRobotsIndex(currentSeo.robotsIndex !== false);
     setRobotsFollow(currentSeo.robotsFollow !== false);
   };
@@ -160,25 +139,33 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     DEFAULT_SEO_SETTINGS.googleSiteVerification ||
     '';
   const hasGoogleVerification = Boolean(storedVerificationValue.trim().length > 0);
+  const derivedSiteName =
+    (siteSettings.siteNameEn || siteSettings.siteName || 'KenaX BD').trim() || 'KenaX BD';
+  const derivedCanonical =
+    canonicalUrl.trim() || DEFAULT_SEO_SETTINGS.canonicalUrl;
+  const derivedOgTitle = ogTitle.trim() || metaTitle.trim() || DEFAULT_SEO_SETTINGS.ogTitle;
+  const derivedOgDescription =
+    ogDescription.trim() || metaDescription.trim() || DEFAULT_SEO_SETTINGS.ogDescription;
+  const derivedOgImage = ogImage.trim() || DEFAULT_SEO_SETTINGS.ogImage;
 
   const draftSeoObject: SEOSettings = useMemo(
     () => ({
       metaTitle: metaTitle.trim(),
       metaDescription: metaDescription.trim(),
       metaKeywords: keywords.join(', '),
-      canonicalUrl: canonicalUrl.trim(),
-      ogTitle: ogTitle.trim(),
-      ogDescription: ogDescription.trim(),
-      ogImage: ogImage.trim(),
-      ogType,
-      ogUrl: ogUrl.trim(),
-      ogSiteName: ogSiteName.trim(),
-      ogLocale: ogLocale.trim(),
-      ogImageAlt: ogImageAlt.trim(),
-      twitterCard,
-      twitterTitle: twitterTitle.trim(),
-      twitterDescription: twitterDescription.trim(),
-      twitterImage: twitterImage.trim(),
+      canonicalUrl: derivedCanonical,
+      ogTitle: derivedOgTitle,
+      ogDescription: derivedOgDescription,
+      ogImage: derivedOgImage,
+      ogType: currentSeo.ogType || DEFAULT_SEO_SETTINGS.ogType || 'website',
+      ogUrl: derivedCanonical,
+      ogSiteName: derivedSiteName,
+      ogLocale: currentSeo.ogLocale || DEFAULT_SEO_SETTINGS.ogLocale || 'bn_BD',
+      ogImageAlt: `${derivedSiteName} Logo`,
+      twitterCard: currentSeo.twitterCard || DEFAULT_SEO_SETTINGS.twitterCard || 'summary_large_image',
+      twitterTitle: derivedOgTitle,
+      twitterDescription: derivedOgDescription,
+      twitterImage: derivedOgImage,
       googleSiteVerification: storedVerificationValue,
       robotsIndex,
       robotsFollow,
@@ -187,31 +174,53 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
       metaTitle,
       metaDescription,
       keywords,
-      canonicalUrl,
-      ogTitle,
-      ogDescription,
-      ogImage,
-      ogType,
-      ogUrl,
-      ogSiteName,
-      ogLocale,
-      ogImageAlt,
-      twitterCard,
-      twitterTitle,
-      twitterDescription,
-      twitterImage,
+      derivedCanonical,
+      derivedOgTitle,
+      derivedOgDescription,
+      derivedOgImage,
+      currentSeo.ogType,
+      currentSeo.ogLocale,
+      currentSeo.twitterCard,
+      derivedSiteName,
       storedVerificationValue,
       robotsIndex,
       robotsFollow,
     ]
   );
 
-  // §7 Completeness as a small percent ring only (no prose)
+  // Bangla checklist items instead of technical percentage donut
   const completeness = useMemo(() => computeSEOCompleteness(draftSeoObject), [draftSeoObject]);
-  const completenessPercent = useMemo(() => {
-    if (completeness.total <= 0) return 100;
-    return Math.round((completeness.completed / completeness.total) * 100);
-  }, [completeness.completed, completeness.total]);
+  const banglaChecklist = useMemo(
+    () => [
+      {
+        label: 'দোকানের শিরোনাম সেট করা আছে',
+        done: metaTitle.trim().length > 0 && metaTitle.trim().length <= 60,
+      },
+      {
+        label: 'গুগলের বর্ণনা সেট করা আছে',
+        done: metaDescription.trim().length > 0 && metaDescription.trim().length <= 160,
+      },
+      {
+        label: 'সার্চ কীওয়ার্ড দেওয়া আছে',
+        done: keywords.length > 0,
+      },
+      {
+        label: 'শেয়ার করার ছবি সেট করা আছে',
+        done:
+          derivedOgImage.length > 0 &&
+          !derivedOgImage.includes('images.unsplash.com'),
+      },
+      {
+        label: 'গুগল সার্চে দেখানো চালু আছে',
+        done: robotsIndex,
+      },
+    ],
+    [metaTitle, metaDescription, keywords.length, derivedOgImage, robotsIndex]
+  );
+  const completedChecksCount = useMemo(
+    () => banglaChecklist.filter((i) => i.done).length,
+    [banglaChecklist]
+  );
 
   // Per-chip keyword evaluation against live metaTitle and metaDescription
   const keywordEvaluations = useMemo(
@@ -265,6 +274,35 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
     siteSettings.customLogo && !siteSettings.customLogo.includes('images.unsplash.com')
       ? siteSettings.customLogo
       : DEFAULT_SEO_SETTINGS.ogImage;
+
+  useEffect(() => {
+    let active = true;
+    const raw = ogImage.trim() || storeProfileAsset || DEFAULT_SEO_SETTINGS.ogImage;
+    if (!raw) {
+      setResolvedOgImageUrl(DEFAULT_SEO_SETTINGS.ogImage);
+      return;
+    }
+    if (!raw.startsWith('media://')) {
+      setResolvedOgImageUrl(raw);
+      return;
+    }
+    const sync = getSynchronouslyResolvedMedia(raw);
+    if (sync) {
+      setResolvedOgImageUrl(sync);
+      return;
+    }
+    resolveOriginalImageMedia(raw)
+      .then((resolved) => {
+        if (!active) return;
+        setResolvedOgImageUrl(resolved || DEFAULT_SEO_SETTINGS.ogImage);
+      })
+      .catch(() => {
+        if (active) setResolvedOgImageUrl(DEFAULT_SEO_SETTINGS.ogImage);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ogImage, storeProfileAsset]);
 
   const handleUseStoreProfileImage = () => {
     setOgImage(storeProfileAsset);
@@ -330,95 +368,82 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
 
   const previewOgTitle = ogTitle.trim() || previewTitle;
   const previewOgDescription = ogDescription.trim() || previewDescription;
-  const previewOgImage = ogImage.trim() || DEFAULT_SEO_SETTINGS.ogImage;
-  const previewOgUrl = ogUrl.trim() || previewCanonical;
-
-  const previewTwitterTitle = twitterTitle.trim() || previewOgTitle;
-  const previewTwitterDescription = twitterDescription.trim() || previewOgDescription;
-  const previewTwitterImage = twitterImage.trim() || previewOgImage;
+  const previewOgImage = resolvedOgImageUrl || DEFAULT_SEO_SETTINGS.ogImage;
 
   const previewHostname = useMemo(() => {
     try {
-      return new URL(previewOgUrl).hostname;
+      return new URL(previewCanonical).hostname;
     } catch {
       return 'gen-lang-client-0077501500.web.app';
     }
-  }, [previewOgUrl]);
-
-  const donutRadius = 18;
-  const donutCircumference = 2 * Math.PI * donutRadius;
-  const donutProgress = completenessPercent / 100;
-  const donutDashoffset = donutCircumference * (1 - donutProgress);
-
-  const robotsDirectiveString = formatRobotsDirective(robotsIndex, robotsFollow);
+  }, [previewCanonical]);
 
   return (
     <div className="space-y-5 pb-24">
-      {/* Top Bar: Title + Small Percent Ring Only + Edit Button */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
-            <Globe className="w-5 h-5" />
-          </div>
-          <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-            SEO ও শেয়ার
-          </h2>
+      {/* Top Bar: Plain Bangla Title + Checklist Pill + Edit Button */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+              <Globe className="w-5 h-5" />
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+              গুগল ও শেয়ার
+            </h2>
 
-          {/* §7 Completeness as a small percent ring only (no prose) */}
-          <div
-            data-testid="seo-completeness-ring"
-            className="relative inline-flex items-center justify-center w-11 h-11 shrink-0"
-            title={completeness.items
-              .map((i) => `${i.passed ? '✓' : '✗'} ${i.label}`)
-              .join('\n')}
-          >
-            <svg className="w-11 h-11 -rotate-90" viewBox="0 0 44 44">
-              <circle
-                cx="22"
-                cy="22"
-                r={donutRadius}
-                fill="none"
-                className="stroke-slate-200 dark:stroke-slate-700"
-                strokeWidth="4"
-              />
-              <circle
-                cx="22"
-                cy="22"
-                r={donutRadius}
-                fill="none"
-                className={
-                  completenessPercent === 100
-                    ? 'stroke-[#0F766E] dark:stroke-teal-400'
-                    : 'stroke-[#F2A007] dark:stroke-amber-400'
-                }
-                strokeWidth="4"
-                strokeLinecap="round"
-                strokeDasharray={donutCircumference}
-                strokeDashoffset={donutDashoffset}
-              />
-            </svg>
-            <span className="absolute text-[10px] font-extrabold text-slate-900 dark:text-white">
-              {toBanglaDigits(completenessPercent)}%
-            </span>
+            <button
+              type="button"
+              data-testid="seo-completeness-checklist"
+              onClick={() => setShowChecklistDetails((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                completedChecksCount === banglaChecklist.length
+                  ? 'bg-emerald-50 text-[#0F766E] border-emerald-200'
+                  : 'bg-[#FFF9EC] text-amber-800 border-amber-200'
+              }`}
+              title={completeness.items.map((i) => `${i.passed ? '✓' : '✗'} ${i.label}`).join('\n')}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                চেকলিস্ট: {toBanglaDigits(completedChecksCount)}/{toBanglaDigits(banglaChecklist.length)} সম্পন্ন
+              </span>
+            </button>
+
+            {savedTick && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                সংরক্ষিত ✓
+              </span>
+            )}
           </div>
 
-          {savedTick && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
-              সংরক্ষিত ✓
-            </span>
+          {canEdit && !isEditing && (
+            <button
+              type="button"
+              data-testid="seo-edit-btn"
+              onClick={handleStartEdit}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>সম্পাদনা</span>
+            </button>
           )}
         </div>
 
-        {canEdit && !isEditing && (
-          <button
-            type="button"
-            data-testid="seo-edit-btn"
-            onClick={handleStartEdit}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>সম্পাদনা</span>
-          </button>
+        {showChecklistDetails && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2">
+            {banglaChecklist.map((item) => (
+              <span
+                key={item.label}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                  item.done
+                    ? 'bg-emerald-50/80 text-[#0F766E] border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}
+              >
+                <span>{item.done ? '✓' : '•'}</span>
+                <span>{item.label}</span>
+              </span>
+            ))}
+          </div>
         )}
       </div>
 
@@ -426,35 +451,37 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
       {!isEditing ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Summary Card 1: গুগল সার্চ */}
+            {/* Summary Card 1: গুগলে যেভাবে দেখাবে */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
               <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                 <Search className="w-4 h-4 text-[#0F766E]" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">গুগল সার্চ</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  গুগলে যেভাবে দেখাবে
+                </h3>
               </div>
 
               <div className="space-y-2.5 text-xs">
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-slate-500 font-semibold">মেটা টাইটেল</span>
+                  <span className="text-slate-500 font-semibold">গুগলে শিরোনাম</span>
                   <span className="font-bold text-slate-900 dark:text-white break-words">
                     {previewTitle}
                   </span>
                 </div>
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-slate-500 font-semibold">মেটা বর্ণনা</span>
+                  <span className="text-slate-500 font-semibold">গুগলে বিবরণ</span>
                   <span className="text-slate-700 dark:text-slate-300 break-words">
                     {previewDescription}
                   </span>
                 </div>
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-slate-500 font-semibold">ক্যানোনিকাল URL</span>
+                  <span className="text-slate-500 font-semibold">ওয়েবসাইটের মূল লিংক</span>
                   <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
                     {previewCanonical}
                   </span>
                 </div>
                 <div className="flex flex-col gap-1">
                   <span className="text-slate-500 font-semibold">
-                    কীওয়ার্ড ({toBanglaDigits(keywords.length)})
+                    সার্চ শব্দ ({toBanglaDigits(keywords.length)})
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     {keywords.map((kw) => (
@@ -470,11 +497,13 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
               </div>
             </div>
 
-            {/* Summary Card 2: সোশ্যাল শেয়ার ও OG ছবি */}
+            {/* Summary Card 2: ফেসবুকে শেয়ার করলে যেভাবে দেখাবে */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
               <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                 <Share2 className="w-4 h-4 text-[#0F766E]" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">সোশ্যাল শেয়ার</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  ফেসবুকে শেয়ার করলে যেভাবে দেখাবে
+                </h3>
               </div>
 
               <div className="flex items-start gap-3">
@@ -482,7 +511,12 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                   {previewOgImage ? (
                     <img
                       src={previewOgImage}
-                      alt={ogImageAlt || 'OG'}
+                      alt={derivedSiteName}
+                      onError={(e) => {
+                        if (e.currentTarget.src !== DEFAULT_SEO_SETTINGS.ogImage) {
+                          e.currentTarget.src = DEFAULT_SEO_SETTINGS.ogImage;
+                        }
+                      }}
                       className="w-full h-full object-contain"
                     />
                   ) : (
@@ -496,28 +530,22 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                   <div className="text-slate-600 dark:text-slate-400 line-clamp-2">
                     {previewOgDescription}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
-                      {ogType}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
-                      {ogLocale}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
-                      {twitterCard}
-                    </span>
-                  </div>
                 </div>
               </div>
 
-              {/* Technical status chips */}
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 text-[#0F766E] border border-teal-200 font-bold">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   {hasGoogleVerification ? 'গুগল যাচাই সংযুক্ত ✓' : 'গুগল যাচাই নেই'}
                 </span>
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-mono font-bold">
-                  robots: {robotsDirectiveString}
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border ${
+                    robotsIndex
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  {robotsIndex ? 'গুগল সার্চে দেখানো চালু' : 'গুগল সার্চে লুকানো'}
                 </span>
               </div>
             </div>
@@ -533,7 +561,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">শেয়ার প্রিভিউ</h3>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* 1. Google Search Result Preview */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 flex flex-col justify-between space-y-2">
                 <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-1.5 border-b border-slate-200/80 dark:border-slate-800">
@@ -546,7 +574,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate">
-                        {ogSiteName || 'KenaX BD'}
+                        {derivedSiteName}
                       </div>
                       <div className="text-[10px] text-slate-500 font-mono truncate">
                         {previewCanonical}
@@ -565,14 +593,19 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
               {/* 2. Facebook / WhatsApp Share Card Preview */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 flex flex-col space-y-2">
                 <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-1.5 border-b border-slate-200/80 dark:border-slate-800">
-                  ফেসবুক / হোয়াটসঅ্যাপ
+                  ফেসবুক ও হোয়াটসঅ্যাপ
                 </div>
                 <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-1 flex flex-col">
-                  <div className="h-32 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
+                  <div className="h-36 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
                     {previewOgImage ? (
                       <img
                         src={previewOgImage}
-                        alt={ogImageAlt || 'OG Preview'}
+                        alt={derivedSiteName}
+                        onError={(e) => {
+                          if (e.currentTarget.src !== DEFAULT_SEO_SETTINGS.ogImage) {
+                            e.currentTarget.src = DEFAULT_SEO_SETTINGS.ogImage;
+                          }
+                        }}
                         className="w-full h-full object-contain"
                       />
                     ) : (
@@ -592,56 +625,27 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                   </div>
                 </div>
               </div>
-
-              {/* 3. Twitter / X Card Preview */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 flex flex-col space-y-2">
-                <div className="text-xs font-bold text-slate-700 dark:text-slate-300 pb-1.5 border-b border-slate-200/80 dark:border-slate-800">
-                  টুইটার / X
-                </div>
-                <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-1 flex flex-col">
-                  <div className="h-32 bg-[#FFF9EC] dark:bg-slate-800 flex items-center justify-center overflow-hidden">
-                    {previewTwitterImage ? (
-                      <img
-                        src={previewTwitterImage}
-                        alt={ogImageAlt || 'Twitter Preview'}
-                        className="w-full h-full object-contain"
-                      />
-                    ) : (
-                      <ImageIcon className="w-6 h-6 text-slate-400" />
-                    )}
-                  </div>
-                  <div className="p-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-0.5">
-                    <div className="text-[10px] font-mono text-slate-500 truncate">
-                      {previewHostname}
-                    </div>
-                    <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
-                      {previewTwitterTitle}
-                    </div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
-                      {previewTwitterDescription}
-                    </div>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
         </div>
       ) : (
         /* EDIT MODE (Unlocked when "সম্পাদনা" is tapped) */
         <form onSubmit={handleSave} className="space-y-5">
-          {/* CARD 1: গুগল সার্চ */}
+          {/* CARD 1: গুগলে যেভাবে দেখাবে */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
             <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
               <Search className="w-4 h-4 text-[#0F766E]" />
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">গুগল সার্চ</h3>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                গুগলে যেভাবে দেখাবে
+              </h3>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* মেটা টাইটেল */}
+              {/* গুগল শিরোনাম */}
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    মেটা টাইটেল
+                    গুগলে শিরোনাম
                   </label>
                   <span className={`text-xs font-mono ${getTitleCounterClass(metaTitle.length)}`}>
                     {toBanglaDigits(metaTitle.length)} / {toBanglaDigits(60)}
@@ -659,16 +663,16 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 />
                 {metaTitle.length > 60 && (
                   <p className="text-xs text-rose-600 font-medium mt-1">
-                    মেটা টাইটেল ৬০ অক্ষরের বেশি হয়েছে
+                    শিরোনাম ৬০ অক্ষরের বেশি হয়েছে
                   </p>
                 )}
               </div>
 
-              {/* ক্যানোনিকাল URL */}
+              {/* ওয়েবসাইটের মূল লিংক */}
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    ক্যানোনিকাল URL
+                    ওয়েবসাইটের মূল লিংক
                   </label>
                 </div>
                 <input
@@ -683,16 +687,16 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 />
                 {canonicalUrl.trim() && !isValidCanonicalUrl(canonicalUrl) && (
                   <p className="text-xs text-rose-600 font-medium mt-1">
-                    সঠিক https:// ক্যানোনিকাল URL দিন
+                    সঠিক https:// ওয়েবসাইট লিংক দিন
                   </p>
                 )}
               </div>
 
-              {/* মেটা বর্ণনা */}
+              {/* গুগল বিবরণ */}
               <div className="lg:col-span-2">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    মেটা বর্ণনা
+                    গুগলে বিবরণ
                   </label>
                   <span
                     className={`text-xs font-mono ${getDescCounterClass(metaDescription.length)}`}
@@ -712,16 +716,16 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 />
                 {metaDescription.length > 160 && (
                   <p className="text-xs text-rose-600 font-medium mt-1">
-                    মেটা বর্ণনা ১৬০ অক্ষরের বেশি হয়েছে
+                    বিবরণ ১৬০ অক্ষরের বেশি হয়েছে
                   </p>
                 )}
               </div>
 
-              {/* কীওয়ার্ড */}
+              {/* সার্চ শব্দ */}
               <div className="lg:col-span-2 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    কীওয়ার্ড
+                    সার্চ শব্দ (কীওয়ার্ড)
                   </label>
                   <span className="text-xs text-slate-500 font-medium">
                     {toBanglaDigits(keywords.length)}টি
@@ -734,7 +738,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                     value={keywordInput}
                     onChange={(e) => setKeywordInput(e.target.value)}
                     onKeyDown={handleKeywordKeyDown}
-                    placeholder="নতুন কীওয়ার্ড..."
+                    placeholder="নতুন সার্চ শব্দ লিখুন..."
                     className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                   />
                   <button
@@ -794,17 +798,19 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
             </div>
           </div>
 
-          {/* CARD 2: সোশ্যাল শেয়ার */}
+          {/* CARD 2: ফেসবুকে শেয়ার করলে যেভাবে দেখাবে */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-5">
             <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
               <Share2 className="w-4 h-4 text-[#0F766E]" />
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">সোশ্যাল শেয়ার</h3>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                ফেসবুকে শেয়ার করলে যেভাবে দেখাবে
+              </h3>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  OG টাইটেল
+                  শেয়ার শিরোনাম
                 </label>
                 <input
                   type="text"
@@ -816,23 +822,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  OG টাইপ
-                </label>
-                <select
-                  value={ogType}
-                  onChange={(e) => setOgType(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                >
-                  <option value="website">website</option>
-                  <option value="product">product</option>
-                  <option value="article">article</option>
-                  <option value="store">store</option>
-                </select>
-              </div>
-
-              <div className="lg:col-span-2">
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  OG বর্ণনা
+                  শেয়ার বর্ণনা
                 </label>
                 <textarea
                   rows={2}
@@ -842,17 +832,22 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 />
               </div>
 
-              {/* ONE Share / OG Image for the whole store (§7, §8) */}
-              <div className="lg:col-span-2 space-y-2">
+              {/* ONE Share / OG Image for the whole store */}
+              <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  OG ছবি
+                  শেয়ার ছবি
                 </label>
                 <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 p-3 rounded-xl bg-[#FFF9EC]/60 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
-                  <div className="w-20 h-14 rounded-lg overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                    {ogImage ? (
+                  <div className="w-24 h-16 rounded-lg overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                    {previewOgImage ? (
                       <img
-                        src={ogImage}
-                        alt={ogImageAlt || 'OG Image'}
+                        src={previewOgImage}
+                        alt={derivedSiteName}
+                        onError={(e) => {
+                          if (e.currentTarget.src !== DEFAULT_SEO_SETTINGS.ogImage) {
+                            e.currentTarget.src = DEFAULT_SEO_SETTINGS.ogImage;
+                          }
+                        }}
                         className="w-full h-full object-contain"
                       />
                     ) : (
@@ -888,7 +883,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                         onClick={handleUseStoreProfileImage}
                         className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
                       >
-                        স্টোর লোগো
+                        স্টোর লোগো ব্যবহার করুন
                       </button>
                     </div>
                   </div>
@@ -899,119 +894,15 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                   </p>
                 )}
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  og:url
-                </label>
-                <input
-                  type="url"
-                  value={ogUrl}
-                  onChange={(e) => setOgUrl(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  og:site_name
-                </label>
-                <input
-                  type="text"
-                  value={ogSiteName}
-                  onChange={(e) => setOgSiteName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  og:locale
-                </label>
-                <input
-                  type="text"
-                  value={ogLocale}
-                  onChange={(e) => setOgLocale(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  og:image:alt
-                </label>
-                <input
-                  type="text"
-                  value={ogImageAlt}
-                  onChange={(e) => setOgImageAlt(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-              </div>
-            </div>
-
-            {/* Twitter Card Fields */}
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  Twitter Card টাইপ
-                </label>
-                <select
-                  value={twitterCard}
-                  onChange={(e) => setTwitterCard(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                >
-                  <option value="summary_large_image">summary_large_image</option>
-                  <option value="summary">summary</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  twitter:title
-                </label>
-                <input
-                  type="text"
-                  value={twitterTitle}
-                  onChange={(e) => setTwitterTitle(e.target.value)}
-                  placeholder={previewOgTitle}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  twitter:description
-                </label>
-                <input
-                  type="text"
-                  value={twitterDescription}
-                  onChange={(e) => setTwitterDescription(e.target.value)}
-                  placeholder={previewOgDescription}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  twitter:image
-                </label>
-                <input
-                  type="text"
-                  value={twitterImage}
-                  onChange={(e) => setTwitterImage(e.target.value)}
-                  placeholder={previewOgImage}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
-              </div>
             </div>
           </div>
 
-          {/* CARD 3: যাচাই ও ইনডেক্সিং */}
+          {/* CARD 3: গুগল যাচাই ও সার্চ দৃশ্যমানতা */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
             <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
               <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                যাচাই ও ইনডেক্সিং
+                গুগল যাচাই ও সার্চ দৃশ্যমানতা
               </h3>
             </div>
 
@@ -1019,7 +910,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
               {/* Google Verification Status */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-950 flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  গুগল যাচাই ট্যাগ
+                  গুগল যাচাই
                 </span>
                 {hasGoogleVerification ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-300 border border-[#0F766E]/25 text-xs font-bold">
@@ -1033,10 +924,10 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 )}
               </div>
 
-              {/* robots index switch */}
+              {/* গুগল সার্চে দেখান */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-950 flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  সার্চ ইনডেক্স (index)
+                  গুগল সার্চে দেখান
                 </span>
                 <button
                   type="button"
@@ -1055,10 +946,10 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 </button>
               </div>
 
-              {/* robots follow switch */}
+              {/* পেজের লিংক অনুসরণ */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-950 flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  লিংক অনুসরণ (follow)
+                  পেজের লিংক অনুসরণ
                 </span>
                 <button
                   type="button"
@@ -1081,7 +972,7 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
             {!robotsIndex && (
               <div className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 text-xs font-semibold">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>noindex চালু থাকলে গুগল সার্চে স্টোর দেখা যাবে না</span>
+                <span>এটি বন্ধ থাকলে গুগল সার্চে স্টোর দেখা যাবে না</span>
               </div>
             )}
           </div>
@@ -1101,7 +992,12 @@ export const AdminSEOSettings: React.FC<AdminSEOSettingsProps> = ({
                 {previewOgImage ? (
                   <img
                     src={previewOgImage}
-                    alt={ogImageAlt || 'OG Preview'}
+                    alt={derivedSiteName}
+                    onError={(e) => {
+                      if (e.currentTarget.src !== DEFAULT_SEO_SETTINGS.ogImage) {
+                        e.currentTarget.src = DEFAULT_SEO_SETTINGS.ogImage;
+                      }
+                    }}
                     className="w-full h-full object-contain"
                   />
                 ) : (

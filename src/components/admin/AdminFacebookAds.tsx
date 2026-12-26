@@ -40,6 +40,7 @@ import {
   subscribeToEventLogs,
   clearEventLogs,
   sendManualTestEvent,
+  resolveSingleMetaPixelId,
   type TrackedEventLog,
 } from '../../utils/pixelTracker.ts';
 import { getRecordedCampaignVisits } from '../../utils/attribution.ts';
@@ -466,6 +467,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   onUpdateSettings,
   products,
   orders,
+  currentRole,
   onRecordAudit,
   onNavigateToIntegration,
 }) => {
@@ -503,15 +505,21 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     } catch {}
   };
 
-  // Saved Meta settings from siteSettings
+  // Role gate: only Admin / Super Admin can view full Pixel ID, edit, or disconnect Meta settings
+  const canManageMeta = !currentRole || currentRole === 'super_admin' || currentRole === 'admin';
+  const maskPixelId = (id: string) =>
+    id.length > 4 ? `${'•'.repeat(Math.min(12, Math.max(4, id.length - 4)))}${id.slice(-4)}` : '••••';
+
+  // Saved Meta settings from siteSettings (single pixel rule: migrates retired ID & ignores additionalPixelIds)
   const savedMeta: MetaPixelSettings = useMemo(() => {
     const raw = siteSettings.advertiserSettings?.meta;
+    const canonicalPixelId = resolveSingleMetaPixelId(raw?.pixelId);
     return {
       enabled: raw?.enabled ?? true,
-      pixelId: raw?.pixelId ?? '',
-      additionalPixelIds: raw?.additionalPixelIds ?? [],
+      pixelId: canonicalPixelId,
+      additionalPixelIds: [],
       testEventCode: raw?.testEventCode ?? '',
-      datasetId: raw?.datasetId ?? '',
+      datasetId: raw?.datasetId || canonicalPixelId,
       domainVerification: raw?.domainVerification ?? '',
       enableAdvancedMatching: raw?.enableAdvancedMatching ?? true,
       events: {
@@ -548,6 +556,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   // Sync masked vault status from Integration Hub
   useEffect(() => {
     let active = true;
+    if (!canManageMeta) return;
     const loadVaultMeta = async () => {
       try {
         const res = await fetchIntegrationsSummary();
@@ -874,7 +883,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
 
   // Smart Save handler
   const handleSave = async () => {
-    if (!isDirty || isSaving) return;
+    if (!canManageMeta || !isDirty || isSaving) return;
 
     if (!draftPixelIsEmpty && !draftPixelIsValid) {
       showNotice(
@@ -979,6 +988,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   // Safe Owner Disconnect (Section 1e — double confirmation)
   const [disconnectStep, setDisconnectStep] = useState<0 | 1 | 2>(0);
   const handleConfirmDisconnect = async () => {
+    if (!canManageMeta) return;
     setIsSaving(true);
     try {
       const clearedMeta: MetaPixelSettings = {
@@ -1675,22 +1685,42 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
           <div className="space-y-3">
             {/* STEP 1: ১. Pixel ID বসান */}
             <div className="rounded-xl border border-slate-200 overflow-hidden">
-              {activeStep !== 1 && savedPixelValid ? (
+              {!canManageMeta || (activeStep !== 1 && savedPixelValid) ? (
                 <div className="flex items-center justify-between gap-3 bg-emerald-50/50 px-4 py-3">
-                  <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900 flex-wrap">
+                    {canManageMeta ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                    ) : (
+                      <Lock className="h-4 w-4 shrink-0 text-slate-600" />
+                    )}
                     <span>
                       {t('১. Pixel ID বসান', '1. Enter Pixel ID')} —{' '}
-                      <span className="font-mono">{savedPixelTrimmed}</span>
+                      <span className="font-mono" data-testid="meta-pixel-masked">
+                        {savedPixelValid ? maskPixelId(savedPixelTrimmed) : t('সংরক্ষিত নয়', 'Not set')}
+                      </span>
                     </span>
+                    {savedPixelValid && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10.5px] font-bold">
+                        {t('সেট আছে', 'Set')}
+                      </span>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveStep(1)}
-                    className="min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
-                  >
-                    {t('পরিবর্তন', 'Edit')}
-                  </button>
+                  {canManageMeta ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftMeta(savedMeta);
+                        setActiveStep(1);
+                      }}
+                      className="min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
+                    >
+                      {t('পরিবর্তন', 'Edit')}
+                    </button>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-500">
+                      {t('শুধু অ্যাডমিন', 'Admin only')}
+                    </span>
+                  )}
                 </div>
               ) : (
                 <div className="p-4 space-y-3 bg-white">
@@ -1760,8 +1790,20 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                     </p>
                   </div>
 
-                  {draftPixelIsValid && (
-                    <div className="flex justify-end pt-1">
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    {savedPixelValid && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftMeta(savedMeta);
+                          setActiveStep(savedHasToken ? 3 : 2);
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {t('বাতিল', 'Cancel')}
+                      </button>
+                    )}
+                    {draftPixelIsValid && (
                       <button
                         type="button"
                         onClick={() => setActiveStep(2)}
@@ -1770,15 +1812,28 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                         <span>{t('পরবর্তী ধাপ: CAPI টোকেন', 'Next step: CAPI Token')}</span>
                         <ChevronRight className="h-4 w-4" />
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
             </div>
 
             {/* STEP 2: ২. CAPI টোকেন দিন */}
             <div className="rounded-xl border border-slate-200 overflow-hidden">
-              {!savedPixelValid && !draftPixelIsValid ? (
+              {!canManageMeta ? (
+                <div className="flex items-center justify-between gap-3 bg-slate-50 px-4 py-3 text-slate-600">
+                  <div className="flex items-center gap-2.5 text-sm font-medium flex-wrap">
+                    <Lock className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span>{t('২. CAPI টোকেন দিন', '2. Add CAPI Token')}</span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[10.5px] font-bold">
+                      {t('আবশ্যক', 'Required')}
+                    </span>
+                  </div>
+                  <span className="text-xs text-slate-500">
+                    {t('শুধু অ্যাডমিন', 'Admin only')}
+                  </span>
+                </div>
+              ) : !savedPixelValid && !draftPixelIsValid ? (
                 <div className="flex items-center justify-between gap-3 bg-slate-50 px-4 py-3 text-slate-500">
                   <div className="flex items-center gap-2.5 text-sm font-medium flex-wrap">
                     <Lock className="h-4 w-4 shrink-0 text-slate-400" />
@@ -1799,12 +1854,15 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                       {t('২. CAPI টোকেন দিন — টোকেন সংযুক্ত আছে', '2. Add CAPI Token — Connected')}
                     </span>
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10.5px] font-bold">
-                      {t('আবশ্যক', 'Required')}
+                      {t('সেট আছে', 'Set')}
                     </span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveStep(2)}
+                    onClick={() => {
+                      setDraftMeta(savedMeta);
+                      setActiveStep(2);
+                    }}
                     className="min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
                   >
                     {t('পরিবর্তন', 'Edit')}
@@ -1902,7 +1960,17 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                     )}
                   </div>
 
-                  <div className="flex justify-end pt-1">
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftMeta(savedMeta);
+                        setActiveStep(3);
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      {t('বাতিল', 'Cancel')}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setActiveStep(3)}
@@ -2049,7 +2117,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
           {/* 1(e) SAFE OWNER DISCONNECT — Advanced Mode Only, behind double confirmation */}
           {uiMode === 'advanced' && (savedPixelValid || savedHasToken) && (
             <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              {disconnectStep === 0 && (
+              {canManageMeta && disconnectStep === 0 && (
                 <button
                   type="button"
                   onClick={() => setDisconnectStep(1)}

@@ -351,10 +351,17 @@ export const Header: React.FC<HeaderProps> = ({
       return idx >= 0 ? idx : fallback;
     };
 
+    const searchBlock = findBlock('header_search');
+    const iconsBlock = findBlock('header_icons');
     const showAnnouncement = findBlock('header_announcement')?.enabled !== false;
     const showLogo = findBlock('header_logo')?.enabled !== false;
-    const showSearch = findBlock('header_search')?.enabled !== false;
-    const showIcons = findBlock('header_icons')?.enabled !== false;
+    const showSearch = searchBlock?.enabled !== false;
+    const showIcons = iconsBlock?.enabled !== false;
+    const showTrackOrderBtn = iconsBlock?.showTrackOrderBtn !== false;
+    const showWishlistIcon = iconsBlock?.showWishlistIcon !== false;
+    const showCartIcon = iconsBlock?.showCartIcon !== false;
+    const showAccountIcon = iconsBlock?.showAccountIcon !== false;
+    const searchPlaceholder = (searchBlock?.placeholder || '').trim();
     const showMenu = findBlock('header_menu')?.enabled !== false;
     const trustBlock = findBlock('header_trust_strip');
     const showTrustStrip = trustBlock ? trustBlock.enabled !== false : showHeaderTrustStrip;
@@ -384,6 +391,11 @@ export const Header: React.FC<HeaderProps> = ({
       showLogo,
       showSearch,
       showIcons,
+      showTrackOrderBtn,
+      showWishlistIcon,
+      showCartIcon,
+      showAccountIcon,
+      searchPlaceholder,
       showMenu,
       showTrustStrip,
       trustStripItems,
@@ -569,6 +581,7 @@ export const Header: React.FC<HeaderProps> = ({
                 categories={categories}
                 searchQuery={searchQuery}
                 setSearchQuery={setSearchQuery}
+                siteSettings={siteSettings}
                 onOpenProductDetail={(p) => {
                   setIsMobileMenuOpen(false);
                   onOpenProductDetail?.(p);
@@ -966,93 +979,101 @@ export const Header: React.FC<HeaderProps> = ({
               {headerLayoutConfig.showIcons && (
                 <>
                   {/* Desktop-only Account Dropdown (exact same actions as Style 1) */}
-                  <div
-                    ref={accountDropdownRef}
-                    className="relative hidden lg:block"
-                    onMouseEnter={() => {
-                      if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
-                      if (!isAccountDropdownOpen) {
-                        accountHoverOpenedAtRef.current = Date.now();
-                        setIsAccountDropdownOpen(true);
-                      }
-                    }}
-                    onMouseLeave={() => {
-                      accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
-                    }}
-                  >
-                    <button
-                      type="button"
-                      data-testid="fimon-desktop-account-btn"
-                      onClick={() => {
-                        if (isAccountDropdownOpen && Date.now() - accountHoverOpenedAtRef.current < 400) {
-                          return;
+                  {headerLayoutConfig.showAccountIcon && (
+                    <div
+                      ref={accountDropdownRef}
+                      className="relative hidden lg:block"
+                      onMouseEnter={() => {
+                        if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
+                        if (!isAccountDropdownOpen) {
+                          accountHoverOpenedAtRef.current = Date.now();
+                          setIsAccountDropdownOpen(true);
                         }
-                        setIsAccountDropdownOpen((prev) => !prev);
                       }}
-                      className="inline-flex min-w-[40px] min-h-[40px] items-center justify-center gap-1.5 px-2 rounded-xl text-slate-800 hover:bg-slate-100 hover:text-slate-950 transition-colors cursor-pointer"
-                      aria-label={t('অ্যাকাউন্ট', 'Account')}
+                      onMouseLeave={() => {
+                        accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
+                      }}
                     >
-                      <User className="w-5 h-5" strokeWidth={1.9} />
-                      {(currentStaff || currentCustomer) && (
-                        <span className="text-xs font-semibold max-w-[84px] truncate">
-                          {currentStaff ? currentStaff.name.split(' ')[0] : currentCustomer?.name.split(' ')[0]}
-                        </span>
-                      )}
-                    </button>
-                    {isAccountDropdownOpen && renderAccountDropdownPanel()}
-                  </div>
-
-                  {/* Track Order + Wishlist on mobile when Cart is already in bottom nav */}
-                  {hasBottomNavCart && (
-                    <div className="md:hidden flex items-center gap-1 -mr-1">
                       <button
                         type="button"
-                        data-testid="header-track-order-btn-fimon"
-                        onClick={() => onNavigate('track')}
-                        className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                          currentView === 'track'
-                            ? 'bg-[#ECF5F3] border-[#0E6B5C] text-[#0E6B5C]'
-                            : 'bg-[#FAF6F0] border-[#EDE7DD] text-[#1B1B1B] hover:border-[#0E6B5C] hover:text-[#0E6B5C]'
-                        }`}
-                        aria-label={t('অর্ডার ট্র্যাক করুন', 'Track Order')}
+                        data-testid="fimon-desktop-account-btn"
+                        onClick={() => {
+                          if (isAccountDropdownOpen && Date.now() - accountHoverOpenedAtRef.current < 400) {
+                            return;
+                          }
+                          setIsAccountDropdownOpen((prev) => !prev);
+                        }}
+                        className="inline-flex min-w-[40px] min-h-[40px] items-center justify-center gap-1.5 px-2 rounded-xl text-slate-800 hover:bg-slate-100 hover:text-slate-950 transition-colors cursor-pointer"
+                        aria-label={t('অ্যাকাউন্ট', 'Account')}
                       >
-                        <MapPin className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
-                        <span>{t('অর্ডার ট্র্যাক', 'Track')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onOpenWishlist}
-                        className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
-                        aria-label={t('উইশলিস্ট', 'Wishlist')}
-                      >
-                        <Heart className="w-[20px] h-[20px]" strokeWidth={1.85} />
-                        {wishlistCount > 0 && (
-                          <span className="absolute top-1 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-white">
-                            {wishlistCount > 99 ? '99+' : wishlistCount}
+                        <User className="w-5 h-5" strokeWidth={1.9} />
+                        {(currentStaff || currentCustomer) && (
+                          <span className="text-xs font-semibold max-w-[84px] truncate">
+                            {currentStaff ? currentStaff.name.split(' ')[0] : currentCustomer?.name.split(' ')[0]}
                           </span>
                         )}
                       </button>
+                      {isAccountDropdownOpen && renderAccountDropdownPanel()}
+                    </div>
+                  )}
+
+                  {/* Track Order + Wishlist on mobile when Cart is already in bottom nav */}
+                  {hasBottomNavCart && (headerLayoutConfig.showTrackOrderBtn || headerLayoutConfig.showWishlistIcon) && (
+                    <div className="md:hidden flex items-center gap-1 -mr-1">
+                      {headerLayoutConfig.showTrackOrderBtn && (
+                        <button
+                          type="button"
+                          data-testid="header-track-order-btn-fimon"
+                          onClick={() => onNavigate('track')}
+                          className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                            currentView === 'track'
+                              ? 'bg-[#ECF5F3] border-[#0E6B5C] text-[#0E6B5C]'
+                              : 'bg-[#FAF6F0] border-[#EDE7DD] text-[#1B1B1B] hover:border-[#0E6B5C] hover:text-[#0E6B5C]'
+                          }`}
+                          aria-label={t('অর্ডার ট্র্যাক করুন', 'Track Order')}
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-[#0E6B5C] shrink-0" />
+                          <span>{t('অর্ডার ট্র্যাক', 'Track')}</span>
+                        </button>
+                      )}
+                      {headerLayoutConfig.showWishlistIcon && (
+                        <button
+                          type="button"
+                          onClick={onOpenWishlist}
+                          className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                          aria-label={t('উইশলিস্ট', 'Wishlist')}
+                        >
+                          <Heart className="w-[20px] h-[20px]" strokeWidth={1.85} />
+                          {wishlistCount > 0 && (
+                            <span className="absolute top-1 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-white">
+                              {wishlistCount > 99 ? '99+' : wishlistCount}
+                            </span>
+                          )}
+                        </button>
+                      )}
                     </div>
                   )}
 
                   {/* Shopping Bag Icon + Red Circular Count Badge (hidden on mobile when bottom nav already shows Cart) */}
-                  <button
-                    type="button"
-                    data-testid="fimon-cart-btn"
-                    onClick={onOpenCart}
-                    className={`${
-                      hasBottomNavCart ? 'hidden md:flex' : 'flex'
-                    } relative min-w-[44px] min-h-[44px] -mr-1 items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer overflow-visible`}
-                    aria-label={t('কার্ট', 'Cart')}
-                  >
-                    <ShoppingBag className="w-[22px] h-[22px]" strokeWidth={1.85} />
-                    <span
-                      data-testid="fimon-cart-badge"
-                      className="absolute top-1 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-white"
+                  {headerLayoutConfig.showCartIcon && (
+                    <button
+                      type="button"
+                      data-testid="fimon-cart-btn"
+                      onClick={onOpenCart}
+                      className={`${
+                        hasBottomNavCart ? 'hidden md:flex' : 'flex'
+                      } relative min-w-[44px] min-h-[44px] -mr-1 items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer overflow-visible`}
+                      aria-label={t('কার্ট', 'Cart')}
                     >
-                      {fimonCartBadgeText}
-                    </span>
-                  </button>
+                      <ShoppingBag className="w-[22px] h-[22px]" strokeWidth={1.85} />
+                      <span
+                        data-testid="fimon-cart-badge"
+                        className="absolute top-1 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-white"
+                      >
+                        {fimonCartBadgeText}
+                      </span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -1068,6 +1089,8 @@ export const Header: React.FC<HeaderProps> = ({
                 categories={categories}
                 searchQuery={searchQuery}
                 setSearchQuery={setSearchQuery}
+                siteSettings={siteSettings}
+                placeholder={headerLayoutConfig.searchPlaceholder || undefined}
                 onOpenProductDetail={(p) => {
                   setIsStyle2SearchOpen(false);
                   onOpenProductDetail?.(p);
@@ -1336,6 +1359,8 @@ export const Header: React.FC<HeaderProps> = ({
               categories={categories}
               searchQuery={searchQuery}
               setSearchQuery={setSearchQuery}
+              siteSettings={siteSettings}
+              placeholder={headerLayoutConfig.searchPlaceholder || undefined}
               onOpenProductDetail={(p) => onOpenProductDetail?.(p)}
               onSelectCategory={(cat) => {
                 onSelectCategory(cat);
@@ -1383,93 +1408,101 @@ export const Header: React.FC<HeaderProps> = ({
             )}
 
             {/* Track Order (always visible right beside Wishlist on mobile & desktop) */}
-            <button
-              type="button"
-              data-testid="header-track-order-btn"
-              onClick={() => onNavigate('track')}
-              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                currentView === 'track'
-                  ? 'bg-[#ECF5F3] border-[#0E6B5C] text-[#0E6B5C]'
-                  : 'bg-[#FAF6F0] border-[#EDE7DD] text-[#1B1B1B] hover:border-[#0E6B5C] hover:text-[#0E6B5C]'
-              }`}
-              aria-label={t('অর্ডার ট্র্যাক করুন', 'Track Order')}
-            >
-              <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0E6B5C] shrink-0" />
-              <span>{t('অর্ডার ট্র্যাক', 'Track Order')}</span>
-            </button>
-
-            {/* Wishlist (kept cleanly visible in top header on mobile & desktop) */}
-            <button
-              type="button"
-              onClick={onOpenWishlist}
-              className="relative p-2 rounded-xl text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
-              aria-label={t('উইশলিস্ট', 'Wishlist')}
-            >
-              <Heart className="w-5 h-5" />
-              {wishlistCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[9.5px] sm:text-[10px] font-bold flex items-center justify-center">
-                  {wishlistCount > 99 ? '99+' : wishlistCount}
-                </span>
-              )}
-            </button>
-
-            {/* Cart (hidden on mobile when MobileBottomNav already has Cart) */}
-            <button
-              type="button"
-              onClick={onOpenCart}
-              className={`${
-                hasBottomNavCart ? 'hidden md:inline-flex' : 'inline-flex'
-              } relative items-center gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer`}
-              aria-label={t('কার্ট', 'Cart')}
-            >
-              <ShoppingCart className="w-4 h-4" />
-              <span className="hidden sm:inline">{t('কার্ট', 'Cart')}</span>
-              {cartCount > 0 && (
-                <span className="min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[9.5px] sm:text-[10px] font-bold flex items-center justify-center">
-                  {cartCount > 99 ? '99+' : cartCount}
-                </span>
-              )}
-            </button>
-
-            {/* Account Dropdown (hidden on mobile when MobileBottomNav already has Profile/Login) */}
-            <div
-              ref={accountDropdownRef}
-              className={`relative ${hasBottomNavAccount ? 'hidden md:block' : 'block'}`}
-              onMouseEnter={() => {
-                if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
-                if (!isAccountDropdownOpen) {
-                  accountHoverOpenedAtRef.current = Date.now();
-                  setIsAccountDropdownOpen(true);
-                }
-              }}
-              onMouseLeave={() => {
-                accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
-              }}
-            >
+            {headerLayoutConfig.showTrackOrderBtn && (
               <button
                 type="button"
-                onClick={() => {
-                  if (isAccountDropdownOpen && Date.now() - accountHoverOpenedAtRef.current < 400) {
-                    return;
-                  }
-                  setIsAccountDropdownOpen((prev) => !prev);
-                }}
-                className="inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-2 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#1B1B1B] text-xs font-semibold transition-colors cursor-pointer"
-                aria-label={t('অ্যাকাউন্ট', 'Account')}
+                data-testid="header-track-order-btn"
+                onClick={() => onNavigate('track')}
+                className={`inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  currentView === 'track'
+                    ? 'bg-[#ECF5F3] border-[#0E6B5C] text-[#0E6B5C]'
+                    : 'bg-[#FAF6F0] border-[#EDE7DD] text-[#1B1B1B] hover:border-[#0E6B5C] hover:text-[#0E6B5C]'
+                }`}
+                aria-label={t('অর্ডার ট্র্যাক করুন', 'Track Order')}
               >
-                <User className="w-4 h-4 text-[#0E6B5C]" />
-                <span className="hidden sm:inline max-w-[92px] truncate">
-                  {currentStaff
-                    ? currentStaff.name.split(' ')[0]
-                    : currentCustomer
-                    ? currentCustomer.name.split(' ')[0]
-                    : t('লগইন', 'Sign In')}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#9A968F] hidden sm:block" />
+                <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0E6B5C] shrink-0" />
+                <span>{t('অর্ডার ট্র্যাক', 'Track Order')}</span>
               </button>
+            )}
 
-              {isAccountDropdownOpen && renderAccountDropdownPanel()}
-            </div>
+            {/* Wishlist (kept cleanly visible in top header on mobile & desktop) */}
+            {headerLayoutConfig.showWishlistIcon && (
+              <button
+                type="button"
+                onClick={onOpenWishlist}
+                className="relative p-2 rounded-xl text-[#1B1B1B] hover:text-[#0E6B5C] hover:bg-[#FAF6F0] transition-colors cursor-pointer"
+                aria-label={t('উইশলিস্ট', 'Wishlist')}
+              >
+                <Heart className="w-5 h-5" />
+                {wishlistCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[9.5px] sm:text-[10px] font-bold flex items-center justify-center">
+                    {wishlistCount > 99 ? '99+' : wishlistCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Cart (hidden on mobile when MobileBottomNav already has Cart) */}
+            {headerLayoutConfig.showCartIcon && (
+              <button
+                type="button"
+                onClick={onOpenCart}
+                className={`${
+                  hasBottomNavCart ? 'hidden md:inline-flex' : 'inline-flex'
+                } relative items-center gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer`}
+                aria-label={t('কার্ট', 'Cart')}
+              >
+                <ShoppingCart className="w-4 h-4" />
+                <span className="hidden sm:inline">{t('কার্ট', 'Cart')}</span>
+                {cartCount > 0 && (
+                  <span className="min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#E9A426] text-[#1B1B1B] text-[9.5px] sm:text-[10px] font-bold flex items-center justify-center">
+                    {cartCount > 99 ? '99+' : cartCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Account Dropdown (hidden on mobile when MobileBottomNav already has Profile/Login) */}
+            {headerLayoutConfig.showAccountIcon && (
+              <div
+                ref={accountDropdownRef}
+                className={`relative ${hasBottomNavAccount ? 'hidden md:block' : 'block'}`}
+                onMouseEnter={() => {
+                  if (accountHoverTimer.current) clearTimeout(accountHoverTimer.current);
+                  if (!isAccountDropdownOpen) {
+                    accountHoverOpenedAtRef.current = Date.now();
+                    setIsAccountDropdownOpen(true);
+                  }
+                }}
+                onMouseLeave={() => {
+                  accountHoverTimer.current = setTimeout(() => setIsAccountDropdownOpen(false), 180);
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isAccountDropdownOpen && Date.now() - accountHoverOpenedAtRef.current < 400) {
+                      return;
+                    }
+                    setIsAccountDropdownOpen((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-2 rounded-xl border border-[#EDE7DD] bg-white hover:border-[#0E6B5C] text-[#1B1B1B] text-xs font-semibold transition-colors cursor-pointer"
+                  aria-label={t('অ্যাকাউন্ট', 'Account')}
+                >
+                  <User className="w-4 h-4 text-[#0E6B5C]" />
+                  <span className="hidden sm:inline max-w-[92px] truncate">
+                    {currentStaff
+                      ? currentStaff.name.split(' ')[0]
+                      : currentCustomer
+                      ? currentCustomer.name.split(' ')[0]
+                      : t('লগইন', 'Sign In')}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-[#9A968F] hidden sm:block" />
+                </button>
+
+                {isAccountDropdownOpen && renderAccountDropdownPanel()}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1485,6 +1518,8 @@ export const Header: React.FC<HeaderProps> = ({
             categories={categories}
             searchQuery={searchQuery}
             setSearchQuery={setSearchQuery}
+            siteSettings={siteSettings}
+            placeholder={headerLayoutConfig.searchPlaceholder || undefined}
             onOpenProductDetail={(p) => {
               setIsClassicMobileSearchOpen(false);
               onOpenProductDetail?.(p);

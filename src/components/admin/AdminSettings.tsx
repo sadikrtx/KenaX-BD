@@ -7,6 +7,7 @@ import {
   Globe,
   ScrollText,
   LayoutTemplate,
+  FileText,
 } from 'lucide-react';
 import { saveSettingsToDB, saveHeroBannersToDB } from '../../lib/firebase';
 import { AdminSectionSkeleton } from './AdminSectionSkeleton';
@@ -103,6 +104,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [builderInitialPage, setBuilderInitialPage] = useState<StoreDesignPageKey>(() => {
     if (initialSubTab === 'nav_items') return 'header';
     if (initialSubTab === 'footer') return 'footer';
+    if (initialSubTab === 'other_pages') return 'about';
     return 'home';
   });
 
@@ -115,6 +117,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     if (initialSubTab) {
       if (initialSubTab === 'nav_items') setBuilderInitialPage('header');
       else if (initialSubTab === 'footer') setBuilderInitialPage('footer');
+      else if (initialSubTab === 'other_pages') setBuilderInitialPage('about');
       else if (initialSubTab === 'hero' || initialSubTab === 'sections' || initialSubTab === 'promo_grid' || initialSubTab === 'promo') {
         setBuilderInitialPage('home');
       }
@@ -139,7 +142,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   }, [activeTab, areaPerms.canViewCoreSettings, areaPerms.canViewSeo, areaPerms.canViewPolicies]);
 
   const handleSelectSubTab = (nextSubTab: SettingsSubTab) => {
-    const normalized = normalizeSettingsSubTab(nextSubTab);
+    const normalized = normalizeSettingsSubTab(nextSubTab) || nextSubTab;
+    if (normalized === 'other_pages') {
+      setBuilderInitialPage('about');
+    } else if (normalized === 'hero') {
+      setBuilderInitialPage('home');
+    }
     setActiveTab(normalized);
     onSubTabChange?.(normalized);
   };
@@ -270,6 +278,9 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         faviconUrl: nextSettings.faviconUrl,
         shareImageUrl: nextSettings.shareImageUrl,
         footerAboutLine: nextSettings.footerAboutLine,
+        ourStory: nextSettings.ourStory,
+        copyrightText: nextSettings.copyrightText,
+        footerNote: nextSettings.footerNote,
         footerShowBkash: nextSettings.footerShowBkash,
         footerShowNagad: nextSettings.footerShowNagad,
         footerShowRocket: nextSettings.footerShowRocket,
@@ -332,6 +343,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     extraSettings?: {
       heroTransition?: 'fade' | 'slide' | 'zoom';
       heroRotationSeconds?: number;
+      heroShowDots?: boolean;
     }
   ) => {
     const bannersToSave = customBanners || heroBanners;
@@ -349,6 +361,9 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         ...(extraSettings?.heroTransition ? { heroTransition: extraSettings.heroTransition } : {}),
         ...(extraSettings?.heroRotationSeconds
           ? { heroRotationSeconds: extraSettings.heroRotationSeconds }
+          : {}),
+        ...(typeof extraSettings?.heroShowDots === 'boolean'
+          ? { heroShowDots: extraSettings.heroShowDots }
           : {}),
       };
 
@@ -375,13 +390,35 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     await handleSavePatch(patch);
   };
 
+  const activeSectionTitleBn = (() => {
+    switch (activeTab) {
+      case 'profile':
+        return 'দোকানের তথ্য';
+      case 'other_pages':
+        return 'অন্যান্য পেজ';
+      case 'seo':
+        return 'গুগল ও শেয়ার';
+      case 'policies':
+        return 'নীতিমালা';
+      default:
+        return 'ওয়েবসাইট সাজানো';
+    }
+  })();
+
+  const isWebsiteDesignActive =
+    activeTab === 'hero' ||
+    activeTab === 'sections' ||
+    activeTab === 'promo_grid' ||
+    activeTab === 'promo' ||
+    activeTab === 'nav_items';
+
   return (
     <div id="admin-store-settings" className="space-y-5">
-      {/* Top Heading — no subtitle */}
+      {/* Top Heading — dynamically matches active section */}
       <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
         <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
           <Settings className="w-5 h-5 text-[#0F766E]" />
-          <span>{t('স্টোর ডিজাইন', 'Store Design')}</span>
+          <span>{t(activeSectionTitleBn, activeSectionTitleBn)}</span>
         </h2>
       </div>
 
@@ -411,24 +448,6 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             <>
               <button
                 type="button"
-                data-testid="settings-subtab-hero"
-                onClick={() => handleSelectSubTab('hero')}
-                className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
-                  activeTab === 'hero' ||
-                  activeTab === 'sections' ||
-                  activeTab === 'promo_grid' ||
-                  activeTab === 'promo' ||
-                  activeTab === 'nav_items'
-                    ? 'bg-[#0F766E] text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-[#E7E0CF] dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
-                }`}
-              >
-                <LayoutTemplate className="w-4 h-4 shrink-0" />
-                <span>স্টোর ডিজাইন</span>
-              </button>
-
-              <button
-                type="button"
                 data-testid="settings-subtab-profile"
                 onClick={() => handleSelectSubTab('profile')}
                 className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
@@ -438,7 +457,35 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                 }`}
               >
                 <Store className="w-4 h-4 shrink-0" />
-                <span>স্টোর প্রোফাইল</span>
+                <span>দোকানের তথ্য</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="settings-subtab-hero"
+                onClick={() => handleSelectSubTab('hero')}
+                className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                  isWebsiteDesignActive
+                    ? 'bg-[#0F766E] text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-[#E7E0CF] dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
+                }`}
+              >
+                <LayoutTemplate className="w-4 h-4 shrink-0" />
+                <span>ওয়েবসাইট সাজানো</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="settings-subtab-other-pages"
+                onClick={() => handleSelectSubTab('other_pages')}
+                className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                  activeTab === 'other_pages'
+                    ? 'bg-[#0F766E] text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-[#E7E0CF] dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
+                }`}
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>অন্যান্য পেজ</span>
               </button>
             </>
           )}
@@ -455,7 +502,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               }`}
             >
               <Globe className="w-4 h-4 shrink-0" />
-              <span>SEO ও শেয়ার</span>
+              <span>গুগল ও শেয়ার</span>
             </button>
           )}
 
@@ -471,7 +518,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               }`}
             >
               <ScrollText className="w-4 h-4 shrink-0" />
-              <span>পলিসি</span>
+              <span>নীতিমালা</span>
             </button>
           )}
         </div>
@@ -479,17 +526,15 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
       {/* Main Settings Body */}
       <Suspense fallback={<AdminSectionSkeleton variant="settings" />}>
-        {(activeTab === 'hero' ||
-          activeTab === 'sections' ||
-          activeTab === 'promo_grid' ||
-          activeTab === 'promo' ||
-          activeTab === 'nav_items') &&
+        {(isWebsiteDesignActive || activeTab === 'other_pages') &&
           areaPerms.canViewCoreSettings && (
             <StoreDesignBuilder
               settings={settings}
               categories={categories}
               products={products}
               initialPage={builderInitialPage}
+              pageGroupFilter={activeTab === 'other_pages' ? 'other' : 'website'}
+              onOpenStoreProfile={() => handleSelectSubTab('profile')}
               onSavePatch={handleSavePatch}
               onSaveHeroBanners={handleSaveHeroBannersInstant}
               onSaveNavItems={handleSaveNavItemsInstant}

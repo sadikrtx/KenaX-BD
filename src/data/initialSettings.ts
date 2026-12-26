@@ -461,6 +461,7 @@ export const INITIAL_WEBSITE_SETTINGS: WebsiteSettings = {
   showHeaderTrustStrip: true,
   showHeaderOpenStatusPill: true,
   productLoadingStyle: 'fade_lazy',
+  heroShowDots: false,
   footerAboutLine: 'KenaX BD — সারা বাংলাদেশে বিশ্বস্ত অনলাইন শপিং, অরিজিনাল পণ্য ও দ্রুত ক্যাশ অন ডেলিভারি।',
   footerShowBkash: true,
   footerShowNagad: true,

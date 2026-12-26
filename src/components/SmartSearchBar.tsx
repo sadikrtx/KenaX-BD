@@ -15,8 +15,9 @@ import {
   Package,
   ChevronRight,
 } from 'lucide-react';
-import { Product, Category } from '../types';
+import { Product, Category, SiteSettings, WebsiteSettings } from '../types';
 import { useLanguage } from '../context/LanguageContext';
+import { trackPixelSearch } from '../utils/pixelTracker';
 import { getOptimizedImageUrl } from '../utils/imageOptimizer';
 import {
   getRecentSearches,
@@ -44,6 +45,8 @@ interface SmartSearchBarProps {
   variant?: 'desktop' | 'mobile-header' | 'mobile-sheet';
   onCloseMobileSheet?: () => void;
   autoFocus?: boolean;
+  placeholder?: string;
+  siteSettings?: WebsiteSettings | SiteSettings;
 }
 
 export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
@@ -57,8 +60,10 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
   onAddToCart,
   onBuyNow,
   variant = 'desktop',
+  siteSettings,
   onCloseMobileSheet,
   autoFocus = false,
+  placeholder,
 }) => {
   const { t } = useLanguage();
   const [isOpen, setIsOpen] = useState(variant === 'mobile-sheet');
@@ -206,6 +211,9 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
 
     if (trimmed) {
       addRecentSearch(trimmed);
+      try {
+        trackPixelSearch(trimmed, searchResult.products.length, siteSettings as SiteSettings | undefined);
+      } catch {}
     }
     setIsOpen(false);
     onCloseMobileSheet?.();
@@ -704,7 +712,10 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={handleInputKeyDown}
-              placeholder={t('থ্রি-পিস, গাউন, পাঞ্জাবি বা পণ্য খুঁজুন...', 'Search three-piece, gowns, panjabi...')}
+              placeholder={
+                placeholder?.trim() ||
+                t('থ্রি-পিস, গাউন, পাঞ্জাবি বা পণ্য খুঁজুন...', 'Search three-piece, gowns, panjabi...')
+              }
               className="w-full pl-9 pr-8 py-2.5 bg-[#FAF6F0] border border-[#EDE7DD] rounded-xl text-xs sm:text-sm text-[#1B1B1B] placeholder-[#9A968F] transition-all"
             />
             {searchQuery && (
@@ -749,7 +760,10 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
               if (!isOpen) setIsOpen(true);
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder={t('পণ্য, ফ্যাশন বা ক্যাটাগরি খুঁজুন...', 'Search fashion, apparel, home essentials...')}
+            placeholder={
+              placeholder?.trim() ||
+              t('পণ্য, ফ্যাশন বা ক্যাটাগরি খুঁজুন...', 'Search fashion, apparel, home essentials...')
+            }
             className="w-full pl-9 lg:pl-10 pr-12 py-2 sm:py-2.5 rounded-l-xl border border-r-0 border-[#EDE7DD] bg-[#FAF6F0] focus:bg-white text-xs lg:text-sm text-[#1B1B1B] placeholder-[#9A968F] transition-all min-w-0"
           />
 

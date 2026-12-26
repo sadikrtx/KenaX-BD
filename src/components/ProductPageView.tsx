@@ -3084,7 +3084,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
           const renderSimilarBlock = (blk: StorePageBlock) => {
             const items = resolveSimilarItemsForBlock(blk);
             if (items.length === 0) return null;
-            const titleText = blk.similarData?.title?.trim() || t('সম্পর্কিত পণ্যসমূহ', 'Similar Products');
+            const titleText = blk.similarData?.title?.trim() || t('একই ধরনের পণ্য', 'Similar Products');
             return (
               <section key={blk.id} data-testid="product-similar-section" className="mt-8 sm:mt-10 md:mt-14">
                 <div className="flex items-center justify-between gap-3 mb-4 sm:mb-6">

@@ -893,6 +893,7 @@ export default function App() {
     }
     if (siteSettings?.advertiserSettings) {
       initTrackingPixels(siteSettings);
+      trackPixelPageView(document.title, window.location.href, siteSettings);
     }
   }, [
     siteSettings?.seoSettings,
@@ -2138,7 +2139,7 @@ export default function App() {
         currentViewRef.current = 'landing-page';
         setCurrentView('landing-page');
         safeSetLocalStorage('kenax_current_view', 'landing-page');
-        trackPixelViewContent(effectiveProduct, siteSettings);
+        // ViewContent is fired once inside ProductLandingPageView with effective tracking filter
         return;
       }
     }
@@ -2154,9 +2155,7 @@ export default function App() {
     currentViewRef.current = 'product';
     setCurrentView('product');
     safeSetLocalStorage('kenax_current_view', 'product');
-
-    // Dispatch Multi-Channel ViewContent (Meta Pixel, CAPI, TikTok, GA4)
-    trackPixelViewContent(product, siteSettings);
+    // ViewContent is fired once inside ProductPageView on mount (deduplicated)
   };
 
   const handleBackFromProduct = () => {

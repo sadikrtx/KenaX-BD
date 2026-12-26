@@ -32,6 +32,18 @@ export interface MetaServerEventPayload {
   customData?: Record<string, any>;
   userData?: MetaUserData;
   testEventCode?: string;
+  isEnvPreview?: boolean;
+}
+
+const CANONICAL_META_PIXEL_ID = '1860090335274653';
+const DEPRECATED_META_PIXEL_IDS = new Set(['666689477545450']);
+
+function resolveSingleMetaPixelIdServer(rawId?: string | null): string {
+  const clean = String(rawId || '').trim();
+  if (!clean) return '';
+  if (DEPRECATED_META_PIXEL_IDS.has(clean)) return CANONICAL_META_PIXEL_ID;
+  if (/^\d{10,20}$/.test(clean)) return clean;
+  return '';
 }
 
 export interface MetaServerEventLog {
@@ -109,7 +121,7 @@ export function normalizeBdPhoneForMeta(phone?: string): string {
 /**
  * Retrieve active Meta Configuration (Server-only vault + Environment Variables + sanitized public config)
  */
-export function getMetaConfig(): {
+export function getMetaConfig(isEnvPreview: boolean = false): {
   enabled: boolean;
   pixelId: string;
   datasetId?: string;
@@ -131,9 +143,12 @@ export function getMetaConfig(): {
   // 1. Read from Server Settings file (public pixel ID only; capiToken lives in vault)
   let settingsMeta: any = {};
   try {
-    const settingsPath = path.join(process.cwd(), 'data', 'server_settings.json');
-    if (fs.existsSync(settingsPath)) {
-      const raw = fs.readFileSync(settingsPath, 'utf-8');
+    const fileName = isEnvPreview ? 'preview_server_settings.json' : 'server_settings.json';
+    const settingsPath = path.join(process.cwd(), 'data', fileName);
+    const fallbackPath = path.join(process.cwd(), 'data', 'server_settings.json');
+    const targetPath = fs.existsSync(settingsPath) ? settingsPath : fallbackPath;
+    if (fs.existsSync(targetPath)) {
+      const raw = fs.readFileSync(targetPath, 'utf-8');
       const parsed = JSON.parse(raw);
       settingsMeta = parsed?.advertiserSettings?.meta || {};
     }
@@ -144,7 +159,7 @@ export function getMetaConfig(): {
   const storePixelId = String(storeRecord?.publicConfig?.pixelId || '').trim();
   const storeTestCode = String(storeRecord?.publicConfig?.testEventCode || '').trim();
 
-  const pixelId = (
+  const rawPixelId = (
     storePixelId ||
     process.env.META_PIXEL_ID ||
     process.env.PUBLIC_META_PIXEL_ID ||
@@ -152,6 +167,8 @@ export function getMetaConfig(): {
     settingsMeta.datasetId ||
     ''
   ).trim();
+
+  const pixelId = resolveSingleMetaPixelIdServer(rawPixelId);
 
   const accessToken = (
     storeToken ||
@@ -181,7 +198,7 @@ export function getMetaConfig(): {
   return {
     enabled,
     pixelId,
-    datasetId: settingsMeta.datasetId,
+    datasetId: resolveSingleMetaPixelIdServer(settingsMeta.datasetId) || undefined,
     accessToken,
     testEventCode: testEventCode || undefined,
     apiVersion,
@@ -195,7 +212,8 @@ export function getMetaConfig(): {
 export async function sendMetaServerEvent(
   params: MetaServerEventPayload
 ): Promise<{ success: boolean; message: string; responseCode?: number; eventsReceived?: number }> {
-  const config = getMetaConfig();
+  const isEnvPreview = Boolean(params.isEnvPreview);
+  const config = getMetaConfig(isEnvPreview);
 
   if (!config.enabled || !config.pixelId || !config.accessToken) {
     const log: MetaServerEventLog = {
@@ -208,6 +226,7 @@ export async function sendMetaServerEvent(
         eventName: params.eventName,
         value: params.customData?.value,
         currency: params.customData?.currency,
+        env: isEnvPreview ? 'test' : 'production',
       },
       sentAt: new Date().toISOString(),
       timestamp: new Date().toLocaleTimeString(),
@@ -217,7 +236,28 @@ export async function sendMetaServerEvent(
   }
 
   const { pixelId, accessToken, apiVersion } = config;
-  const testCode = params.testEventCode || config.testEventCode;
+  const testCode = isEnvPreview ? (params.testEventCode || config.testEventCode) : undefined;
+
+  // Protect production dataset quality: never send untagged TEST server events to Meta Graph API
+  if (isEnvPreview && !testCode) {
+    const log: MetaServerEventLog = {
+      id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      eventName: params.eventName,
+      eventId: params.eventId,
+      status: 'skipped',
+      errorMessage: 'TEST env: skipped CAPI event without test_event_code to protect production dataset',
+      payloadSummary: {
+        eventName: params.eventName,
+        value: params.customData?.value,
+        currency: params.customData?.currency,
+        env: 'test',
+      },
+      sentAt: new Date().toISOString(),
+      timestamp: new Date().toLocaleTimeString(),
+    };
+    addServerLog(log);
+    return { success: false, message: 'TEST env requires test_event_code for server CAPI' };
+  }
 
   // Prepare normalized and hashed user data
   const u = params.userData || {};
@@ -390,7 +430,7 @@ export async function sendServerPurchaseEvent(
     };
   }
 
-  const eventId = `purchase-${order.id}`;
+  const eventId = String(order.id).trim();
   const totalAmount = order.totalAmount || order.subtotal || 0;
   const contentIds = (order.items || []).map((i) => i.productId || i.id);
   const numItems = (order.items || []).reduce((acc, curr) => acc + (curr.quantity || 1), 0);
@@ -399,11 +439,16 @@ export async function sendServerPurchaseEvent(
   const customData = {
     content_name: contentNames || 'Order Items',
     content_ids: contentIds,
+    contents: (order.items || []).map((i) => ({
+      id: i.productId || i.id,
+      quantity: Math.max(1, Number(i.quantity) || 1),
+      item_price: Number(i.price) || 0,
+    })),
     content_type: 'product',
     value: totalAmount,
     currency: 'BDT',
     num_items: numItems,
-    order_id: order.id,
+    order_id: eventId,
     payment_type: order.paymentMethod || 'cash_on_delivery',
   };
 
@@ -427,7 +472,8 @@ export async function sendServerPurchaseEvent(
       customData,
       userData,
       actionSource: 'website',
-      eventSourceUrl: `https://kenaxbd.com/order-success?id=${encodeURIComponent(order.id)}`,
+      isEnvPreview,
+      eventSourceUrl: `https://kenaxbd.web.app/order-success?id=${encodeURIComponent(eventId)}`,
     });
 
     // 3. Persist Purchase tracking state onto the order record
@@ -461,8 +507,8 @@ export async function sendServerPurchaseEvent(
 /**
  * Health & Connection Status
  */
-export function getMetaConnectionStatus() {
-  const config = getMetaConfig();
+export function getMetaConnectionStatus(isEnvPreview: boolean = false) {
+  const config = getMetaConfig(isEnvPreview);
   const recentLogs = getMetaServerLogs();
   const lastEvent = recentLogs[0];
 

@@ -135,9 +135,20 @@ export function normalizePromoCard(
     badge: typeof src.badge === 'string' ? src.badge : '',
     discountLine: rawDiscount,
     highlightText: rawDiscount,
-    backgroundImage: typeof src.backgroundImage === 'string' ? src.backgroundImage : '',
+    backgroundImage:
+      typeof src.backgroundImage === 'string' && src.backgroundImage.trim()
+        ? src.backgroundImage.trim()
+        : typeof (src as any).image === 'string' && (src as any).image.trim()
+        ? (src as any).image.trim()
+        : typeof (src as any).imageUrl === 'string' && (src as any).imageUrl.trim()
+        ? (src as any).imageUrl.trim()
+        : '',
     mobileBackgroundImage:
-      typeof src.mobileBackgroundImage === 'string' ? src.mobileBackgroundImage : '',
+      typeof src.mobileBackgroundImage === 'string' && src.mobileBackgroundImage.trim()
+        ? src.mobileBackgroundImage.trim()
+        : typeof (src as any).mobileImage === 'string' && (src as any).mobileImage.trim()
+        ? (src as any).mobileImage.trim()
+        : '',
     focalPoint: { x: fx, y: fy },
     enabled: src.enabled !== false,
     scheduleStartAt: typeof src.scheduleStartAt === 'string' ? src.scheduleStartAt : '',

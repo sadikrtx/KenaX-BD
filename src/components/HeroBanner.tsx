@@ -36,6 +36,8 @@ export interface HeroSlideFrameProps {
   previewMode?: 'desktop' | 'mobile' | 'responsive';
   isFirstSlide?: boolean;
   interactiveFocalPicker?: boolean;
+  showSafeZoneGuide?: boolean;
+  hasBottomDotsOverlay?: boolean;
   onPickFocalPoint?: (focalPoint: { x: number; y: number }) => void;
   onCtaClick?: (destination: string, slide: HeroBannerItem) => void;
 }
@@ -96,11 +98,14 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
   previewMode = 'responsive',
   isFirstSlide = false,
   interactiveFocalPicker = false,
+  showSafeZoneGuide = false,
+  hasBottomDotsOverlay = false,
   onPickFocalPoint,
   onCtaClick,
 }) => {
   const [desktopImgFailed, setDesktopImgFailed] = useState(false);
   const [mobileImgFailed, setMobileImgFailed] = useState(false);
+  const isDraggingFocalRef = useRef(false);
 
   useEffect(() => {
     setDesktopImgFailed(false);
@@ -154,14 +159,51 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
       (Math.abs(focalPoint.x - 50) > 25 || Math.abs(focalPoint.y - 50) > 25)
     );
 
+  const pickFocalFromClientXY = (clientX: number, clientY: number, el: HTMLElement) => {
+    if (!interactiveFocalPicker || !onPickFocalPoint) return;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = Math.max(0, Math.min(100, Math.round(((clientX - rect.left) / rect.width) * 100)));
+    const y = Math.max(0, Math.min(100, Math.round(((clientY - rect.top) / rect.height) * 100)));
+    onPickFocalPoint({ x, y });
+  };
+
+  const handleFocalPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!interactiveFocalPicker || !onPickFocalPoint) return;
+    e.stopPropagation();
+    isDraggingFocalRef.current = true;
+    if (typeof e.currentTarget.setPointerCapture === 'function') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore in synthetic environments
+      }
+    }
+    pickFocalFromClientXY(e.clientX, e.clientY, e.currentTarget);
+  };
+
+  const handleFocalPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!interactiveFocalPicker || !isDraggingFocalRef.current) return;
+    e.stopPropagation();
+    pickFocalFromClientXY(e.clientX, e.clientY, e.currentTarget);
+  };
+
+  const handleFocalPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingFocalRef.current) return;
+    isDraggingFocalRef.current = false;
+    if (typeof e.currentTarget.releasePointerCapture === 'function') {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
   const handleImageClickForFocal = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!interactiveFocalPicker || !onPickFocalPoint) return;
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const x = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
-    const y = Math.max(0, Math.min(100, Math.round(((e.clientY - rect.top) / rect.height) * 100)));
-    onPickFocalPoint({ x, y });
+    pickFocalFromClientXY(e.clientX, e.clientY, e.currentTarget);
   };
 
   const handleCtaTrigger = (e: React.MouseEvent) => {
@@ -174,10 +216,16 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
 
   const desktopSrc = (slide.image || '').trim();
   const mobileSrc = (slide.mobileImage || slide.image || '').trim();
+  const desktopZoom = Math.max(1, Math.min(1.8, Number(slide.cropZoom) || 1));
+  const mobileZoom = Math.max(1, Math.min(1.8, Number(slide.mobileCropZoom) || 1));
+  const computedAlt =
+    (slide.altText || '').trim() ||
+    (slideType === 'image_only' ? 'KenaX BD Hero Banner' : headline || 'KenaX BD Hero Slide');
 
   const renderMediaLayer = (forMobileSlot: boolean) => {
     const src = forMobileSlot ? mobileSrc : desktopSrc;
     const failed = forMobileSlot ? mobileImgFailed : desktopImgFailed;
+    const zoom = forMobileSlot ? mobileZoom : desktopZoom;
 
     if (!src || failed) {
       // §5 Fallback: Branded Deep Teal (#0E6B5C) placeholder — never a broken image icon or layout jump
@@ -199,7 +247,7 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
     return (
       <img
         src={src}
-        alt={slideType === 'image_only' ? 'KenaX BD Hero Banner' : headline || 'KenaX BD Hero Slide'}
+        alt={computedAlt}
         loading={isFirstSlide ? 'eager' : 'lazy'}
         fetchPriority={isFirstSlide ? 'high' : 'auto'}
         draggable={false}
@@ -207,9 +255,17 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
           if (forMobileSlot) setMobileImgFailed(true);
           else setDesktopImgFailed(true);
         }}
-        style={{ objectPosition: objectPositionStyle }}
+        style={{
+          objectPosition: objectPositionStyle,
+          ...(zoom > 1
+            ? {
+                transform: `scale(${zoom})`,
+                transformOrigin: objectPositionStyle,
+              }
+            : {}),
+        }}
         className={`w-full h-full object-cover select-none ${
-          allowKenBurns
+          allowKenBurns && zoom === 1
             ? 'motion-safe:scale-105 motion-safe:transition-transform motion-safe:duration-[7000ms] motion-safe:ease-out'
             : ''
         }`}
@@ -227,6 +283,20 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
         <div className="w-8 h-8 rounded-full bg-[#F2A007] text-slate-950 border-2 border-white shadow-lg flex items-center justify-center">
           <Crosshair className="w-4 h-4" />
         </div>
+      </div>
+    );
+  };
+
+  const renderSafeZoneOverlay = () => {
+    if (!showSafeZoneGuide) return null;
+    return (
+      <div
+        data-testid="hero-safe-zone-overlay"
+        className="absolute inset-x-[7%] inset-y-[11%] rounded-xl border-2 border-dashed border-[#F2A007] bg-slate-950/10 pointer-events-none z-20 flex items-start justify-start p-2"
+      >
+        <span className="px-2 py-0.5 rounded-md bg-slate-900/80 text-[#FFF9EC] text-[10px] font-bold tracking-wide shadow-xs">
+          টেক্সট এখানে নিরাপদ
+        </span>
       </div>
     );
   };
@@ -357,13 +427,13 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
     );
   };
 
-  // Fixed height classes per previewMode to guarantee zero layout shift & 375px mobile sanity
+  // Proportional frame heights matching 1600x700 (16:7) desktop and 900x1200 (3:4) mobile
   const frameHeightClass =
     previewMode === 'mobile'
-      ? 'h-[360px] w-full max-w-[360px] mx-auto'
+      ? 'aspect-[3/4] w-full max-w-[260px] mx-auto'
       : previewMode === 'desktop'
-      ? 'h-[380px] w-full'
-      : 'h-[280px] sm:h-[400px] lg:h-[460px] w-full';
+      ? 'aspect-[16/7] w-full'
+      : 'aspect-[3/4] sm:aspect-[16/7] max-h-[450px] sm:max-h-[480px] w-full';
 
   // Case (গ): পাশে লেখা ('text_beside_image')
   if (slideType === 'text_beside_image') {
@@ -384,9 +454,13 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
             } flex-col w-full h-full`}
           >
             <div
+              onPointerDown={handleFocalPointerDown}
+              onPointerMove={handleFocalPointerMove}
+              onPointerUp={handleFocalPointerUp}
+              onPointerCancel={handleFocalPointerUp}
               onClick={handleImageClickForFocal}
               className={`relative w-full h-[52%] overflow-hidden ${
-                interactiveFocalPicker ? 'cursor-crosshair' : ''
+                interactiveFocalPicker ? 'cursor-crosshair touch-none' : ''
               }`}
             >
               {renderMediaLayer(true)}
@@ -394,7 +468,9 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
             </div>
             <div
               style={{ backgroundColor: panelBg }}
-              className="w-full h-[48%] px-4 py-3.5 flex items-center justify-center overflow-hidden"
+              className={`w-full h-[48%] px-4 py-3.5 ${
+                hasBottomDotsOverlay ? 'pb-8' : ''
+              } flex items-center justify-center overflow-hidden`}
             >
               {renderTextBlock(true)}
             </div>
@@ -412,14 +488,18 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
               <>
                 <div
                   style={{ backgroundColor: panelBg }}
-                  className="col-span-6 lg:col-span-5 h-full px-7 lg:px-10 py-6 flex items-center overflow-hidden border-r border-[#EDE7DD]/60"
+                  className="col-span-6 lg:col-span-5 h-full px-6 lg:px-10 py-5 flex items-center overflow-hidden border-r border-[#EDE7DD]/60"
                 >
                   {renderTextBlock(false)}
                 </div>
                 <div
+                  onPointerDown={handleFocalPointerDown}
+                  onPointerMove={handleFocalPointerMove}
+                  onPointerUp={handleFocalPointerUp}
+                  onPointerCancel={handleFocalPointerUp}
                   onClick={handleImageClickForFocal}
                   className={`relative col-span-6 lg:col-span-7 h-full overflow-hidden ${
-                    interactiveFocalPicker ? 'cursor-crosshair' : ''
+                    interactiveFocalPicker ? 'cursor-crosshair touch-none' : ''
                   }`}
                 >
                   {renderMediaLayer(false)}
@@ -429,9 +509,13 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
             ) : (
               <>
                 <div
+                  onPointerDown={handleFocalPointerDown}
+                  onPointerMove={handleFocalPointerMove}
+                  onPointerUp={handleFocalPointerUp}
+                  onPointerCancel={handleFocalPointerUp}
                   onClick={handleImageClickForFocal}
                   className={`relative col-span-6 lg:col-span-7 h-full overflow-hidden ${
-                    interactiveFocalPicker ? 'cursor-crosshair' : ''
+                    interactiveFocalPicker ? 'cursor-crosshair touch-none' : ''
                   }`}
                 >
                   {renderMediaLayer(false)}
@@ -439,7 +523,7 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
                 </div>
                 <div
                   style={{ backgroundColor: panelBg }}
-                  className="col-span-6 lg:col-span-5 h-full px-7 lg:px-10 py-6 flex items-center overflow-hidden border-l border-[#EDE7DD]/60"
+                  className="col-span-6 lg:col-span-5 h-full px-6 lg:px-10 py-5 flex items-center overflow-hidden border-l border-[#EDE7DD]/60"
                 >
                   {renderTextBlock(false)}
                 </div>
@@ -447,6 +531,8 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
             )}
           </div>
         )}
+
+        {renderSafeZoneOverlay()}
       </div>
     );
   }
@@ -457,6 +543,10 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
 
   return (
     <div
+      onPointerDown={interactiveFocalPicker ? handleFocalPointerDown : undefined}
+      onPointerMove={interactiveFocalPicker ? handleFocalPointerMove : undefined}
+      onPointerUp={interactiveFocalPicker ? handleFocalPointerUp : undefined}
+      onPointerCancel={interactiveFocalPicker ? handleFocalPointerUp : undefined}
       onClick={
         interactiveFocalPicker
           ? handleImageClickForFocal
@@ -466,7 +556,7 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
       }
       className={`relative rounded-2xl overflow-hidden border border-[#EDE7DD] bg-[#0E6B5C] select-none ${frameHeightClass} ${
         interactiveFocalPicker
-          ? 'cursor-crosshair'
+          ? 'cursor-crosshair touch-none'
           : (slideType === 'image_only' || !hasAnyOverlayText) && explicitSlideLink
           ? 'cursor-pointer'
           : ''
@@ -485,6 +575,7 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
       )}
 
       {renderFocalMarker()}
+      {renderSafeZoneOverlay()}
 
       {/* Dark Overlay Scrim + 3x3 Text Placement for 'text_over_image' (only when text/CTA exists) */}
       {slideType === 'text_over_image' && hasAnyOverlayText && (
@@ -498,6 +589,8 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
           {!isForcedDesktop && (
             <div
               className={`absolute inset-0 p-4 sm:p-6 ${
+                hasBottomDotsOverlay ? 'pb-9' : ''
+              } ${
                 isForcedMobile ? 'flex' : 'flex sm:hidden'
               } ${getGridPlacementClasses(mobileTextPos)}`}
             >
@@ -509,6 +602,8 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
           {!isForcedMobile && (
             <div
               className={`absolute inset-0 p-6 sm:p-8 lg:p-12 ${
+                hasBottomDotsOverlay ? 'pb-10 sm:pb-11' : ''
+              } ${
                 isForcedDesktop ? 'flex' : 'hidden sm:flex'
               } ${getGridPlacementClasses(desktopTextPos)}`}
             >
@@ -528,6 +623,7 @@ interface HeroBannerProps {
   heroBanners?: HeroBannerItem[];
   heroTransition?: 'fade' | 'slide' | 'zoom';
   heroRotationSeconds?: number;
+  heroShowDots?: boolean;
   heroFeatures?: HeroFeatureTag[];
   heroSideBanner?: HeroSideBannerSettings;
   codBannerImage?: string;
@@ -552,6 +648,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   heroBanners,
   heroTransition = 'fade',
   heroRotationSeconds = 5,
+  heroShowDots = false,
   categories = [],
   products = [],
   showTrustBadgesStrip = true,
@@ -829,6 +926,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   slide={currentSlide}
                   previewMode="responsive"
                   isFirstSlide={activeIndex === 0}
+                  hasBottomDotsOverlay={heroShowDots === true && activeSlides.length > 1}
                   onCtaClick={handleSlideDestinationNavigate}
                 />
               </div>
@@ -862,35 +960,40 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   </button>
                 </>
               )}
-            </div>
 
-            {/* Clean Pagination Dots (placed cleanly below frame to never collide with mobile text) */}
-            {activeSlides.length > 1 && (
-              <div
-                role="tablist"
-                aria-label="হিরো স্লাইড নির্দেশক"
-                className="mt-3 flex items-center justify-center gap-2"
-              >
-                {activeSlides.map((slide, idx) => {
-                  const isActiveDot = idx === activeIndex;
-                  return (
-                    <button
-                      key={slide.id || idx}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActiveDot}
-                      aria-label={`স্লাইড ${idx + 1}`}
-                      onClick={() => setActiveIndex(idx)}
-                      className={`h-2 rounded-full transition-all duration-300 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0E6B5C] focus:ring-offset-1 ${
-                        isActiveDot
-                          ? 'w-7 bg-[#0E6B5C]'
-                          : 'w-2 bg-slate-300 hover:bg-slate-400'
-                      }`}
-                    />
-                  );
-                })}
-              </div>
-            )}
+              {/* Subtle Small Overlay Pagination Dots (only shown when Admin heroShowDots === true) */}
+              {heroShowDots === true && activeSlides.length > 1 && (
+                <div
+                  role="tablist"
+                  aria-label="হিরো স্লাইড নির্দেশক"
+                  data-testid="hero-pagination-dots"
+                  className="absolute bottom-2.5 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center justify-center gap-1.5 px-2 py-1 rounded-full bg-black/20 backdrop-blur-[2px]"
+                >
+                  {activeSlides.map((slide, idx) => {
+                    const isActiveDot = idx === activeIndex;
+                    return (
+                      <button
+                        key={`${slide.id || 'slide'}-${idx}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActiveDot}
+                        aria-label={`স্লাইড ${idx + 1}`}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveIndex(idx);
+                        }}
+                        className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer focus:outline-none focus:ring-1 focus:ring-white ${
+                          isActiveDot
+                            ? 'w-[18px] bg-white shadow-xs'
+                            : 'w-1.5 bg-white/55 hover:bg-white/85'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           /* Clean Branded Empty Hero when owner has no active hero slides configured (never injects products) */
@@ -927,19 +1030,19 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
         {showTrustBadgesStrip !== false && (
           <div
             data-testid="homepage-trust-badges-strip"
-            className="mt-5 pt-4 border-t border-[#EDE7DD] grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+            className="mt-4 sm:mt-5 pt-4 border-t border-[#EDE7DD] grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4"
           >
             {DEFAULT_TRUST_ITEMS.map((item) => {
               const IconComp = item.icon;
               return (
                 <div
                   key={item.id}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white/75 border border-[#EDE7DD]/80"
+                  className="min-w-0 flex items-center gap-2 sm:gap-2.5 px-2.5 py-2 sm:px-3 rounded-xl bg-white/80 border border-[#EDE7DD]/90"
                 >
-                  <div className="w-8 h-8 rounded-lg bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center shrink-0">
-                    <IconComp className="w-4 h-4" />
+                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#ECF5F3] text-[#0E6B5C] flex items-center justify-center shrink-0">
+                    <IconComp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   </div>
-                  <span className="text-xs sm:text-[13px] font-medium text-[#1B1B1B] leading-snug">
+                  <span className="min-w-0 text-[11px] sm:text-[13px] font-medium text-[#1B1B1B] leading-snug break-words">
                     {item.text}
                   </span>
                 </div>
