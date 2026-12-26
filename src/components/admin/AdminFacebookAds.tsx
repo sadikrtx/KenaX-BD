@@ -44,7 +44,7 @@ import {
   saveMetaCapiToken,
   setCachedMetaCapiBadge,
 } from '../../lib/integrationsApiClient.ts';
-import { buildBackendApiUrl, MUSE_CLOUDFLARE_WORKER_ORIGIN } from '../../lib/appEnv.ts';
+import { buildBackendApiUrl, IS_TEST_ENV, MUSE_CLOUDFLARE_WORKER_ORIGIN } from '../../lib/appEnv.ts';
 import { AdsPlatformOverviewSection } from './ads/AdsPlatformOverviewSection.tsx';
 import { formatAdsCount, toBnDigits } from './ads/AdsCharts.tsx';
 import { KeyManagementModal, type KeyTokenStateChange } from './integrations/IntegrationKeyModals.tsx';
@@ -207,17 +207,33 @@ function normalizeEventName(rawName: string): string {
   return rawName.replace(/^Test:\s*/i, '').trim();
 }
 
+const EVENT_LOG_SCOPE_LIMIT = 100;
+
 function formatDateTimeShort(iso: string | undefined, isBn: boolean): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   const str = d.toLocaleString(isBn ? 'bn-BD' : 'en-US', {
+    timeZone: 'Asia/Dhaka',
+    day: '2-digit',
     month: 'short',
-    day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    hour12: true,
   });
   return isBn ? toBnDigits(str) : str;
+}
+
+function getDhakaDateKey(iso: string | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Dhaka',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
 }
 
 const MinimalSwitch: React.FC<{
@@ -435,7 +451,25 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   const [serverLogs, setServerLogs] = useState<ServerEventLogItem[]>([]);
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [selectedEventFilter, setSelectedEventFilter] = useState<string>('ALL');
+  const [drawerSourceFilter, setDrawerSourceFilter] = useState<
+    'ALL' | 'browser' | 'server' | 'both'
+  >('ALL');
+  const [drawerStatusFilter, setDrawerStatusFilter] = useState<
+    'ALL' | 'sent' | 'failed' | 'simulated' | 'skipped'
+  >('ALL');
+  const [drawerDateFilter, setDrawerDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
   const [isSendingTestEvent, setIsSendingTestEvent] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!eventLogDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEventLogDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [eventLogDrawerOpen]);
 
   useEffect(() => {
     const syncLatestLogs = (logs: TrackedEventLog[]) => {
@@ -563,11 +597,24 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   const perEventStats = useMemo(() => {
     const stats: Record<
       string,
-      { total: number; browserCount: number; serverCount: number; lastTimestamp?: string }
+      {
+        total: number;
+        browserCount: number;
+        serverCount: number;
+        sentCount: number;
+        valueTotal: number;
+        lastTimestamp?: string;
+      }
     > = {};
 
     for (const def of EVENT_ROWS) {
-      stats[def.metaName] = { total: 0, browserCount: 0, serverCount: 0 };
+      stats[def.metaName] = {
+        total: 0,
+        browserCount: 0,
+        serverCount: 0,
+        sentCount: 0,
+        valueTotal: 0,
+      };
     }
 
     for (const log of unifiedLogs) {
@@ -575,6 +622,8 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         total: 0,
         browserCount: 0,
         serverCount: 0,
+        sentCount: 0,
+        valueTotal: 0,
       };
       bucket.total += 1;
       if (log.source === 'browser') {
@@ -592,6 +641,12 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       if (!savedHasToken) {
         bucket.serverCount = 0;
       }
+      if (log.status === 'sent') {
+        bucket.sentCount += 1;
+      }
+      if (typeof log.amount === 'number' && Number.isFinite(log.amount) && log.amount > 0) {
+        bucket.valueTotal += log.amount;
+      }
       if (!bucket.lastTimestamp) {
         bucket.lastTimestamp = log.timestamp;
       }
@@ -601,10 +656,90 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     return stats;
   }, [unifiedLogs, savedHasToken]);
 
+  const scopedDrawerLogs = useMemo(
+    () => unifiedLogs.slice(0, EVENT_LOG_SCOPE_LIMIT),
+    [unifiedLogs]
+  );
+
+  const drawerCounts = useMemo(() => {
+    const byEvent: Record<string, number> = {};
+    const bySource = { browser: 0, server: 0, both: 0 };
+    const byStatus = { sent: 0, failed: 0, simulated: 0, skipped: 0 };
+    for (const l of scopedDrawerLogs) {
+      byEvent[l.eventName] = (byEvent[l.eventName] || 0) + 1;
+      bySource[l.source] += 1;
+      if (l.status === 'sent') byStatus.sent += 1;
+      else if (l.status === 'failed') byStatus.failed += 1;
+      else if (l.status === 'simulated') byStatus.simulated += 1;
+      else if (l.status === 'skipped') byStatus.skipped += 1;
+    }
+    return { byEvent, bySource, byStatus };
+  }, [scopedDrawerLogs]);
+
   const filteredEventLogs = useMemo(() => {
-    if (selectedEventFilter === 'ALL') return unifiedLogs;
-    return unifiedLogs.filter((l) => l.eventName === selectedEventFilter);
-  }, [unifiedLogs, selectedEventFilter]);
+    const todayKey = getDhakaDateKey(new Date().toISOString());
+    const nowMs = Date.now();
+    return scopedDrawerLogs.filter((l) => {
+      if (selectedEventFilter !== 'ALL' && l.eventName !== selectedEventFilter) {
+        return false;
+      }
+      if (drawerSourceFilter !== 'ALL' && l.source !== drawerSourceFilter) {
+        return false;
+      }
+      if (drawerStatusFilter !== 'ALL' && l.status !== drawerStatusFilter) {
+        return false;
+      }
+      if (drawerDateFilter !== 'all') {
+        if (drawerDateFilter === 'today') {
+          if (getDhakaDateKey(l.timestamp) !== todayKey) return false;
+        } else {
+          const tsMs = new Date(l.timestamp).getTime();
+          if (Number.isNaN(tsMs)) return false;
+          const maxAgeMs =
+            drawerDateFilter === '7d' ? 7 * 24 * 60 * 60 * 1000 : 30 * 24 * 60 * 60 * 1000;
+          if (nowMs - tsMs > maxAgeMs) return false;
+        }
+      }
+      return true;
+    });
+  }, [
+    scopedDrawerLogs,
+    selectedEventFilter,
+    drawerSourceFilter,
+    drawerStatusFilter,
+    drawerDateFilter,
+  ]);
+
+  const drawerSummaryMetrics = useMemo(() => {
+    let browser = 0;
+    let server = 0;
+    let sent = 0;
+    let value = 0;
+    for (const l of filteredEventLogs) {
+      if (l.source === 'browser' || l.source === 'both') browser += 1;
+      if (savedHasToken && l.status === 'sent' && (l.source === 'server' || l.source === 'both')) {
+        server += 1;
+      }
+      if (l.status === 'sent') sent += 1;
+      if (typeof l.amount === 'number' && Number.isFinite(l.amount) && l.amount > 0) {
+        value += l.amount;
+      }
+    }
+    return { browser, server, sent, value };
+  }, [filteredEventLogs, savedHasToken]);
+
+  const hasActiveDrawerFilters =
+    selectedEventFilter !== 'ALL' ||
+    drawerSourceFilter !== 'ALL' ||
+    drawerStatusFilter !== 'ALL' ||
+    drawerDateFilter !== 'all';
+
+  const resetDrawerFilters = () => {
+    setSelectedEventFilter('ALL');
+    setDrawerSourceFilter('ALL');
+    setDrawerStatusFilter('ALL');
+    setDrawerDateFilter('all');
+  };
 
   // Canonical Cloudflare Worker XML catalog feed URL (Worker-only, never SPA route)
   const xmlFeedUrl = `${MUSE_CLOUDFLARE_WORKER_ORIGIN}/catalog.xml`;
@@ -1185,14 +1320,23 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   };
 
   const handleExportLogsCsv = () => {
-    if (unifiedLogs.length === 0) return;
-    const headers = ['Timestamp', 'Event', 'Source', 'Status', 'Amount'];
+    const exportRows = filteredEventLogs.length > 0 ? filteredEventLogs : scopedDrawerLogs;
+    if (exportRows.length === 0) return;
+    const headers = ['Timestamp', 'Event', 'Source', 'Status', 'Value_BDT', 'Order_ID', 'Event_ID'];
     const esc = (v: string | number | undefined) =>
       v === undefined || v === null ? '' : `"${String(v).replace(/"/g, '""')}"`;
     const csv = [
       headers.join(','),
-      ...unifiedLogs.map((l) =>
-        [esc(l.timestamp), esc(l.eventName), esc(l.source), esc(l.status), esc(l.amount)].join(',')
+      ...exportRows.map((l) =>
+        [
+          esc(l.timestamp),
+          esc(l.eventName),
+          esc(l.source),
+          esc(l.status),
+          esc(l.amount),
+          esc(l.orderId),
+          esc(l.eventId),
+        ].join(',')
       ),
     ].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1922,11 +2066,20 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
             {/* Event Delivery Summary Table + Drawer Trigger */}
             <section className="rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-slate-100">
-                <h2 className="text-sm font-semibold text-slate-900">
-                  {t('ইভেন্ট সারাংশ', 'Events')}
-                </h2>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {t('ইভেন্ট সারাংশ', 'Events')}
+                  </h2>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {t(
+                      'ব্রাউজার = পিক্সেল · সার্ভার = CAPI · পাঠানো = সফল ডেলিভারি · মূল্য = ৳ মোট পরিমাণ',
+                      'Browser: Pixel fires · Server: CAPI calls · Sent: Verified deliveries · Value: Tracked BDT total'
+                    )}
+                  </p>
+                </div>
                 <button
                   type="button"
+                  data-testid="open-event-log-drawer-btn"
                   onClick={() => {
                     fetchServerLogs();
                     setEventLogDrawerOpen(true);
@@ -1935,7 +2088,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                 >
                   <History className="h-3.5 w-3.5 text-slate-500" />
                   <span>
-                    {t('ইভেন্ট লগ', 'Event log')} ({formatAdsCount(unifiedLogs.length, isBn)})
+                    {t('ইভেন্ট লগ', 'Event log')} ({formatAdsCount(scopedDrawerLogs.length, isBn)})
                   </span>
                 </button>
               </div>
@@ -1945,8 +2098,30 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                   <thead>
                     <tr className="border-b border-slate-100 text-xs font-medium text-slate-500">
                       <th className="py-2.5 pl-5 pr-3 text-left">{t('ইভেন্ট', 'Event')}</th>
-                      <th className="py-2.5 px-3 text-right">{t('ব্রাউজার', 'Browser')}</th>
-                      <th className="py-2.5 px-3 text-right">{t('সার্ভার', 'Server')}</th>
+                      <th
+                        className="py-2.5 px-3 text-right"
+                        title={t('ব্রাউজার পিক্সেল থেকে পাঠানো ইভেন্ট', 'Events fired from customer browser Pixel')}
+                      >
+                        {t('ব্রাউজার', 'Browser')}
+                      </th>
+                      <th
+                        className="py-2.5 px-3 text-right"
+                        title={t('সার্ভার CAPI দিয়ে পাঠানো ইভেন্ট', 'Events dispatched from server Conversions API')}
+                      >
+                        {t('সার্ভার', 'Server')}
+                      </th>
+                      <th
+                        className="py-2.5 px-3 text-right"
+                        title={t('সফলভাবে পাঠানো ইভেন্ট সংখ্যা', 'Verified delivered events count')}
+                      >
+                        {t('পাঠানো', 'Sent')}
+                      </th>
+                      <th
+                        className="py-2.5 px-3 text-right"
+                        title={t('এই ইভেন্টে ট্র্যাককৃত মোট মূল্য (BDT)', 'Total tracked value in BDT')}
+                      >
+                        {t('মূল্য', 'Value')}
+                      </th>
                       <th className="py-2.5 pl-3 pr-5 text-right">{t('সর্বশেষ', 'Last')}</th>
                     </tr>
                   </thead>
@@ -1955,6 +2130,8 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                       const stat = perEventStats[row.metaName] || {
                         browserCount: 0,
                         serverCount: 0,
+                        sentCount: 0,
+                        valueTotal: 0,
                         lastTimestamp: undefined as string | undefined,
                       };
                       return (
@@ -1967,6 +2144,12 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                           </td>
                           <td className="py-3 px-3 text-right font-semibold text-slate-900 tabular-nums">
                             {formatAdsCount(savedHasToken ? stat.serverCount : 0, isBn)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-semibold text-[#0F766E] tabular-nums">
+                            {formatAdsCount(stat.sentCount, isBn)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                            {stat.valueTotal > 0 ? `৳${formatAdsCount(Math.round(stat.valueTotal), isBn)}` : '—'}
                           </td>
                           <td className="py-3 pl-3 pr-5 text-right text-xs text-slate-500 tabular-nums whitespace-nowrap">
                             {formatDateTimeShort(stat.lastTimestamp, isBn)}
@@ -1982,98 +2165,320 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         )}
       </div>
 
-      {/* EVENT LOG SLIDE-OVER DRAWER */}
+      {/* EVENT LOG SLIDE-OVER DRAWER (positioned strictly below fixed TEST bar) */}
       {eventLogDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[1px]"
+          data-testid="event-log-drawer-backdrop"
+          className={`fixed z-[110] flex justify-end bg-slate-900/35 backdrop-blur-[1px] ${
+            IS_TEST_ENV ? 'top-9 md:top-8 bottom-0 left-0 right-0' : 'inset-0'
+          }`}
           onClick={() => setEventLogDrawerOpen(false)}
         >
           <div
             role="dialog"
+            aria-modal="true"
             aria-label={t('ইভেন্ট লগ', 'Event log')}
+            data-testid="event-log-drawer"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg h-full bg-white shadow-2xl flex flex-col"
+            className="w-full max-w-2xl h-full bg-white shadow-2xl flex flex-col border-l border-slate-200"
           >
-            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200">
-              <h2 className="text-base font-semibold text-slate-900">
-                {t('ইভেন্ট লগ', 'Event log')}
-              </h2>
-              <div className="flex items-center gap-1.5">
+            {/* Header with Scope + Labeled Action Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-white shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-base font-semibold text-slate-900 truncate">
+                  {t('ইভেন্ট লগ', 'Event log')}
+                </h2>
+                <span
+                  data-testid="event-log-scope-badge"
+                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-600 shrink-0"
+                >
+                  {t('সর্বশেষ ১০০', 'Latest 100')}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
+                  data-testid="event-log-csv-btn"
                   onClick={handleExportLogsCsv}
-                  disabled={unifiedLogs.length === 0}
-                  aria-label="CSV"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  disabled={scopedDrawerLogs.length === 0}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
+                  <span>CSV</span>
                 </button>
                 <button
                   type="button"
+                  data-testid="event-log-refresh-btn"
+                  onClick={fetchServerLogs}
+                  disabled={isLoadingLogs}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isLoadingLogs ? 'animate-spin' : ''}`} />
+                  <span>{t('রিফ্রেশ', 'Refresh')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="event-log-clear-btn"
                   onClick={() => {
                     clearEventLogs();
                     setBrowserLogs([]);
                   }}
-                  aria-label={t('মুছুন', 'Clear')}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  disabled={browserLogs.length === 0}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
+                  <span>{t('মুছুন', 'Clear')}</span>
                 </button>
                 <button
                   type="button"
+                  data-testid="event-log-close-btn"
                   onClick={() => setEventLogDrawerOpen(false)}
-                  aria-label={t('বন্ধ', 'Close')}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5" />
+                  <span>{t('বন্ধ', 'Close')}</span>
                 </button>
               </div>
             </div>
 
-            {/* Event Filter Row */}
-            <div className="flex items-center gap-2 px-5 py-3 border-b border-slate-100 bg-slate-50/50">
-              <select
-                value={selectedEventFilter}
-                onChange={(e) => setSelectedEventFilter(e.target.value)}
-                aria-label={t('ফিল্টার', 'Filter')}
-                className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 focus:border-[#0F766E] focus:outline-none"
-              >
-                <option value="ALL">{t('সব ইভেন্ট', 'All events')}</option>
-                {EVENT_ROWS.map((r) => (
-                  <option key={r.metaName} value={r.metaName}>
-                    {isBn ? r.bnLabel : r.metaName}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={fetchServerLogs}
-                disabled={isLoadingLogs}
-                aria-label={t('রিফ্রেশ', 'Refresh')}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${isLoadingLogs ? 'animate-spin' : ''}`} />
-              </button>
+            {/* Filter Bar: Event type, Source, Status, Date */}
+            <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-slate-50/70 space-y-2.5 shrink-0">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div>
+                  <label
+                    htmlFor="drawer-event-type-filter"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    {t('ইভেন্টের ধরন', 'Event type')}
+                  </label>
+                  <select
+                    id="drawer-event-type-filter"
+                    data-testid="drawer-event-type-filter"
+                    value={selectedEventFilter}
+                    onChange={(e) => setSelectedEventFilter(e.target.value)}
+                    className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-[#0F766E] focus:outline-none"
+                  >
+                    <option value="ALL">
+                      {t('সব ইভেন্ট', 'All events')} ({formatAdsCount(scopedDrawerLogs.length, isBn)})
+                    </option>
+                    {EVENT_ROWS.map((r) => (
+                      <option key={r.metaName} value={r.metaName}>
+                        {isBn ? r.bnLabel : r.metaName} (
+                        {formatAdsCount(drawerCounts.byEvent[r.metaName] || 0, isBn)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="drawer-source-filter"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    {t('উৎস', 'Source')}
+                  </label>
+                  <select
+                    id="drawer-source-filter"
+                    data-testid="drawer-source-filter"
+                    value={drawerSourceFilter}
+                    onChange={(e) =>
+                      setDrawerSourceFilter(
+                        e.target.value as 'ALL' | 'browser' | 'server' | 'both'
+                      )
+                    }
+                    className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-[#0F766E] focus:outline-none"
+                  >
+                    <option value="ALL">
+                      {t('সব উৎস', 'All sources')} ({formatAdsCount(scopedDrawerLogs.length, isBn)})
+                    </option>
+                    <option value="browser">
+                      {t('ব্রাউজার', 'Browser')} ({formatAdsCount(drawerCounts.bySource.browser, isBn)})
+                    </option>
+                    <option value="server">
+                      {t('সার্ভার', 'Server')} ({formatAdsCount(drawerCounts.bySource.server, isBn)})
+                    </option>
+                    <option value="both">
+                      {t('উভয়', 'Both')} ({formatAdsCount(drawerCounts.bySource.both, isBn)})
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="drawer-status-filter"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    {t('অবস্থা', 'Status')}
+                  </label>
+                  <select
+                    id="drawer-status-filter"
+                    data-testid="drawer-status-filter"
+                    value={drawerStatusFilter}
+                    onChange={(e) =>
+                      setDrawerStatusFilter(
+                        e.target.value as 'ALL' | 'sent' | 'failed' | 'simulated' | 'skipped'
+                      )
+                    }
+                    className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-[#0F766E] focus:outline-none"
+                  >
+                    <option value="ALL">
+                      {t('সব অবস্থা', 'All statuses')} ({formatAdsCount(scopedDrawerLogs.length, isBn)})
+                    </option>
+                    <option value="sent">
+                      {t('পাঠানো', 'Sent')} ({formatAdsCount(drawerCounts.byStatus.sent, isBn)})
+                    </option>
+                    <option value="failed">
+                      {t('ব্যর্থ', 'Failed')} ({formatAdsCount(drawerCounts.byStatus.failed, isBn)})
+                    </option>
+                    <option value="simulated">
+                      {t('সিমুলেটেড', 'Simulated')} ({formatAdsCount(drawerCounts.byStatus.simulated, isBn)})
+                    </option>
+                    <option value="skipped">
+                      {t('বাদ', 'Skipped')} ({formatAdsCount(drawerCounts.byStatus.skipped, isBn)})
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="drawer-date-filter"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    {t('তারিখ', 'Date')}
+                  </label>
+                  <select
+                    id="drawer-date-filter"
+                    data-testid="drawer-date-filter"
+                    value={drawerDateFilter}
+                    onChange={(e) =>
+                      setDrawerDateFilter(e.target.value as 'all' | 'today' | '7d' | '30d')
+                    }
+                    className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-[#0F766E] focus:outline-none"
+                  >
+                    <option value="all">{t('সব তারিখ', 'All dates')}</option>
+                    <option value="today">{t('আজ', 'Today')}</option>
+                    <option value="7d">{t('গত ৭ দিন', 'Last 7 days')}</option>
+                    <option value="30d">{t('গত ৩০ দিন', 'Last 30 days')}</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Scope Count Readout + Metric Headings (Browser / Server / Sent / Value) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                <div className="flex items-center gap-2 text-slate-600 font-medium">
+                  <span data-testid="drawer-showing-count" className="tabular-nums">
+                    {t(
+                      `সর্বশেষ ${formatAdsCount(scopedDrawerLogs.length, true)}টির মধ্যে ${formatAdsCount(filteredEventLogs.length, true)}টি দেখাচ্ছে`,
+                      `Showing ${filteredEventLogs.length} of ${scopedDrawerLogs.length} (Latest 100)`
+                    )}
+                  </span>
+                  {hasActiveDrawerFilters && (
+                    <button
+                      type="button"
+                      data-testid="drawer-reset-filters-inline"
+                      onClick={resetDrawerFilters}
+                      className="text-[#0F766E] hover:underline font-semibold cursor-pointer"
+                    >
+                      {t('রিসেট', 'Reset')}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-4 gap-2 text-right">
+                  <div
+                    className="rounded-md bg-white border border-slate-200 px-2 py-1"
+                    title={t('ব্রাউজার পিক্সেল থেকে ফায়ার', 'Pixel events fired in browser')}
+                  >
+                    <div className="text-[10px] text-slate-500 font-medium">
+                      {t('ব্রাউজার', 'Browser')}
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums">
+                      {formatAdsCount(drawerSummaryMetrics.browser, isBn)}
+                    </div>
+                  </div>
+                  <div
+                    className="rounded-md bg-white border border-slate-200 px-2 py-1"
+                    title={t('সার্ভার CAPI কল', 'CAPI events sent from server')}
+                  >
+                    <div className="text-[10px] text-slate-500 font-medium">
+                      {t('সার্ভার', 'Server')}
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums">
+                      {formatAdsCount(drawerSummaryMetrics.server, isBn)}
+                    </div>
+                  </div>
+                  <div
+                    className="rounded-md bg-white border border-slate-200 px-2 py-1"
+                    title={t('সফল ডেলিভারি', 'Verified sent deliveries')}
+                  >
+                    <div className="text-[10px] text-slate-500 font-medium">
+                      {t('পাঠানো', 'Sent')}
+                    </div>
+                    <div className="text-xs font-bold text-[#0F766E] tabular-nums">
+                      {formatAdsCount(drawerSummaryMetrics.sent, isBn)}
+                    </div>
+                  </div>
+                  <div
+                    className="rounded-md bg-white border border-slate-200 px-2 py-1"
+                    title={t('ট্র্যাককৃত মোট মূল্য (BDT)', 'Tracked value in BDT')}
+                  >
+                    <div className="text-[10px] text-slate-500 font-medium">
+                      {t('মূল্য', 'Value')}
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                      ৳{formatAdsCount(Math.round(drawerSummaryMetrics.value), isBn)}
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            {/* Log List */}
+            {/* Log List + Distinct Empty States */}
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-              {filteredEventLogs.length === 0 ? (
-                <div className="py-16 text-center text-sm text-slate-400">
-                  {t('কোনো ইভেন্ট নেই', 'No events recorded')}
+              {scopedDrawerLogs.length === 0 ? (
+                <div
+                  data-testid="drawer-empty-no-events"
+                  className="py-16 px-6 text-center space-y-2"
+                >
+                  <p className="text-sm font-semibold text-slate-700">
+                    {t('এখনো কোনো ইভেন্ট রেকর্ড হয়নি', 'No events recorded yet')}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {t(
+                      'দোকানে ভিজিট বা টেস্ট ইভেন্ট পাঠালে এখানে দেখা যাবে।',
+                      'Storefront visits or manual test events will appear here.'
+                    )}
+                  </p>
+                </div>
+              ) : filteredEventLogs.length === 0 ? (
+                <div
+                  data-testid="drawer-empty-filtered"
+                  className="py-16 px-6 text-center space-y-3"
+                >
+                  <p className="text-sm font-semibold text-slate-700">
+                    {t('এই ফিল্টারে কোনো ইভেন্ট পাওয়া যায়নি', 'No matching events for current filters')}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="drawer-reset-filters-btn"
+                    onClick={resetDrawerFilters}
+                    className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-[#0F766E] hover:bg-teal-50/50 cursor-pointer"
+                  >
+                    {t('ফিল্টার রিসেট করুন', 'Reset filters')}
+                  </button>
                 </div>
               ) : (
-                filteredEventLogs.slice(0, 120).map((log) => (
-                  <div key={log.id} className="px-5 py-3 flex items-start justify-between gap-3">
+                filteredEventLogs.map((log) => (
+                  <div key={log.id} className="px-4 sm:px-5 py-3 flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                         <span>{log.eventName}</span>
-                        <span className="text-xs font-normal text-slate-400">
+                        <span className="text-xs font-normal text-slate-500">
                           {log.source === 'both'
-                            ? 'Browser + Server'
+                            ? t('ব্রাউজার + সার্ভার', 'Browser + Server')
                             : log.source === 'server'
-                            ? 'Server'
-                            : 'Browser'}
+                            ? t('সার্ভার', 'Server')
+                            : t('ব্রাউজার', 'Browser')}
                         </span>
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
@@ -2091,7 +2496,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                           ? 'text-[#0F766E]'
                           : log.status === 'failed'
                           ? 'text-rose-600'
-                          : 'text-slate-400'
+                          : 'text-slate-500'
                       }`}
                     >
                       {log.status === 'sent'
@@ -2100,7 +2505,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                         ? t('ব্যর্থ', 'Failed')
                         : log.status === 'simulated'
                         ? t('সিমুলেটেড', 'Simulated')
-                        : log.status}
+                        : t('বাদ', 'Skipped')}
                     </span>
                   </div>
                 ))

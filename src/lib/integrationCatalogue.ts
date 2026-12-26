@@ -1690,7 +1690,7 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
   },
   {
     id: 'google_ads',
-    name: 'Google',
+    name: 'Google Ads',
     kind: 'ads',
     kindLabelBn: 'বিজ্ঞাপন',
     purposeBn: 'Google Analytics 4 (GA4), Google Ads কনভার্সন ও Tag Manager (একক স্টোর)',

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
+import { IS_TEST_ENV } from '../../lib/appEnv.ts';
 import type { Order, SiteSettings, UserRole, StaffUser } from '../../types/index.ts';
 import {
   getCourierVerificationState,
@@ -36,6 +37,7 @@ import {
   deleteCustomIntegration,
   deleteManualCourier,
   getCachedMetaCapiBadge,
+  reconnectIntegration,
   setCachedMetaCapiBadge,
 } from '../../lib/integrationsApiClient.ts';
 import {
@@ -51,7 +53,7 @@ import {
   KeyManagementModal,
 } from './integrations/IntegrationKeyModals.tsx';
 import { IntegrationLogo } from './integrations/IntegrationLogo.tsx';
-import { XadikAiCard } from './integrations/XadikAiCard.tsx';
+import { XadikManageModal } from './integrations/XadikAiCard.tsx';
 import { useHistoryModal } from '../../utils/navigationHistory.ts';
 import { useLanguage } from '../../context/LanguageContext.tsx';
 
@@ -71,37 +73,77 @@ export interface AdminIntegrationSettingsProps {
   onNavigateToTab?: (tabId: string) => void;
 }
 
+type CategoryGroupId = 'payment' | 'courier' | 'marketing' | 'chat' | 'sms' | 'files_security';
+
 interface DisplayGroupDef {
-  id: string;
+  id: CategoryGroupId;
   titleBn: string;
   titleEn: string;
-  kinds: IntegrationKind[];
+  ids: string[];
+  fallbackKinds: IntegrationKind[];
 }
 
 const DISPLAY_GROUPS: DisplayGroupDef[] = [
-  { id: 'payment', titleBn: 'পেমেন্ট', titleEn: 'Payments', kinds: ['payment'] },
-  { id: 'courier', titleBn: 'কুরিয়ার', titleEn: 'Couriers', kinds: ['courier'] },
-  { id: 'communication', titleBn: 'যোগাযোগ', titleEn: 'Communication', kinds: ['communication'] },
-  { id: 'ads', titleBn: 'বিজ্ঞাপন', titleEn: 'Advertising', kinds: ['ads'] },
-  { id: 'ai', titleBn: 'AI', titleEn: 'AI', kinds: ['ai'] },
-  { id: 'files_security', titleBn: 'ফাইল ও নিরাপত্তা', titleEn: 'Files & Security', kinds: ['files', 'security'] },
+  {
+    id: 'payment',
+    titleBn: 'পেমেন্ট',
+    titleEn: 'Payment',
+    ids: ['bkash', 'nagad', 'rocket', 'sslcommerz', 'shurjopay', 'aamarpay', 'payverify'],
+    fallbackKinds: ['payment'],
+  },
+  {
+    id: 'courier',
+    titleBn: 'কুরিয়ার',
+    titleEn: 'Courier',
+    ids: ['steadfast', 'pathao', 'redx', 'carrybee'],
+    fallbackKinds: ['courier'],
+  },
+  {
+    id: 'marketing',
+    titleBn: 'মার্কেটিং',
+    titleEn: 'Marketing',
+    ids: ['meta_ads', 'tiktok_ads', 'google_ads', 'meta_catalogue', 'mailchimp'],
+    fallbackKinds: ['ads'],
+  },
+  {
+    id: 'chat',
+    titleBn: 'চ্যাট',
+    titleEn: 'Chat',
+    ids: ['whatsapp', 'telegram', 'messenger', 'muse', 'gemini', 'openai', 'xadik_ai'],
+    fallbackKinds: ['ai'],
+  },
+  {
+    id: 'sms',
+    titleBn: 'SMS ও মেসেজিং',
+    titleEn: 'SMS',
+    ids: ['sms_gateway', 'gmail', 'resend', 'fcm_push'],
+    fallbackKinds: ['communication'],
+  },
+  {
+    id: 'files_security',
+    titleBn: 'স্টোরেজ ও নিরাপত্তা',
+    titleEn: 'Storage & Security',
+    ids: ['cloudinary', 'imgbb', 'google_drive', 'turnstile'],
+    fallbackKinds: ['files', 'security'],
+  },
 ];
 
-function formatIntegrationCallTime(iso?: string | null, isBn = true): string {
-  if (!iso) return isBn ? 'এখনো হয়নি' : 'Not yet';
+function formatConsistentDateTime(iso?: string | null, isBn = false): string | null {
+  if (!iso) return null;
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return isBn ? 'এখনো হয়নি' : 'Not yet';
+  if (Number.isNaN(d.getTime())) return null;
   try {
     return new Intl.DateTimeFormat(isBn ? 'bn-BD' : 'en-GB', {
       timeZone: 'Asia/Dhaka',
-      day: 'numeric',
+      day: '2-digit',
       month: 'short',
+      year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
       hour12: true,
     }).format(d);
   } catch {
-    return d.toLocaleString();
+    return d.toISOString().slice(0, 16).replace('T', ' ');
   }
 }
 
@@ -116,7 +158,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const { language, t } = useLanguage();
   const isBn = language === 'bn';
   const isSuperAdmin =
-    !currentUserRole || currentUserRole === 'super_admin' || currentUserRole === 'owner';
+    !currentUserRole || currentUserRole === 'super_admin' || currentRoleIsOwner(currentUserRole);
 
   const [integrations, setIntegrations] = useState<IntegrationPublicState[]>([]);
   const [manualCouriers, setManualCouriers] = useState<ManualCourierEntry[]>([]);
@@ -125,6 +167,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [activeCategory, setActiveCategory] = useState<'all' | CategoryGroupId>('all');
   const [testingId, setTestingId] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [testOutcome, setTestOutcome] = useState<IntegrationTestOutcome | null>(null);
@@ -133,6 +176,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
 
   // Modals
   const [setupTargetId, setSetupTargetId] = useState<string | null>(null);
+  const [xadikManageTarget, setXadikManageTarget] = useState<IntegrationPublicState | null>(null);
   const [showCustomCourierModal, setShowCustomCourierModal] = useState<boolean>(false);
   const [showCustomWizardModal, setShowCustomWizardModal] = useState<boolean>(false);
   const [keyModalTarget, setKeyModalTarget] = useState<IntegrationPublicState | null>(null);
@@ -145,6 +189,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [deleting, setDeleting] = useState(false);
 
   useHistoryModal(Boolean(setupTargetId), () => setSetupTargetId(null), 'integrations-setup-modal');
+  useHistoryModal(Boolean(xadikManageTarget), () => setXadikManageTarget(null), 'integrations-xadik-modal');
   useHistoryModal(showCustomCourierModal, () => setShowCustomCourierModal(false), 'integrations-custom-courier-modal');
   useHistoryModal(showCustomWizardModal, () => setShowCustomWizardModal(false), 'integrations-custom-wizard-modal');
   useHistoryModal(Boolean(keyModalTarget), () => setKeyModalTarget(null), 'integrations-key-modal');
@@ -193,7 +238,6 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     return () => window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, handleSync);
   }, [loadHub]);
 
-  // Close ⋯ menu on outside click or Escape
   useEffect(() => {
     if (!openMenuId) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -212,8 +256,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     };
   }, [openMenuId]);
 
-  // Reconcile courier cards with the single unified courier connection record
-  // so Integrations, Delivery, Courier Ledger, Fraud Checker, and Order Details always agree.
+  // Reconcile live courier, Meta CAPI, and Muse connection status honestly
   const reconciledIntegrations = useMemo<IntegrationPublicState[]>(() => {
     const hubMap: CourierHubStatusMap = {};
     for (const it of integrations) {
@@ -229,7 +272,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
 
     const byId = new Map<string, IntegrationPublicState>();
     for (const it of integrations) {
-      byId.set(it.id, it);
+      const catMatch = CATALOGUE_BY_ID[it.id];
+      byId.set(it.id, catMatch ? { ...it, name: catMatch.name } : it);
     }
 
     for (const cat of INTEGRATION_CATALOGUE) {
@@ -266,14 +310,12 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
-    // Reconcile Meta Pixel (Facebook Ads) from Storefront/Ads settings + masked CAPI badge cache
+    // Reconcile Meta Pixel + CAPI honestly (never show Connected without CAPI token)
     const metaCat = CATALOGUE_BY_ID['meta_ads'];
     const metaCfg = settings?.advertiserSettings?.meta;
     const cachedMetaBadge = getCachedMetaCapiBadge();
     const metaExisting = byId.get('meta_ads');
-    const metaPixelId = String(
-      metaCfg?.pixelId || metaExisting?.publicConfig?.pixelId || ''
-    ).trim();
+    const metaPixelId = String(metaCfg?.pixelId || metaExisting?.publicConfig?.pixelId || '').trim();
     const hasAnyMetaCapi = Boolean(
       metaExisting?.secretMeta?.capiToken?.configured ||
         metaCfg?.hasCapiToken ||
@@ -294,7 +336,12 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           ? 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি'
           : 'CAPI Access Token দেওয়া হয়নি',
       });
-    } else if (metaCat && (metaPixelId || hasAnyMetaCapi) && metaCfg?.enabled !== false && !metaExisting?.disconnected) {
+    } else if (
+      metaCat &&
+      (metaPixelId || hasAnyMetaCapi) &&
+      metaCfg?.enabled !== false &&
+      !metaExisting?.disconnected
+    ) {
       const hasCapi = hasAnyMetaCapi;
       const desiredStatus = hasCapi ? 'connected' : 'partial';
       const honestMessage = hasCapi
@@ -321,7 +368,10 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
             status: desiredStatus,
             lastTestOk: hasCapi ? metaExisting.lastTestOk ?? true : null,
             lastTestMessageBn: honestMessage,
-            publicConfig: { ...metaExisting.publicConfig, ...(metaPixelId ? { pixelId: metaPixelId } : {}) },
+            publicConfig: {
+              ...metaExisting.publicConfig,
+              ...(metaPixelId ? { pixelId: metaPixelId } : {}),
+            },
             secretMeta: mergedSecretMeta,
           });
         }
@@ -391,84 +441,67 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     return map;
   }, [reconciledIntegrations]);
 
+  // Keep XADIK manage modal synced if hub refreshes while open
+  useEffect(() => {
+    if (!xadikManageTarget) return;
+    const latest = integrationById['xadik_ai'];
+    if (latest) setXadikManageTarget(latest);
+  }, [integrationById, xadikManageTarget]);
+
   const normalizedQuery = searchTerm.trim().toLowerCase();
 
   const matchesQuery = useCallback(
-    (name: string, kindLabelBn: string, id: string) => {
+    (name: string, groupTitleBn: string, groupTitleEn: string, id: string) => {
       if (!normalizedQuery) return true;
       return (
         name.toLowerCase().includes(normalizedQuery) ||
-        kindLabelBn.toLowerCase().includes(normalizedQuery) ||
+        groupTitleBn.toLowerCase().includes(normalizedQuery) ||
+        groupTitleEn.toLowerCase().includes(normalizedQuery) ||
         id.toLowerCase().includes(normalizedQuery)
       );
     },
     [normalizedQuery]
   );
 
-  // Connected / Partial section items at top
-  const connectedSectionItems = useMemo(() => {
-    const active = reconciledIntegrations.filter(
-      (item) =>
-        !item.disconnected &&
-        (item.status === 'connected' || item.status === 'partial') &&
-        matchesQuery(item.name, item.kindLabelBn, item.id)
-    );
-    return [...active].sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'connected' ? -1 : 1;
-      if (a.id === 'muse' && b.id !== 'muse') return -1;
-      if (b.id === 'muse' && a.id !== 'muse') return 1;
-      return a.name.localeCompare(b.name);
-    });
-  }, [reconciledIntegrations, matchesQuery]);
-
-  const topConnectedIdSet = useMemo(() => {
-    return new Set(
-      reconciledIntegrations
-        .filter(
-          (item) => !item.disconnected && (item.status === 'connected' || item.status === 'partial')
-        )
-        .map((i) => i.id)
-    );
-  }, [reconciledIntegrations]);
-
-  // Build unified card items per category group (excluding items already in top সংযুক্ত section)
+  // Connected items STAY in their own category with their honest status badge
   const groupedItems = useMemo(() => {
-    return DISPLAY_GROUPS.map((grp) => {
-      // Built-in catalogue items in this group
-      const builtIns: IntegrationPublicState[] = INTEGRATION_CATALOGUE.filter(
-        (cat) => grp.kinds.includes(cat.kind) && !topConnectedIdSet.has(cat.id)
-      ).map((cat) => {
-        const live = integrationById[cat.id];
-        if (live) return live;
-        return {
-          id: cat.id,
-          name: cat.name,
-          kind: cat.kind,
-          kindLabelBn: cat.kindLabelBn,
-          status: 'not_connected',
-          disconnected: false,
-          lastTestedAt: null,
-          lastTestOk: null,
-          lastTestMessageBn: null,
-          lastActivityAt: null,
-          lastActivitySummary: null,
-          publicConfig: {},
-          secretMeta: {},
-          permissionsSectionKey: cat.permissionsSectionKey,
-          gatedSidebarTab: cat.gatedSidebarTab,
-        };
-      });
+    const assignedIds = new Set(DISPLAY_GROUPS.flatMap((g) => g.ids));
 
-      // Custom integrations & custom couriers belonging to this group (not currently in top সংযুক্ত)
+    return DISPLAY_GROUPS.map((grp) => {
+      const builtIns: IntegrationPublicState[] = grp.ids
+        .map((id) => CATALOGUE_BY_ID[id])
+        .filter((cat): cat is NonNullable<typeof cat> => Boolean(cat))
+        .map((cat) => {
+          const live = integrationById[cat.id];
+          if (live) return { ...live, name: cat.name };
+          return {
+            id: cat.id,
+            name: cat.name,
+            kind: cat.kind,
+            kindLabelBn: cat.kindLabelBn,
+            status: 'not_connected',
+            disconnected: false,
+            lastTestedAt: null,
+            lastTestOk: null,
+            lastTestMessageBn: null,
+            lastActivityAt: null,
+            lastActivitySummary: null,
+            publicConfig: {},
+            secretMeta: {},
+            permissionsSectionKey: cat.permissionsSectionKey,
+            gatedSidebarTab: cat.gatedSidebarTab,
+          };
+        });
+
       const customs = reconciledIntegrations.filter(
         (it) =>
           (it.isCustom || Boolean(it.customCourierMode)) &&
-          grp.kinds.includes(it.kind) &&
-          !topConnectedIdSet.has(it.id)
+          !assignedIds.has(it.id) &&
+          grp.fallbackKinds.includes(it.kind)
       );
 
       const combined = [...builtIns, ...customs].filter((it) =>
-        matchesQuery(it.name, grp.titleBn, it.id)
+        matchesQuery(it.name, grp.titleBn, grp.titleEn, it.id)
       );
 
       return {
@@ -476,11 +509,21 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         items: combined,
       };
     });
-  }, [integrationById, reconciledIntegrations, matchesQuery, topConnectedIdSet]);
+  }, [integrationById, reconciledIntegrations, matchesQuery]);
 
   const filteredManualCouriers = useMemo(() => {
-    return manualCouriers.filter((mc) => matchesQuery(mc.name, 'কুরিয়ার', mc.id));
+    return manualCouriers.filter((mc) => matchesQuery(mc.name, 'কুরিয়ার', 'Courier', mc.id));
   }, [manualCouriers, matchesQuery]);
+
+  const visibleGroups = useMemo(() => {
+    return groupedItems.filter((g) => {
+      if (activeCategory !== 'all' && g.id !== activeCategory) return false;
+      const hasManual = g.id === 'courier' && filteredManualCouriers.length > 0;
+      if (g.items.length === 0 && !hasManual && g.id !== 'courier') return false;
+      if (g.id === 'courier' && normalizedQuery && g.items.length === 0 && !hasManual) return false;
+      return true;
+    });
+  }, [groupedItems, activeCategory, filteredManualCouriers.length, normalizedQuery]);
 
   const handleTestNow = async (item: IntegrationPublicState) => {
     setOpenMenuId(null);
@@ -495,10 +538,25 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     } catch (err: any) {
       setActionBanner({
         ok: false,
-        text: err?.message || `${item.name} পরীক্ষা করা যায়নি।`,
+        text: err?.message || `${item.name} ${t('পরীক্ষা করা যায়নি।', 'test failed.')}`,
       });
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleReconnect = async (item: IntegrationPublicState) => {
+    setOpenMenuId(null);
+    try {
+      const res = await reconnectIntegration(item.id);
+      if (res.ok) {
+        setActionBanner({ ok: true, text: `${item.name} ${t('পুনরায় সংযুক্ত হয়েছে।', 'reconnected.')}` });
+        await loadHub();
+      } else {
+        setActionBanner({ ok: false, text: res.error || t('পুনরায় সংযোগ ব্যর্থ হয়েছে।', 'Reconnect failed.') });
+      }
+    } catch (err: any) {
+      setActionBanner({ ok: false, text: err?.message || t('পুনরায় সংযোগ ব্যর্থ হয়েছে।', 'Reconnect failed.') });
     }
   };
 
@@ -511,11 +569,11 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       } else {
         await deleteManualCourier(deleteTarget.id);
       }
-      setActionBanner({ ok: true, text: `${deleteTarget.name} মুছে ফেলা হয়েছে।` });
+      setActionBanner({ ok: true, text: `${deleteTarget.name} ${t('মুছে ফেলা হয়েছে।', 'deleted.')}` });
       setDeleteTarget(null);
       await loadHub();
     } catch (err: any) {
-      setActionBanner({ ok: false, text: err?.message || 'মুছে ফেলা যায়নি।' });
+      setActionBanner({ ok: false, text: err?.message || t('মুছে ফেলা যায়নি।', 'Delete failed.') });
     } finally {
       setDeleting(false);
     }
@@ -528,287 +586,238 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     return Boolean(item.isCustom || item.customCourierMode);
   };
 
-  const PAYVERIFY_METHOD_LABELS: Array<{ key: 'bkash' | 'nagad' | 'rocket' | 'upay'; bn: string; en: string }> = [
-    { key: 'bkash', bn: 'বিকাশ', en: 'bKash' },
-    { key: 'nagad', bn: 'নগদ', en: 'Nagad' },
-    { key: 'rocket', bn: 'রকেট', en: 'Rocket' },
-    { key: 'upay', bn: 'উপায়', en: 'Upay' },
-  ];
+  const openManageOrConnect = (item: IntegrationPublicState) => {
+    if (item.id === 'xadik_ai') {
+      setXadikManageTarget(item);
+      return;
+    }
+    if (CATALOGUE_BY_ID[item.id]) {
+      setSetupTargetId(item.id);
+      return;
+    }
+    setKeyModalTarget(item);
+  };
+
+  const getStatusPresentation = (item: IntegrationPublicState) => {
+    if (item.disconnected || item.status === 'disconnected') {
+      return {
+        label: t('বিচ্ছিন্ন', 'Disconnected'),
+        cls: 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300',
+      };
+    }
+    if (item.status === 'connected') {
+      return {
+        label: t('সংযুক্ত', 'Connected'),
+        cls: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300',
+      };
+    }
+    if (item.status === 'partial') {
+      return {
+        label: t('আংশিক সেটআপ', 'Partial Setup'),
+        cls: 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300',
+      };
+    }
+    if (item.status === 'error') {
+      return {
+        label: t('সমস্যা', 'Error'),
+        cls: 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300',
+      };
+    }
+    return {
+      label: t('সংযুক্ত নয়', 'Not connected'),
+      cls: 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400',
+    };
+  };
 
   const renderCard = (item: IntegrationPublicState) => {
-    if (item.id === 'xadik_ai') {
-      return (
-        <XadikAiCard
-          key={item.id}
-          item={item}
-          isBusyTesting={testingId === item.id}
-          onTestHealth={handleTestNow}
-          onNavigateToPermissions={onNavigateToPermissions}
-          onFeedback={setActionBanner}
-          onRefreshHub={loadHub}
-        />
-      );
-    }
-
     const isConnected = item.status === 'connected' && !item.disconnected;
     const isPartial = item.status === 'partial' && !item.disconnected;
+    const isDisconnected = Boolean(item.disconnected || item.status === 'disconnected');
     const isMenuOpen = openMenuId === item.id;
     const showKeyOption = hasSecretsForConnector(item);
     const isDeletable = Boolean(item.isCustom || item.customCourierMode);
     const isBusyTesting = testingId === item.id;
-    const payverifyMethods: Record<string, string> =
-      item.id === 'payverify'
-        ? (item.extraMetrics?.methods || item.publicConfig?.methods || {})
-        : {};
-    const payverifyMethodRows = PAYVERIFY_METHOD_LABELS.filter((m) =>
-      Boolean(String(payverifyMethods[m.key] || '').trim())
-    );
-    const payverifyKeyLast4 = item.secretMeta?.storeKey?.last4 || '';
+    const statusBadge = getStatusPresentation(item);
+    const showManageAction = isConnected || isPartial || isDisconnected;
+    const hasMenuActions = showManageAction || isDeletable;
 
     return (
       <div
         key={item.id}
         data-testid={`integration-card-${item.id}`}
-        className={`relative rounded-2xl bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 px-4 py-3.5 shadow-2xs transition-colors hover:border-[#D6C7A3] dark:hover:border-slate-700 ${
-          item.id === 'payverify' && isConnected
-            ? 'sm:col-span-2 lg:col-span-2 space-y-3'
-            : 'flex items-center justify-between gap-3'
-        }`}
+        className="relative h-full min-h-[116px] rounded-xl bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 p-4 shadow-2xs transition-colors hover:border-[#0F766E]/45 dark:hover:border-teal-700/60 flex flex-col justify-between gap-3"
       >
-        <div
-          className={
-            item.id === 'payverify' && isConnected
-              ? 'flex items-center justify-between gap-3'
-              : 'contents'
-          }
-        >
-        {/* Left: Official Logo + Full Name + Last Successful Call */}
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <IntegrationLogo id={item.id} size="md" />
-          <div className="min-w-0">
-            <span className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-snug break-words block">
+        {/* Top Row: Uniform Icon Tile + Single-Line Truncated Name + Contextual Menu */}
+        <div className="flex items-center justify-between gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <IntegrationLogo id={item.id} size="md" uniform />
+            <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate block min-w-0">
               {item.name}
             </span>
-            {item.id === 'payverify' && isConnected && payverifyKeyLast4 && (
-              <span className="inline-flex items-center gap-1.5 flex-wrap mt-0.5">
-                <span className="text-[11px] font-mono font-bold text-[#0F766E] dark:text-teal-300">
-                  সেট করা আছে ••••{payverifyKeyLast4}
-                </span>
-                {item.extraMetrics?.environment !== 'production' && (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider leading-none bg-amber-100 text-amber-900 border border-amber-300">
-                    TEST
-                  </span>
-                )}
-              </span>
-            )}
-            {(isConnected || isPartial) && (
-              <span
-                data-testid={`integration-last-success-${item.id}`}
-                className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mt-0.5 tabular-nums"
-              >
-                {t('সর্বশেষ সফল কল:', 'Last successful call:')}{' '}
-                {formatIntegrationCallTime(
-                  item.lastSuccessAt || item.lastActivityAt || (item.lastTestOk ? item.lastTestedAt : null),
-                  isBn
-                )}
-              </span>
-            )}
           </div>
+
+          {hasMenuActions && (
+            <div
+              ref={isMenuOpen ? menuContainerRef : undefined}
+              className="relative shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => setOpenMenuId((prev) => (prev === item.id ? null : item.id))}
+                aria-label={`${item.name} ${t('অপশন', 'options')}`}
+                aria-expanded={isMenuOpen}
+                className="w-8 h-8 rounded-lg border border-transparent hover:border-[#EAE0C8] dark:hover:border-slate-700 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center cursor-pointer"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+
+              {isMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-9 z-40 w-48 rounded-xl bg-white dark:bg-[#162033] border border-[#EAE0C8] dark:border-slate-700 shadow-xl py-1.5 overflow-hidden"
+                >
+                  {(isConnected || isPartial) && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isBusyTesting}
+                      onClick={() => handleTestNow(item)}
+                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 ${isBusyTesting ? 'animate-spin' : ''}`} />
+                      <span>{t('পরীক্ষা করুন', 'Test Connection')}</span>
+                    </button>
+                  )}
+
+                  {onNavigateToPermissions && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuId(null);
+                        onNavigateToPermissions(item.id === 'xadik_ai' ? 'MusePermissions' : item.id);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Sliders className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
+                      <span>{t('পারমিশন', 'Permissions')}</span>
+                    </button>
+                  )}
+
+                  {showKeyOption && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuId(null);
+                        setKeyModalTarget(item);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
+                      <span>{t('কী বদলান', 'Replace Key')}</span>
+                    </button>
+                  )}
+
+                  {isDisconnected ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleReconnect(item)}
+                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-[#0F766E] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Plug className="w-3.5 h-3.5" />
+                      <span>{t('পুনরায় কানেক্ট', 'Reconnect')}</span>
+                    </button>
+                  ) : (
+                    isConnected && (
+                      <>
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-700" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            setDisconnectTarget(item);
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <PowerOff className="w-3.5 h-3.5" />
+                          <span>{t('বিচ্ছিন্ন করুন', 'Disconnect')}</span>
+                        </button>
+                      </>
+                    )
+                  )}
+
+                  {isDeletable && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuId(null);
+                        setDeleteTarget({
+                          type: 'integration',
+                          id: item.id,
+                          name: item.name,
+                        });
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t('মুছে ফেলুন', 'Delete')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Right: Single Action Slot */}
-        {isConnected ? (
-          <div
-            ref={isMenuOpen ? menuContainerRef : undefined}
-            className="relative flex items-center gap-1.5 shrink-0"
+        {/* Bottom Row: Honest Status Badge + Connect/Manage Action */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+          <span
+            data-testid={`integration-status-${item.id}`}
+            className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-bold whitespace-nowrap ${statusBadge.cls}`}
           >
-            <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold whitespace-nowrap">
-              {isBusyTesting ? t('পরীক্ষা হচ্ছে...', 'Testing...') : t('সংযুক্ত', 'Connected')}
-            </span>
-            <button
-              type="button"
-              onClick={() => setOpenMenuId((prev) => (prev === item.id ? null : item.id))}
-              aria-label={`${item.name} ${t('অপশন', 'options')}`}
-              aria-expanded={isMenuOpen}
-              className="w-9 h-9 rounded-xl border border-transparent hover:border-[#EAE0C8] dark:hover:border-slate-700 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
-            >
-              <MoreVertical className="w-4 h-4" />
-            </button>
+            {isBusyTesting ? t('পরীক্ষা হচ্ছে...', 'Testing...') : statusBadge.label}
+          </span>
 
-            {isMenuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 top-11 z-40 w-48 rounded-2xl bg-white dark:bg-[#162033] border border-[#EAE0C8] dark:border-slate-700 shadow-xl py-1.5 overflow-hidden"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => handleTestNow(item)}
-                  className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
-                  <span>{t('পরীক্ষা করুন', 'Test Connection')}</span>
-                </button>
-
-                {onNavigateToPermissions && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuId(null);
-                      onNavigateToPermissions(item.id);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
-                    <span>{t('পারমিশন', 'Permissions')}</span>
-                  </button>
-                )}
-
-                {showKeyOption && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuId(null);
-                      setKeyModalTarget(item);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-[#FFF9EC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-                    <span>{t('কী বদলান', 'Replace Key')}</span>
-                  </button>
-                )}
-
-                <div className="my-1 border-t border-slate-100 dark:border-slate-700" />
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenMenuId(null);
-                    setDisconnectTarget(item);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 cursor-pointer"
-                >
-                  <PowerOff className="w-3.5 h-3.5" />
-                  <span>{t('বিচ্ছিন্ন করুন', 'Disconnect')}</span>
-                </button>
-
-                {isDeletable && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuId(null);
-                      setDeleteTarget({
-                        type: 'integration',
-                        id: item.id,
-                        name: item.name,
-                      });
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{t('মুছে ফেলুন', 'Delete')}</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        ) : isPartial ? (
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-            <span className="px-2 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold whitespace-nowrap">
-              {t('আংশিক সেটআপ', 'Partial Setup')}
-            </span>
-            {showKeyOption && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isPartial && showKeyOption && (
               <button
                 type="button"
                 data-testid={`integration-replace-key-${item.id}`}
                 onClick={() => setKeyModalTarget(item)}
-                className="min-h-[36px] px-3 rounded-full border border-[#EAE0C8] bg-white hover:bg-[#FFF9EC] text-slate-800 text-xs font-extrabold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
+                className="h-8 px-2.5 rounded-lg border border-[#F2A007]/60 bg-[#FFF9EC] hover:bg-amber-50 text-amber-900 text-xs font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
               >
-                <KeyRound className="w-3.5 h-3.5 text-[#0F766E]" />
-                <span>{t('কী বদলান', 'Replace Key')}</span>
+                <KeyRound className="w-3 h-3" />
+                <span>{t('কী', 'Key')}</span>
               </button>
             )}
-            {CATALOGUE_BY_ID[item.id] && (
-              <button
-                type="button"
-                onClick={() => setSetupTargetId(item.id)}
-                className="min-h-[36px] px-3.5 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
-              >
-                {t('সম্পন্ন করুন', 'Complete Setup')}
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {CATALOGUE_BY_ID[item.id] ? (
-              <button
-                type="button"
-                onClick={() => setSetupTargetId(item.id)}
-                className="min-h-[36px] px-4 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
-              >
-                {t('কানেক্ট', 'Connect')}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setKeyModalTarget(item)}
-                className="min-h-[36px] px-4 rounded-full bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
-              >
-                {t('কানেক্ট', 'Connect')}
-              </button>
-            )}
-            {isDeletable && (
-              <button
-                type="button"
-                onClick={() =>
-                  setDeleteTarget({ type: 'integration', id: item.id, name: item.name })
-                }
-                aria-label={`${item.name} মুছুন`}
-                className="w-9 h-9 rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center justify-center cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        )}
-        </div>
 
-        {item.id === 'payverify' && isConnected && payverifyMethodRows.length > 0 && (
-          <div
-            data-testid="payverify-connected-methods"
-            className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2.5 border-t border-[#EAE0C8]/80 dark:border-slate-800"
-          >
-            {payverifyMethodRows.map((m) => (
-              <div
-                key={m.key}
-                className="flex items-center justify-between gap-2.5 rounded-xl bg-[#FFF9EC]/75 dark:bg-[#162033] border border-[#EAE0C8] dark:border-slate-700/80 px-2.5 py-2 min-w-0"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <IntegrationLogo id={m.key} size="sm" />
-                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">
-                    {t(m.bn, m.en)}
-                  </span>
-                </div>
-                <span className="text-xs font-mono font-bold text-[#0F766E] dark:text-teal-300 shrink-0">
-                  {payverifyMethods[m.key]}
-                </span>
-              </div>
-            ))}
+            <button
+              type="button"
+              data-testid={`integration-action-${item.id}`}
+              onClick={() => openManageOrConnect(item)}
+              className={`h-8 px-3.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                showManageAction
+                  ? 'border border-[#0F766E]/35 bg-white dark:bg-slate-900 text-[#0F766E] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40'
+                  : 'bg-[#0F766E] hover:bg-[#0D655E] text-white'
+              }`}
+            >
+              {showManageAction ? t('ম্যানেজ', 'Manage') : t('কানেক্ট', 'Connect')}
+            </button>
           </div>
-        )}
+        </div>
       </div>
     );
   };
 
   if (!isSuperAdmin) {
     return (
-      <div className="bg-white rounded-2xl border border-[#EAE0C8] p-6 text-center space-y-2">
+      <div className="bg-white rounded-xl border border-[#EAE0C8] p-6 text-center space-y-2">
         <Lock className="w-8 h-8 text-amber-600 mx-auto" />
-        <h2 className="text-base font-extrabold text-slate-900">
+        <h2 className="text-base font-bold text-slate-900">
           {t('শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত', 'Reserved for Super Admin only')}
         </h2>
       </div>
@@ -816,10 +825,10 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   }
 
   return (
-    <div className="min-h-full bg-[#FFF9EC] dark:bg-[#0B1120] -m-3 sm:-m-6 p-3 sm:p-6 pb-16 text-slate-900 dark:text-slate-100">
-      <div className="mx-auto max-w-6xl space-y-6">
-        {/* Clean Top Header — NO subtitle, NO stats strip */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="min-h-full bg-[#FFFDF8] dark:bg-[#0B1120] -m-3 sm:-m-6 p-4 sm:p-6 pb-16 text-slate-900 dark:text-slate-100">
+      <div className="mx-auto max-w-6xl space-y-5">
+        {/* Clean Header + Search + Custom Action */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3 min-w-0">
             <span className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
               <Plug className="w-5 h-5" />
@@ -836,15 +845,16 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
+                aria-label={t('ইন্টিগ্রেশন খুঁজুন', 'Search integrations')}
                 placeholder={t('ইন্টিগ্রেশন খুঁজুন...', 'Search integrations...')}
-                className="w-full min-h-[42px] pl-9 pr-3 text-sm rounded-xl border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F766E]"
+                className="w-full h-10 pl-9 pr-3 text-sm rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F766E]"
               />
             </div>
 
             <button
               type="button"
               onClick={() => setShowCustomWizardModal(true)}
-              className="min-h-[42px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="h-10 px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>{t('নিজস্ব ইন্টিগ্রেশন', 'Custom Integration')}</span>
@@ -852,12 +862,52 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           </div>
         </div>
 
-        {/* Structured Integration Test Result Card */}
+        {/* Category Filter Tabs */}
+        <div
+          role="tablist"
+          aria-label={t('ইন্টিগ্রেশন ক্যাটাগরি', 'Integration categories')}
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeCategory === 'all'}
+            onClick={() => setActiveCategory('all')}
+            className={`h-8 px-3.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              activeCategory === 'all'
+                ? 'bg-[#0F766E] text-white'
+                : 'bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#0F766E]/50'
+            }`}
+          >
+            {t('সবগুলো', 'All')}
+          </button>
+          {DISPLAY_GROUPS.map((grp) => {
+            const active = activeCategory === grp.id;
+            return (
+              <button
+                key={grp.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveCategory(grp.id)}
+                className={`h-8 px-3.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#0F766E] text-white'
+                    : 'bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#0F766E]/50'
+                }`}
+              >
+                {t(grp.titleBn, grp.titleEn)}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Structured Integration Test Result Banner */}
         {testOutcome && (
           <div
             role="status"
             data-testid="integration-test-result"
-            className={`rounded-2xl border px-4 py-3.5 shadow-2xs space-y-2.5 ${
+            className={`rounded-xl border px-4 py-3.5 shadow-2xs space-y-2.5 ${
               testOutcome.ok
                 ? 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
                 : testOutcome.status === 'not_configured'
@@ -878,24 +928,19 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                     }`}
                   />
                 )}
-                <div className="min-w-0 space-y-1.5">
+                <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs sm:text-sm font-extrabold">
-                      {testOutcome.integrationName}
-                    </span>
+                    <span className="text-xs sm:text-sm font-bold">{testOutcome.integrationName}</span>
                     {testOutcome.envBadgeLabel === 'TEST' && (
                       <span
                         data-testid="integration-test-env-badge"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider leading-none bg-[#F2A007] text-slate-950"
+                        className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider leading-none bg-[#F2A007] text-slate-950"
                       >
-                        <span className="w-1.5 h-1.5 rounded-full bg-slate-950" />
                         TEST
                       </span>
                     )}
                   </div>
-                  <p className="text-xs sm:text-sm font-bold leading-snug">
-                    {testOutcome.messageBn}
-                  </p>
+                  <p className="text-xs sm:text-sm font-semibold leading-snug">{testOutcome.messageBn}</p>
                 </div>
               </div>
 
@@ -914,7 +959,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
               testOutcome.lastUpdatedAt ||
               testOutcome.detailBn ||
               testOutcome.openMusePermissionsCta) && (
-              <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-black/10 dark:border-white/10 text-[11px] sm:text-xs font-semibold">
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-black/10 dark:border-white/10 text-[11px] sm:text-xs font-semibold">
                 {testOutcome.workerBaseUrl && (
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/85 dark:bg-slate-900/70 border border-[#EAE0C8] dark:border-slate-700 max-w-full">
                     <span className="text-slate-600 dark:text-slate-400 shrink-0">Worker URL:</span>
@@ -931,14 +976,10 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                         setCopiedWorkerUrl(true);
                         setTimeout(() => setCopiedWorkerUrl(false), 1600);
                       }}
-                      aria-label="Worker URL কপি করুন"
+                      aria-label={t('Worker URL কপি করুন', 'Copy Worker URL')}
                       className="p-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
                     >
-                      {copiedWorkerUrl ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
+                      {copiedWorkerUrl ? <Check className="w-3.5 h-3.5 text-[#0F766E]" /> : <Copy className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                 )}
@@ -948,25 +989,25 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                     data-testid="integration-test-permissions-count"
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/85 dark:bg-slate-900/70 border border-[#EAE0C8] dark:border-slate-700 text-slate-800 dark:text-slate-100 tabular-nums"
                   >
-                    <span>পারমিশন:</span>
-                    <span className="font-extrabold text-[#0F766E] dark:text-teal-300">
-                      চালু {testOutcome.permissionsOnCount ?? 0}
+                    <span>{t('পারমিশন:', 'Permissions:')}</span>
+                    <span className="font-bold text-[#0F766E] dark:text-teal-300">
+                      {t('চালু', 'On')} {testOutcome.permissionsOnCount ?? 0}
                     </span>
                     <span className="text-slate-400">·</span>
-                    <span className="font-extrabold text-slate-600 dark:text-slate-300">
-                      বন্ধ {testOutcome.permissionsOffCount ?? 0}
+                    <span className="font-bold text-slate-600 dark:text-slate-300">
+                      {t('বন্ধ', 'Off')} {testOutcome.permissionsOffCount ?? 0}
                     </span>
                   </span>
                 )}
 
-                {testOutcome.lastUpdatedAt && (
+                {formatConsistentDateTime(testOutcome.lastUpdatedAt, isBn) && (
                   <span
                     data-testid="integration-test-last-updated"
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/85 dark:bg-slate-900/70 border border-[#EAE0C8] dark:border-slate-700 text-slate-700 dark:text-slate-200 tabular-nums"
                   >
-                    <span>সর্বশেষ আপডেট:</span>
+                    <span>{t('যাচাই:', 'Verified:')}</span>
                     <span className="font-bold">
-                      {formatIntegrationCallTime(testOutcome.lastUpdatedAt, true)}
+                      {formatConsistentDateTime(testOutcome.lastUpdatedAt, isBn)}
                     </span>
                   </span>
                 )}
@@ -981,9 +1022,9 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                   <button
                     type="button"
                     onClick={() => onNavigateToPermissions('muse')}
-                    className="px-3 py-1 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-extrabold cursor-pointer"
+                    className="px-3 py-1 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold cursor-pointer"
                   >
-                    Muse Permissions খুলুন
+                    {t('Muse পারমিশন খুলুন', 'Open Muse Permissions')}
                   </button>
                 )}
               </div>
@@ -1003,7 +1044,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           >
             <div className="flex items-center gap-2">
               {actionBanner.ok ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
               ) : (
                 <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
               )}
@@ -1026,117 +1067,107 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           </div>
         )}
 
-        {/* 1. Connected Section */}
+        {/* Equal-Height Categorized Card Grids */}
         {loading ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {[0, 1, 2].map((i) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 auto-rows-fr">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
               <div
                 key={i}
-                className="h-16 rounded-2xl bg-white border border-[#EAE0C8] animate-pulse"
+                className="min-h-[116px] rounded-xl bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 animate-pulse"
               />
             ))}
           </div>
+        ) : visibleGroups.length === 0 ? (
+          <div className="rounded-xl bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 p-8 text-center space-y-2.5">
+            <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+              {t('কোনো ইন্টিগ্রেশন পাওয়া যায়নি।', 'No integrations match your search.')}
+            </p>
+            {(searchTerm || activeCategory !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setActiveCategory('all');
+                }}
+                className="h-9 px-4 rounded-lg border border-[#EAE0C8] bg-[#FFF9EC] text-xs font-bold text-slate-800 hover:border-[#0F766E] cursor-pointer"
+              >
+                {t('সব ইন্টিগ্রেশন দেখুন', 'Show all integrations')}
+              </button>
+            )}
+          </div>
         ) : (
-          connectedSectionItems.length > 0 && (
-            <section className="space-y-3">
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                {t('সংযুক্ত', 'Connected')}
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {connectedSectionItems.map(renderCard)}
-              </div>
-            </section>
-          )
-        )}
-
-        {/* 2. Categorized Groups */}
-        <div className="space-y-6">
-          {groupedItems.map((group) => {
-            const hasManual = group.id === 'courier' && filteredManualCouriers.length > 0;
-            if (group.items.length === 0 && !hasManual && group.id !== 'courier') return null;
-
-            return (
-              <section key={group.id} className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                    {t(group.titleBn, group.titleEn)}
-                  </h2>
-                  {group.id === 'courier' && (
-                    <button
-                      type="button"
-                      onClick={() => setShowCustomCourierModal(true)}
-                      className="min-h-[34px] px-3 rounded-xl bg-white border border-[#EAE0C8] hover:border-[#0F766E] text-xs font-extrabold text-[#0F766E] inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t('নতুন কুরিয়ার', 'New Courier')}</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {group.items.map(renderCard)}
-                  {group.id === 'courier' &&
-                    filteredManualCouriers.map((mc) => (
-                      <div
-                        key={mc.id}
-                        className="rounded-2xl bg-white border border-[#EAE0C8] px-4 py-3.5 shadow-2xs flex items-center justify-between gap-3"
+          <div className="space-y-6">
+            {visibleGroups.map((group) => {
+              const hasManual = group.id === 'courier' && filteredManualCouriers.length > 0;
+              return (
+                <section key={group.id} className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
+                      {t(group.titleBn, group.titleEn)}
+                    </h2>
+                    {group.id === 'courier' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomCourierModal(true)}
+                        className="h-8 px-3 rounded-lg bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-700 hover:border-[#0F766E] text-xs font-bold text-[#0F766E] dark:text-teal-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <IntegrationLogo id="courier" size="md" />
-                          <span className="text-sm font-extrabold text-slate-900 truncate">
-                            {mc.name}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
-                            {t('ম্যানুয়াল', 'Manual')}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                type: 'manual_courier',
-                                id: mc.id,
-                                name: mc.name,
-                              })
-                            }
-                            aria-label={`${mc.name} ${t('মুছুন', 'Delete')}`}
-                            className="w-9 h-9 rounded-xl text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                </div>
-              </section>
-            );
-          })}
-        </div>
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{t('নতুন কুরিয়ার', 'New Courier')}</span>
+                      </button>
+                    )}
+                  </div>
 
-        {/* 3. Custom Integration Card */}
-        <section className="pt-1">
-          <button
-            type="button"
-            onClick={() => setShowCustomWizardModal(true)}
-            className="w-full sm:w-auto min-w-[260px] rounded-2xl bg-white border border-dashed border-[#0F766E]/45 hover:border-[#0F766E] hover:bg-teal-50/30 px-4 py-3.5 flex items-center justify-between gap-4 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
-                <Plus className="w-5 h-5" />
-              </div>
-              <span className="text-sm font-extrabold text-slate-900">
-                {t('নিজস্ব ইন্টিগ্রেশন', 'Custom Integration')}
-              </span>
-            </div>
-            <span className="px-3.5 py-1.5 rounded-full bg-[#0F766E] text-white text-xs font-extrabold shrink-0">
-              {t('যোগ করুন', 'Add')}
-            </span>
-          </button>
-        </section>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 auto-rows-fr">
+                    {group.items.map(renderCard)}
+                    {group.id === 'courier' &&
+                      hasManual &&
+                      filteredManualCouriers.map((mc) => (
+                        <div
+                          key={mc.id}
+                          className="h-full min-h-[116px] rounded-xl bg-white dark:bg-[#111827] border border-[#EAE0C8] dark:border-slate-800 p-4 shadow-2xs flex flex-col justify-between gap-3"
+                        >
+                          <div className="flex items-center justify-between gap-3 min-w-0">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <IntegrationLogo id="courier" size="md" uniform />
+                              <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate block min-w-0">
+                                {mc.name}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  type: 'manual_courier',
+                                  id: mc.id,
+                                  name: mc.name,
+                                })
+                              }
+                              aria-label={`${mc.name} ${t('মুছুন', 'Delete')}`}
+                              className="w-8 h-8 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center justify-center cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-md border bg-amber-50 border-amber-300 text-amber-800 text-[11px] font-bold whitespace-nowrap">
+                              {t('ম্যানুয়াল', 'Manual')}
+                            </span>
+                            <span className="text-xs font-mono text-slate-500 truncate">
+                              {mc.phone}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Connect / Setup Sheet */}
+      {/* Connect / Setup Modal */}
       {setupTargetId && (
         <IntegrationSetupModal
           integrationId={setupTargetId}
@@ -1144,6 +1175,19 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           onClose={() => setSetupTargetId(null)}
           onConnected={loadHub}
           onOpenOwnerTab={(tabId) => onNavigateToTab?.(tabId)}
+        />
+      )}
+
+      {/* XADIK AI Manage Modal (keeps grid card equal height) */}
+      {xadikManageTarget && (
+        <XadikManageModal
+          item={xadikManageTarget}
+          isBusyTesting={testingId === 'xadik_ai'}
+          onClose={() => setXadikManageTarget(null)}
+          onTestHealth={handleTestNow}
+          onNavigateToPermissions={onNavigateToPermissions}
+          onFeedback={setActionBanner}
+          onRefreshHub={loadHub}
         />
       )}
 
@@ -1206,22 +1250,21 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         />
       )}
 
-      {/* Delete Confirmation Modal (custom integration / manual courier) */}
+      {/* Delete Confirmation Modal */}
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-[135] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className={`fixed z-[135] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+            IS_TEST_ENV ? 'top-9 md:top-8 bottom-0 left-0 right-0' : 'inset-0'
+          }`}
           onClick={deleting ? undefined : () => setDeleteTarget(null)}
         >
           <div
             role="dialog"
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-2xl border border-[#EAE0C8] shadow-2xl p-5 space-y-4"
+            className="w-full sm:max-w-sm bg-white dark:bg-[#111827] rounded-t-2xl sm:rounded-2xl border border-[#EAE0C8] dark:border-slate-700 shadow-2xl p-5 space-y-4"
           >
-            <div className="sm:hidden flex justify-center">
-              <span className="w-10 h-1.5 rounded-full bg-[#D9CCA8]" />
-            </div>
-            <h3 className="text-base font-extrabold text-slate-900">
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
               {t(`${deleteTarget.name} মুছে ফেলবেন?`, `Delete ${deleteTarget.name}?`)}
             </h3>
             <div className="flex items-center justify-end gap-2">
@@ -1229,7 +1272,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                 type="button"
                 disabled={deleting}
                 onClick={() => setDeleteTarget(null)}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
+                className="h-9 px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
               >
                 {t('বাতিল', 'Cancel')}
               </button>
@@ -1237,7 +1280,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                 type="button"
                 disabled={deleting}
                 onClick={handleConfirmDelete}
-                className="min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 {deleting ? t('মুছে ফেলা হচ্ছে...', 'Deleting...') : t('মুছে ফেলুন', 'Delete')}
               </button>
@@ -1248,3 +1291,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     </div>
   );
 };
+
+function currentRoleIsOwner(role?: UserRole): boolean {
+  return String(role || '').toLowerCase() === 'owner';
+}

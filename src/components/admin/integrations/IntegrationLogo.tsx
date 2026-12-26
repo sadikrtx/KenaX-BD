@@ -32,6 +32,7 @@ import {
 export interface IntegrationLogoProps {
   id: string;
   size?: 'sm' | 'md' | 'lg';
+  uniform?: boolean;
   className?: string;
 }
 
@@ -53,7 +54,7 @@ const SIZE_CLASSES: Record<
   { box: string; wideBox: string; icon: string }
 > = {
   sm: { box: 'w-9 h-9 rounded-xl', wideBox: 'w-14 h-9 rounded-xl px-1.5 py-1', icon: 'w-5 h-5' },
-  md: { box: 'w-11 h-11 rounded-2xl', wideBox: 'w-[72px] h-11 rounded-2xl px-1.5 py-1', icon: 'w-6 h-6' },
+  md: { box: 'w-11 h-11 rounded-xl', wideBox: 'w-[72px] h-11 rounded-xl px-1.5 py-1', icon: 'w-6 h-6' },
   lg: { box: 'w-12 h-12 rounded-2xl', wideBox: 'w-20 h-12 rounded-2xl px-2 py-1.5', icon: 'w-7 h-7' },
 };
 
@@ -82,6 +83,7 @@ const OFFICIAL_IMAGE_LOGOS: Record<
 export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
   id,
   size = 'md',
+  uniform = false,
   className = '',
 }) => {
   const key = String(id || '').trim().toLowerCase();
@@ -89,9 +91,10 @@ export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
 
   const officialImg = OFFICIAL_IMAGE_LOGOS[key];
   if (officialImg) {
-    const boxCls = officialImg.wide
-      ? sz.wideBox
-      : `${sz.box} ${officialImg.paddingClass || 'p-1.5'}`;
+    const boxCls =
+      uniform || !officialImg.wide
+        ? `${sz.box} ${officialImg.paddingClass || 'p-1.5'}`
+        : sz.wideBox;
     return (
       <div
         className={`${boxCls} bg-white dark:bg-white kx-preserve-light border border-stone-200/80 dark:border-stone-700/70 flex items-center justify-center shrink-0 shadow-2xs overflow-hidden ${className}`}

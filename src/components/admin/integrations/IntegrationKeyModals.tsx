@@ -24,6 +24,7 @@ import {
   sendMailchimpBulkOffer,
 } from '../../../lib/integrationsApiClient.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
+import { IS_TEST_ENV } from '../../../lib/appEnv.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Key Management Modal (Masked ••••last4 only + Replace Key + 2-Step Revoke)
@@ -240,7 +241,9 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className={`fixed z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+        IS_TEST_ENV ? 'top-9 md:top-8 bottom-0 left-0 right-0' : 'inset-0'
+      }`}
       onClick={submitting ? undefined : onClose}
     >
       <div
@@ -451,7 +454,9 @@ export const DisconnectConfirmModal: React.FC<DisconnectConfirmModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className={`fixed z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+        IS_TEST_ENV ? 'top-9 md:top-8 bottom-0 left-0 right-0' : 'inset-0'
+      }`}
       onClick={submitting ? undefined : onClose}
     >
       <div
@@ -607,7 +612,9 @@ export const MailchimpOfferModal: React.FC<MailchimpOfferModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className={`fixed z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+        IS_TEST_ENV ? 'top-9 md:top-8 bottom-0 left-0 right-0' : 'inset-0'
+      }`}
       onClick={sending ? undefined : onClose}
     >
       <div

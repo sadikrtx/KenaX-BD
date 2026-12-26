@@ -19,7 +19,7 @@ import {
 } from '../../../lib/integrationCatalogue.ts';
 import { connectIntegration } from '../../../lib/integrationsApiClient.ts';
 import { signInWithGoogleDrive } from '../../../lib/googleDriveService.ts';
-import { APP_ENV, IS_PRODUCTION_ENV } from '../../../lib/appEnv.ts';
+import { APP_ENV, IS_PRODUCTION_ENV, IS_TEST_ENV } from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 
 interface IntegrationSetupModalProps {
@@ -233,7 +233,9 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className={`fixed z-[130] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+        IS_TEST_ENV ? 'top-9 md:top-8 bottom-0 left-0 right-0' : 'inset-0'
+      }`}
       onClick={submitting ? undefined : onClose}
     >
       <div
@@ -567,6 +569,44 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                 </div>
               </div>
             )}
+            {item.id === 'payverify' &&
+              (() => {
+                const pvMethods: Record<string, string> =
+                  currentState?.extraMetrics?.methods || currentState?.publicConfig?.methods || {};
+                const rows = [
+                  { key: 'bkash', label: 'bKash' },
+                  { key: 'nagad', label: 'Nagad' },
+                  { key: 'rocket', label: 'Rocket' },
+                  { key: 'upay', label: 'Upay' },
+                ].filter((m) => Boolean(String(pvMethods[m.key] || '').trim()));
+                if (rows.length === 0) return null;
+                return (
+                  <div
+                    data-testid="payverify-connected-methods"
+                    className="pt-2 border-t border-slate-100 space-y-2"
+                  >
+                    <div className="text-[11px] font-bold text-slate-600">
+                      সিঙ্ক করা নম্বরসমূহ
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {rows.map((m) => (
+                        <div
+                          key={m.key}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <IntegrationLogo id={m.key} size="sm" uniform />
+                            <span className="text-xs font-bold text-slate-800">{m.label}</span>
+                          </div>
+                          <span className="text-xs font-mono font-bold text-[#0F766E] shrink-0">
+                            {pvMethods[m.key]}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
           </div>
 
           {/* Inline Error (stays open on failure) */}
