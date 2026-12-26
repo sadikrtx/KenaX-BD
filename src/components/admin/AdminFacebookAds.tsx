@@ -1711,6 +1711,16 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                       )}
                 </span>
               )}
+
+              {typeof window !== 'undefined' && window.__kenaxMetaPixelScriptStatus === 'blocked' && (
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-800">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                  {t(
+                    'fbevents.js ব্লক হয়েছে (অ্যাড-ব্লকার বা নেটওয়ার্ক)',
+                    'fbevents.js blocked (ad-blocker or network)'
+                  )}
+                </span>
+              )}
             </div>
           </div>
 

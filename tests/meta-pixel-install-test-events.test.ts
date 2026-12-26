@@ -361,7 +361,7 @@ async function main() {
   assert.equal(fbqCalls.filter((c) => c[1] === 'Contact').length, 1);
   console.log('✓ 8. Search & Contact toggle-gating and dedup verified');
 
-  // 9. Config files, index.html, status API, Admin role/masking
+  // 9. Config files, index.html real Meta Pixel base code, boot PageView coordination, honest blocked logging, status API, Admin role/masking
   const previewSettings = JSON.parse(fs.readFileSync(path.resolve('data/preview_server_settings.json'), 'utf8'));
   const prodSettings = JSON.parse(fs.readFileSync(path.resolve('data/server_settings.json'), 'utf8'));
   assert.equal(previewSettings.advertiserSettings.meta.pixelId, '1860090335274653');
@@ -369,8 +369,68 @@ async function main() {
   assert.equal(previewSettings.advertiserSettings.meta.hasCapiToken, false);
   const regData = JSON.parse(fs.readFileSync(path.resolve('data/integrations_registry.json'), 'utf8'));
   assert.equal(regData.records.meta_ads.publicConfig.pixelId, '1860090335274653');
+
   const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
-  assert.equal(indexHtml.includes('fbevents.js'), false);
+  assert.ok(
+    indexHtml.includes('https://connect.facebook.net/en_US/fbevents.js'),
+    'index.html MUST load real Meta Pixel fbevents.js base code'
+  );
+  assert.ok(
+    indexHtml.includes("var PIXEL_ID = '1860090335274653';") && indexHtml.includes("window.fbq('init', PIXEL_ID);"),
+    'index.html MUST initialize canonical Pixel ID 1860090335274653'
+  );
+  assert.ok(
+    indexHtml.includes('https://www.facebook.com/tr?id=1860090335274653&ev=PageView&noscript=1'),
+    'index.html MUST include noscript facebook.com/tr beacon for 1860090335274653'
+  );
+  assert.equal(indexHtml.includes(staleId), false, 'index.html must never contain retired pixel ID');
+
+  // Verify boot PageView coordination prevents double PageView while mirroring to Admin log once
+  clearEventLogs();
+  resetMetaPixelTrackerStateForTests();
+  fbqCalls.length = 0;
+  const injectedScripts: any[] = [];
+  (globalThis as any).document.createElement = (tag: string) => {
+    const el: any = { tagName: tag };
+    if (tag === 'script') injectedScripts.push(el);
+    return el;
+  };
+  (globalThis as any).document.querySelector = () => null;
+  mockWindow.__kenaxMetaPixelInitializedId = '1860090335274653';
+  mockWindow.__kenaxMetaPixelInitialPageViewUrl = '/boot-test';
+  mockWindow.__kenaxMetaPixelInitialPageViewEventId = 'pageview-boot-999';
+  mockWindow.__kenaxMetaPixelInitialPageViewTestCode = 'TEST12345';
+  mockWindow.__kenaxMetaPixelScriptStatus = 'loaded';
+  await trackPixelPageView('Boot Home', 'https://ais-dev-test.run.app/boot-test', settingsWithStaleId);
+  assert.equal(
+    injectedScripts.some((s) => String(s.src || '').includes('connect.facebook.net/en_US/fbevents.js')),
+    true,
+    'ensureMetaPixelInitialized must inject fbevents.js if missing from DOM even when fbq already exists'
+  );
+  assert.equal(
+    fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'PageView').length,
+    0,
+    'Boot PageView already sent by index.html must NOT be fired a second time'
+  );
+  const bootLogs = getRecentEventLogs();
+  assert.equal(bootLogs.length, 1, 'Boot PageView must be mirrored once in Admin Event Log');
+  assert.equal(bootLogs[0].eventId, 'pageview-boot-999');
+  assert.equal(bootLogs[0].status, 'sent');
+  assert.equal(bootLogs[0].payload.source, 'index_html_boot');
+  assert.equal(
+    mockWindow.localStorage.getItem(getEnvStorageKey('kenax_meta_test_event_code', 'test')),
+    'TEST12345',
+    'TEST test_event_code must sync to localStorage for index.html boot PageView'
+  );
+
+  // Honest mirror check: blocked fbevents.js MUST log status='failed', never falsely 'sent'
+  clearEventLogs();
+  resetMetaPixelTrackerStateForTests();
+  mockWindow.__kenaxMetaPixelScriptStatus = 'blocked';
+  await trackPixelAddToCart(sampleProduct, 1, 'Black', settingsWithStaleId);
+  const blockedLogs = getRecentEventLogs();
+  assert.equal(blockedLogs[0].status, 'failed', 'Blocked fbevents.js must honestly log status=failed');
+  assert.ok(blockedLogs[0].errorMessage?.includes('blocked'));
 
   assert.equal(getMetaConfig(true).pixelId, '1860090335274653');
   assert.equal((getMetaConnectionStatus(true) as any).accessToken, undefined);
@@ -378,9 +438,10 @@ async function main() {
   assert.ok(adminSrc.includes('canManageMeta'));
   assert.ok(adminSrc.includes('maskPixelId'));
   assert.ok(adminSrc.includes('visibilitychange'));
-  console.log('✓ 9. Server configs, index.html single-pixel, and Admin sync/masking verified');
+  assert.ok(adminSrc.includes('__kenaxMetaPixelScriptStatus'));
+  console.log('✓ 9. Real fbevents.js base code in index.html, boot PageView dedup, honest blocked logging, and Admin sync verified');
 
-  console.log('\nALL 9 META PIXEL FIX CHECKS PASSED!');
+  console.log('\nALL 9 REAL META PIXEL (FBQ) CHECKS PASSED!');
 }
 
 main().catch((err) => {

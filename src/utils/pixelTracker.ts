@@ -8,6 +8,10 @@ declare global {
     fbq?: any;
     _fbq?: any;
     __kenaxMetaPixelInitializedId?: string;
+    __kenaxMetaPixelScriptStatus?: 'loading' | 'loaded' | 'blocked';
+    __kenaxMetaPixelInitialPageViewUrl?: string;
+    __kenaxMetaPixelInitialPageViewEventId?: string;
+    __kenaxMetaPixelInitialPageViewTestCode?: string;
     ttq?: any;
     gtag?: any;
     dataLayer?: any[];
@@ -133,6 +137,10 @@ export function resetMetaPixelTrackerStateForTests(): void {
   firedPurchaseIdsMemory.clear();
   if (typeof window !== 'undefined') {
     delete window.__kenaxMetaPixelInitializedId;
+    delete window.__kenaxMetaPixelScriptStatus;
+    delete window.__kenaxMetaPixelInitialPageViewUrl;
+    delete window.__kenaxMetaPixelInitialPageViewEventId;
+    delete window.__kenaxMetaPixelInitialPageViewTestCode;
   }
 }
 
@@ -363,8 +371,80 @@ async function parseTrackingJsonSafe(response: Response): Promise<any | null> {
   }
 }
 
+const META_ENABLED_PREF_BASE_KEY = 'kenax_meta_pixel_enabled';
+const META_TEST_CODE_PREF_BASE_KEY = 'kenax_meta_test_event_code';
+const FBEVENTS_SCRIPT_SRC = 'https://connect.facebook.net/en_US/fbevents.js';
+
+function syncMetaBootPrefsToStorage(adv?: SiteSettings['advertiserSettings']): void {
+  if (typeof window === 'undefined' || !window.localStorage || !adv?.meta) return;
+  try {
+    const { env, isTest } = resolveMetaEnvironment();
+    window.localStorage.setItem(
+      getEnvStorageKey(META_ENABLED_PREF_BASE_KEY, env),
+      adv.meta.enabled === false ? 'false' : 'true'
+    );
+    const codeKey = getEnvStorageKey(META_TEST_CODE_PREF_BASE_KEY, env);
+    const code = isTest ? String(adv.meta.testEventCode || '').trim() : '';
+    if (code) {
+      window.localStorage.setItem(codeKey, code);
+    } else {
+      window.localStorage.removeItem(codeKey);
+    }
+  } catch {}
+}
+
+function hasFbeventsScriptInDom(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    if (typeof document.querySelector === 'function') {
+      return Boolean(document.querySelector('script[src*="connect.facebook.net"][src*="fbevents.js"]'));
+    }
+    if (typeof document.getElementsByTagName === 'function') {
+      const scripts = document.getElementsByTagName('script');
+      for (let i = 0; i < scripts.length; i += 1) {
+        const src = String(scripts[i]?.src || '');
+        if (src.includes('connect.facebook.net') && src.includes('fbevents.js')) return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function ensureFbeventsScriptTag(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (hasFbeventsScriptInDom()) return;
+  if (typeof document.createElement !== 'function') return;
+  try {
+    if (!window.__kenaxMetaPixelScriptStatus) {
+      window.__kenaxMetaPixelScriptStatus = 'loading';
+    }
+    const script = document.createElement('script');
+    script.async = true;
+    script.src = FBEVENTS_SCRIPT_SRC;
+    script.onload = () => {
+      window.__kenaxMetaPixelScriptStatus = 'loaded';
+    };
+    script.onerror = () => {
+      window.__kenaxMetaPixelScriptStatus = 'blocked';
+    };
+    const firstScript =
+      typeof document.getElementsByTagName === 'function'
+        ? document.getElementsByTagName('script')[0]
+        : null;
+    if (firstScript && firstScript.parentNode && typeof firstScript.parentNode.insertBefore === 'function') {
+      firstScript.parentNode.insertBefore(script, firstScript);
+    } else if (document.head && typeof document.head.appendChild === 'function') {
+      document.head.appendChild(script);
+    }
+  } catch {}
+}
+
 function injectMetaPixelBootstrap(pixelId: string): boolean {
   if (typeof window === 'undefined') return false;
+
+  // Always guarantee the real fbevents.js <script> tag is present in DOM
+  ensureFbeventsScriptTag();
+
   const alreadyInitedId =
     window.__kenaxMetaPixelInitializedId || (isMetaInitialized ? currentActivePixelId : '');
   if (alreadyInitedId && typeof window.fbq === 'function') {
@@ -378,28 +458,15 @@ function injectMetaPixelBootstrap(pixelId: string): boolean {
   try {
     if (typeof window.fbq !== 'function') {
       /* eslint-disable */
-      (function (f: any, b: any, e: any, v: any, n?: any, t?: any, s?: any) {
-        if (f.fbq) return;
-        n = f.fbq = function () {
-          n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
-        };
-        if (!f._fbq) f._fbq = n;
-        n.push = n;
-        n.loaded = !0;
-        n.version = '2.0';
-        n.queue = [];
-        if (b && typeof b.createElement === 'function') {
-          t = b.createElement(e);
-          t.async = !0;
-          t.src = v;
-          s = b.getElementsByTagName ? b.getElementsByTagName(e)[0] : null;
-          if (s && s.parentNode) {
-            s.parentNode.insertBefore(t, s);
-          } else if (b.head && typeof b.head.appendChild === 'function') {
-            b.head.appendChild(t);
-          }
-        }
-      })(window, typeof document !== 'undefined' ? document : null, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
+      const n: any = function () {
+        n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
+      };
+      n.push = n;
+      n.loaded = true;
+      n.version = '2.0';
+      n.queue = [];
+      window.fbq = n;
+      if (!window._fbq) window._fbq = n;
       /* eslint-enable */
     }
 
@@ -413,13 +480,75 @@ function injectMetaPixelBootstrap(pixelId: string): boolean {
   return false;
 }
 
+interface FbqDispatchResult {
+  dispatched: boolean;
+  fbqLoaded: boolean;
+  scriptStatus: 'loading' | 'loaded' | 'blocked';
+  errorMessage?: string;
+}
+
+function sendFbqMetaEvent(
+  eventName: string,
+  payload: Record<string, any>,
+  eventId: string,
+  settings?: SiteSettings | null
+): FbqDispatchResult {
+  ensureMetaPixelInitialized(settings);
+  const adv = settings?.advertiserSettings;
+  const testEventCode = resolveEffectiveMetaTestCode(adv);
+  const options: Record<string, any> = { eventID: eventId };
+  if (testEventCode) {
+    options.test_event_code = testEventCode;
+  }
+
+  const scriptStatus =
+    (typeof window !== 'undefined' && window.__kenaxMetaPixelScriptStatus) || 'loading';
+
+  if (typeof window === 'undefined' || typeof window.fbq !== 'function') {
+    return {
+      dispatched: false,
+      fbqLoaded: false,
+      scriptStatus,
+      errorMessage: 'window.fbq unavailable — Meta Pixel did not send',
+    };
+  }
+
+  try {
+    window.fbq('track', eventName, payload, options);
+    const fbqLoaded = Boolean(typeof window.fbq.callMethod === 'function');
+    if (scriptStatus === 'blocked') {
+      return {
+        dispatched: false,
+        fbqLoaded,
+        scriptStatus,
+        errorMessage: 'fbevents.js blocked by browser/ad-blocker or network',
+      };
+    }
+    return {
+      dispatched: true,
+      fbqLoaded,
+      scriptStatus,
+    };
+  } catch (err: any) {
+    return {
+      dispatched: false,
+      fbqLoaded: Boolean(typeof window.fbq?.callMethod === 'function'),
+      scriptStatus,
+      errorMessage: err?.message || 'fbq("track") threw an error',
+    };
+  }
+}
+
 /**
- * Synchronously guarantees Meta Pixel (single canonical ID 1860090335274653) is stubbed and
- * initialized before any track call, eliminating child-before-parent React effect races.
+ * Synchronously guarantees Meta Pixel (single canonical ID 1860090335274653) is stubbed,
+ * fbevents.js is loaded, and init has fired before any track call.
  */
 export function ensureMetaPixelInitialized(settings?: SiteSettings | null): boolean {
   if (typeof window === 'undefined') return false;
   const adv = settings?.advertiserSettings;
+  if (adv?.meta) {
+    syncMetaBootPrefsToStorage(adv);
+  }
   const pixelId = adv?.meta?.enabled ? resolveSingleMetaPixelId(adv.meta.pixelId) : '';
   if (!pixelId) return false;
   return injectMetaPixelBootstrap(pixelId);
@@ -706,27 +835,25 @@ export async function trackPixelPageView(
   if (isMetaPixelReady(adv) && adv?.meta?.events?.pageView !== false) {
     const normalizedUrl = normalizePageViewUrl(url);
     const nowMs = Date.now();
-    const isDuplicatePageView =
-      normalizedUrl === lastMetaPageViewUrl &&
-      (nowMs - lastMetaPageViewAt < DEDUP_WINDOW_MS || Boolean(lastMetaPageViewAt));
+    const { isTest } = resolveMetaEnvironment();
+    const testEventCode = resolveEffectiveMetaTestCode(adv);
 
-    if (!isDuplicatePageView) {
-      ensureMetaPixelInitialized(settings);
+    // Coordinate with index.html boot PageView so initial page load sends strictly ONCE to Facebook
+    const bootUrl =
+      typeof window !== 'undefined' && window.__kenaxMetaPixelInitialPageViewUrl
+        ? normalizePageViewUrl(window.__kenaxMetaPixelInitialPageViewUrl)
+        : '';
+    if (bootUrl && bootUrl === normalizedUrl) {
+      const bootEventId = window.__kenaxMetaPixelInitialPageViewEventId || eventId;
+      const bootTestCode = window.__kenaxMetaPixelInitialPageViewTestCode || testEventCode || undefined;
+      window.__kenaxMetaPixelInitialPageViewUrl = '';
       lastMetaPageViewUrl = normalizedUrl;
       lastMetaPageViewAt = nowMs;
+      ensureMetaPixelInitialized(settings);
+      const scriptStatus = window.__kenaxMetaPixelScriptStatus || 'loading';
+      const isBlocked = scriptStatus === 'blocked';
 
-      const { isTest } = resolveMetaEnvironment();
-      const testEventCode = resolveEffectiveMetaTestCode(adv);
-      const pvOptions: Record<string, any> = { eventID: eventId };
-      if (testEventCode) pvOptions.test_event_code = testEventCode;
-
-      try {
-        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-          window.fbq('track', 'PageView', {}, pvOptions);
-        }
-      } catch {}
-
-      dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }, {}, settings).catch(() => {});
+      dispatchServerCAPI('PageView', bootEventId, { page_title: pageTitle, url }, {}, settings).catch(() => {});
 
       addEventLog({
         id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -738,13 +865,50 @@ export async function trackPixelPageView(
           pageTitle,
           url: normalizedUrl,
           env: isTest ? 'test' : 'production',
-          ...(testEventCode ? { test_event_code: testEventCode } : {}),
+          fbqLoaded: Boolean(typeof window.fbq?.callMethod === 'function'),
+          scriptStatus,
+          source: 'index_html_boot',
+          ...(bootTestCode ? { test_event_code: bootTestCode } : {}),
         },
-        status: 'sent',
-        eventId,
+        status: isBlocked ? 'failed' : 'sent',
+        eventId: bootEventId,
         deduplicated: true,
         capiStatus: 'skipped',
+        ...(isBlocked ? { errorMessage: 'fbevents.js blocked by browser/ad-blocker or network' } : {}),
       });
+    } else {
+      const isDuplicatePageView =
+        normalizedUrl === lastMetaPageViewUrl &&
+        (nowMs - lastMetaPageViewAt < DEDUP_WINDOW_MS || Boolean(lastMetaPageViewAt));
+
+      if (!isDuplicatePageView) {
+        lastMetaPageViewUrl = normalizedUrl;
+        lastMetaPageViewAt = nowMs;
+
+        const fbqRes = sendFbqMetaEvent('PageView', {}, eventId, settings);
+        dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }, {}, settings).catch(() => {});
+
+        addEventLog({
+          id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          eventName: 'PageView',
+          platform: 'meta',
+          channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+          timestamp: nowIso,
+          payload: {
+            pageTitle,
+            url: normalizedUrl,
+            env: isTest ? 'test' : 'production',
+            fbqLoaded: fbqRes.fbqLoaded,
+            scriptStatus: fbqRes.scriptStatus,
+            ...(testEventCode ? { test_event_code: testEventCode } : {}),
+          },
+          status: fbqRes.dispatched ? 'sent' : 'failed',
+          eventId,
+          deduplicated: true,
+          capiStatus: 'skipped',
+          ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
+        });
+      }
     }
   }
 
@@ -827,20 +991,12 @@ export async function trackPixelViewContent(
     const isDupVc = vcKey && vcKey === lastMetaViewContentKey && nowMs - lastMetaViewContentAt < DEDUP_WINDOW_MS;
 
     if (!isDupVc) {
-      ensureMetaPixelInitialized(settings);
       lastMetaViewContentKey = vcKey;
       lastMetaViewContentAt = nowMs;
 
       const { isTest } = resolveMetaEnvironment();
       const testEventCode = resolveEffectiveMetaTestCode(adv);
-      const vcOptions: Record<string, any> = { eventID: eventId };
-      if (testEventCode) vcOptions.test_event_code = testEventCode;
-
-      try {
-        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-          window.fbq('track', 'ViewContent', metaPayload, vcOptions);
-        }
-      } catch {}
+      const fbqRes = sendFbqMetaEvent('ViewContent', metaPayload, eventId, settings);
 
       dispatchServerCAPI('ViewContent', eventId, metaPayload, {}, settings).catch(() => {});
 
@@ -853,12 +1009,15 @@ export async function trackPixelViewContent(
         payload: {
           ...metaPayload,
           env: isTest ? 'test' : 'production',
+          fbqLoaded: fbqRes.fbqLoaded,
+          scriptStatus: fbqRes.scriptStatus,
           ...(testEventCode ? { test_event_code: testEventCode } : {}),
         },
-        status: 'sent',
+        status: fbqRes.dispatched ? 'sent' : 'failed',
         eventId,
         deduplicated: true,
         capiStatus: 'skipped',
+        ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
     }
   }
@@ -969,17 +1128,9 @@ export async function trackPixelAddToCart(
 
   // Meta Pixel (Browser)
   if (isMetaPixelReady(adv) && adv?.meta?.events?.addToCart !== false) {
-    ensureMetaPixelInitialized(settings);
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
-    const atcOptions: Record<string, any> = { eventID: eventId };
-    if (testEventCode) atcOptions.test_event_code = testEventCode;
-
-    try {
-      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-        window.fbq('track', 'AddToCart', metaPayload, atcOptions);
-      }
-    } catch {}
+    const fbqRes = sendFbqMetaEvent('AddToCart', metaPayload, eventId, settings);
 
     dispatchServerCAPI('AddToCart', eventId, metaPayload, {}, settings).catch(() => {});
 
@@ -992,12 +1143,15 @@ export async function trackPixelAddToCart(
       payload: {
         ...metaPayload,
         env: isTest ? 'test' : 'production',
+        fbqLoaded: fbqRes.fbqLoaded,
+        scriptStatus: fbqRes.scriptStatus,
         ...(testEventCode ? { test_event_code: testEventCode } : {}),
       },
-      status: 'sent',
+      status: fbqRes.dispatched ? 'sent' : 'failed',
       eventId,
       deduplicated: true,
       capiStatus: 'skipped',
+      ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
   }
 
@@ -1104,20 +1258,12 @@ export async function trackPixelInitiateCheckout(
       icKey === lastMetaInitiateCheckoutKey && nowMs - lastMetaInitiateCheckoutAt < DEDUP_WINDOW_MS;
 
     if (!isDupIc) {
-      ensureMetaPixelInitialized(settings);
       lastMetaInitiateCheckoutKey = icKey;
       lastMetaInitiateCheckoutAt = nowMs;
 
       const { isTest } = resolveMetaEnvironment();
       const testEventCode = resolveEffectiveMetaTestCode(adv);
-      const icOptions: Record<string, any> = { eventID: eventId };
-      if (testEventCode) icOptions.test_event_code = testEventCode;
-
-      try {
-        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-          window.fbq('track', 'InitiateCheckout', metaPayload, icOptions);
-        }
-      } catch {}
+      const fbqRes = sendFbqMetaEvent('InitiateCheckout', metaPayload, eventId, settings);
 
       dispatchServerCAPI('InitiateCheckout', eventId, metaPayload, {}, settings).catch(() => {});
 
@@ -1130,12 +1276,15 @@ export async function trackPixelInitiateCheckout(
         payload: {
           ...metaPayload,
           env: isTest ? 'test' : 'production',
+          fbqLoaded: fbqRes.fbqLoaded,
+          scriptStatus: fbqRes.scriptStatus,
           ...(testEventCode ? { test_event_code: testEventCode } : {}),
         },
-        status: 'sent',
+        status: fbqRes.dispatched ? 'sent' : 'failed',
         eventId,
         deduplicated: true,
         capiStatus: 'skipped',
+        ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
     }
   }
@@ -1274,20 +1423,11 @@ export async function trackPixelPurchase(
     adv?.meta?.events?.purchase !== false &&
     !hasMetaPurchaseFired(orderId)
   ) {
-    ensureMetaPixelInitialized(settings);
     markMetaPurchaseFired(orderId);
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
-    const pOptions: Record<string, any> = { eventID: eventId };
-    if (testEventCode) pOptions.test_event_code = testEventCode;
+    const fbqRes = sendFbqMetaEvent('Purchase', metaPayload, eventId, settings);
 
-    try {
-      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-        window.fbq('track', 'Purchase', metaPayload, pOptions);
-      }
-    } catch (e) {
-      console.warn('[Meta Pixel Purchase Error]', e);
-    }
     dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings).catch(() => {});
 
     addEventLog({
@@ -1299,12 +1439,15 @@ export async function trackPixelPurchase(
       payload: {
         ...safeLogPayload,
         env: isTest ? 'test' : 'production',
+        fbqLoaded: fbqRes.fbqLoaded,
+        scriptStatus: fbqRes.scriptStatus,
         ...(testEventCode ? { test_event_code: testEventCode } : {}),
       },
-      status: 'sent',
+      status: fbqRes.dispatched ? 'sent' : 'failed',
       eventId,
       deduplicated: true,
       capiStatus: 'skipped',
+      ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
   }
 
@@ -1395,20 +1538,12 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
     const isDupSearch = searchKey === lastMetaSearchKey && nowMs - lastMetaSearchAt < DEDUP_WINDOW_MS;
 
     if (!isDupSearch) {
-      ensureMetaPixelInitialized(settings);
       lastMetaSearchKey = searchKey;
       lastMetaSearchAt = nowMs;
 
       const { isTest } = resolveMetaEnvironment();
       const testEventCode = resolveEffectiveMetaTestCode(adv);
-      const sOptions: Record<string, any> = { eventID: eventId };
-      if (testEventCode) sOptions.test_event_code = testEventCode;
-
-      try {
-        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-          window.fbq('track', 'Search', { search_string: query.trim() }, sOptions);
-        }
-      } catch {}
+      const fbqRes = sendFbqMetaEvent('Search', { search_string: query.trim() }, eventId, settings);
 
       dispatchServerCAPI('Search', eventId, { search_string: query.trim(), resultsCount }, {}, settings).catch(() => {});
 
@@ -1422,11 +1557,14 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
           search_string: query.trim(),
           resultsCount,
           env: isTest ? 'test' : 'production',
+          fbqLoaded: fbqRes.fbqLoaded,
+          scriptStatus: fbqRes.scriptStatus,
           ...(testEventCode ? { test_event_code: testEventCode } : {}),
         },
-        status: 'sent',
+        status: fbqRes.dispatched ? 'sent' : 'failed',
         eventId,
         deduplicated: true,
+        ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
     }
   }
@@ -1488,17 +1626,9 @@ export async function trackPixelCompleteRegistration(
   };
 
   if (isMetaPixelReady(adv)) {
-    ensureMetaPixelInitialized(settings);
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
-    const regOptions: Record<string, any> = { eventID: eventId };
-    if (testEventCode) regOptions.test_event_code = testEventCode;
-
-    try {
-      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-        window.fbq('track', 'CompleteRegistration', customData, regOptions);
-      }
-    } catch {}
+    const fbqRes = sendFbqMetaEvent('CompleteRegistration', customData, eventId, settings);
 
     dispatchServerCAPI('CompleteRegistration', eventId, customData, {
       phone: customer?.phone,
@@ -1515,11 +1645,14 @@ export async function trackPixelCompleteRegistration(
       payload: {
         ...customData,
         env: isTest ? 'test' : 'production',
+        fbqLoaded: fbqRes.fbqLoaded,
+        scriptStatus: fbqRes.scriptStatus,
         ...(testEventCode ? { test_event_code: testEventCode } : {}),
       },
-      status: 'sent',
+      status: fbqRes.dispatched ? 'sent' : 'failed',
       eventId,
       deduplicated: true,
+      ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
   }
 
@@ -1578,17 +1711,9 @@ export async function trackPixelContact(
   const customData = { channel, details };
 
   if (isMetaPixelReady(adv) && adv?.meta?.events?.contact !== false) {
-    ensureMetaPixelInitialized(settings);
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
-    const cOptions: Record<string, any> = { eventID: eventId };
-    if (testEventCode) cOptions.test_event_code = testEventCode;
-
-    try {
-      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
-        window.fbq('track', 'Contact', customData, cOptions);
-      }
-    } catch {}
+    const fbqRes = sendFbqMetaEvent('Contact', customData, eventId, settings);
 
     dispatchServerCAPI('Contact', eventId, customData, {}, settings).catch(() => {});
 
@@ -1601,11 +1726,14 @@ export async function trackPixelContact(
       payload: {
         ...customData,
         env: isTest ? 'test' : 'production',
+        fbqLoaded: fbqRes.fbqLoaded,
+        scriptStatus: fbqRes.scriptStatus,
         ...(testEventCode ? { test_event_code: testEventCode } : {}),
       },
-      status: 'sent',
+      status: fbqRes.dispatched ? 'sent' : 'failed',
       eventId,
       deduplicated: true,
+      ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
   }
 

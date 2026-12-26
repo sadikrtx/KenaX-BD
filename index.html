@@ -143,6 +143,58 @@
 
       gtag('config', 'G-KDV8ZLYXZS');
     </script>
+    <!-- Meta Pixel Code (Single Canonical Dataset: KenaX BD Website - 1860090335274653) -->
+    <script>
+      (function() {
+        try {
+          var host = String((window.location && window.location.hostname) || '').trim().toLowerCase().replace(/\.+$/, '');
+          var isProd = host === 'kenaxbd.web.app';
+          var envPrefix = isProd ? 'production:' : 'test:';
+          var enabledPref = null;
+          var savedTestCode = '';
+          try {
+            enabledPref = localStorage.getItem(envPrefix + 'kenax_meta_pixel_enabled');
+            if (!isProd) {
+              savedTestCode = String(localStorage.getItem(envPrefix + 'kenax_meta_test_event_code') || '').trim();
+            }
+          } catch (storageErr) {}
+          if (enabledPref === 'false') return;
+
+          var PIXEL_ID = '1860090335274653';
+          if (!window.__kenaxMetaPixelScriptStatus) {
+            window.__kenaxMetaPixelScriptStatus = 'loading';
+          }
+          !function(f,b,e,v,n,t,s)
+          {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+          n.callMethod.apply(n,arguments):n.queue.push(arguments)};
+          if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
+          n.queue=[];t=b.createElement(e);t.async=!0;
+          t.src=v;
+          t.onload=function(){window.__kenaxMetaPixelScriptStatus='loaded';};
+          t.onerror=function(){window.__kenaxMetaPixelScriptStatus='blocked';};
+          s=b.getElementsByTagName(e)[0];
+          if(s&&s.parentNode){s.parentNode.insertBefore(t,s);}else if(b.head){b.head.appendChild(t);}}
+          (window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
+
+          if (window.__kenaxMetaPixelInitializedId !== PIXEL_ID) {
+            window.__kenaxMetaPixelInitializedId = PIXEL_ID;
+            window.fbq('init', PIXEL_ID);
+          }
+
+          var initialUrl = ((window.location && window.location.pathname) || '/') + ((window.location && window.location.search) || '');
+          var bootEventId = 'pageview-boot-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+          var pvOpts = { eventID: bootEventId };
+          if (savedTestCode) {
+            pvOpts.test_event_code = savedTestCode;
+          }
+          window.__kenaxMetaPixelInitialPageViewUrl = initialUrl;
+          window.__kenaxMetaPixelInitialPageViewEventId = bootEventId;
+          window.__kenaxMetaPixelInitialPageViewTestCode = savedTestCode || '';
+          window.fbq('track', 'PageView', {}, pvOpts);
+        } catch (e) {}
+      })();
+    </script>
+    <!-- End Meta Pixel Code -->
     <meta name="google-site-verification" content="oDWELWT2DC5Y0wsoDioQaSks9CW8jsZ-GEZy-wZcwDA" />
     
     <!-- Primary Title & Site Identity -->
@@ -279,6 +331,10 @@
     <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-N9ZXJ8V4"
     height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     <!-- End Google Tag Manager (noscript) -->
+    <!-- Meta Pixel Code (noscript) -->
+    <noscript><img height="1" width="1" style="display:none" alt=""
+    src="https://www.facebook.com/tr?id=1860090335274653&ev=PageView&noscript=1" /></noscript>
+    <!-- End Meta Pixel Code (noscript) -->
 
     <div id="root"></div>
 
