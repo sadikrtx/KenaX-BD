@@ -11,6 +11,7 @@ import {
 import {
   classifyTrafficSource,
   fetchServerAnalyticsEvents,
+  getEffectiveEventSource,
   getStoredAnalyticsEvents,
   mergeAnalyticsEvents,
   type AggregatedTrackingEvent,
@@ -164,10 +165,11 @@ export const AdminAdsChannelOverviewCard: React.FC<AdminAdsChannelOverviewCardPr
       if (ev.eventName !== 'PageView' && ev.eventName !== 'ViewContent') continue;
       const ts = Date.parse(ev.timestamp);
       if (period !== 'all' && (!Number.isFinite(ts) || ts < startMs || ts > nowMs)) continue;
+      const effSource = getEffectiveEventSource(ev);
       let ch: ChannelKey = 'organic';
-      if (ev.source === 'Facebook' || ev.source === 'Instagram') ch = 'facebook';
-      else if (ev.source === 'TikTok') ch = 'tiktok';
-      else if (ev.source === 'Google / YouTube') ch = 'google';
+      if (effSource === 'Facebook' || effSource === 'Instagram') ch = 'facebook';
+      else if (effSource === 'TikTok') ch = 'tiktok';
+      else if (effSource === 'Google / YouTube') ch = 'google';
       buckets[ch].views += 1;
     }
 

@@ -5,6 +5,9 @@ import {
   classifyTrafficSource,
   computeTrackingAnalyticsSummary,
   detectAnalyticsDevice,
+  getEffectiveEventSource,
+  isEventFromPlatformSource,
+  isInternalPreviewReferrer,
   mergeAnalyticsEvents,
   recordAnalyticsEvent,
   resetTrackingAnalyticsForTests,
@@ -309,7 +312,156 @@ function runTests() {
   assert.ok(serverSrc.includes('app.get("/api/analytics/events"'), 'GET /api/analytics/events must exist');
   console.log('✓ Test 7: Minimal 3-tab FB Ads, strict platform isolation & Core Dashboard Ads Overview verified');
 
-  console.log('\nALL 7 ANALYTICS & TRACKING DASHBOARD CHECKS PASSED!');
+  // 8. Task 17: Strict platform-source filtering & preview-referrer exclusion
+  assert.equal(isInternalPreviewReferrer('ref_aistudio.google.com'), true);
+  assert.equal(isInternalPreviewReferrer('aistudio.google.com'), true);
+  assert.equal(isInternalPreviewReferrer('https://aistudio.google.com/'), false, 'Helper checks host/ref_host');
+  assert.equal(isInternalPreviewReferrer('google.com'), false);
+  assert.equal(
+    classifyTrafficSource({ referrer: 'https://aistudio.google.com/' }).source,
+    'Direct',
+    'AI Studio preview referrer must map to Direct, never Google / YouTube'
+  );
+  assert.equal(
+    getEffectiveEventSource({ source: 'Google / YouTube', sourceRaw: 'ref_aistudio.google.com' }),
+    'Direct',
+    'Legacy stored ref_aistudio.google.com must rewrite to Direct'
+  );
+  assert.equal(
+    isEventFromPlatformSource({ source: 'Google / YouTube', sourceRaw: 'ref_aistudio.google.com' }, 'google'),
+    false
+  );
+  assert.equal(
+    isEventFromPlatformSource({ source: 'Google / YouTube', sourceRaw: 'gclid' }, 'google'),
+    true
+  );
+  assert.equal(
+    isEventFromPlatformSource({ source: 'Facebook', sourceRaw: 'fbclid' }, 'meta'),
+    true
+  );
+  assert.equal(
+    isEventFromPlatformSource({ source: 'Instagram', sourceRaw: 'instagram' }, 'meta'),
+    true
+  );
+  assert.equal(
+    isEventFromPlatformSource({ source: 'Google / YouTube', sourceRaw: 'google.com' }, 'meta'),
+    false
+  );
+  assert.equal(
+    isEventFromPlatformSource({ source: 'Direct', sourceRaw: 'direct' }, 'meta'),
+    false
+  );
+  assert.equal(
+    isEventFromPlatformSource({ source: 'TikTok', sourceRaw: 'ttclid' }, 'tiktok'),
+    true
+  );
+
+  // Only non-Facebook traffic tagged platform:'meta' must produce an honest empty Facebook Overview
+  const nonFbOnlyEvents: AggregatedTrackingEvent[] = [
+    sanitizeTrackingEvent({
+      eventId: 'mix-google-1',
+      platform: 'meta',
+      eventName: 'PageView',
+      timestamp: minAgo(2),
+      visitorId: 'anon_g1',
+      device: 'desktop',
+      source: 'Google / YouTube',
+      sourceRaw: 'ref_aistudio.google.com',
+    })!,
+    sanitizeTrackingEvent({
+      eventId: 'mix-google-real',
+      platform: 'meta',
+      eventName: 'ViewContent',
+      timestamp: minAgo(2),
+      visitorId: 'anon_g2',
+      device: 'mobile',
+      source: 'Google / YouTube',
+      sourceRaw: 'gclid',
+      productId: 'p1',
+    })!,
+    sanitizeTrackingEvent({
+      eventId: 'mix-direct-1',
+      platform: 'meta',
+      eventName: 'AddToCart',
+      timestamp: minAgo(2),
+      visitorId: 'anon_d1',
+      device: 'mobile',
+      source: 'Direct',
+      sourceRaw: 'direct',
+      productId: 'p1',
+    })!,
+    sanitizeTrackingEvent({
+      eventId: 'mix-tiktok-1',
+      platform: 'meta',
+      eventName: 'PageView',
+      timestamp: minAgo(2),
+      visitorId: 'anon_t1',
+      device: 'mobile',
+      source: 'TikTok',
+      sourceRaw: 'ttclid',
+    })!,
+  ];
+
+  const strictEmptyFb = computeTrackingAnalyticsSummary(nonFbOnlyEvents, {
+    platform: 'meta',
+    scope: 'website',
+    period: '7d',
+    nowMs,
+    strictSourceFilter: true,
+  });
+  assert.equal(strictEmptyFb.hasData, false, 'Facebook Overview must be empty when no Facebook/Instagram traffic exists');
+  assert.equal(strictEmptyFb.totalEvents, 0);
+  assert.equal(strictEmptyFb.funnel[0].count, 0);
+  assert.equal(strictEmptyFb.sources.length, 0);
+
+  // When mixed with real Facebook + Instagram traffic, strictSourceFilter keeps ONLY Meta sources
+  const mixedWithFb: AggregatedTrackingEvent[] = [
+    ...nonFbOnlyEvents,
+    sanitizeTrackingEvent({
+      eventId: 'fb-pv-1',
+      platform: 'meta',
+      eventName: 'PageView',
+      timestamp: minAgo(1),
+      visitorId: 'anon_fb1',
+      device: 'mobile',
+      source: 'Facebook',
+      sourceRaw: 'fbclid',
+    })!,
+    sanitizeTrackingEvent({
+      eventId: 'ig-vc-1',
+      platform: 'meta',
+      eventName: 'ViewContent',
+      timestamp: minAgo(1),
+      visitorId: 'anon_ig1',
+      device: 'mobile',
+      source: 'Instagram',
+      sourceRaw: 'instagram',
+      productId: 'p1',
+    })!,
+  ];
+  const strictFb = computeTrackingAnalyticsSummary(mixedWithFb, {
+    platform: 'meta',
+    scope: 'website',
+    period: '7d',
+    nowMs,
+    strictSourceFilter: true,
+  });
+  assert.equal(strictFb.hasData, true);
+  assert.equal(strictFb.totalEvents, 2);
+  assert.equal(strictFb.funnel[0].count, 1);
+  assert.equal(strictFb.funnel[1].count, 1);
+  assert.ok(
+    strictFb.sources.every((s) => s.key === 'Facebook' || s.key === 'Instagram'),
+    'Strict Facebook Overview sources must contain ONLY Facebook / Instagram'
+  );
+
+  assert.ok(
+    adsOverviewSrc.includes('strictSourceFilter: true'),
+    'AdsPlatformOverviewSection must pass strictSourceFilter: true'
+  );
+  console.log('✓ Test 8: Strict platform-source filtering & preview-referrer exclusion verified');
+
+  console.log('\nALL 8 ANALYTICS & TRACKING DASHBOARD CHECKS PASSED!');
 }
 
 runTests();

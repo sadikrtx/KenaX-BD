@@ -134,6 +134,8 @@ export interface AnalyticsSummaryOptions {
   landingPageSlug?: string;
   period: AnalyticsPeriod;
   nowMs?: number;
+  /** When true, strictly keeps only events whose traffic source/UTM belongs to `platform`. */
+  strictSourceFilter?: boolean;
   productsCatalog?: Array<{
     id: string;
     name?: string;
@@ -392,14 +394,21 @@ export function classifyTrafficSource(hints?: {
     } catch {}
   }
 
-  // Strip own host referrer to avoid counting internal navigation as referral
-  if (referrer && typeof window !== 'undefined') {
+  // Strip own host referrer and AI Studio / hosting preview referrers
+  // so preview iframes (e.g. aistudio.google.com) never pollute Google Ads traffic
+  if (referrer) {
     try {
-      const refHost = new URL(referrer).hostname.toLowerCase();
-      if (refHost === (window.location.hostname || '').toLowerCase()) {
+      const parsedHost = referrer.includes('://')
+        ? new URL(referrer).hostname.toLowerCase()
+        : referrer.replace(/^ref_/, '').split('/')[0].toLowerCase();
+      const ownHost = typeof window !== 'undefined' ? (window.location.hostname || '').toLowerCase() : '';
+      if (
+        (ownHost && parsedHost === ownHost) ||
+        isInternalPreviewReferrer(parsedHost)
+      ) {
         referrer = '';
       } else {
-        referrer = refHost;
+        referrer = parsedHost;
       }
     } catch {}
   }
@@ -442,6 +451,62 @@ export function classifyTrafficSource(hints?: {
     return { source: 'Other', sourceRaw: utmSource.slice(0, 60) };
   }
   return { source: 'Direct', sourceRaw: 'direct' };
+}
+
+/**
+ * Detects AI Studio / hosting / localhost preview referrers that must NEVER
+ * be attributed to Google Ads or any paid ad platform.
+ */
+export function isInternalPreviewReferrer(raw?: string | null): boolean {
+  const clean = String(raw || '').trim().toLowerCase().replace(/^ref_/, '');
+  if (!clean) return false;
+  return /(^|\.)(aistudio\.google\.com|cloud\.google\.com|console\.cloud\.google\.com|run\.app|web\.app|firebaseapp\.com|localhost)$|^127\.0\.0\.1/.test(
+    clean
+  );
+}
+
+/**
+ * Resolves an event's effective traffic source, rewriting legacy stored
+ * preview-iframe referrers (e.g. `ref_aistudio.google.com`) back to `Direct`.
+ */
+export function getEffectiveEventSource(ev: Pick<AggregatedTrackingEvent, 'source' | 'sourceRaw'>): AnalyticsTrafficSource {
+  if (isInternalPreviewReferrer(ev.sourceRaw)) {
+    return 'Direct';
+  }
+  return ev.source || 'Direct';
+}
+
+/**
+ * Strict platform-source attribution check for per-platform Ads Overview tabs:
+ * - `meta`: ONLY Facebook / Instagram traffic (utm/source/fbclid)
+ * - `tiktok`: ONLY TikTok traffic (utm/source/ttclid)
+ * - `google`: ONLY Google / YouTube traffic (utm/source/gclid, excluding preview referrers)
+ */
+export function isEventFromPlatformSource(
+  ev: Pick<AggregatedTrackingEvent, 'source' | 'sourceRaw'>,
+  platform: AnalyticsPlatform
+): boolean {
+  const effSource = getEffectiveEventSource(ev);
+  const raw = String(ev.sourceRaw || '').trim().toLowerCase();
+  if (isInternalPreviewReferrer(raw)) return false;
+
+  if (platform === 'meta') {
+    return (
+      effSource === 'Facebook' ||
+      effSource === 'Instagram' ||
+      /\b(facebook|fb|meta|instagram|ig|fbclid)\b/.test(raw)
+    );
+  }
+  if (platform === 'tiktok') {
+    return effSource === 'TikTok' || /\b(tiktok|bytedance|ttclid)\b/.test(raw);
+  }
+  if (platform === 'google') {
+    return (
+      effSource === 'Google / YouTube' ||
+      /\b(google|youtube|youtu\.be|gads|adwords|gclid|gbraid|wbraid)\b/.test(raw)
+    );
+  }
+  return false;
 }
 
 /**
@@ -863,14 +928,19 @@ export function computeTrackingAnalyticsSummary(
     landingPageSlug = '',
     period,
     nowMs = Date.now(),
+    strictSourceFilter = false,
     productsCatalog = [],
   } = options;
 
   const bounds = getPeriodBounds(period, nowMs);
   const catalogById = new Map(productsCatalog.map((p) => [p.id, p]));
 
-  // All events for selected platform (to list available products / landing pages)
-  const platformEvents = events.filter((ev) => ev.platform === platform);
+  // All events for selected platform (optionally strictly filtered by platform traffic source)
+  const platformEvents = events.filter((ev) => {
+    if (ev.platform !== platform) return false;
+    if (strictSourceFilter && !isEventFromPlatformSource(ev, platform)) return false;
+    return true;
+  });
   const availableProductsSet = new Set<string>();
   const availableLandingPagesSet = new Set<string>();
 
@@ -1116,8 +1186,8 @@ export function computeTrackingAnalyticsSummary(
   };
 
   for (const ev of currentEvents) {
-    // Source
-    const sKey = ev.source || 'Direct';
+    // Source (rewrite legacy preview-host referrers cleanly to Direct)
+    const sKey = getEffectiveEventSource(ev);
     const existingSrc = sourceMap.get(sKey) || {
       label: sKey,
       count: 0,

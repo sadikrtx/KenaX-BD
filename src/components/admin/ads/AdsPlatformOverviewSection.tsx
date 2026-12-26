@@ -101,7 +101,7 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
     [localEvents, remoteEvents]
   );
 
-  // Strictly isolated to `platform`
+  // Strictly isolated to `platform` AND its own traffic source (never mixes Google/TikTok/Direct into Facebook)
   const summary = useMemo(
     () =>
       computeTrackingAnalyticsSummary(mergedEvents, {
@@ -111,6 +111,7 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
         landingPageSlug: scopeSel.landingPageSlug,
         period,
         nowMs: nowTick,
+        strictSourceFilter: true,
         productsCatalog: products,
       }),
     [mergedEvents, platform, scopeSel, period, nowTick, products]
@@ -127,6 +128,7 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
       landingPageSlug: scopeSel.landingPageSlug,
       period,
       nowMs: nowTick - shiftMs,
+      strictSourceFilter: true,
       productsCatalog: products,
     });
   }, [compareEnabled, mergedEvents, platform, scopeSel, period, nowTick, products]);

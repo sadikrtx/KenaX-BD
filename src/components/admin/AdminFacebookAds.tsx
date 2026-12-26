@@ -1059,6 +1059,8 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                       ? `${formatAdsCount(workerFeedCheck.itemCount, isBn)} ${t('পণ্য', 'items')}`
                       : workerFeedCheck.status === 'checking'
                       ? t('যাচাই হচ্ছে...', 'Checking...')
+                      : workerFeedCheck.httpStatus
+                      ? `${t('অফলাইন', 'Offline')} (${formatAdsCount(workerFeedCheck.httpStatus, isBn)})`
                       : t('অফলাইন', 'Offline')}
                   </span>
                 </div>
