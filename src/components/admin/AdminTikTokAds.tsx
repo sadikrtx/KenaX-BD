@@ -7,7 +7,9 @@ import type {
   TikTokAdsSettings,
   TikTokPixelEventToggles,
   ActivityLog,
+  LandingPageRecord,
 } from '../../types/index.ts';
+import { AdsPlatformOverviewSection } from './ads/AdsPlatformOverviewSection.tsx';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -59,6 +61,7 @@ interface AdminTikTokAdsProps {
   onUpdateSettings: (newSettings: Partial<SiteSettings> | SiteSettings) => Promise<void> | void;
   products?: Product[];
   orders?: Order[];
+  landingPages?: LandingPageRecord[];
   currentRole?: UserRole;
   onRecordAudit?: (action: string, module: string, targetId: string, details: string) => void;
   onNavigateToIntegration?: () => void;
@@ -452,12 +455,14 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
   onUpdateSettings,
   products = [],
   orders = [],
+  landingPages = [],
   onRecordAudit,
   onNavigateToIntegration,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const t = (bn: string, en: string) => (isBn ? bn : en);
+  const [tiktokSubTab, setTiktokSubTab] = useState<'overview' | 'setup'>('overview');
 
   // Self-contained status message banner
   const [feedbackToast, setFeedbackToast] = useState<{
@@ -1257,8 +1262,52 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[#FFF9EC] text-slate-900 pb-24 sm:pb-12">
-      <div className="mx-auto max-w-5xl px-3 sm:px-6 pt-4 sm:pt-6 space-y-6">
+    <div className="min-h-full bg-[#F8FAFC] text-slate-900 -m-3 sm:-m-6 p-4 sm:p-6 lg:p-8 pb-24 sm:pb-12">
+      <div className="mx-auto max-w-[1160px] space-y-6">
+        <div className="flex items-center justify-between border-b border-slate-200">
+          <nav
+            role="tablist"
+            aria-label={t('টিকটক অ্যাডস', 'TikTok Ads')}
+            className="flex items-center gap-6 -mb-px"
+          >
+            {(
+              [
+                { id: 'overview', label: t('ওভারভিউ', 'Overview') },
+                { id: 'setup', label: t('সেটআপ ও ইভেন্ট', 'Setup & Events') },
+              ] as const
+            ).map((tab) => {
+              const active = tiktokSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setTiktokSubTab(tab.id)}
+                  className={`relative pb-3 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    active ? 'text-[#0F766E]' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[#0F766E]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {tiktokSubTab === 'overview' && (
+          <AdsPlatformOverviewSection
+            platform="tiktok"
+            products={products}
+            landingPages={landingPages}
+            isBn={isBn}
+          />
+        )}
+
+        <div className={tiktokSubTab === 'setup' ? 'space-y-6' : 'hidden'}>
         {/* TOP BAR: Page Heading (H1) + Simple/Advanced Switch + Smart Save Button */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-white border border-slate-200/80 rounded-2xl p-4 sm:px-6 shadow-sm">
           <div className="flex items-center gap-3">
@@ -2858,10 +2907,11 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
             </>
           )}
         </section>
+        </div>
       </div>
 
       {/* MOBILE STICKY SMART SAVE BAR */}
-      <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-lg">
+      <div className={`${tiktokSubTab === 'setup' ? 'sm:hidden' : 'hidden'} fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-lg`}>
         <button
           type="button"
           onClick={handleSave}

@@ -277,22 +277,37 @@ function runTests() {
   assert.equal(merged.length, 1, 'mergeAnalyticsEvents must deduplicate by platform:eventName:eventId');
   console.log('✓ Test 6: Device detection, traffic source classification, and event deduplication verified');
 
-  // 7. Integration sanity: Analytics placed ABOVE settings, no legacy pixel ID, server endpoint mounted
+  // 7. Integration sanity: Strict platform separation, minimal 3-tab FB Ads, integer ticks, Core Dashboard Ads Overview
   const adminFbPath = path.resolve(process.cwd(), 'src/components/admin/AdminFacebookAds.tsx');
   const adminFbSrc = fs.readFileSync(adminFbPath, 'utf-8');
-  const analyticsIdx = adminFbSrc.indexOf('<AdminTrackingAnalytics');
-  const settingsSectionIdx = adminFbSrc.indexOf('SECTION 1: সংযোগ');
-  assert.ok(analyticsIdx > 0, 'AdminTrackingAnalytics must be mounted inside AdminFacebookAds');
+  assert.ok(adminFbSrc.includes('<AdsPlatformOverviewSection'), 'AdsPlatformOverviewSection must be mounted inside AdminFacebookAds');
+  assert.ok(adminFbSrc.includes('platform="meta"'), 'AdminFacebookAds must lock overview strictly to platform="meta"');
+  assert.ok(!adminFbSrc.includes('platform="tiktok"') && !adminFbSrc.includes('platform="google"'), 'AdminFacebookAds must never embed TikTok or Google data');
   assert.ok(
-    analyticsIdx < settingsSectionIdx,
-    'Analytics dashboard must be rendered ABOVE existing Facebook Ads settings'
+    adminFbSrc.indexOf("{subTab === 'overview' && (") <
+      adminFbSrc.indexOf("{subTab === 'setup' && (") &&
+      adminFbSrc.indexOf("{subTab === 'setup' && (") <
+        adminFbSrc.indexOf("{subTab === 'catalog' && ("),
+    'AdminFacebookAds sub-tabs must order Overview -> Setup -> Catalog & Events'
   );
+  assert.ok(adminFbSrc.includes('eventLogDrawerOpen'), 'Event log must live inside a slide-over drawer');
   assert.ok(!adminFbSrc.includes('666689477545450'), 'Legacy pixel ID must not exist');
+
+  const adsOverviewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/ads/AdsPlatformOverviewSection.tsx'), 'utf-8');
+  assert.ok(!/ফেসবুক.*TikTok|TikTok.*Google/i.test(adsOverviewSrc), 'AdsPlatformOverviewSection must never render cross-platform tabs');
+
+  const tiktokSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/AdminTikTokAds.tsx'), 'utf-8');
+  const googleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/AdminGoogleAds.tsx'), 'utf-8');
+  assert.ok(tiktokSrc.includes('platform="tiktok"'), 'AdminTikTokAds must isolate overview to platform="tiktok"');
+  assert.ok(googleSrc.includes('platform="google"'), 'AdminGoogleAds must isolate overview to platform="google"');
+
+  const overviewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/AdminOverview.tsx'), 'utf-8');
+  assert.ok(overviewSrc.includes('<AdminAdsChannelOverviewCard'), 'Core AdminOverview must include Ads Overview comparison section');
 
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
   assert.ok(serverSrc.includes('app.post("/api/analytics/events"'), 'POST /api/analytics/events must exist');
   assert.ok(serverSrc.includes('app.get("/api/analytics/events"'), 'GET /api/analytics/events must exist');
-  console.log('✓ Test 7: AdminFacebookAds placement & server endpoints verified');
+  console.log('✓ Test 7: Minimal 3-tab FB Ads, strict platform isolation & Core Dashboard Ads Overview verified');
 
   console.log('\nALL 7 ANALYTICS & TRACKING DASHBOARD CHECKS PASSED!');
 }

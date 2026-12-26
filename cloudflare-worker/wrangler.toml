@@ -1,0 +1,8 @@
+name = "kenax-bd"
+main = "catalog-feed-worker.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0077501500"
+FIRESTORE_DATABASE_ID = "(default)"
+STOREFRONT_BASE_URL = "https://kenaxbd.web.app"

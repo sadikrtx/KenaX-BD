@@ -444,15 +444,10 @@ export function isAdminOrStaffBrowsingSession(): boolean {
 export function shouldSuppressAdminStaffMetaTraffic(
   adv?: SiteSettings['advertiserSettings']
 ): boolean {
-  // Default ON (true) unless admin explicitly turned the toggle OFF
+  // Default ON (true) unless admin explicitly turned the toggle OFF.
+  // Applies strictly on both TEST and production so the toggle always controls behavior.
   if (adv?.meta?.excludeAdminStaffTraffic === false) return false;
-  if (!isAdminOrStaffBrowsingSession()) return false;
-  // On TEST hostnames, allow explicit Test Events verification when a test_event_code is active
-  const { isTest } = resolveMetaEnvironment();
-  if (isTest && resolveEffectiveMetaTestCode(adv)) {
-    return false;
-  }
-  return true;
+  return isAdminOrStaffBrowsingSession();
 }
 
 function isMetaPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {

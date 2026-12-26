@@ -37,10 +37,53 @@ function runChecks() {
   assert.ok(page.includes('claimGuestAccountViaServer'), 'Guest claim flow preserved');
   assert.ok(page.includes('resetCustomerPasswordViaServer'), 'Password reset flow preserved');
 
-  // 3. Mobile-first above-the-fold: editorial photo hidden on mobile
+  // 3. Mobile-first above-the-fold: editorial photo hidden on mobile, visible on desktop split layout
   assert.ok(page.includes('hidden lg:block lg:col-span-5'), 'Editorial photo should hide on narrow mobile so form sits above the fold');
+  assert.ok(page.includes('kenax_auth_lifestyle_1798301661653.jpg'), 'AuthPageView must use the generated KenaX editorial brand visual');
 
-  console.log('✓ ALL CUSTOMER AUTH SIMPLE UI CHECKS PASSED');
+  // 4. Task 15 premium rebuild checks: smooth tab switch animation, logo, marigold accent, trust row, guest order password link
+  assert.ok(page.includes('layoutId="auth-page-active-tab"'), 'AuthPageView must animate tab switch with layoutId');
+  assert.ok(modal.includes('layoutId="auth-modal-active-tab"'), 'CustomerAuthModal must animate tab switch with layoutId');
+  for (const [label, src] of [
+    ['CustomerAuthModal', modal],
+    ['AuthPageView', page],
+  ] as const) {
+    assert.ok(src.includes('AnimatePresence'), `${label} must use AnimatePresence for smooth tab/view transitions`);
+    assert.ok(src.includes('KenaXLogo'), `${label} must display KenaXLogo`);
+    assert.ok(src.includes('#F2A007'), `${label} must use KenaX marigold accent (#F2A007)`);
+    assert.ok(src.includes('ক্যাশ অন ডেলিভারি'), `${label} must include COD trust item`);
+    assert.ok(src.includes('সহজ রিটার্ন'), `${label} must include easy return trust item`);
+    assert.ok(src.includes('নিরাপদ তথ্য'), `${label} must include secure data trust item`);
+    assert.ok(src.includes('claimGuestAccountViaServer'), `${label} must include guest order password setup flow`);
+  }
+
+  // 5. Session bug fix checks in App.tsx: logged-in customer sees account, never login form
+  const app = read('src/App.tsx');
+  assert.ok(
+    app.includes("localStorage.getItem(getEnvStorageKey('kenax_current_customer'))") &&
+      app.includes('parsed.mobile'),
+    'App.tsx must restore customer session from env-namespaced storage key and accept mobile-only customers'
+  );
+  assert.ok(
+    app.includes("localStorage.removeItem(getEnvStorageKey('kenax_current_customer'))"),
+    'App.tsx must clear env-namespaced customer session key on logout'
+  );
+  assert.ok(
+    app.includes("navigateStorefront('customer-dashboard', { replace: true })"),
+    'App.tsx must redirect logged-in customers away from auth/login/register to customer-dashboard'
+  );
+  assert.ok(
+    /\(currentView === 'auth' \|\| currentView === 'login' \|\| currentView === 'register'\)\s*&&\s*\(\s*currentCustomer\s*\?\s*\(\s*<CustomerDashboard/.test(
+      app
+    ),
+    'App.tsx must render CustomerDashboard immediately when a logged-in user hits auth/login/register'
+  );
+  assert.ok(
+    app.includes('{isCustomerAuthOpen && !currentCustomer && ('),
+    'App.tsx must not open CustomerAuthModal for an already logged-in customer'
+  );
+
+  console.log('✓ ALL CUSTOMER AUTH PREMIUM UI & SESSION FIX CHECKS PASSED');
 }
 
 runChecks();

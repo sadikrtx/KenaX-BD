@@ -454,15 +454,17 @@ export default function App() {
 
   // Customer Authentication state
   const [currentCustomer, setCurrentCustomer] = useState<CustomerRecord | null>(() => {
-    const saved = localStorage.getItem('kenax_current_customer');
-    if (saved) {
-      try {
+    try {
+      const saved =
+        localStorage.getItem(getEnvStorageKey('kenax_current_customer')) ||
+        localStorage.getItem('kenax_current_customer');
+      if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed && (parsed.id || parsed.email)) {
+        if (parsed && (parsed.id || parsed.email || parsed.mobile)) {
           return parsed;
         }
-      } catch (e) {}
-    }
+      }
+    } catch (e) {}
     return null;
   });
   const [authPageTab, setAuthPageTab] = useState<'login' | 'register'>(() => {
@@ -481,6 +483,11 @@ export default function App() {
   const [customerAuthInitialTab, setCustomerAuthInitialTab] = useState<'login' | 'register'>('login');
 
   const handleOpenCustomerAuth = (tab: 'login' | 'register' = 'login') => {
+    if (currentCustomer) {
+      setIsCustomerAuthOpen(false);
+      navigateStorefront('customer-dashboard', { replace: true });
+      return;
+    }
     setAuthPageTab(tab);
     authPageTabRef.current = tab;
     setCustomerAuthInitialTab(tab);
@@ -3903,6 +3910,7 @@ export default function App() {
     setCurrentStaff(null);
     setCurrentRole('customer');
     localStorage.removeItem('kenax_current_customer');
+    localStorage.removeItem(getEnvStorageKey('kenax_current_customer'));
     localStorage.removeItem('kenax_last_placed_order');
     clearCustomerSessionToken();
     clearStaffSession();
@@ -3914,6 +3922,17 @@ export default function App() {
     setSavedAddresses([]);
     navigateStorefront('home', { replace: true });
   };
+
+  // Redirect already logged-in customers away from login/register/auth routes to their account dashboard
+  useEffect(() => {
+    if (
+      currentCustomer &&
+      (currentView === 'auth' || currentView === 'login' || currentView === 'register')
+    ) {
+      setIsCustomerAuthOpen(false);
+      navigateStorefront('customer-dashboard', { replace: true });
+    }
+  }, [currentCustomer, currentView]);
 
   // Ensure ONLY the verified owner Super Admin staff auth doc exists when signed in.
   // NEVER auto-seed products/categories/coupons or auto-migrate localStorage into production Firestore.
@@ -4611,6 +4630,7 @@ export default function App() {
       };
       setCurrentCustomer(adminCustomerProfile);
       localStorage.setItem('kenax_current_customer', JSON.stringify(adminCustomerProfile));
+      localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(adminCustomerProfile));
     }
     localStorage.setItem('kenax_current_view', 'home');
     setAdminStorefrontLandingPageId(null);
@@ -4636,6 +4656,7 @@ export default function App() {
       };
       setCurrentCustomer(adminCustomerProfile);
       localStorage.setItem('kenax_current_customer', JSON.stringify(adminCustomerProfile));
+      localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(adminCustomerProfile));
     }
 
     handleLandingPageSaved(page);
@@ -5424,6 +5445,7 @@ export default function App() {
               onCustomerLogin={(customer) => {
                 setCurrentCustomer(customer);
                 localStorage.setItem('kenax_current_customer', JSON.stringify(customer));
+                localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(customer));
                 if (customer.cart && Array.isArray(customer.cart)) {
                   const cleanCart = sanitizeCart(customer.cart);
                   setCart(cleanCart);
@@ -5523,45 +5545,83 @@ export default function App() {
           />
         )}
 
-        {/* VIEW: Dedicated Customer & Staff Auth Page (Login / Register) */}
+        {/* VIEW: Dedicated Customer & Staff Auth Page (signed-in users always see their account) */}
         {(currentView === 'auth' || currentView === 'login' || currentView === 'register') && (
-          <AuthPageView
-            initialTab={authPageTab}
-            onCustomerLogin={(customer) => {
-              setCurrentCustomer(customer);
-              localStorage.setItem('kenax_current_customer', JSON.stringify(customer));
-              if (customer.cart && Array.isArray(customer.cart)) {
-                const cleanCart = sanitizeCart(customer.cart);
-                setCart(cleanCart);
-                localStorage.setItem('kenax_cart', JSON.stringify(cleanCart));
-              }
-              if (customer.wishlist && Array.isArray(customer.wishlist)) {
-                setWishlist(customer.wishlist);
-                localStorage.setItem('kenax_wishlist', JSON.stringify(customer.wishlist));
-              }
-              const addrs = customer.addresses || customer.savedAddresses;
-              if (addrs && Array.isArray(addrs) && addrs.length > 0) {
-                setSavedAddresses(addrs);
-                localStorage.setItem('kenax_saved_addresses', JSON.stringify(addrs));
-              }
-              if (returnViewAfterAuth === 'checkout') {
+          currentCustomer ? (
+            <CustomerDashboard
+              orders={orders}
+              savedAddresses={savedAddresses}
+              onAddAddress={handleAddAddress}
+              onUpdateAddress={handleUpdateAddress}
+              onDeleteAddress={handleDeleteAddress}
+              wishlist={wishlist}
+              cart={cart}
+              onUpdateCartQuantity={handleUpdateCartQuantity}
+              onRemoveCartItem={handleRemoveCartItem}
+              onOpenCheckout={() => {
+                setCheckoutItems(cart.length > 0 ? cart : []);
                 setIsCheckoutOpen(true);
-                navigateStorefront('home', { replace: true });
-              } else if (
-                returnViewAfterAuth &&
-                returnViewAfterAuth !== 'auth' &&
-                returnViewAfterAuth !== 'login' &&
-                returnViewAfterAuth !== 'register'
-              ) {
-                navigateStorefront(returnViewAfterAuth, { replace: true });
-              } else {
-                navigateStorefront('customer-dashboard', { replace: true });
-              }
-            }}
-            onBack={handleBackFromAuth}
-            onNavigate={handleNavigate}
-            customLogoUrl={siteSettings.customLogoUrl}
-          />
+              }}
+              initialTab={customerDashboardTab}
+              onTabChange={setCustomerDashboardTab}
+              onTrackOrder={(order) => {
+                setSelectedTrackOrder(order);
+                handleNavigate('track');
+              }}
+              onNavigate={(view) => {
+                if (view === 'customer-dashboard') {
+                  setCustomerDashboardTab('orders');
+                }
+                handleNavigate(view);
+              }}
+              onSelectProduct={(p) => handleOpenProductDetail(p)}
+              onAddToCart={(p) => handleAddToCart(p, 1)}
+              onToggleWishlist={handleToggleWishlist}
+              products={publishedProducts}
+              currentCustomer={currentCustomer}
+              onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+              onLogout={handleCustomerLogout}
+            />
+          ) : (
+            <AuthPageView
+              initialTab={authPageTab}
+              onCustomerLogin={(customer) => {
+                setCurrentCustomer(customer);
+                localStorage.setItem('kenax_current_customer', JSON.stringify(customer));
+                localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(customer));
+                if (customer.cart && Array.isArray(customer.cart)) {
+                  const cleanCart = sanitizeCart(customer.cart);
+                  setCart(cleanCart);
+                  localStorage.setItem('kenax_cart', JSON.stringify(cleanCart));
+                }
+                if (customer.wishlist && Array.isArray(customer.wishlist)) {
+                  setWishlist(customer.wishlist);
+                  localStorage.setItem('kenax_wishlist', JSON.stringify(customer.wishlist));
+                }
+                const addrs = customer.addresses || customer.savedAddresses;
+                if (addrs && Array.isArray(addrs) && addrs.length > 0) {
+                  setSavedAddresses(addrs);
+                  localStorage.setItem('kenax_saved_addresses', JSON.stringify(addrs));
+                }
+                if (returnViewAfterAuth === 'checkout') {
+                  setIsCheckoutOpen(true);
+                  navigateStorefront('home', { replace: true });
+                } else if (
+                  returnViewAfterAuth &&
+                  returnViewAfterAuth !== 'auth' &&
+                  returnViewAfterAuth !== 'login' &&
+                  returnViewAfterAuth !== 'register'
+                ) {
+                  navigateStorefront(returnViewAfterAuth, { replace: true });
+                } else {
+                  navigateStorefront('customer-dashboard', { replace: true });
+                }
+              }}
+              onBack={handleBackFromAuth}
+              onNavigate={handleNavigate}
+              customLogoUrl={siteSettings.customLogoUrl}
+            />
+          )
         )}
 
         {/* VIEW: Dedicated Full Checkout Page (Opens on Buy Now or Direct Cart Checkout) */}
@@ -5582,6 +5642,7 @@ export default function App() {
               setCurrentCustomer(newCust);
               try {
                 localStorage.setItem('kenax_current_customer', JSON.stringify(newCust));
+                localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(newCust));
               } catch {}
             }}
             onRemoveItem={handleRemoveCartItem}
@@ -5615,6 +5676,7 @@ export default function App() {
               setCurrentCustomer(claimedCustomer);
               try {
                 localStorage.setItem('kenax_current_customer', JSON.stringify(claimedCustomer));
+                localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(claimedCustomer));
               } catch {}
               fetchCustomerOrdersFromDB(claimedCustomer)
                 .then((custOrders) => {
@@ -5756,6 +5818,7 @@ export default function App() {
               setCurrentCustomer(newCust);
               try {
                 localStorage.setItem('kenax_current_customer', JSON.stringify(newCust));
+                localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(newCust));
               } catch {}
             }}
             onRemoveItem={handleRemoveCartItem}
@@ -5782,14 +5845,16 @@ export default function App() {
         )}
 
         {/* Customer & Staff Authentication Modal (Unified Login / Register) */}
-        {isCustomerAuthOpen && (
+        {isCustomerAuthOpen && !currentCustomer && (
           <CustomerAuthModal
             isOpen={isCustomerAuthOpen}
             onClose={() => setIsCustomerAuthOpen(false)}
             initialTab={customerAuthInitialTab}
+            customLogoUrl={siteSettings.customLogoUrl}
             onCustomerLogin={(customer) => {
               setCurrentCustomer(customer);
               localStorage.setItem('kenax_current_customer', JSON.stringify(customer));
+              localStorage.setItem(getEnvStorageKey('kenax_current_customer'), JSON.stringify(customer));
               if (customer.cart && Array.isArray(customer.cart)) {
                 const cleanCart = sanitizeCart(customer.cart);
                 setCart(cleanCart);

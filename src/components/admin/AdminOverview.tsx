@@ -79,6 +79,7 @@ import {
   toBanglaDigits,
 } from '../../utils/dashboardOverviewHelpers';
 import { useHistoryModal } from '../../utils/navigationHistory';
+import { AdminAdsChannelOverviewCard } from './ads/AdminAdsChannelOverviewCard';
 
 export interface AdminOverviewProps {
   orders: Order[];
@@ -2666,6 +2667,15 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Compact Cross-Channel Ads Overview (Summary only — details stay inside each platform tab) */}
+      {(perms.canViewOrders || perms.canViewFinancials) && (
+        <AdminAdsChannelOverviewCard
+          orders={uniqueOrders}
+          isBn={isBn}
+          onSelectTab={onSelectTab}
+        />
       )}
 
       {/* =====================================================================

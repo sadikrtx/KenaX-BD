@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   User,
   Mail,
@@ -12,6 +13,9 @@ import {
   EyeOff,
   Loader2,
   ShieldCheck,
+  Truck,
+  RotateCcw,
+  KeyRound,
   X,
 } from 'lucide-react';
 import { CustomerRecord, StaffUser } from '../types';
@@ -35,7 +39,8 @@ import { getEmailValidationError } from '../utils/emailValidator';
 import { trackPixelCompleteRegistration } from '../utils/pixelTracker';
 import { TurnstileWidget, verifyTurnstileToken } from './TurnstileWidget';
 import { useHistoryModal } from '../utils/navigationHistory';
-import heroEditorialImg from '../assets/images/hero_editorial_fashion_1795335559008.jpg';
+import { getEnvStorageKey } from '../lib/appEnv';
+import authLifestyleImg from '../assets/images/kenax_auth_lifestyle_1798301661653.jpg';
 
 export interface AuthPageViewProps {
   initialTab?: 'login' | 'register';
@@ -79,6 +84,24 @@ function mapRegisterErrorBn(errorCode?: string, fallbackMessage?: string): strin
   return fallbackMessage || 'অ্যাকাউন্ট তৈরি করা যায়নি। আবার চেষ্টা করুন।';
 }
 
+function persistCustomerSession(customer: CustomerRecord): void {
+  const serialized = JSON.stringify(customer);
+  try {
+    localStorage.setItem('kenax_current_customer', serialized);
+    localStorage.setItem(getEnvStorageKey('kenax_current_customer'), serialized);
+  } catch {}
+}
+
+function getPasswordStrengthLabel(pwd: string): { label: string; colorClass: string } | null {
+  if (!pwd) return null;
+  if (pwd.length < 6) return { label: 'কমপক্ষে ৬ অক্ষর দিন', colorClass: 'text-rose-600' };
+  const hasMix = /[A-Za-z]/.test(pwd) && /[0-9]/.test(pwd);
+  if (pwd.length >= 8 && hasMix) {
+    return { label: 'শক্তিশালী পাসওয়ার্ড', colorClass: 'text-[#0F766E]' };
+  }
+  return { label: 'ভালো পাসওয়ার্ড', colorClass: 'text-amber-700' };
+}
+
 export const AuthPageView: React.FC<AuthPageViewProps> = ({
   initialTab = 'login',
   onCustomerLogin,
@@ -87,6 +110,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
   customLogoUrl,
 }) => {
   const [activeTab, setActiveTab] = useState<'login' | 'register'>(initialTab);
+  const [visualLoadFailed, setVisualLoadFailed] = useState(false);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -136,6 +160,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
   };
 
   const handleTabSwitch = (tab: 'login' | 'register') => {
+    if (tab === activeTab) return;
     setActiveTab(tab);
     setFieldErrors({});
     setErrorMessage(null);
@@ -147,6 +172,15 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
       url.searchParams.set('view', tab);
       window.history.replaceState(null, '', url.pathname + '?' + url.searchParams.toString());
     } catch {}
+  };
+
+  const handleOpenClaimModal = () => {
+    setClaimMobile(cleanBDPhoneNumber(emailOrPhone));
+    setClaimOrderId('');
+    setClaimPassword('');
+    setClaimError(null);
+    setShowClaimPassword(false);
+    setIsClaimModalOpen(true);
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -212,7 +246,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
         localStorage.setItem('kenax_saved_addresses', JSON.stringify(custAddresses));
       }
 
-      localStorage.setItem('kenax_current_customer', JSON.stringify(existingCustomer));
+      persistCustomerSession(existingCustomer);
       setIsLoading(false);
       setSuccessMessage('স্বাগতম! সফলভাবে লগইন হয়েছে।');
       onCustomerLogin(existingCustomer);
@@ -288,7 +322,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
       }
 
       const newCustomer = res.customer;
-      localStorage.setItem('kenax_current_customer', JSON.stringify(newCustomer));
+      persistCustomerSession(newCustomer);
 
       trackPixelCompleteRegistration({
         id: newCustomer.id,
@@ -372,487 +406,567 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
       setClaimError(res.message || 'অ্যাকাউন্ট চালু করা যায়নি। আবার চেষ্টা করুন।');
       return;
     }
-    localStorage.setItem('kenax_current_customer', JSON.stringify(res.customer));
+    persistCustomerSession(res.customer);
     setIsClaimModalOpen(false);
     onCustomerLogin(res.customer);
     fetchCustomerOrdersFromDB(res.customer).catch(() => {});
   };
 
+  const passwordStrength = activeTab === 'register' ? getPasswordStrengthLabel(password) : null;
+
   return (
-    <div className="min-h-[calc(100vh-80px)] bg-[#FAF8F4] py-4 sm:py-10 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-4xl mx-auto space-y-4 sm:space-y-5">
+    <div className="min-h-[calc(100vh-76px)] bg-[#FAF8F4] py-5 sm:py-10 lg:py-12 px-4 sm:px-6 lg:px-8 flex flex-col justify-center">
+      <div className="w-full max-w-[1040px] mx-auto space-y-4 sm:space-y-5">
+        {/* Top back action */}
         <div className="flex items-center justify-between">
           <button
             type="button"
             onClick={onBack || (() => onNavigate('home'))}
-            className="inline-flex min-h-[44px] items-center gap-2 px-4 rounded-xl bg-white border border-[#E6DFD3] hover:border-[#0F766E] text-sm font-semibold text-slate-800 hover:text-[#0F766E] transition-colors cursor-pointer"
+            className="inline-flex min-h-[44px] items-center gap-2 px-4 rounded-xl bg-white border border-[#E6DFD3] hover:border-[#0F766E] text-sm font-semibold text-slate-800 hover:text-[#0F766E] transition-colors cursor-pointer shadow-[0_2px_10px_-6px_rgba(15,23,42,0.1)]"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>শপে ফিরুন</span>
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">শপে ফিরুন</span>
           </button>
         </div>
 
-        {/* Mobile: clean single-card form immediately above the fold. Desktop: balanced split with editorial photo. */}
-        <div className="bg-white rounded-3xl border border-[#E6DFD3] shadow-[0_8px_30px_-12px_rgba(15,118,110,0.12)] overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-          {/* Desktop Editorial Side Panel */}
-          <div className="hidden lg:block lg:col-span-5 relative overflow-hidden bg-[#FAF8F4]">
-            <img
-              src={heroEditorialImg}
-              alt="কেনাক্স বিডি"
-              className="absolute inset-0 w-full h-full object-cover object-center"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-900/30 to-slate-900/10" />
-            <div className="relative z-10 h-full p-8 flex flex-col justify-between">
-              <div className="inline-flex bg-white/95 px-3.5 py-2 rounded-2xl w-fit border border-[#E6DFD3] shadow-sm">
+        {/* Premium Split Card: Brand Visual Left (Desktop) | Clean Form Right */}
+        <div className="bg-white rounded-3xl border border-[#E6DFD3] shadow-[0_20px_50px_-18px_rgba(15,118,110,0.16)] overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+          {/* Desktop Brand Visual Panel */}
+          <div className="hidden lg:block lg:col-span-5 relative overflow-hidden bg-[#0E4F4A] min-h-[600px]">
+            {!visualLoadFailed ? (
+              <img
+                src={authLifestyleImg}
+                alt="কেনাক্স বিডি লাইফস্টাইল কালেকশন"
+                referrerPolicy="no-referrer"
+                onError={() => setVisualLoadFailed(true)}
+                className="absolute inset-0 w-full h-full object-cover object-center"
+              />
+            ) : (
+              <div className="absolute inset-0 bg-gradient-to-br from-[#0F766E] via-[#0B5A54] to-[#083B37]" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#082B28]/90 via-[#082B28]/25 to-[#082B28]/20" />
+
+            <div className="relative z-10 h-full p-8 xl:p-9 flex flex-col justify-between">
+              {/* Brand Logo */}
+              <div className="inline-flex items-center bg-white/95 backdrop-blur-sm px-4 py-2.5 rounded-2xl w-fit shadow-md border border-white/60">
                 <KenaXLogo size="sm" theme="auto" customLogoUrl={customLogoUrl} />
               </div>
-              <div className="space-y-2.5 text-white">
-                <h2 className="text-2xl font-bold leading-snug">
-                  স্বাগতম কেনাক্স বিডিতে
+
+              {/* Editorial Brand Message */}
+              <div className="space-y-4 text-white">
+                <div className="h-1 w-10 rounded-full bg-[#F2A007]" aria-hidden="true" />
+                <h2 className="text-[28px] font-bold leading-snug tracking-tight">
+                  বিশ্বস্ত কেনাকাটা, এখন আরও সহজ
                 </h2>
-                <p className="text-sm text-white/90 leading-relaxed">
-                  সহজে অর্ডার ট্র্যাক করুন, ঠিকানা সংরক্ষণ করুন এবং দ্রুত চেকআউট করুন।
+                <p className="text-sm text-white/90 leading-relaxed max-w-[30ch]">
+                  অর্ডার ট্র্যাক করুন, পছন্দের ঠিকানা সেভ রাখুন এবং এক ক্লিকে দ্রুত অর্ডার করুন।
                 </p>
-                <div className="pt-2 flex items-center gap-2 text-xs text-white/85">
-                  <ShieldCheck className="w-4 h-4 text-[#F2A007] shrink-0" />
-                  <span>আপনার তথ্য সম্পূর্ণ নিরাপদ</span>
+                <div className="pt-3 border-t border-white/20 flex items-center gap-3 text-xs font-medium text-white/90">
+                  <span>ক্যাশ অন ডেলিভারি</span>
+                  <span aria-hidden="true" className="text-[#F2A007]">·</span>
+                  <span>সহজ রিটার্ন</span>
+                  <span aria-hidden="true" className="text-[#F2A007]">·</span>
+                  <span>নিরাপদ তথ্য</span>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Form Side */}
-          <div className="lg:col-span-7 p-5 sm:p-8 lg:p-10 space-y-5">
-            {/* Compact Mobile Logo + Heading */}
-            <div className="space-y-2">
-              <div className="lg:hidden mb-2">
-                <KenaXLogo size="sm" theme="auto" customLogoUrl={customLogoUrl} />
-              </div>
-              <h1 className="text-2xl sm:text-[26px] font-bold text-slate-900 leading-tight">
-                {activeTab === 'login' ? 'অ্যাকাউন্টে লগইন করুন' : 'নতুন অ্যাকাউন্ট খুলুন'}
-              </h1>
-              <p className="text-sm text-slate-600">
-                {activeTab === 'login'
-                  ? 'মোবাইল নম্বর বা ইমেইল দিয়ে প্রবেশ করুন'
-                  : 'কয়েক সেকেন্ডে ফ্রি অ্যাকাউন্ট তৈরি করুন'}
-              </p>
-            </div>
-
-            {/* Clean Segmented Switch */}
-            <div
-              role="tablist"
-              aria-label="লগইন বা রেজিস্টার"
-              className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#FAF8F4] border border-[#E6DFD3]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'login'}
-                onClick={() => handleTabSwitch('login')}
-                className={`min-h-[46px] rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  activeTab === 'login'
-                    ? 'bg-[#0F766E] text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                লগইন
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'register'}
-                onClick={() => handleTabSwitch('register')}
-                className={`min-h-[46px] rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  activeTab === 'register'
-                    ? 'bg-[#0F766E] text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                নতুন অ্যাকাউন্ট
-              </button>
-            </div>
-
-            {errorMessage && (
-              <div
-                role="alert"
-                aria-live="polite"
-                className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900 space-y-2.5"
-              >
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-rose-600" />
-                  <span>{errorMessage}</span>
+          {/* Form Side (Desktop Right | Mobile Full Single Column) */}
+          <div className="lg:col-span-7 p-5 sm:p-8 lg:p-10 xl:p-12 flex flex-col justify-between gap-6">
+            <div className="space-y-5">
+              {/* Mobile Logo + Heading */}
+              <div className="space-y-2">
+                <div className="lg:hidden mb-3">
+                  <KenaXLogo size="sm" theme="auto" customLogoUrl={customLogoUrl} />
                 </div>
-                {showClaimPrompt && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClaimError(null);
-                      setClaimPassword('');
-                      setIsClaimModalOpen(true);
-                    }}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 px-4 rounded-xl bg-[#0F766E] text-white font-semibold text-xs hover:bg-[#0D655E] cursor-pointer"
+                <h1 className="text-2xl sm:text-[28px] font-bold text-slate-900 leading-tight">
+                  {activeTab === 'login' ? 'অ্যাকাউন্টে লগইন করুন' : 'নতুন অ্যাকাউন্ট খুলুন'}
+                </h1>
+                <p className="text-sm text-slate-600">
+                  {activeTab === 'login'
+                    ? 'আপনার মোবাইল নম্বর বা ইমেইল দিয়ে প্রবেশ করুন'
+                    : 'কয়েক সেকেন্ডে আপনার ফ্রি অ্যাকাউন্ট তৈরি করুন'}
+                </p>
+              </div>
+
+              {/* Animated Segmented Tab Switch */}
+              <div
+                role="tablist"
+                aria-label="লগইন বা রেজিস্টার"
+                className="relative grid grid-cols-2 p-1.5 rounded-2xl bg-[#FAF8F4] border border-[#E6DFD3]"
+              >
+                {(['login', 'register'] as const).map((tab) => {
+                  const isActive = activeTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => handleTabSwitch(tab)}
+                      className={`relative z-10 min-h-[46px] rounded-xl text-sm font-bold transition-colors duration-200 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                        isActive ? 'text-white' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="auth-page-active-tab"
+                          transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                          className="absolute inset-0 -z-10 rounded-xl bg-[#0F766E] shadow-[0_6px_16px_-6px_rgba(15,118,110,0.5)]"
+                        />
+                      )}
+                      {tab === 'login' ? 'লগইন' : 'নতুন অ্যাকাউন্ট'}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Accessible Feedback Banners */}
+              <AnimatePresence initial={false}>
+                {errorMessage && (
+                  <motion.div
+                    key="auth-error"
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.18 }}
+                    role="alert"
+                    aria-live="polite"
+                    className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900 space-y-2.5"
                   >
-                    <span>অর্ডারের মোবাইল দিয়ে পাসওয়ার্ড সেট করুন</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-rose-600" />
+                      <span>{errorMessage}</span>
+                    </div>
+                    {showClaimPrompt && (
+                      <button
+                        type="button"
+                        onClick={handleOpenClaimModal}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 px-4 rounded-xl bg-[#0F766E] text-white font-semibold text-xs hover:bg-[#0D655E] cursor-pointer"
+                      >
+                        <span>অর্ডারের মোবাইল দিয়ে পাসওয়ার্ড সেট করুন</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    )}
+                  </motion.div>
                 )}
-              </div>
-            )}
 
-            {successMessage && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900"
-              >
-                <CheckCircle2 className="w-5 h-5 shrink-0 text-[#0F766E]" />
-                <span>{successMessage}</span>
-              </div>
-            )}
-
-            {activeTab === 'login' ? (
-              <form onSubmit={handleLogin} noValidate className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="page-login-identifier"
-                    className="block text-sm font-semibold text-slate-800 mb-1.5"
+                {successMessage && (
+                  <motion.div
+                    key="auth-success"
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.18 }}
+                    role="status"
+                    aria-live="polite"
+                    className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900"
                   >
-                    মোবাইল নম্বর বা ইমেইল
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                      id="page-login-identifier"
-                      type="text"
-                      autoComplete="username"
-                      value={emailOrPhone}
-                      onChange={(e) => {
-                        setEmailOrPhone(e.target.value);
-                        clearFieldError('identifier');
-                      }}
-                      placeholder="017XXXXXXXX বা yourname@gmail.com"
-                      aria-invalid={Boolean(fieldErrors.identifier)}
-                      className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
-                        fieldErrors.identifier
-                          ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
-                          : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
-                      }`}
-                    />
-                  </div>
-                  {fieldErrors.identifier && (
-                    <p className="text-xs font-medium text-rose-700 mt-1.5">
-                      {fieldErrors.identifier}
-                    </p>
-                  )}
-                </div>
+                    <CheckCircle2 className="w-5 h-5 shrink-0 text-[#0F766E]" />
+                    <span>{successMessage}</span>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1.5 gap-2">
-                    <label
-                      htmlFor="page-login-password"
-                      className="block text-sm font-semibold text-slate-800"
-                    >
-                      পাসওয়ার্ড
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsForgotModalOpen(true);
-                        setForgotIdentifier(emailOrPhone);
-                        setForgotStatus('idle');
-                        setForgotFeedback(null);
-                        setShowForgotPassword(false);
-                      }}
-                      className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer whitespace-nowrap"
-                    >
-                      পাসওয়ার্ড ভুলে গেছেন?
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                      id="page-login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        clearFieldError('password');
-                      }}
-                      placeholder="আপনার পাসওয়ার্ড লিখুন"
-                      aria-invalid={Boolean(fieldErrors.password)}
-                      className={`w-full h-12 pl-10 pr-12 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
-                        fieldErrors.password
-                          ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
-                          : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                      className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30"
-                    >
-                      {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                    </button>
-                  </div>
-                  {fieldErrors.password && (
-                    <p className="text-xs font-medium text-rose-700 mt-1.5">
-                      {fieldErrors.password}
-                    </p>
-                  )}
-                </div>
-
-                <TurnstileWidget
-                  purpose="login"
-                  onTokenChange={setTurnstileToken}
-                  onRequiredChange={setTurnstileRequired}
-                  resetSignal={turnstileReset}
-                />
-
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full h-[52px] rounded-2xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white font-bold text-base flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
-                >
-                  {isLoading ? (
-                    <>
-                      <Loader2 className="w-5 h-5 animate-spin" />
-                      <span>যাচাই হচ্ছে...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>লগইন করুন</span>
-                      <ArrowRight className="w-5 h-5" />
-                    </>
-                  )}
-                </button>
-
-                <div className="pt-2 flex flex-col items-center gap-2 text-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClaimMobile(cleanBDPhoneNumber(emailOrPhone));
-                      setClaimOrderId('');
-                      setClaimPassword('');
-                      setClaimError(null);
-                      setShowClaimPassword(false);
-                      setIsClaimModalOpen(true);
-                    }}
-                    className="text-xs font-semibold text-amber-800 hover:text-amber-950 hover:underline cursor-pointer"
+              {/* Smooth Animated Form Body */}
+              <AnimatePresence mode="wait" initial={false}>
+                {activeTab === 'login' ? (
+                  <motion.form
+                    key="login-form"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    onSubmit={handleLogin}
+                    noValidate
+                    className="space-y-4"
                   >
-                    আগে অতিথি হিসেবে অর্ডার করেছেন? এখানে পাসওয়ার্ড সেট করুন
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <form onSubmit={handleRegister} noValidate className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label
-                      htmlFor="page-reg-name"
-                      className="block text-sm font-semibold text-slate-800 mb-1.5"
-                    >
-                      পুরো নাম
-                    </label>
-                    <div className="relative">
-                      <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      <input
-                        id="page-reg-name"
-                        type="text"
-                        autoComplete="name"
-                        value={name}
-                        onChange={(e) => {
-                          setName(e.target.value);
-                          clearFieldError('name');
-                        }}
-                        placeholder="যেমন: তানভির হোসেন"
-                        aria-invalid={Boolean(fieldErrors.name)}
-                        className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
-                          fieldErrors.name
-                            ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
-                            : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
-                        }`}
-                      />
-                    </div>
-                    {fieldErrors.name && (
-                      <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.name}</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="page-reg-mobile"
-                      className="block text-sm font-semibold text-slate-800 mb-1.5"
-                    >
-                      মোবাইল নম্বর
-                    </label>
-                    <div className="relative">
-                      <Phone className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      <input
-                        id="page-reg-mobile"
-                        type="tel"
-                        inputMode="numeric"
-                        autoComplete="tel"
-                        maxLength={11}
-                        value={mobile}
-                        onChange={(e) => {
-                          setMobile(cleanBDPhoneNumber(e.target.value));
-                          clearFieldError('mobile');
-                        }}
-                        placeholder="017XXXXXXXX"
-                        aria-invalid={Boolean(fieldErrors.mobile)}
-                        className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 tabular-nums focus:outline-none focus:ring-2 transition-colors ${
-                          fieldErrors.mobile
-                            ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
-                            : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
-                        }`}
-                      />
-                    </div>
-                    {fieldErrors.mobile && (
-                      <p className="text-xs font-medium text-rose-700 mt-1.5">
-                        {fieldErrors.mobile}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="page-reg-email"
-                    className="block text-sm font-semibold text-slate-800 mb-1.5"
-                  >
-                    ইমেইল
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                      id="page-reg-email"
-                      type="email"
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        clearFieldError('email');
-                      }}
-                      placeholder="yourname@gmail.com"
-                      aria-invalid={Boolean(fieldErrors.email)}
-                      className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
-                        fieldErrors.email
-                          ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
-                          : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
-                      }`}
-                    />
-                  </div>
-                  {fieldErrors.email && (
-                    <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.email}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="page-reg-password"
-                    className="block text-sm font-semibold text-slate-800 mb-1.5"
-                  >
-                    পাসওয়ার্ড
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                      id="page-reg-password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        clearFieldError('password');
-                      }}
-                      placeholder="কমপক্ষে ৬ অক্ষর"
-                      aria-invalid={Boolean(fieldErrors.password)}
-                      className={`w-full h-12 pl-10 pr-12 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
-                        fieldErrors.password
-                          ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
-                          : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/20'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                      className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30"
-                    >
-                      {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                    </button>
-                  </div>
-                  {fieldErrors.password && (
-                    <p className="text-xs font-medium text-rose-700 mt-1.5">
-                      {fieldErrors.password}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="flex items-start gap-3 py-1 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={acceptedTerms}
-                      onChange={(e) => {
-                        setAcceptedTerms(e.target.checked);
-                        clearFieldError('terms');
-                      }}
-                      className="mt-0.5 w-5 h-5 rounded accent-[#0F766E] cursor-pointer shrink-0"
-                    />
-                    <span className="text-xs sm:text-sm text-slate-600 leading-snug">
-                      আমি{' '}
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('terms')}
-                        className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    <div>
+                      <label
+                        htmlFor="page-login-identifier"
+                        className="block text-sm font-semibold text-slate-800 mb-1.5"
                       >
-                        শর্তাবলী
-                      </button>{' '}
-                      এবং{' '}
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('privacy')}
-                        className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                        মোবাইল নম্বর বা ইমেইল
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                        <input
+                          id="page-login-identifier"
+                          type="text"
+                          autoComplete="username"
+                          value={emailOrPhone}
+                          onChange={(e) => {
+                            setEmailOrPhone(e.target.value);
+                            clearFieldError('identifier');
+                          }}
+                          placeholder="017XXXXXXXX বা yourname@gmail.com"
+                          aria-invalid={Boolean(fieldErrors.identifier)}
+                          className={`w-full h-12 pl-11 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-4 transition-all ${
+                            fieldErrors.identifier
+                              ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-100'
+                              : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/12'
+                          }`}
+                        />
+                      </div>
+                      {fieldErrors.identifier && (
+                        <p className="text-xs font-medium text-rose-700 mt-1.5">
+                          {fieldErrors.identifier}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5 gap-2">
+                        <label
+                          htmlFor="page-login-password"
+                          className="block text-sm font-semibold text-slate-800"
+                        >
+                          পাসওয়ার্ড
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsForgotModalOpen(true);
+                            setForgotIdentifier(emailOrPhone);
+                            setForgotStatus('idle');
+                            setForgotFeedback(null);
+                            setShowForgotPassword(false);
+                          }}
+                          className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          পাসওয়ার্ড ভুলে গেছেন?
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                        <input
+                          id="page-login-password"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            clearFieldError('password');
+                          }}
+                          placeholder="আপনার পাসওয়ার্ড লিখুন"
+                          aria-invalid={Boolean(fieldErrors.password)}
+                          className={`w-full h-12 pl-11 pr-12 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-4 transition-all ${
+                            fieldErrors.password
+                              ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-100'
+                              : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/12'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                          className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30"
+                        >
+                          {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                        </button>
+                      </div>
+                      {fieldErrors.password && (
+                        <p className="text-xs font-medium text-rose-700 mt-1.5">
+                          {fieldErrors.password}
+                        </p>
+                      )}
+                    </div>
+
+                    <TurnstileWidget
+                      purpose="login"
+                      onTokenChange={setTurnstileToken}
+                      onRequiredChange={setTurnstileRequired}
+                      resetSignal={turnstileReset}
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full h-[52px] rounded-2xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white font-bold text-base flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shadow-[0_8px_20px_-8px_rgba(15,118,110,0.55)] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#0F766E]/25"
+                    >
+                      {isLoading ? (
+                        <>
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                          <span>যাচাই হচ্ছে...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>লগইন করুন</span>
+                          <ArrowRight className="w-5 h-5" />
+                        </>
+                      )}
+                    </button>
+
+                    {/* Guest Order Password Setup Link */}
+                    <button
+                      type="button"
+                      onClick={handleOpenClaimModal}
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#FAF8F4] hover:bg-[#F3EDE0] border border-[#E6DFD3] flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <KeyRound className="w-4 h-4 text-[#C68100] shrink-0" />
+                        <span className="text-xs sm:text-sm font-semibold text-slate-800 truncate">
+                          আগে অতিথি হিসেবে অর্ডার করেছেন? পাসওয়ার্ড সেট করুন
+                        </span>
+                      </span>
+                      <ArrowRight className="w-4 h-4 text-[#0F766E] shrink-0" />
+                    </button>
+                  </motion.form>
+                ) : (
+                  <motion.form
+                    key="register-form"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    onSubmit={handleRegister}
+                    noValidate
+                    className="space-y-4"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label
+                          htmlFor="page-reg-name"
+                          className="block text-sm font-semibold text-slate-800 mb-1.5"
+                        >
+                          পুরো নাম
+                        </label>
+                        <div className="relative">
+                          <User className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                          <input
+                            id="page-reg-name"
+                            type="text"
+                            autoComplete="name"
+                            value={name}
+                            onChange={(e) => {
+                              setName(e.target.value);
+                              clearFieldError('name');
+                            }}
+                            placeholder="যেমন: তানভির হোসেন"
+                            aria-invalid={Boolean(fieldErrors.name)}
+                            className={`w-full h-12 pl-11 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-4 transition-all ${
+                              fieldErrors.name
+                                ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-100'
+                                : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/12'
+                            }`}
+                          />
+                        </div>
+                        {fieldErrors.name && (
+                          <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.name}</p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="page-reg-mobile"
+                          className="block text-sm font-semibold text-slate-800 mb-1.5"
+                        >
+                          মোবাইল নম্বর
+                        </label>
+                        <div className="relative">
+                          <Phone className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                          <input
+                            id="page-reg-mobile"
+                            type="tel"
+                            inputMode="numeric"
+                            autoComplete="tel"
+                            maxLength={11}
+                            value={mobile}
+                            onChange={(e) => {
+                              setMobile(cleanBDPhoneNumber(e.target.value));
+                              clearFieldError('mobile');
+                            }}
+                            placeholder="017XXXXXXXX"
+                            aria-invalid={Boolean(fieldErrors.mobile)}
+                            className={`w-full h-12 pl-11 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 tabular-nums focus:outline-none focus:ring-4 transition-all ${
+                              fieldErrors.mobile
+                                ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-100'
+                                : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/12'
+                            }`}
+                          />
+                        </div>
+                        {fieldErrors.mobile && (
+                          <p className="text-xs font-medium text-rose-700 mt-1.5">
+                            {fieldErrors.mobile}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="page-reg-email"
+                        className="block text-sm font-semibold text-slate-800 mb-1.5"
                       >
-                        গোপনীয়তা নীতি
-                      </button>{' '}
-                      মেনে নিচ্ছি
-                    </span>
-                  </label>
-                  {fieldErrors.terms && (
-                    <p className="text-xs font-medium text-rose-700 mt-1">{fieldErrors.terms}</p>
-                  )}
-                </div>
+                        ইমেইল
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                        <input
+                          id="page-reg-email"
+                          type="email"
+                          autoComplete="email"
+                          value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            clearFieldError('email');
+                          }}
+                          placeholder="yourname@gmail.com"
+                          aria-invalid={Boolean(fieldErrors.email)}
+                          className={`w-full h-12 pl-11 pr-4 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-4 transition-all ${
+                            fieldErrors.email
+                              ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-100'
+                              : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/12'
+                          }`}
+                        />
+                      </div>
+                      {fieldErrors.email && (
+                        <p className="text-xs font-medium text-rose-700 mt-1.5">{fieldErrors.email}</p>
+                      )}
+                    </div>
 
-                <TurnstileWidget
-                  purpose="login"
-                  onTokenChange={setTurnstileToken}
-                  onRequiredChange={setTurnstileRequired}
-                  resetSignal={turnstileReset}
-                />
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label
+                          htmlFor="page-reg-password"
+                          className="block text-sm font-semibold text-slate-800"
+                        >
+                          পাসওয়ার্ড
+                        </label>
+                        {passwordStrength && (
+                          <span className={`text-xs font-semibold ${passwordStrength.colorClass}`}>
+                            {passwordStrength.label}
+                          </span>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                        <input
+                          id="page-reg-password"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            clearFieldError('password');
+                          }}
+                          placeholder="কমপক্ষে ৬ অক্ষর"
+                          aria-invalid={Boolean(fieldErrors.password)}
+                          className={`w-full h-12 pl-11 pr-12 rounded-xl border bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-4 transition-all ${
+                            fieldErrors.password
+                              ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-100'
+                              : 'border-[#DDD6C8] focus:border-[#0F766E] focus:ring-[#0F766E]/12'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                          className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30"
+                        >
+                          {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                        </button>
+                      </div>
+                      {fieldErrors.password && (
+                        <p className="text-xs font-medium text-rose-700 mt-1.5">
+                          {fieldErrors.password}
+                        </p>
+                      )}
+                    </div>
 
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full h-[52px] rounded-2xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white font-bold text-base flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
-                >
-                  {isLoading ? (
-                    <>
-                      <Loader2 className="w-5 h-5 animate-spin" />
-                      <span>তৈরি হচ্ছে...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>অ্যাকাউন্ট তৈরি করুন</span>
-                      <ArrowRight className="w-5 h-5" />
-                    </>
-                  )}
-                </button>
-              </form>
-            )}
+                    <div>
+                      <label className="flex items-start gap-3 py-1 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={acceptedTerms}
+                          onChange={(e) => {
+                            setAcceptedTerms(e.target.checked);
+                            clearFieldError('terms');
+                          }}
+                          className="mt-0.5 w-5 h-5 rounded accent-[#0F766E] cursor-pointer shrink-0"
+                        />
+                        <span className="text-xs sm:text-sm text-slate-600 leading-snug">
+                          আমি{' '}
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('terms')}
+                            className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            শর্তাবলী
+                          </button>{' '}
+                          এবং{' '}
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('privacy')}
+                            className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            গোপনীয়তা নীতি
+                          </button>{' '}
+                          মেনে নিচ্ছি
+                        </span>
+                      </label>
+                      {fieldErrors.terms && (
+                        <p className="text-xs font-medium text-rose-700 mt-1">{fieldErrors.terms}</p>
+                      )}
+                    </div>
+
+                    <TurnstileWidget
+                      purpose="login"
+                      onTokenChange={setTurnstileToken}
+                      onRequiredChange={setTurnstileRequired}
+                      resetSignal={turnstileReset}
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full h-[52px] rounded-2xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white font-bold text-base flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shadow-[0_8px_20px_-8px_rgba(15,118,110,0.55)] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#0F766E]/25"
+                    >
+                      {isLoading ? (
+                        <>
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                          <span>তৈরি হচ্ছে...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>অ্যাকাউন্ট তৈরি করুন</span>
+                          <ArrowRight className="w-5 h-5" />
+                        </>
+                      )}
+                    </button>
+                  </motion.form>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Trust Row: COD / Easy Return / Secure */}
+            <div className="pt-5 border-t border-[#ECE6DA] grid grid-cols-3 gap-2 sm:gap-4">
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left">
+                <span className="w-8 h-8 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <Truck className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-tight">
+                  ক্যাশ অন ডেলিভারি
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left">
+                <span className="w-8 h-8 rounded-xl bg-[#F2A007]/15 text-[#9A6300] flex items-center justify-center shrink-0">
+                  <RotateCcw className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-tight">
+                  সহজ রিটার্ন
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left">
+                <span className="w-8 h-8 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-tight">
+                  নিরাপদ তথ্য
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -866,7 +980,10 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
           aria-label="পাসওয়ার্ড রিসেট করুন"
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
         >
-          <div
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.18 }}
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-t-3xl sm:rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl border border-[#E6DFD3] space-y-4"
           >
@@ -906,7 +1023,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                     value={forgotIdentifier}
                     onChange={(e) => setForgotIdentifier(e.target.value)}
                     placeholder="017XXXXXXXX বা ইমেইল"
-                    className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
+                    className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-4 focus:ring-[#0F766E]/12"
                   />
                 </div>
                 {forgotIdentifier.includes('@') && (
@@ -921,7 +1038,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                       value={forgotVerifyMobile}
                       onChange={(e) => setForgotVerifyMobile(cleanBDPhoneNumber(e.target.value))}
                       placeholder="017XXXXXXXX"
-                      className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
+                      className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E] focus:ring-4 focus:ring-[#0F766E]/12"
                     />
                   </div>
                 )}
@@ -935,7 +1052,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                       value={forgotNewPassword}
                       onChange={(e) => setForgotNewPassword(e.target.value)}
                       placeholder="কমপক্ষে ৬ অক্ষর"
-                      className="w-full h-12 pl-4 pr-12 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
+                      className="w-full h-12 pl-4 pr-12 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-4 focus:ring-[#0F766E]/12"
                     />
                     <button
                       type="button"
@@ -976,7 +1093,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                 লগইনে ফিরে যান
               </button>
             )}
-          </div>
+          </motion.div>
         </div>
       )}
 
@@ -989,7 +1106,10 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
           aria-label="অতিথি অ্যাকাউন্ট চালু করুন"
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
         >
-          <div
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.18 }}
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-t-3xl sm:rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl border border-[#E6DFD3] space-y-4"
           >
@@ -1028,7 +1148,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                   value={claimMobile}
                   onChange={(e) => setClaimMobile(cleanBDPhoneNumber(e.target.value))}
                   placeholder="017XXXXXXXX"
-                  className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
+                  className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 tabular-nums focus:outline-none focus:border-[#0F766E] focus:ring-4 focus:ring-[#0F766E]/12"
                 />
               </div>
               <div>
@@ -1040,7 +1160,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                   value={claimOrderId}
                   onChange={(e) => setClaimOrderId(e.target.value)}
                   placeholder="KB-XXXXXX"
-                  className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
+                  className="w-full h-12 px-4 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-4 focus:ring-[#0F766E]/12"
                 />
               </div>
               <div>
@@ -1053,7 +1173,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                     value={claimPassword}
                     onChange={(e) => setClaimPassword(e.target.value)}
                     placeholder="কমপক্ষে ৬ অক্ষর"
-                    className="w-full h-12 pl-4 pr-12 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20"
+                    className="w-full h-12 pl-4 pr-12 rounded-xl border border-[#DDD6C8] text-base text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-4 focus:ring-[#0F766E]/12"
                   />
                   <button
                     type="button"
@@ -1078,7 +1198,7 @@ export const AuthPageView: React.FC<AuthPageViewProps> = ({
                 <span>{claimLoading ? 'চালু হচ্ছে...' : 'চালু করে লগইন করুন'}</span>
               </button>
             </form>
-          </div>
+          </motion.div>
         </div>
       )}
     </div>

@@ -7,7 +7,9 @@ import type {
   GoogleAdsSettings,
   GoogleAdsEventToggles,
   ActivityLog,
+  LandingPageRecord,
 } from '../../types/index.ts';
+import { AdsPlatformOverviewSection } from './ads/AdsPlatformOverviewSection.tsx';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -62,6 +64,7 @@ interface AdminGoogleAdsProps {
   onUpdateSettings: (newSettings: Partial<SiteSettings> | SiteSettings) => Promise<void> | void;
   products?: Product[];
   orders?: Order[];
+  landingPages?: LandingPageRecord[];
   currentRole?: UserRole;
   onRecordAudit?: (action: string, module: string, targetId: string, details: string) => void;
   onNavigateToIntegration?: () => void;
@@ -335,12 +338,14 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
   onUpdateSettings,
   products = [],
   orders = [],
+  landingPages = [],
   currentRole,
   onRecordAudit,
   onNavigateToIntegration,
 }) => {
   const { language } = useLanguage();
   const isBn = language !== 'en';
+  const [googleSubTab, setGoogleSubTab] = useState<'overview' | 'setup'>('overview');
 
   const savedGoogle = useMemo(() => extractSavedGoogleSettings(siteSettings), [siteSettings]);
 
@@ -1310,8 +1315,52 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
   ];
 
   return (
-    <div className="min-h-full bg-[#FFF9EC] -m-3 sm:-m-6 p-3 sm:p-6 pb-24 sm:pb-10 text-slate-900">
-      <div className="mx-auto max-w-5xl space-y-5">
+    <div className="min-h-full bg-[#F8FAFC] -m-3 sm:-m-6 p-4 sm:p-6 lg:p-8 pb-24 sm:pb-12 text-slate-900">
+      <div className="mx-auto max-w-[1160px] space-y-6">
+        <div className="flex items-center justify-between border-b border-slate-200">
+          <nav
+            role="tablist"
+            aria-label={isBn ? 'গুগল অ্যাডস' : 'Google Ads'}
+            className="flex items-center gap-6 -mb-px"
+          >
+            {(
+              [
+                { id: 'overview', label: isBn ? 'ওভারভিউ' : 'Overview' },
+                { id: 'setup', label: isBn ? 'সেটআপ ও ইভেন্ট' : 'Setup & Events' },
+              ] as const
+            ).map((tab) => {
+              const active = googleSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setGoogleSubTab(tab.id)}
+                  className={`relative pb-3 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    active ? 'text-[#0F766E]' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[#0F766E]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {googleSubTab === 'overview' && (
+          <AdsPlatformOverviewSection
+            platform="google"
+            products={products}
+            landingPages={landingPages}
+            isBn={isBn}
+          />
+        )}
+
+        <div className={googleSubTab === 'setup' ? 'space-y-5' : 'hidden'}>
         {/* TOP HEADER ROW: Clean Title + Simple/Advanced Segmented Switch + Primary Save Button */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3 min-w-0">
@@ -3307,10 +3356,11 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
             )}
           </div>
         )}
+        </div>
       </div>
 
       {/* MOBILE STICKY SAVE BAR (<=15% viewport height, clean single button) */}
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur sm:hidden">
+      <div className={`fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur ${googleSubTab === 'setup' ? 'sm:hidden' : 'hidden'}`}>
         <button
           type="button"
           onClick={handleSave}

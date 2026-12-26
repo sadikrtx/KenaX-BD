@@ -1915,7 +1915,7 @@ async function startServer() {
   });
 
   // Meta / Facebook Product Catalog XML Feed (RSS 2.0 / Google Merchant Feed)
-  app.get("/api/meta/catalog.xml", async (req, res) => {
+  const handleServeCatalogXml = async (req: express.Request, res: express.Response) => {
     try {
       const isEnvPreview = checkIsEnvPreview(req);
       const host = req.get('host') || 'kenaxbd.com';
@@ -1928,7 +1928,9 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><error>${err.message}</error>`);
     }
-  });
+  };
+  app.get("/api/meta/catalog.xml", handleServeCatalogXml);
+  app.get("/catalog.xml", handleServeCatalogXml);
 
   // Meta Product Catalog JSON Feed
   app.get("/api/meta/catalog.json", async (req, res) => {

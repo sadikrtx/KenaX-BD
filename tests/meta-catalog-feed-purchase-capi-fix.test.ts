@@ -212,7 +212,7 @@ async function main() {
   assert.ok(resolverSrc.includes("status = hasCapi ? 'connected' : 'partial';"));
   console.log('✓ 4. Honest Meta CAPI status across server, registry, and admin UI verified');
 
-  // 5. excludeAdminStaffTraffic defaults ON, suppresses prod admin browsing, allows explicit TEST verification
+  // 5. excludeAdminStaffTraffic defaults ON, strictly suppresses BOTH prod and TEST admin browsing (toggle controls)
   mockWindow.localStorage.setItem('kenax_active_staff', JSON.stringify({ id: 'staff-1', role: 'admin' }));
   assert.equal(isAdminOrStaffBrowsingSession(), true);
   mockWindow.location.hostname = 'kenaxbd.web.app';
@@ -239,15 +239,115 @@ async function main() {
   mockWindow.location.search = '?test_event_code=LIVE_TEST_99';
   assert.equal(
     shouldSuppressAdminStaffMetaTraffic({ meta: { enabled: true, pixelId: '1860090335274653' } } as any),
+    true,
+    'On TEST even with test_event_code, toggle ON must strictly suppress admin/staff browsing'
+  );
+  assert.equal(
+    shouldSuppressAdminStaffMetaTraffic({
+      meta: { enabled: true, pixelId: '1860090335274653', excludeAdminStaffTraffic: false },
+    } as any),
     false,
-    'On TEST with explicit test_event_code, verification events may still fire'
+    'On TEST with toggle OFF, admin/staff test events are allowed'
   );
   mockWindow.localStorage.clear();
   mockWindow.sessionStorage.clear();
   assert.equal(isAdminOrStaffBrowsingSession(), false);
-  console.log('✓ 5. excludeAdminStaffTraffic toggle (default ON + explicit TEST override) verified');
+  console.log('✓ 5. excludeAdminStaffTraffic strict toggle (ON suppresses even TEST, OFF allows) verified');
 
-  console.log('\nALL 5 META CATALOG FEED, PURCHASE & CAPI FIX CHECKS PASSED!');
+  // 6. Cloudflare Worker catalog-feed-worker.js + AdminFacebookAds worker-only URL & serverCount=0 when CAPI off
+  const { handleCatalogFeedRequest } = await import('../cloudflare-worker/catalog-feed-worker.js');
+  const mockFirestoreFetch = async (url: string) => {
+    if (String(url).includes('/documents/products/prod-w-b64')) {
+      return new Response(
+        JSON.stringify({
+          name: 'projects/p/databases/(default)/documents/products/prod-w-b64',
+          fields: {
+            id: { stringValue: 'prod-w-b64' },
+            name: { stringValue: 'Base64 Katua' },
+            images: { arrayValue: { values: [{ stringValue: sampleJpegDataUri }] } },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        documents: [
+          {
+            name: 'projects/p/databases/(default)/documents/products/prod-w-1',
+            fields: {
+              id: { stringValue: 'prod-w-1' },
+              name: { stringValue: 'Bedsheet Set' },
+              price: { integerValue: '1900' },
+              originalPrice: { integerValue: '2400' },
+              stock: { integerValue: '12' },
+              images: { arrayValue: { values: [{ stringValue: 'https://cdn.example.com/sheet.jpg' }] } },
+            },
+          },
+          {
+            name: 'projects/p/databases/(default)/documents/products/prod-w-b64',
+            fields: {
+              id: { stringValue: 'prod-w-b64' },
+              name: { stringValue: 'Base64 Katua' },
+              price: { integerValue: '800' },
+              stock: { integerValue: '0' },
+              images: { arrayValue: { values: [{ stringValue: sampleJpegDataUri }] } },
+            },
+          },
+          {
+            name: 'projects/p/databases/(default)/documents/products/prod-w-draft',
+            fields: {
+              id: { stringValue: 'prod-w-draft' },
+              name: { stringValue: 'Draft Hidden' },
+              price: { integerValue: '500' },
+              status: { stringValue: 'draft' },
+              images: { arrayValue: { values: [{ stringValue: 'https://cdn.example.com/d.jpg' }] } },
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+
+  const wXmlRes = await handleCatalogFeedRequest(
+    new Request('https://kenax-bd.sadikrtx3060.workers.dev/catalog.xml'),
+    {},
+    mockFirestoreFetch as any
+  );
+  assert.ok(wXmlRes && wXmlRes.status === 200);
+  assert.ok(String(wXmlRes.headers.get('content-type')).includes('application/xml'));
+  const wXml = await wXmlRes.text();
+  const wItems = wXml.match(/<item>[\s\S]*?<\/item>/g) || [];
+  assert.equal(wItems.length, 2, 'Worker XML must include 2 visible products and exclude draft');
+  assert.equal(wXml.includes('data:image/'), false, 'Worker XML must never embed data URIs');
+  assert.ok(wXml.includes('https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/prod-w-b64/0'));
+  for (const it of wItems) {
+    assert.equal((it.match(/<g:price>/g) || []).length, 1, 'Worker XML item must have strictly 1 <g:price>');
+  }
+
+  const wImgRes = await handleCatalogFeedRequest(
+    new Request('https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/prod-w-b64/0'),
+    {},
+    mockFirestoreFetch as any
+  );
+  assert.ok(wImgRes && wImgRes.status === 200 && wImgRes.headers.get('content-type') === 'image/jpeg');
+
+  const wMiss = await handleCatalogFeedRequest(
+    new Request('https://kenax-bd.sadikrtx3060.workers.dev/some-other-route'),
+    {},
+    mockFirestoreFetch as any
+  );
+  assert.equal(wMiss, null, 'Non-catalog routes must return null so existing Worker routes are preserved');
+
+  const adminSrc = fs.readFileSync(path.resolve('src/components/admin/AdminFacebookAds.tsx'), 'utf8');
+  assert.ok(adminSrc.includes('${MUSE_CLOUDFLARE_WORKER_ORIGIN}/catalog.xml'));
+  assert.equal(adminSrc.includes('jsonFeedUrl'), false, 'Admin must show Worker XML feed URL only');
+  assert.ok(adminSrc.includes("savedHasToken && s.status === 'sent'"));
+  assert.ok(adminSrc.includes('if (!savedHasToken) {\n        bucket.serverCount = 0;'));
+  console.log('✓ 6. Cloudflare Worker /catalog.xml, /catalog-image, worker-only admin URL & serverCount=0 verified');
+
+  console.log('\nALL 6 META CATALOG FEED, WORKER, PURCHASE & CAPI FIX CHECKS PASSED!');
 }
 
 main().catch((err) => {
