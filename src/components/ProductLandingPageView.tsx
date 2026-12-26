@@ -1105,6 +1105,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
 
     const orderItem: OrderItem = {
       productId: product.id,
+      ...(product.sku ? { sku: String(product.sku).trim() } : {}),
       productName: product.name,
       productImage: activeImage,
       ...(colorAxis && selectedAxes[colorAxis.typeName]

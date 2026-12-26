@@ -32,6 +32,7 @@ import {
   getRecentEventLogs,
   clearEventLogs,
   sendManualTestEvent,
+  resolveCatalogContentId,
   resolveSingleMetaPixelId,
   type TrackedEventLog,
 } from '../../utils/pixelTracker.ts';
@@ -89,6 +90,7 @@ interface UnifiedMetaEventLog {
   timestamp: string;
   source: 'browser' | 'server' | 'both';
   status: 'sent' | 'simulated' | 'failed' | 'skipped' | 'disabled';
+  serverVerified?: boolean;
   amount?: number;
   currency?: string;
   orderId?: string;
@@ -537,6 +539,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         timestamp: b.timestamp,
         source: hasServerPair ? 'both' : 'browser',
         status: b.status,
+        serverVerified: hasServerPair,
         amount,
         currency: b.payload?.currency || 'BDT',
         orderId: b.payload?.order_id,
@@ -559,6 +562,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       if (existing) {
         if (isVerifiedServerSent) {
           existing.source = 'both';
+          existing.serverVerified = true;
         }
         if (existing.amount === undefined && amount !== undefined) {
           existing.amount = amount;
@@ -577,6 +581,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
           timestamp: ts,
           source: 'server',
           status: s.status,
+          serverVerified: isVerifiedServerSent,
           amount,
           currency: s.payloadSummary?.currency || 'BDT',
           orderId: s.orderId,
@@ -629,12 +634,12 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       if (log.source === 'browser') {
         bucket.browserCount += 1;
       } else if (log.source === 'server') {
-        if (savedHasToken && log.status === 'sent') {
+        if (savedHasToken && (log.status === 'sent' || log.serverVerified)) {
           bucket.serverCount += 1;
         }
       } else {
         bucket.browserCount += 1;
-        if (savedHasToken && log.status === 'sent') {
+        if (savedHasToken && (log.status === 'sent' || log.serverVerified)) {
           bucket.serverCount += 1;
         }
       }
@@ -1286,11 +1291,19 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     setIsSendingTestEvent(eventName);
     try {
       const firstProduct = products[0];
+      const firstCatalogId = resolveCatalogContentId(firstProduct) || 'SKU-01';
       const res = await sendManualTestEvent(
         eventName,
         {
           content_name: firstProduct?.name || 'KenaX Product',
-          content_ids: [firstProduct?.id || 'SKU-01'],
+          content_ids: [firstCatalogId],
+          contents: [
+            {
+              id: firstCatalogId,
+              quantity: 1,
+              item_price: Number(firstProduct?.price) || 1250,
+            },
+          ],
           content_type: 'product',
           value: Number(firstProduct?.price) || 1250,
           currency: 'BDT',

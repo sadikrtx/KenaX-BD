@@ -12,6 +12,10 @@
  *   GET    /api/meta/status
  *   POST   /api/meta/events
  *   POST   /api/meta/test-event
+ *   GET    /api/meta/logs
+ *   DELETE /api/meta/logs
+ *   GET    /api/analytics/events
+ *   POST   /api/analytics/events
  *   POST   /api/admin/integrations/meta_ads/capi-token
  *   POST   /api/admin/integrations/pathao/connect
  *   POST   /api/admin/integrations/steadfast/connect
@@ -24,6 +28,8 @@ const RETIRED_META_PIXEL_IDS = new Set(['666689477545450']);
 const META_GRAPH_VERSION = 'v20.0';
 const ENC_PREFIX = 'enc:v1:';
 const DEDUP_TTL_SECONDS = 24 * 60 * 60;
+const META_LOGS_MAX = 100;
+const ANALYTICS_EVENTS_MAX = 1200;
 
 const ALLOWED_ORIGINS = new Set([
   'https://kenaxbd.web.app',
@@ -47,6 +53,8 @@ const ALLOWED_STEADFAST_HOSTS = new Set([
 ]);
 
 const inMemoryDedup = new Map();
+const inMemoryMetaLogs = { test: [], production: [] };
+const inMemoryAnalyticsEvents = { test: [], production: [] };
 
 function buildCorsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
@@ -230,7 +238,11 @@ function isAuthorizedAdmin(request, env) {
   return false;
 }
 
-function checkMemoryDedup(key) {
+function isSha256Hex(value) {
+  return /^[0-9a-f]{64}$/i.test(String(value || '').trim());
+}
+
+function isMemoryDeduped(key) {
   const now = Date.now();
   const exp = inMemoryDedup.get(key);
   if (exp && exp > now) return true;
@@ -239,8 +251,230 @@ function checkMemoryDedup(key) {
       if (v <= now) inMemoryDedup.delete(k);
     }
   }
-  inMemoryDedup.set(key, now + DEDUP_TTL_SECONDS * 1000);
   return false;
+}
+
+function markMemoryDedup(key) {
+  inMemoryDedup.set(key, Date.now() + DEDUP_TTL_SECONDS * 1000);
+}
+
+async function appendWorkerMetaLog(env, targetEnv, entry) {
+  const bucketKey = targetEnv === 'production' ? 'production' : 'test';
+  const memList = inMemoryMetaLogs[bucketKey];
+  memList.unshift(entry);
+  if (memList.length > META_LOGS_MAX) memList.length = META_LOGS_MAX;
+
+  if (env && env.INTEGRATIONS_KV) {
+    const kvKey = `${bucketKey}:meta_event_logs`;
+    try {
+      const existing = await env.INTEGRATIONS_KV.get(kvKey, { type: 'json' }).catch(() => null);
+      const next = [entry, ...(Array.isArray(existing) ? existing : [])].slice(0, META_LOGS_MAX);
+      await env.INTEGRATIONS_KV.put(kvKey, JSON.stringify(next));
+    } catch {
+      // ignore KV write errors cleanly
+    }
+  }
+}
+
+async function readWorkerMetaLogs(env, targetEnv) {
+  const bucketKey = targetEnv === 'production' ? 'production' : 'test';
+  const memList = inMemoryMetaLogs[bucketKey] || [];
+  if (env && env.INTEGRATIONS_KV) {
+    try {
+      const fromKv = await env.INTEGRATIONS_KV.get(`${bucketKey}:meta_event_logs`, { type: 'json' }).catch(() => null);
+      if (Array.isArray(fromKv)) {
+        const seen = new Set();
+        const combined = [];
+        for (const item of [...memList, ...fromKv]) {
+          if (!item || !item.id || seen.has(item.id)) continue;
+          seen.add(item.id);
+          combined.push(item);
+        }
+        return combined.slice(0, META_LOGS_MAX);
+      }
+    } catch {
+      // fall through to memory list
+    }
+  }
+  return memList.slice(0, META_LOGS_MAX);
+}
+
+async function clearWorkerMetaLogs(env, targetEnv) {
+  const bucketKey = targetEnv === 'production' ? 'production' : 'test';
+  inMemoryMetaLogs[bucketKey] = [];
+  if (env && env.INTEGRATIONS_KV) {
+    try {
+      await env.INTEGRATIONS_KV.delete(`${bucketKey}:meta_event_logs`);
+    } catch {}
+  }
+}
+
+function normalizeWorkerMetaCustomData(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const out = { ...input, currency: 'BDT' };
+  if (input.value !== undefined && input.value !== null && input.value !== '') {
+    const numVal = Number(input.value);
+    if (Number.isFinite(numVal) && numVal >= 0) {
+      out.value = Math.round(numVal * 100) / 100;
+    }
+  }
+  if (Array.isArray(input.contents)) {
+    const cleanContents = input.contents
+      .map((c) => {
+        if (!c || typeof c !== 'object') return null;
+        const id = String(c.id || c.sku || c.productId || '').trim();
+        if (!id) return null;
+        return {
+          id,
+          quantity: Math.max(1, Number(c.quantity) || 1),
+          ...(c.item_price !== undefined ? { item_price: Number(c.item_price) || 0 } : {}),
+        };
+      })
+      .filter(Boolean);
+    if (cleanContents.length > 0) {
+      out.contents = cleanContents;
+    }
+  }
+  if (Array.isArray(input.content_ids)) {
+    const cleanIds = input.content_ids.map((id) => String(id || '').trim()).filter(Boolean);
+    if (cleanIds.length > 0) {
+      out.content_ids = cleanIds;
+    }
+  } else if (Array.isArray(out.contents) && out.contents.length > 0) {
+    out.content_ids = out.contents.map((c) => c.id);
+  }
+  if (Array.isArray(out.content_ids) && out.content_ids.length > 0 && !out.content_type) {
+    out.content_type = 'product';
+  }
+  if (input.order_id) {
+    out.order_id = String(input.order_id).trim();
+  }
+  return out;
+}
+
+async function buildWorkerMetaUserData(userInput, request) {
+  const input = userInput && typeof userInput === 'object' ? userInput : {};
+  const userData = {};
+
+  if (input.email) {
+    const cleanEmail = String(input.email).trim().toLowerCase();
+    if (cleanEmail) {
+      userData.em = [isSha256Hex(cleanEmail) ? cleanEmail : await sha256Hex(cleanEmail)];
+    }
+  }
+
+  if (input.phone) {
+    const rawPhone = String(input.phone).trim();
+    if (isSha256Hex(rawPhone)) {
+      userData.ph = [rawPhone.toLowerCase()];
+    } else {
+      const normalizedPh = normalizePhoneForMeta(rawPhone);
+      if (normalizedPh.length >= 10) {
+        userData.ph = [await sha256Hex(normalizedPh)];
+      }
+    }
+  }
+
+  if (input.name) {
+    const cleanName = String(input.name).trim().toLowerCase().replace(/\s+/g, ' ');
+    if (cleanName) {
+      const parts = cleanName.split(' ');
+      if (parts[0]) userData.fn = [await sha256Hex(parts[0])];
+      if (parts.length > 1) userData.ln = [await sha256Hex(parts.slice(1).join(' '))];
+    }
+  }
+
+  if (input.city) {
+    const cleanCity = String(input.city).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (cleanCity) {
+      userData.ct = [isSha256Hex(cleanCity) ? cleanCity : await sha256Hex(cleanCity)];
+    }
+  }
+
+  if (userData.em || userData.ph || userData.fn || userData.ct) {
+    userData.country = [await sha256Hex('bd')];
+  }
+
+  if (input.fbp) userData.fbp = String(input.fbp);
+  if (input.fbc) userData.fbc = String(input.fbc);
+  if (input.externalId) {
+    const cleanExt = String(input.externalId).trim();
+    if (cleanExt) userData.external_id = [await sha256Hex(cleanExt)];
+  }
+  const ip = request.headers.get('CF-Connecting-IP') || input.clientIp;
+  const ua = request.headers.get('User-Agent') || input.clientUserAgent;
+  if (ip) userData.client_ip_address = String(ip);
+  if (ua) userData.client_user_agent = String(ua);
+
+  return userData;
+}
+
+const VALID_ANALYTICS_PLATFORMS = new Set(['meta', 'tiktok', 'google']);
+const VALID_ANALYTICS_EVENTS = new Set([
+  'PageView',
+  'ViewContent',
+  'AddToCart',
+  'InitiateCheckout',
+  'Purchase',
+  'Search',
+  'Contact',
+]);
+
+function sanitizeWorkerAnalyticsEvent(raw, envName) {
+  if (!raw || typeof raw !== 'object') return null;
+  const platform = String(raw.platform || '').trim().toLowerCase();
+  const eventName = String(raw.eventName || '').trim();
+  if (!VALID_ANALYTICS_PLATFORMS.has(platform) || !VALID_ANALYTICS_EVENTS.has(eventName)) return null;
+  const rawTs = typeof raw.timestamp === 'string' ? Date.parse(raw.timestamp) : NaN;
+  const timestamp = Number.isFinite(rawTs) ? new Date(rawTs).toISOString() : new Date().toISOString();
+  const eventId = String(raw.eventId || `${platform}_${eventName}_${Date.now()}`).trim().slice(0, 120);
+  const valNum = Number(raw.value);
+  const value = Number.isFinite(valNum) && valNum > 0 ? Math.round(valNum * 100) / 100 : undefined;
+  const qtyNum = Number(raw.quantity);
+  const quantity = Number.isFinite(qtyNum) && qtyNum > 0 ? Math.floor(qtyNum) : undefined;
+  const items = Array.isArray(raw.items)
+    ? raw.items
+        .slice(0, 30)
+        .map((it) => {
+          const id = String(it?.id || '').trim().slice(0, 100);
+          if (!id) return null;
+          return {
+            id,
+            ...(it?.name ? { name: String(it.name).trim().slice(0, 140) } : {}),
+            quantity: Math.max(1, Math.floor(Number(it?.quantity) || 1)),
+            ...(Number(it?.price) > 0 ? { price: Number(it.price) } : {}),
+          };
+        })
+        .filter(Boolean)
+    : undefined;
+  const productIds = Array.isArray(raw.productIds)
+    ? raw.productIds.map((p) => String(p || '').trim().slice(0, 100)).filter(Boolean).slice(0, 30)
+    : undefined;
+
+  return {
+    eventId,
+    platform,
+    eventName,
+    timestamp,
+    visitorId: String(raw.visitorId || 'anon_unknown').trim().slice(0, 64),
+    device: ['mobile', 'desktop', 'tablet'].includes(String(raw.device || '').toLowerCase())
+      ? String(raw.device).toLowerCase()
+      : 'desktop',
+    source: ['Facebook', 'Instagram', 'TikTok', 'Google / YouTube', 'Direct', 'Other'].includes(String(raw.source || ''))
+      ? String(raw.source)
+      : 'Direct',
+    ...(raw.sourceRaw ? { sourceRaw: String(raw.sourceRaw).trim().slice(0, 60) } : {}),
+    ...(raw.productId ? { productId: String(raw.productId).trim().slice(0, 100) } : {}),
+    ...(raw.productName ? { productName: String(raw.productName).trim().slice(0, 140) } : {}),
+    ...(productIds && productIds.length > 0 ? { productIds } : {}),
+    ...(items && items.length > 0 ? { items } : {}),
+    ...(raw.landingPageSlug ? { landingPageSlug: String(raw.landingPageSlug).trim().toLowerCase().slice(0, 120) } : {}),
+    ...(value !== undefined ? { value } : {}),
+    ...(quantity !== undefined ? { quantity } : {}),
+    currency: 'BDT',
+    env: envName,
+    isTest: envName === 'test',
+  };
 }
 
 async function safeReadJson(request) {
@@ -265,7 +499,12 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
   const pathname = rawPath;
   const kvPrefix = `${targetEnv}:`;
 
-  if (!pathname.startsWith('/api/admin/') && !pathname.startsWith('/api/meta/') && !pathname.startsWith('/api/courier/')) {
+  if (
+    !pathname.startsWith('/api/admin/') &&
+    !pathname.startsWith('/api/meta/') &&
+    !pathname.startsWith('/api/courier/') &&
+    !pathname.startsWith('/api/analytics/')
+  ) {
     return null;
   }
 
@@ -501,21 +740,22 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     }
   }
 
-  // --- POST /api/meta/events ---
-  if (pathname === '/api/meta/events' && request.method === 'POST') {
+  // --- POST /api/meta/events & POST /api/meta/test-event ---
+  if ((pathname === '/api/meta/events' || pathname === '/api/meta/test-event') && request.method === 'POST') {
+    const isManualTestRoute = pathname === '/api/meta/test-event';
     const parsed = await safeReadJson(request);
     if (!parsed.ok) {
       return jsonResponse({ success: false, ok: false, error: 'invalid_json' }, 400, request);
     }
     const body = parsed.data || {};
-    const eventName = String(body.eventName || '').trim();
-    const eventId = String(body.eventId || '').trim();
+    const eventName = String(body.eventName || (isManualTestRoute ? 'PageView' : '')).trim();
+    const eventId = String(body.eventId || (isManualTestRoute ? `test-${Date.now()}` : '')).trim();
     if (!eventName || !eventId) {
       return jsonResponse({ success: false, ok: false, error: 'eventName and eventId are required' }, 400, request);
     }
 
     const dedupKey = await sha256Hex(`${targetEnv}:${eventName}:${eventId}`);
-    if (checkMemoryDedup(dedupKey)) {
+    if (isMemoryDeduped(dedupKey)) {
       return jsonResponse({ success: true, ok: true, deduped: true, eventId, eventName }, 200, request);
     }
     if (env && env.INTEGRATIONS_KV) {
@@ -523,7 +763,6 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       if (seen) {
         return jsonResponse({ success: true, ok: true, deduped: true, eventId, eventName }, 200, request);
       }
-      await env.INTEGRATIONS_KV.put(`dedup:${dedupKey}`, '1', { expirationTtl: DEDUP_TTL_SECONDS }).catch(() => {});
     }
 
     let capiToken = String((env && env.META_CAPI_ACCESS_TOKEN) || '').trim();
@@ -540,7 +779,32 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
         (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null) : null);
       if (meta && meta.pixelId) pixelId = safePixelId(meta.pixelId);
     }
+
+    const normalizedCustomData = normalizeWorkerMetaCustomData(body.customData);
+    const cleanTestCode = body.testEventCode ? String(body.testEventCode).trim() : undefined;
+    const orderId = normalizedCustomData.order_id || (eventName === 'Purchase' && eventId ? eventId : undefined);
+    const nowIso = new Date().toISOString();
+
     if (!capiToken) {
+      await appendWorkerMetaLog(env, targetEnv, {
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        eventName,
+        eventId,
+        ...(orderId ? { orderId } : {}),
+        status: 'skipped',
+        errorMessage: 'Server CAPI Access Token কনফিগার করা নেই।',
+        payloadSummary: {
+          eventName,
+          value: normalizedCustomData.value,
+          currency: normalizedCustomData.currency,
+          ...(Array.isArray(normalizedCustomData.content_ids) ? { content_ids: normalizedCustomData.content_ids } : {}),
+          ...(cleanTestCode ? { testCode: cleanTestCode } : {}),
+        },
+        sentAt: nowIso,
+        timestamp: nowIso,
+        ...(cleanTestCode ? { testEventCode: cleanTestCode } : {}),
+        isTest: targetEnv === 'test' || Boolean(cleanTestCode),
+      });
       return jsonResponse(
         {
           success: false,
@@ -554,16 +818,13 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       );
     }
 
-    const userInput = (body.userData && typeof body.userData === 'object') ? body.userData : {};
-    const customInput = (body.customData && typeof body.customData === 'object') ? body.customData : {};
-    const userData = {
-      ...(userInput.email ? { em: [await sha256Hex(userInput.email)] } : {}),
-      ...(userInput.phone ? { ph: [await sha256Hex(normalizePhoneForMeta(userInput.phone))] } : {}),
-      ...(userInput.fbp ? { fbp: String(userInput.fbp) } : {}),
-      ...(userInput.fbc ? { fbc: String(userInput.fbc) } : {}),
-      ...(request.headers.get('CF-Connecting-IP') ? { client_ip_address: request.headers.get('CF-Connecting-IP') } : {}),
-      ...(request.headers.get('User-Agent') ? { client_user_agent: request.headers.get('User-Agent') } : {}),
-    };
+    const rawUserInput =
+      body.userData && typeof body.userData === 'object'
+        ? body.userData
+        : isManualTestRoute
+          ? { email: 'test@kenaxbd.com', phone: '01700000000', name: 'KenaX Test Customer' }
+          : {};
+    const userData = await buildWorkerMetaUserData(rawUserInput, request);
 
     const resp = await fetchImpl(
       `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`,
@@ -583,32 +844,151 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
               action_source: 'website',
               ...(body.eventSourceUrl ? { event_source_url: String(body.eventSourceUrl) } : {}),
               user_data: userData,
-              custom_data: { currency: 'BDT', ...customInput },
+              custom_data: normalizedCustomData,
             },
           ],
-          ...(body.testEventCode ? { test_event_code: String(body.testEventCode).trim() } : {}),
+          ...(cleanTestCode ? { test_event_code: cleanTestCode } : {}),
         }),
       }
     );
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok || json.error) {
+      const errMsg = redactSecret((json.error && json.error.message) || `HTTP ${resp.status}`, capiToken);
+      await appendWorkerMetaLog(env, targetEnv, {
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        eventName,
+        eventId,
+        ...(orderId ? { orderId } : {}),
+        status: 'failed',
+        responseCode: resp.status,
+        errorMessage: errMsg,
+        payloadSummary: {
+          eventName,
+          value: normalizedCustomData.value,
+          currency: normalizedCustomData.currency,
+          ...(Array.isArray(normalizedCustomData.content_ids) ? { content_ids: normalizedCustomData.content_ids } : {}),
+          ...(cleanTestCode ? { testCode: cleanTestCode } : {}),
+        },
+        sentAt: nowIso,
+        timestamp: nowIso,
+        ...(cleanTestCode ? { testEventCode: cleanTestCode } : {}),
+        isTest: targetEnv === 'test' || Boolean(cleanTestCode),
+      });
       return jsonResponse(
         {
           success: false,
           ok: false,
           eventId,
-          error: redactSecret((json.error && json.error.message) || `HTTP ${resp.status}`, capiToken),
+          message: errMsg,
+          error: errMsg,
         },
         resp.status >= 400 && resp.status < 500 ? resp.status : 502,
         request
       );
     }
 
+    // Mark dedup strictly after successful Meta Graph API delivery
+    markMemoryDedup(dedupKey);
+    if (env && env.INTEGRATIONS_KV) {
+      await env.INTEGRATIONS_KV.put(`dedup:${dedupKey}`, '1', { expirationTtl: DEDUP_TTL_SECONDS }).catch(() => {});
+    }
+
+    const received = Number(json.events_received || 1);
+    await appendWorkerMetaLog(env, targetEnv, {
+      id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      eventName,
+      eventId,
+      ...(orderId ? { orderId } : {}),
+      status: 'sent',
+      responseCode: resp.status,
+      eventsReceived: received,
+      payloadSummary: {
+        eventName,
+        value: normalizedCustomData.value,
+        currency: normalizedCustomData.currency,
+        ...(Array.isArray(normalizedCustomData.content_ids) ? { content_ids: normalizedCustomData.content_ids } : {}),
+        ...(cleanTestCode ? { testCode: cleanTestCode } : {}),
+      },
+      sentAt: nowIso,
+      timestamp: nowIso,
+      ...(cleanTestCode ? { testEventCode: cleanTestCode } : {}),
+      isTest: targetEnv === 'test' || Boolean(cleanTestCode),
+    });
+
     return jsonResponse(
-      { success: true, ok: true, eventId, eventName, deduped: false, eventsReceived: Number(json.events_received || 1) },
+      {
+        success: true,
+        ok: true,
+        eventId,
+        eventName,
+        deduped: false,
+        eventsReceived: received,
+        message: `Meta CAPI delivered: ${received} event(s) processed`,
+      },
       200,
       request
     );
+  }
+
+  // --- GET /api/meta/logs & DELETE /api/meta/logs ---
+  if (pathname === '/api/meta/logs' && request.method === 'GET') {
+    const logs = await readWorkerMetaLogs(env, targetEnv);
+    return jsonResponse({ ok: true, env: targetEnv, logs }, 200, request);
+  }
+
+  if (pathname === '/api/meta/logs' && request.method === 'DELETE') {
+    await clearWorkerMetaLogs(env, targetEnv);
+    return jsonResponse({ ok: true, success: true }, 200, request);
+  }
+
+  // --- GET / POST /api/analytics/events (Privacy-Safe Aggregated Analytics) ---
+  if (pathname === '/api/analytics/events' && request.method === 'POST') {
+    const parsed = await safeReadJson(request);
+    if (!parsed.ok) {
+      return jsonResponse({ ok: false, error: 'invalid_json' }, 400, request);
+    }
+    const sanitized = sanitizeWorkerAnalyticsEvent(parsed.data, targetEnv);
+    if (!sanitized) {
+      return jsonResponse({ ok: false, error: 'Invalid analytics event payload' }, 400, request);
+    }
+    const bucketKey = targetEnv === 'production' ? 'production' : 'test';
+    const mem = inMemoryAnalyticsEvents[bucketKey];
+    const dedupeKey = `${sanitized.platform}:${sanitized.eventName}:${sanitized.eventId}`;
+    let existing = mem;
+    if (env && env.INTEGRATIONS_KV) {
+      const kvList = await env.INTEGRATIONS_KV.get(`${kvPrefix}analytics_events`, { type: 'json' }).catch(() => null);
+      if (Array.isArray(kvList) && kvList.length > 0) existing = kvList;
+    }
+    const alreadyExists = existing.some((ev) => `${ev.platform}:${ev.eventName}:${ev.eventId}` === dedupeKey);
+    if (!alreadyExists) {
+      const next = [sanitized, ...existing].slice(0, ANALYTICS_EVENTS_MAX);
+      inMemoryAnalyticsEvents[bucketKey] = next;
+      if (env && env.INTEGRATIONS_KV) {
+        await env.INTEGRATIONS_KV.put(`${kvPrefix}analytics_events`, JSON.stringify(next)).catch(() => {});
+      }
+    }
+    return jsonResponse({ ok: true, deduplicated: alreadyExists }, 201, request);
+  }
+
+  if (pathname === '/api/analytics/events' && request.method === 'GET') {
+    const bucketKey = targetEnv === 'production' ? 'production' : 'test';
+    let events = inMemoryAnalyticsEvents[bucketKey] || [];
+    if (env && env.INTEGRATIONS_KV) {
+      const kvList = await env.INTEGRATIONS_KV.get(`${kvPrefix}analytics_events`, { type: 'json' }).catch(() => null);
+      if (Array.isArray(kvList)) {
+        const seen = new Set();
+        const combined = [];
+        for (const ev of [...events, ...kvList]) {
+          if (!ev) continue;
+          const k = `${ev.platform}:${ev.eventName}:${ev.eventId}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          combined.push(ev);
+        }
+        events = combined.slice(0, ANALYTICS_EVENTS_MAX);
+      }
+    }
+    return jsonResponse({ ok: true, env: targetEnv, events }, 200, request);
   }
 
   // --- POST /api/admin/courier/fraud-check (plus /api/courier/fraud-check & /api/courier/check-fraud) ---

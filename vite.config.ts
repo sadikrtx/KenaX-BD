@@ -1,15 +1,66 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function createLucideDirectImportsPlugin(): Plugin {
+  const lucideDir = path.resolve(__dirname, 'node_modules/lucide-react/dist/esm');
+  const lucideEntry = path.join(lucideDir, 'lucide-react.js');
+  const iconMap = new Map<string, string>();
+  if (fs.existsSync(lucideEntry)) {
+    const txt = fs.readFileSync(lucideEntry, 'utf8');
+    for (const m of txt.matchAll(/export\s*\{([^}]+)\}\s*from\s*'(\.\/icons\/[^']+)'/g)) {
+      const target = path.join(lucideDir, m[2].slice(2));
+      for (const part of m[1].split(',')) {
+        const asMatch = part.trim().match(/default\s+as\s+(\w+)/);
+        if (asMatch) iconMap.set(asMatch[1], target);
+      }
+    }
+  }
+  return {
+    name: 'lucide-direct-imports',
+    enforce: 'pre',
+    apply: 'build',
+    transform(code, id) {
+      if (iconMap.size === 0 || id.includes('node_modules') || !/\.(tsx?|jsx?)$/.test(id)) {
+        return null;
+      }
+      if (!code.includes('lucide-react')) return null;
+      let changed = false;
+      const next = code.replace(
+        /import\s*\{([^}]*)\}\s*from\s*['"]lucide-react['"]\s*;?/g,
+        (full, spec: string) => {
+          const lines: string[] = [];
+          for (const raw of spec.split(',')) {
+            const s = raw.trim();
+            if (!s) continue;
+            const m = s.match(/^(\w+)(?:\s+as\s+(\w+))?$/);
+            if (!m) return full;
+            const target = iconMap.get(m[1]);
+            if (!target) return full;
+            lines.push(`import ${m[2] || m[1]} from ${JSON.stringify(target)};`);
+          }
+          changed = true;
+          return lines.join('\n');
+        }
+      );
+      return changed ? { code: next, map: null } : null;
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [createLucideDirectImportsPlugin(), react(), tailwindcss()],
+    esbuild: {
+      legalComments: 'none',
+      target: 'es2022',
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -30,11 +81,12 @@ export default defineConfig(() => {
         'firebase/auth',
         'firebase/firestore',
       ],
-      holdUntilCrawlEnd: true,
+      holdUntilCrawlEnd: false,
     },
     build: {
       outDir: 'dist',
       emptyOutDir: true,
+      target: 'es2022',
       sourcemap: false,
       reportCompressedSize: false,
       chunkSizeWarningLimit: 2000,

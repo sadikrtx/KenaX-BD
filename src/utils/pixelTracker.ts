@@ -210,6 +210,7 @@ export function resetMetaPixelTrackerStateForTests(): void {
   lastMetaSearchKey = '';
   lastMetaSearchAt = 0;
   firedPurchaseIdsMemory.clear();
+  catalogSkuByProductId.clear();
   if (typeof window !== 'undefined') {
     delete window.__kenaxMetaPixelInitializedId;
     delete window.__kenaxMetaPixelScriptStatus;
@@ -372,6 +373,50 @@ function addEventLog(log: TrackedEventLog) {
   notifyListeners(entry);
 }
 
+function updateEventLogCapiStatus(
+  logId: string,
+  eventId: string,
+  capiResult: { success: boolean; skipped?: boolean; message?: string }
+): void {
+  syncEventLogsFromStorage();
+  const nextCapiStatus: TrackedEventLog['capiStatus'] = capiResult.success
+    ? 'sent'
+    : capiResult.skipped
+      ? 'skipped'
+      : 'failed';
+  let updatedEntry: TrackedEventLog | undefined;
+  eventLogs = eventLogs.map((entry) => {
+    const matches =
+      entry.id === logId ||
+      (Boolean(eventId) && entry.eventId === eventId && entry.platform === 'meta');
+    if (!matches) return entry;
+    const nextChannel = capiResult.success
+      ? entry.channel.includes('TEST')
+        ? 'Meta Pixel + CAPI (TEST)'
+        : entry.channel.includes('CAPI')
+          ? entry.channel
+          : `${entry.channel} + CAPI`
+      : entry.channel;
+    updatedEntry = {
+      ...entry,
+      channel: nextChannel,
+      capiStatus: nextCapiStatus,
+      ...(capiResult.message
+        ? {
+            payload: {
+              ...(entry.payload || {}),
+              capiMessage: capiResult.message,
+            },
+          }
+        : {}),
+    };
+    return updatedEntry;
+  });
+  if (updatedEntry) {
+    notifyListeners(updatedEntry);
+  }
+}
+
 /**
  * Generate Unique, Reusable Meta Event ID for Browser + Server Deduplication
  */
@@ -415,20 +460,79 @@ let isMetaInitialized = false;
 let currentActivePixelId = '';
 let lastMetaAdvancedMatchingKey = '';
 
+const CATALOG_SKU_CACHE_BASE_KEY = 'kenax_catalog_sku_map';
+const catalogSkuByProductId = new Map<string, string>();
+
+function hydrateCatalogSkuMapFromStorage(): void {
+  if (catalogSkuByProductId.size > 0) return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const { env } = resolveMetaEnvironment();
+    const raw = window.localStorage.getItem(getEnvStorageKey(CATALOG_SKU_CACHE_BASE_KEY, env));
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const [pid, sku] of Object.entries(parsed)) {
+        const cleanPid = String(pid || '').trim();
+        const cleanSku = String(sku || '').trim();
+        if (cleanPid && cleanSku) {
+          catalogSkuByProductId.set(cleanPid, cleanSku);
+        }
+      }
+    }
+  } catch {}
+}
+
+/**
+ * Registers active catalog product ID -> exact SKU (<g:id>) mappings so cart items,
+ * checkout events, orders, and test events always emit exact catalog feed SKUs.
+ */
+export function registerCatalogProductSkus(
+  productsList?: Array<{ id?: string | null; sku?: string | null }> | null
+): void {
+  if (!Array.isArray(productsList) || productsList.length === 0) return;
+  const mapObj: Record<string, string> = {};
+  for (const prod of productsList) {
+    const pid = String(prod?.id || '').trim();
+    const sku = String(prod?.sku || '').trim();
+    if (pid && sku) {
+      catalogSkuByProductId.set(pid, sku);
+      mapObj[pid] = sku;
+    }
+  }
+  if (typeof window !== 'undefined' && window.localStorage && Object.keys(mapObj).length > 0) {
+    try {
+      const { env } = resolveMetaEnvironment();
+      window.localStorage.setItem(
+        getEnvStorageKey(CATALOG_SKU_CACHE_BASE_KEY, env),
+        JSON.stringify(mapObj)
+      );
+    } catch {}
+  }
+}
+
 /**
  * Resolves the canonical catalog item ID sent in Meta Pixel/CAPI `content_ids` and `contents[].id`.
- * Strictly prefers `sku` to match the live Cloudflare Worker catalog feed `<g:id>` (e.g. `KB-0001`),
+ * Strictly prefers `sku` (directly or from the live catalog SKU map) to match `<g:id>` in /catalog.xml,
  * falling back to `productId` or `id` only when a product has no SKU configured.
  */
 export function resolveCatalogContentId(
   item?: { sku?: string | null; productId?: string | null; id?: string | null } | null
 ): string {
   if (!item || typeof item !== 'object') return '';
-  const sku = String(item.sku || '').trim();
-  if (sku) return sku;
+  const directSku = String(item.sku || '').trim();
+  if (directSku) return directSku;
+  hydrateCatalogSkuMapFromStorage();
   const productId = String(item.productId || '').trim();
+  const rawId = String(item.id || '').trim();
+  if (productId && catalogSkuByProductId.has(productId)) {
+    return catalogSkuByProductId.get(productId)!;
+  }
+  if (rawId && catalogSkuByProductId.has(rawId)) {
+    return catalogSkuByProductId.get(rawId)!;
+  }
   if (productId) return productId;
-  return String(item.id || '').trim();
+  return rawId;
 }
 
 export interface MetaAdvancedMatchingInput {
@@ -1027,12 +1131,15 @@ async function dispatchServerCAPI(
     phone?: string;
     email?: string;
     name?: string;
+    city?: string;
+    externalId?: string;
   } = {},
   settings?: SiteSettings | null
-): Promise<{ success: boolean; message?: string }> {
+): Promise<{ success: boolean; skipped?: boolean; message?: string }> {
   if (shouldSuppressAdminStaffMetaTraffic(settings?.advertiserSettings)) {
     return {
       success: false,
+      skipped: true,
       message: 'Admin/staff browsing excluded from Meta CAPI',
     };
   }
@@ -1041,6 +1148,7 @@ async function dispatchServerCAPI(
   if (settings?.advertiserSettings?.meta?.capiEnabled === false) {
     return {
       success: false,
+      skipped: true,
       message: 'Server CAPI toggle is OFF',
     };
   }
@@ -1052,6 +1160,7 @@ async function dispatchServerCAPI(
   if (isTest && !testEventCode) {
     return {
       success: false,
+      skipped: true,
       message: 'TEST environment: server CAPI skipped (no test_event_code configured)',
     };
   }
@@ -1059,23 +1168,38 @@ async function dispatchServerCAPI(
   try {
     const attribution = captureUrlAttribution();
     const sessionCustomer = getActiveCustomerMetaUserData();
+    const pixelId = resolveSingleMetaPixelId(
+      settings?.advertiserSettings?.meta?.pixelId || CANONICAL_META_PIXEL_ID
+    );
     const normalizedCustomData: Record<string, any> = {
       ...(customData && typeof customData === 'object' ? customData : {}),
     };
-    if (normalizedCustomData.value !== undefined && !normalizedCustomData.currency) {
+    if (Array.isArray(normalizedCustomData.content_ids)) {
+      normalizedCustomData.content_ids = normalizedCustomData.content_ids
+        .map((id: unknown) => resolveCatalogContentId({ id: String(id || '').trim() }) || String(id || '').trim())
+        .filter(Boolean);
+    }
+    if (normalizedCustomData.value !== undefined) {
       normalizedCustomData.currency = 'BDT';
     }
+    const mergedUser = {
+      ...sessionCustomer,
+      ...userData,
+    };
     const payload: Record<string, any> = {
       eventName,
       eventId,
+      pixelId,
       eventSourceUrl: typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app',
       customData: normalizedCustomData,
       appEnv: env,
       isTestEnv: isTest,
       ...(testEventCode ? { testEventCode } : {}),
       userData: {
-        ...sessionCustomer,
-        ...userData,
+        ...mergedUser,
+        ...(mergedUser.phone || mergedUser.externalId
+          ? { externalId: mergedUser.externalId || mergedUser.phone }
+          : {}),
         fbp: attribution.fbp || getMetaFbp(),
         fbc: attribution.fbc || getMetaFbc(),
       },
@@ -1090,14 +1214,18 @@ async function dispatchServerCAPI(
     });
 
     const resJson = await parseTrackingJsonSafe(response);
+    const ok = Boolean(response.ok && resJson?.success);
     return {
-      success: Boolean(response.ok && resJson?.success),
-      message: resJson?.message || (response.ok && resJson ? 'CAPI delivered' : 'CAPI endpoint unavailable'),
+      success: ok,
+      skipped: !ok && Boolean(resJson?.skipped),
+      message:
+        resJson?.message ||
+        (ok ? 'CAPI delivered' : 'CAPI endpoint unavailable'),
     };
   } catch (err: any) {
     return {
       success: false,
-      message: err.message || 'CAPI server connection error',
+      message: err?.message || 'CAPI server connection error',
     };
   }
 }
@@ -1166,6 +1294,8 @@ export async function trackPixelPageView(
   // Capture URL Attribution on each page view
   captureUrlAttribution();
 
+  let pendingMetaCapiPromise: Promise<unknown> | null = null;
+
   // Meta Pixel (Browser + Server CAPI) — deduplicated per page view URL
   if (isMetaPixelReady(adv) && adv?.meta?.events?.pageView !== false) {
     const normalizedUrl = normalizePageViewUrl(url);
@@ -1187,11 +1317,10 @@ export async function trackPixelPageView(
       ensureMetaPixelInitialized(settings);
       const scriptStatus = window.__kenaxMetaPixelScriptStatus || 'loading';
       const isBlocked = scriptStatus === 'blocked';
-
-      dispatchServerCAPI('PageView', bootEventId, { page_title: pageTitle, url }, {}, settings).catch(() => {});
+      const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
       addEventLog({
-        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        id: logId,
         eventName: 'PageView',
         platform: 'meta',
         channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -1212,6 +1341,10 @@ export async function trackPixelPageView(
         ...(isBlocked ? { errorMessage: 'fbevents.js blocked by browser/ad-blocker or network' } : {}),
       });
 
+      pendingMetaCapiPromise = dispatchServerCAPI('PageView', bootEventId, { page_title: pageTitle, url }, {}, settings)
+        .then((res) => updateEventLogCapiStatus(logId, bootEventId, res))
+        .catch(() => updateEventLogCapiStatus(logId, bootEventId, { success: false }));
+
       recordAnalyticsEvent({
         eventId: bootEventId,
         platform: 'meta',
@@ -1230,10 +1363,10 @@ export async function trackPixelPageView(
         lastMetaPageViewAt = nowMs;
 
         const fbqRes = sendFbqMetaEvent('PageView', {}, eventId, settings);
-        dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }, {}, settings).catch(() => {});
+        const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
         addEventLog({
-          id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          id: logId,
           eventName: 'PageView',
           platform: 'meta',
           channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -1252,6 +1385,10 @@ export async function trackPixelPageView(
           capiStatus: 'skipped',
           ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
         });
+
+        pendingMetaCapiPromise = dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }, {}, settings)
+          .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+          .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
 
         recordAnalyticsEvent({
           eventId,
@@ -1325,6 +1462,10 @@ export async function trackPixelPageView(
       landingPageSlug: extractLandingPageSlugFromUrl(url) || getActiveLandingPageContext() || undefined,
     });
   }
+
+  if (pendingMetaCapiPromise) {
+    await pendingMetaCapiPromise;
+  }
 }
 
 /**
@@ -1361,6 +1502,8 @@ export async function trackPixelViewContent(
     currency: 'BDT',
   };
 
+  let pendingMetaCapiPromise: Promise<unknown> | null = null;
+
   // Meta Pixel (Browser) — deduplicated per product within short window
   if (allowMeta && isMetaPixelReady(adv) && adv?.meta?.events?.viewContent !== false) {
     const nowMs = Date.now();
@@ -1374,11 +1517,10 @@ export async function trackPixelViewContent(
       const { isTest } = resolveMetaEnvironment();
       const testEventCode = resolveEffectiveMetaTestCode(adv);
       const fbqRes = sendFbqMetaEvent('ViewContent', metaPayload, eventId, settings);
-
-      dispatchServerCAPI('ViewContent', eventId, metaPayload, {}, settings).catch(() => {});
+      const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
       addEventLog({
-        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        id: logId,
         eventName: 'ViewContent',
         platform: 'meta',
         channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -1397,12 +1539,17 @@ export async function trackPixelViewContent(
         ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
 
+      pendingMetaCapiPromise = dispatchServerCAPI('ViewContent', eventId, metaPayload, {}, settings)
+        .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+        .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
+
       recordAnalyticsEvent({
         eventId,
         platform: 'meta',
         eventName: 'ViewContent',
         timestamp: nowIso,
-        productId: product.id,
+        productId: catalogId,
+        productIds: [catalogId, ...(catalogId !== product.id ? [product.id] : [])].filter(Boolean),
         productName: product.banglaName || product.name,
         value: Number(price) || 0,
         quantity: 1,
@@ -1502,6 +1649,10 @@ export async function trackPixelViewContent(
       landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
+
+  if (pendingMetaCapiPromise) {
+    await pendingMetaCapiPromise;
+  }
 }
 
 /**
@@ -1541,16 +1692,17 @@ export async function trackPixelAddToCart(
     ...(variant ? { variant } : {}),
   };
 
+  let pendingMetaCapiPromise: Promise<unknown> | null = null;
+
   // Meta Pixel (Browser)
   if (isMetaPixelReady(adv) && adv?.meta?.events?.addToCart !== false) {
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
     const fbqRes = sendFbqMetaEvent('AddToCart', metaPayload, eventId, settings);
-
-    dispatchServerCAPI('AddToCart', eventId, metaPayload, {}, settings).catch(() => {});
+    const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
     addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: logId,
       eventName: 'AddToCart',
       platform: 'meta',
       channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -1569,14 +1721,19 @@ export async function trackPixelAddToCart(
       ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
 
+    pendingMetaCapiPromise = dispatchServerCAPI('AddToCart', eventId, metaPayload, {}, settings)
+      .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+      .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
+
     recordAnalyticsEvent({
       eventId,
       platform: 'meta',
       eventName: 'AddToCart',
       timestamp: nowIso,
-      productId: product.id,
+      productId: catalogId,
+      productIds: [catalogId, ...(catalogId !== product.id ? [product.id] : [])].filter(Boolean),
       productName: product.banglaName || product.name,
-      items: [{ id: product.id, name: product.banglaName || product.name, quantity: safeQty, price: safeUnitPrice }],
+      items: [{ id: catalogId, name: product.banglaName || product.name, quantity: safeQty, price: safeUnitPrice }],
       value: Number(totalValue) || 0,
       quantity: safeQty,
       landingPageSlug: getActiveLandingPageContext() || undefined,
@@ -1676,6 +1833,10 @@ export async function trackPixelAddToCart(
       landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
+
+  if (pendingMetaCapiPromise) {
+    await pendingMetaCapiPromise;
+  }
 }
 
 /**
@@ -1705,6 +1866,8 @@ export async function trackPixelInitiateCheckout(
     currency: 'BDT',
   };
 
+  let pendingMetaCapiPromise: Promise<unknown> | null = null;
+
   // Meta Pixel (Browser) — deduplicated against StrictMode double-effect
   if (isMetaPixelReady(adv) && adv?.meta?.events?.initiateCheckout !== false) {
     const nowMs = Date.now();
@@ -1719,11 +1882,10 @@ export async function trackPixelInitiateCheckout(
       const { isTest } = resolveMetaEnvironment();
       const testEventCode = resolveEffectiveMetaTestCode(adv);
       const fbqRes = sendFbqMetaEvent('InitiateCheckout', metaPayload, eventId, settings);
-
-      dispatchServerCAPI('InitiateCheckout', eventId, metaPayload, {}, settings).catch(() => {});
+      const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
       addEventLog({
-        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        id: logId,
         eventName: 'InitiateCheckout',
         platform: 'meta',
         channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -1742,6 +1904,10 @@ export async function trackPixelInitiateCheckout(
         ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
 
+      pendingMetaCapiPromise = dispatchServerCAPI('InitiateCheckout', eventId, metaPayload, {}, settings)
+        .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+        .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
+
       recordAnalyticsEvent({
         eventId,
         platform: 'meta',
@@ -1750,7 +1916,7 @@ export async function trackPixelInitiateCheckout(
         productIds: contentIds,
         productNames: items.map((i) => i.name),
         items: items.map((i) => ({
-          id: i.id,
+          id: resolveCatalogContentId(i),
           name: i.name,
           quantity: Math.max(1, Number(i.quantity) || 1),
           price: Number(i.price) || 0,
@@ -1863,6 +2029,10 @@ export async function trackPixelInitiateCheckout(
       landingPageSlug: getActiveLandingPageContext() || undefined,
     });
   }
+
+  if (pendingMetaCapiPromise) {
+    await pendingMetaCapiPromise;
+  }
 }
 
 /**
@@ -1927,6 +2097,8 @@ export async function trackPixelPurchase(
     orderId,
   };
 
+  let pendingMetaCapiPromise: Promise<unknown> | null = null;
+
   // Meta Pixel (Browser) — strictly ONCE per order id across refreshes
   if (
     allowMeta &&
@@ -1939,11 +2111,10 @@ export async function trackPixelPurchase(
     const testEventCode = resolveEffectiveMetaTestCode(adv);
     ensureMetaPixelInitialized(settings, userData);
     const fbqRes = sendFbqMetaEvent('Purchase', metaPayload, eventId, settings);
-
-    dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings).catch(() => {});
+    const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
     addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: logId,
       eventName: 'Purchase',
       platform: 'meta',
       channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI (Deduplicated)',
@@ -1962,6 +2133,10 @@ export async function trackPixelPurchase(
       ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
 
+    pendingMetaCapiPromise = dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings)
+      .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+      .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
+
     recordAnalyticsEvent({
       eventId,
       platform: 'meta',
@@ -1970,7 +2145,7 @@ export async function trackPixelPurchase(
       productIds: contentIds,
       productNames: (order.items || []).map((i) => i.productName || i.name).filter(Boolean),
       items: (order.items || []).map((i) => ({
-        id: i.productId || i.id,
+        id: resolveCatalogContentId(i),
         name: i.productName || i.name,
         quantity: Math.max(1, Number(i.quantity) || 1),
         price: Number(i.price) || 0,
@@ -2088,6 +2263,10 @@ export async function trackPixelPurchase(
       landingPageSlug: (order as any).landingPageSlug || getActiveLandingPageContext() || undefined,
     });
   }
+
+  if (pendingMetaCapiPromise) {
+    await pendingMetaCapiPromise;
+  }
 }
 
 /**
@@ -2111,11 +2290,10 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
       const { isTest } = resolveMetaEnvironment();
       const testEventCode = resolveEffectiveMetaTestCode(adv);
       const fbqRes = sendFbqMetaEvent('Search', { search_string: query.trim() }, eventId, settings);
-
-      dispatchServerCAPI('Search', eventId, { search_string: query.trim(), resultsCount }, {}, settings).catch(() => {});
+      const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
       addEventLog({
-        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        id: logId,
         eventName: 'Search',
         platform: 'meta',
         channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -2131,8 +2309,13 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
         status: fbqRes.dispatched ? 'sent' : 'failed',
         eventId,
         deduplicated: true,
+        capiStatus: 'skipped',
         ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
       });
+
+      await dispatchServerCAPI('Search', eventId, { search_string: query.trim(), resultsCount }, {}, settings)
+        .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+        .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
     }
   }
 
@@ -2281,11 +2464,10 @@ export async function trackPixelContact(
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
     const fbqRes = sendFbqMetaEvent('Contact', customData, eventId, settings);
-
-    dispatchServerCAPI('Contact', eventId, customData, {}, settings).catch(() => {});
+    const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
     addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: logId,
       eventName: 'Contact',
       platform: 'meta',
       channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -2300,8 +2482,13 @@ export async function trackPixelContact(
       status: fbqRes.dispatched ? 'sent' : 'failed',
       eventId,
       deduplicated: true,
+      capiStatus: 'skipped',
       ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
+
+    await dispatchServerCAPI('Contact', eventId, customData, {}, settings)
+      .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+      .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
   }
 
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.contact !== false) {
@@ -2354,19 +2541,33 @@ export async function sendManualTestEvent(
 ): Promise<{ success: boolean; message: string; statusCode?: number }> {
   const eventId = `test-${eventName.toLowerCase()}-${Date.now()}`;
   const adv = settings?.advertiserSettings;
+  const pixelId = resolveSingleMetaPixelId(adv?.meta?.pixelId || CANONICAL_META_PIXEL_ID);
+  const testEventCode = resolveEffectiveMetaTestCode(adv);
+  const normalizedCustomPayload: Record<string, any> = {
+    ...(customPayload && typeof customPayload === 'object' ? customPayload : {}),
+  };
+  if (Array.isArray(normalizedCustomPayload.content_ids)) {
+    normalizedCustomPayload.content_ids = normalizedCustomPayload.content_ids
+      .map((id: unknown) => resolveCatalogContentId({ id: String(id || '').trim() }) || String(id || '').trim())
+      .filter(Boolean);
+  }
+  if (normalizedCustomPayload.value !== undefined) {
+    normalizedCustomPayload.currency = 'BDT';
+  }
 
   // Browser Pixel
   ensureMetaPixelInitialized(settings);
   if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
     try {
-      const testEventCode = resolveEffectiveMetaTestCode(adv);
       const opts: Record<string, any> = { eventID: eventId };
       if (testEventCode) opts.test_event_code = testEventCode;
-      window.fbq('track', eventName, customPayload, opts);
+      window.fbq('track', eventName, normalizedCustomPayload, opts);
     } catch (e) {}
   }
 
   try {
+    const sessionCustomer = getActiveCustomerMetaUserData();
+    const attribution = captureUrlAttribution();
     const response = await fetch(buildBackendApiUrl('/api/meta/test-event'), {
       method: 'POST',
       headers: {
@@ -2375,8 +2576,15 @@ export async function sendManualTestEvent(
       body: JSON.stringify({
         eventName,
         eventId,
-        customData: customPayload,
-        testEventCode: adv?.meta?.testEventCode,
+        pixelId,
+        eventSourceUrl: typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app',
+        customData: normalizedCustomPayload,
+        ...(testEventCode ? { testEventCode } : {}),
+        userData: {
+          ...sessionCustomer,
+          fbp: attribution.fbp || getMetaFbp(),
+          fbc: attribution.fbc || getMetaFbc(),
+        },
       }),
     });
 

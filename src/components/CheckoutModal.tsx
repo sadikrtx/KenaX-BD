@@ -77,7 +77,7 @@ import {
 } from '../utils/orderProtectionEngine';
 import { useHistoryModal } from '../utils/navigationHistory';
 import { getEmailValidationError } from '../utils/emailValidator';
-import { trackPixelInitiateCheckout } from '../utils/pixelTracker';
+import { registerCatalogProductSkus, trackPixelInitiateCheckout } from '../utils/pixelTracker';
 import { getAttributionForOrder } from '../utils/attribution';
 import { CartItemImage } from './CartItemImage';
 import { isSameCartItem, sanitizeCart } from '../utils/cartUtils';
@@ -310,8 +310,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         ? item.price
         : variantEval?.effectivePrice || prod?.price || 0;
 
+    const resolvedSku = String(item.sku || prod?.sku || '').trim();
+
     return {
       ...item,
+      ...(resolvedSku ? { sku: resolvedSku } : {}),
       ...(resolvedColor ? { selectedColor: resolvedColor } : {}),
       ...(selectedColorImage ? { selectedColorImage } : {}),
       productImage,
@@ -355,6 +358,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (!checkoutTrackedForOpenRef.current && initial.length > 0) {
       checkoutTrackedForOpenRef.current = true;
       try {
+        registerCatalogProductSkus(products);
         const checkoutTotal = initial.reduce((sum, item) => sum + item.price * item.quantity, 0);
         trackPixelInitiateCheckout(
           initial.map((i) => ({

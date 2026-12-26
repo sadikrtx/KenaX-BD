@@ -269,6 +269,7 @@ import {
 import { ShieldCheck } from 'lucide-react';
 import {
   initTrackingPixels,
+  registerCatalogProductSkus,
   trackPixelPageView,
   trackPixelViewContent,
   trackPixelAddToCart,
@@ -893,6 +894,10 @@ export default function App() {
     const cached = readCachedSiteSettings();
     return sanitizeSiteSettings(cached ? { ...INITIAL_WEBSITE_SETTINGS, ...cached } : INITIAL_WEBSITE_SETTINGS);
   });
+
+  useEffect(() => {
+    registerCatalogProductSkus(products);
+  }, [products]);
 
   // Dynamically sync SEO Meta Tags, Store Profile Favicon/Share Image, and Advertising Pixels to DOM
   useEffect(() => {
@@ -3381,6 +3386,7 @@ export default function App() {
 
     const newItem: OrderItem = {
       productId: product.id,
+      ...(product.sku ? { sku: String(product.sku).trim() } : {}),
       productName: product.name,
       productImage: customImage || detectedColorImage || exactImage,
       ...(detectedColor ? { selectedColor: detectedColor } : {}),
@@ -3472,6 +3478,7 @@ export default function App() {
 
     const singleItem: OrderItem = {
       productId: product.id,
+      ...(product.sku ? { sku: String(product.sku).trim() } : {}),
       productName: product.name,
       productImage: customImage || detectedColorImage || exactImage,
       ...(detectedColor ? { selectedColor: detectedColor } : {}),

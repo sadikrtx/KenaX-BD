@@ -10,7 +10,12 @@
  * ever stored, transmitted, or exposed.
  */
 
-import { getEnvStorageKey, resolveAppEnvForHost, type AppEnv } from '../lib/appEnv.ts';
+import {
+  buildBackendApiUrl,
+  getEnvStorageKey,
+  resolveAppEnvForHost,
+  type AppEnv,
+} from '../lib/appEnv.ts';
 
 export type AnalyticsPlatform = 'meta' | 'tiktok' | 'google';
 export type AnalyticsScope = 'website' | 'product' | 'landing_page';
@@ -140,6 +145,7 @@ export interface AnalyticsSummaryOptions {
   excludeRivalPlatforms?: boolean;
   productsCatalog?: Array<{
     id: string;
+    sku?: string;
     name?: string;
     banglaName?: string;
     image?: string;
@@ -776,12 +782,13 @@ export function recordAnalyticsEvent(
   // Fire-and-forget server sync for multi-visitor aggregation
   if (!input.skipRemoteSync && typeof window !== 'undefined' && typeof fetch === 'function') {
     try {
+      const analyticsUrl = buildBackendApiUrl('/api/analytics/events');
       const body = JSON.stringify(event);
       if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         const blob = new Blob([body], { type: 'application/json' });
-        const queued = navigator.sendBeacon('/api/analytics/events', blob);
+        const queued = navigator.sendBeacon(analyticsUrl, blob);
         if (!queued) {
-          fetch('/api/analytics/events', {
+          fetch(analyticsUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body,
@@ -789,7 +796,7 @@ export function recordAnalyticsEvent(
           }).catch(() => {});
         }
       } else {
-        fetch('/api/analytics/events', {
+        fetch(analyticsUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body,
@@ -808,11 +815,13 @@ export function recordAnalyticsEvent(
 export async function fetchServerAnalyticsEvents(): Promise<AggregatedTrackingEvent[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
   try {
-    const res = await fetch('/api/analytics/events', {
+    const res = await fetch(buildBackendApiUrl('/api/analytics/events'), {
       method: 'GET',
       cache: 'no-store',
     });
     if (!res.ok) return [];
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) return [];
     const data = await res.json();
     const list = Array.isArray(data?.events) ? data.events : [];
     const env = resolveCurrentAnalyticsEnv();
@@ -822,6 +831,133 @@ export async function fetchServerAnalyticsEvents(): Promise<AggregatedTrackingEv
   } catch {
     return [];
   }
+}
+
+export interface MetaLogBridgeBrowserItem {
+  id?: string;
+  eventId?: string;
+  eventName?: string;
+  platform?: string;
+  channel?: string;
+  timestamp?: string;
+  status?: string;
+  payload?: Record<string, any>;
+}
+
+export interface MetaLogBridgeServerItem {
+  id?: string;
+  eventId?: string;
+  eventName?: string;
+  orderId?: string;
+  status?: string;
+  sentAt?: string;
+  timestamp?: string;
+  testEventCode?: string;
+  payloadSummary?: Record<string, any>;
+}
+
+/**
+ * Converts real Meta Pixel / CAPI event logs (excluding synthetic manual "Test: ..." events)
+ * into PII-free AggregatedTrackingEvent items so the Ads Overview always reflects real logs.
+ */
+export function buildAnalyticsEventsFromMetaLogs(
+  browserLogs: MetaLogBridgeBrowserItem[] = [],
+  serverLogs: MetaLogBridgeServerItem[] = [],
+  envOverride?: AppEnv
+): AggregatedTrackingEvent[] {
+  const env = envOverride || resolveCurrentAnalyticsEnv();
+  const out: AggregatedTrackingEvent[] = [];
+
+  const toCanonicalEvent = (rawName?: string): AnalyticsEventName | null => {
+    const clean = String(rawName || '').trim();
+    if (!clean || clean.startsWith('Test:')) return null;
+    if (VALID_EVENTS.has(clean as AnalyticsEventName)) {
+      return clean as AnalyticsEventName;
+    }
+    return null;
+  };
+
+  for (const b of browserLogs) {
+    if (b.platform && b.platform !== 'meta' && b.platform !== 'all') continue;
+    if (b.status === 'disabled' || b.status === 'simulated') continue;
+    const eventName = toCanonicalEvent(b.eventName);
+    if (!eventName) continue;
+    const payload = b.payload || {};
+    const contentIds = Array.isArray(payload.content_ids)
+      ? payload.content_ids.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+      : [];
+    const contents = Array.isArray(payload.contents)
+      ? payload.contents
+          .map((c: any) => ({
+            id: String(c?.id || '').trim(),
+            name: payload.content_name ? String(payload.content_name) : undefined,
+            quantity: Math.max(1, Number(c?.quantity) || 1),
+            price: Number(c?.item_price) || 0,
+          }))
+          .filter((c) => Boolean(c.id))
+      : [];
+    const sourceInfo = payload.utm_source
+      ? classifyTrafficSource({ utmSource: String(payload.utm_source) })
+      : { source: 'Direct' as AnalyticsTrafficSource, sourceRaw: 'direct' };
+
+    const sanitized = sanitizeTrackingEvent(
+      {
+        eventId: b.eventId || b.id,
+        platform: 'meta',
+        eventName,
+        timestamp: b.timestamp,
+        visitorId: 'anon_pixel_log',
+        device: 'desktop',
+        source: sourceInfo.source,
+        sourceRaw: sourceInfo.sourceRaw,
+        productId: contentIds[0],
+        productIds: contentIds,
+        productName: payload.content_name ? String(payload.content_name) : undefined,
+        items: contents,
+        value: Number(payload.value) || 0,
+        quantity: Number(payload.num_items) || contents.reduce((sum, c) => sum + c.quantity, 0) || undefined,
+        env,
+        isTest: payload.env === 'test' || Boolean(payload.test_event_code),
+      },
+      env
+    );
+    if (sanitized) out.push(sanitized);
+  }
+
+  for (const s of serverLogs) {
+    if (s.status === 'skipped' || s.status === 'simulated') continue;
+    const summary = s.payloadSummary || {};
+    const eventName = toCanonicalEvent(s.eventName || summary.eventName);
+    if (!eventName) continue;
+    if (s.testEventCode && String(s.eventId || '').startsWith('test-')) continue;
+    const contentIds = Array.isArray(summary.contentIds)
+      ? summary.contentIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+      : Array.isArray(summary.content_ids)
+        ? summary.content_ids.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+        : [];
+    const sanitized = sanitizeTrackingEvent(
+      {
+        eventId: s.eventId || s.orderId || s.id,
+        platform: 'meta',
+        eventName,
+        timestamp: s.sentAt || s.timestamp,
+        visitorId: 'anon_capi_log',
+        device: 'desktop',
+        source: 'Direct',
+        sourceRaw: 'capi_server',
+        productId: contentIds[0],
+        productIds: contentIds,
+        value: Number(summary.value) || 0,
+        quantity: Number(summary.numItems) || undefined,
+        env,
+        isTest: summary.env === 'test' || Boolean(s.testEventCode),
+      },
+      env
+    );
+    if (sanitized) out.push(sanitized);
+  }
+
+  return out;
 }
 
 /**
@@ -860,11 +996,20 @@ export function resetTrackingAnalyticsForTests(): void {
   }
 }
 
-function eventMatchesProduct(ev: AggregatedTrackingEvent, productId: string): boolean {
-  if (!productId) return false;
-  if (ev.productId === productId) return true;
-  if (ev.productIds?.includes(productId)) return true;
-  if (ev.items?.some((it) => it.id === productId)) return true;
+function eventMatchesProduct(
+  ev: AggregatedTrackingEvent,
+  productId: string,
+  extraMatchedIds?: Set<string>
+): boolean {
+  if (!productId && (!extraMatchedIds || extraMatchedIds.size === 0)) return false;
+  const matchesId = (candidate?: string): boolean => {
+    if (!candidate) return false;
+    if (productId && candidate === productId) return true;
+    return Boolean(extraMatchedIds && extraMatchedIds.has(candidate));
+  };
+  if (matchesId(ev.productId)) return true;
+  if (ev.productIds?.some((id) => matchesId(id))) return true;
+  if (ev.items?.some((it) => matchesId(it.id))) return true;
   return false;
 }
 
@@ -958,7 +1103,18 @@ export function computeTrackingAnalyticsSummary(
   } = options;
 
   const bounds = getPeriodBounds(period, nowMs);
-  const catalogById = new Map(productsCatalog.map((p) => [p.id, p]));
+  const catalogById = new Map<string, NonNullable<AnalyticsSummaryOptions['productsCatalog']>[number]>();
+  for (const p of productsCatalog) {
+    if (p.id) catalogById.set(p.id, p);
+    const skuKey = String(p.sku || '').trim();
+    if (skuKey) catalogById.set(skuKey, p);
+  }
+
+  const targetProductRecord = productId ? catalogById.get(productId) : undefined;
+  const targetProductMatchedIds = new Set<string>();
+  if (productId) targetProductMatchedIds.add(productId);
+  if (targetProductRecord?.id) targetProductMatchedIds.add(targetProductRecord.id);
+  if (targetProductRecord?.sku) targetProductMatchedIds.add(String(targetProductRecord.sku).trim());
 
   // All events for selected platform (strictly platform-only OR excluding rival paid platforms)
   const platformEvents = events.filter((ev) => {
@@ -988,7 +1144,7 @@ export function computeTrackingAnalyticsSummary(
   const scopedEvents = platformEvents.filter((ev) => {
     if (scope === 'website') return true;
     if (scope === 'product') {
-      return productId ? eventMatchesProduct(ev, productId) : false;
+      return productId ? eventMatchesProduct(ev, productId, targetProductMatchedIds) : false;
     }
     if (scope === 'landing_page') {
       return normalizedTargetSlug ? ev.landingPageSlug === normalizedTargetSlug : false;
@@ -1188,9 +1344,10 @@ export function computeTrackingAnalyticsSummary(
     val: number
   ) => {
     if (!pid) return;
-    if (scope === 'product' && productId && pid !== productId) return;
+    if (scope === 'product' && productId && !targetProductMatchedIds.has(pid)) return;
     const catalogItem = catalogById.get(pid);
-    const existing = target.get(pid);
+    const canonicalPid = catalogItem?.id || pid;
+    const existing = target.get(canonicalPid);
     const resolvedName =
       catalogItem?.banglaName || catalogItem?.name || fallbackName || pid;
     const resolvedImage =
@@ -1202,8 +1359,8 @@ export function computeTrackingAnalyticsSummary(
       existing.valueBdt += val;
       if (!existing.image && resolvedImage) existing.image = resolvedImage;
     } else {
-      target.set(pid, {
-        productId: pid,
+      target.set(canonicalPid, {
+        productId: canonicalPid,
         name: resolvedName,
         image: resolvedImage,
         count: 1,

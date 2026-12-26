@@ -456,10 +456,24 @@ function runTests() {
   );
 
   assert.ok(
-    adsOverviewSrc.includes('strictSourceFilter: true'),
-    'AdsPlatformOverviewSection must pass strictSourceFilter: true'
+    adsOverviewSrc.includes('excludeRivalPlatforms: true'),
+    'AdsPlatformOverviewSection must pass excludeRivalPlatforms: true so Overview aggregates Direct + Meta without false zeros'
   );
-  console.log('✓ Test 8: Strict platform-source filtering & preview-referrer exclusion verified');
+  const overviewFb = computeTrackingAnalyticsSummary(mixedWithFb, {
+    platform: 'meta',
+    scope: 'website',
+    period: '7d',
+    nowMs,
+    excludeRivalPlatforms: true,
+  });
+  assert.equal(overviewFb.hasData, true);
+  assert.equal(overviewFb.sources.some((s) => s.key === 'Direct'), true, 'Overview keeps Direct events');
+  assert.equal(
+    overviewFb.sources.some((s) => s.key === 'Google / YouTube' || s.key === 'TikTok'),
+    false,
+    'Overview excludes rival Google/TikTok platforms'
+  );
+  console.log('✓ Test 8: Overview rival-exclusion + strict platform-source filtering & preview-referrer exclusion verified');
 
   console.log('\nALL 8 ANALYTICS & TRACKING DASHBOARD CHECKS PASSED!');
 }

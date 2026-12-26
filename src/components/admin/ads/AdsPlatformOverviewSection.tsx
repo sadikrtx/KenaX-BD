@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Monitor, Package, RefreshCw, Smartphone, Tablet } from 'lucide-react';
 import type { LandingPageRecord, Product } from '../../../types/index.ts';
 import {
+  buildAnalyticsEventsFromMetaLogs,
   computeTrackingAnalyticsSummary,
   fetchServerAnalyticsEvents,
   getStoredAnalyticsEvents,
@@ -10,8 +11,15 @@ import {
   type AggregatedTrackingEvent,
   type AnalyticsPeriod,
   type AnalyticsPlatform,
+  type MetaLogBridgeServerItem,
   type TopProductRow,
 } from '../../../utils/trackingAnalytics.ts';
+import {
+  getRecentEventLogs,
+  PIXEL_EVENT_LOGGED_EVENT,
+  subscribeToEventLogs,
+} from '../../../utils/pixelTracker.ts';
+import { buildBackendApiUrl } from '../../../lib/appEnv.ts';
 import { AdsScopePicker, type AdsScopeSelection } from './AdsScopePicker.tsx';
 import {
   CleanFunnelBars,
@@ -60,6 +68,8 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
     getStoredAnalyticsEvents()
   );
   const [remoteEvents, setRemoteEvents] = useState<AggregatedTrackingEvent[]>([]);
+  const [serverMetaLogs, setServerMetaLogs] = useState<MetaLogBridgeServerItem[]>([]);
+  const [pixelLogTick, setPixelLogTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
@@ -67,13 +77,28 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
     setIsRefreshing(true);
     try {
       setLocalEvents(getStoredAnalyticsEvents());
-      const serverList = await fetchServerAnalyticsEvents();
+      const [serverList, metaLogList] = await Promise.all([
+        fetchServerAnalyticsEvents(),
+        platform === 'meta'
+          ? fetch(buildBackendApiUrl('/api/meta/logs'), { cache: 'no-store' })
+              .then(async (res) => {
+                const ct = String(res.headers.get('content-type') || '').toLowerCase();
+                if (!res.ok || !ct.includes('application/json')) return [];
+                const data = await res.json();
+                return Array.isArray(data?.logs) ? data.logs : Array.isArray(data) ? data : [];
+              })
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
       setRemoteEvents(serverList);
+      if (platform === 'meta') {
+        setServerMetaLogs(metaLogList);
+      }
       setNowTick(Date.now());
     } finally {
       setIsRefreshing(false);
     }
-  }, []);
+  }, [platform]);
 
   useEffect(() => {
     refreshData();
@@ -81,27 +106,47 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
       setLocalEvents(getStoredAnalyticsEvents());
       setNowTick(Date.now());
     });
+    const unsubPixel =
+      platform === 'meta'
+        ? subscribeToEventLogs(() => {
+            setPixelLogTick((t) => t + 1);
+            setNowTick(Date.now());
+          })
+        : () => {};
+    const onPixelEvent = () => {
+      setPixelLogTick((t) => t + 1);
+      setNowTick(Date.now());
+    };
     const onFocus = () => refreshData();
     const onVis = () => {
       if (document.visibilityState === 'visible') refreshData();
     };
     const poll = window.setInterval(refreshData, 30000);
     window.addEventListener('focus', onFocus);
+    window.addEventListener(PIXEL_EVENT_LOGGED_EVENT, onPixelEvent);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       unsub();
+      unsubPixel();
       window.clearInterval(poll);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener(PIXEL_EVENT_LOGGED_EVENT, onPixelEvent);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [refreshData]);
+  }, [platform, refreshData]);
+
+  const metaLogEvents = useMemo(() => {
+    if (platform !== 'meta') return [];
+    void pixelLogTick;
+    return buildAnalyticsEventsFromMetaLogs(getRecentEventLogs(), serverMetaLogs);
+  }, [platform, pixelLogTick, serverMetaLogs]);
 
   const mergedEvents = useMemo(
-    () => mergeAnalyticsEvents(localEvents, remoteEvents),
-    [localEvents, remoteEvents]
+    () => mergeAnalyticsEvents(mergeAnalyticsEvents(localEvents, metaLogEvents), remoteEvents),
+    [localEvents, metaLogEvents, remoteEvents]
   );
 
-  // Strictly isolated to `platform` AND its own traffic source (never mixes Google/TikTok/Direct into Facebook)
+  // Isolated to `platform` (excludes rival paid platforms while aggregating Direct + own platform real events)
   const summary = useMemo(
     () =>
       computeTrackingAnalyticsSummary(mergedEvents, {
@@ -111,7 +156,7 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
         landingPageSlug: scopeSel.landingPageSlug,
         period,
         nowMs: nowTick,
-        strictSourceFilter: true,
+        excludeRivalPlatforms: true,
         productsCatalog: products,
       }),
     [mergedEvents, platform, scopeSel, period, nowTick, products]
@@ -128,7 +173,7 @@ export const AdsPlatformOverviewSection: React.FC<AdsPlatformOverviewSectionProp
       landingPageSlug: scopeSel.landingPageSlug,
       period,
       nowMs: nowTick - shiftMs,
-      strictSourceFilter: true,
+      excludeRivalPlatforms: true,
       productsCatalog: products,
     });
   }, [compareEnabled, mergedEvents, platform, scopeSel, period, nowTick, products]);

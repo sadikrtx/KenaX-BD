@@ -40,6 +40,7 @@ export function sanitizeCart(items: OrderItem[]): OrderItem[] {
       const newQty = existing.quantity + (item.quantity || 1);
       map.set(key, {
         ...existing,
+        ...(item.sku || existing.sku ? { sku: String(item.sku || existing.sku).trim() } : {}),
         quantity: newQty,
         total: newQty * existing.price,
         productImage: item.productImage && !item.productImage.startsWith('media://') ? item.productImage : existing.productImage,
