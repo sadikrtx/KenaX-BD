@@ -36,14 +36,11 @@ export interface MetaServerEventPayload {
 }
 
 const CANONICAL_META_PIXEL_ID = '1860090335274653';
-const DEPRECATED_META_PIXEL_IDS = new Set(['666689477545450']);
 
 function resolveSingleMetaPixelIdServer(rawId?: string | null): string {
   const clean = String(rawId || '').trim();
   if (!clean) return '';
-  if (DEPRECATED_META_PIXEL_IDS.has(clean)) return CANONICAL_META_PIXEL_ID;
-  if (/^\d{10,20}$/.test(clean)) return clean;
-  return '';
+  return CANONICAL_META_PIXEL_ID;
 }
 
 export interface MetaServerEventLog {

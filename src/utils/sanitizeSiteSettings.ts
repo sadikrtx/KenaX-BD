@@ -373,6 +373,41 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     }
   }
 
+  const existingAdv =
+    withAuthorizedIdentity.advertiserSettings && typeof withAuthorizedIdentity.advertiserSettings === 'object'
+      ? withAuthorizedIdentity.advertiserSettings
+      : {};
+  const existingMeta: Record<string, any> =
+    existingAdv.meta && typeof existingAdv.meta === 'object' ? (existingAdv.meta as Record<string, any>) : {};
+  const rawMetaPixelId = String(existingMeta.pixelId || '').trim();
+  const normalizedMetaPixelId =
+    rawMetaPixelId && rawMetaPixelId !== '1860090335274653'
+      ? '1860090335274653'
+      : rawMetaPixelId || '1860090335274653';
+  const existingMetaEvents: Record<string, any> =
+    existingMeta.events && typeof existingMeta.events === 'object'
+      ? (existingMeta.events as Record<string, any>)
+      : {};
+  withAuthorizedIdentity.advertiserSettings = {
+    ...existingAdv,
+    meta: {
+      ...existingMeta,
+      enabled: existingMeta.enabled !== false,
+      pixelId: normalizedMetaPixelId,
+      datasetId: normalizedMetaPixelId,
+      additionalPixelIds: [],
+      events: {
+        pageView: existingMetaEvents.pageView !== false,
+        viewContent: existingMetaEvents.viewContent !== false,
+        addToCart: existingMetaEvents.addToCart !== false,
+        initiateCheckout: existingMetaEvents.initiateCheckout !== false,
+        purchase: existingMetaEvents.purchase !== false,
+        search: existingMetaEvents.search !== false,
+        contact: existingMetaEvents.contact !== false,
+      },
+    },
+  };
+
   withAuthorizedIdentity.homepageSections = resolveHomepageSections(withAuthorizedIdentity);
   withAuthorizedIdentity.midPromoBanners = resolveMidPromoBannersList(withAuthorizedIdentity);
 

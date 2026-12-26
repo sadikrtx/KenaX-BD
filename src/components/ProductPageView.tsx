@@ -611,14 +611,20 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 
     // Immediately ensure viewport is at top smoothly without bottom-to-top scroll animation lag
     window.scrollTo({ top: 0, behavior: 'instant' });
-
-    // Track Meta / TikTok / Google ViewContent
-    if (product && product.id) {
-      try {
-        trackPixelViewContent(product, siteSettings);
-      } catch {}
-    }
   }, [product?.id]);
+
+  // Track Meta / TikTok / Google ViewContent strictly once per product ID (handles late-hydrating siteSettings)
+  const lastTrackedViewContentProductIdRef = useRef<string>('');
+  useEffect(() => {
+    if (!product?.id) return;
+    if (lastTrackedViewContentProductIdRef.current === product.id) return;
+    const metaConfig = siteSettings?.advertiserSettings?.meta;
+    if (!metaConfig) return;
+    lastTrackedViewContentProductIdRef.current = product.id;
+    try {
+      trackPixelViewContent(product, siteSettings);
+    } catch {}
+  }, [product?.id, siteSettings?.advertiserSettings?.meta?.enabled, siteSettings?.advertiserSettings?.meta?.pixelId]);
 
   // PART D: Deferred per-visitor browser-only Recently Viewed read & record (after main content renders, zero DB writes)
   useEffect(() => {

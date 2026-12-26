@@ -16,7 +16,6 @@ declare global {
 
 export const CANONICAL_META_PIXEL_ID = '1860090335274653';
 export const CANONICAL_META_DATASET_NAME = 'KenaX BD Website';
-export const DEPRECATED_META_PIXEL_IDS: ReadonlySet<string> = new Set(['666689477545450']);
 
 const FIRED_PURCHASES_BASE_KEY = 'kenax_meta_purchase_fired_ids';
 const DEDUP_WINDOW_MS = 1500;
@@ -42,15 +41,13 @@ const firedPurchaseIdsMemory = new Set<string>();
 
 /**
  * Resolves a single canonical Meta Pixel ID.
- * - Migrates deprecated ID 666689477545450 -> 1860090335274653.
- * - Never returns a second pixel ID.
+ * - Always enforces the single canonical Pixel ID (1860090335274653) for any non-empty input.
+ * - Never returns a second or retired pixel ID.
  */
 export function resolveSingleMetaPixelId(rawId?: string | null): string {
   const clean = String(rawId || '').trim();
   if (!clean) return '';
-  if (DEPRECATED_META_PIXEL_IDS.has(clean)) return CANONICAL_META_PIXEL_ID;
-  if (/^\d{10,20}$/.test(clean)) return clean;
-  return '';
+  return CANONICAL_META_PIXEL_ID;
 }
 
 export function resolveMetaEnvironment(hostname?: string): { env: AppEnv; isTest: boolean } {
@@ -153,27 +150,87 @@ export interface TrackedEventLog {
   errorMessage?: string;
 }
 
-// In-memory circular event buffer (up to 120 events)
+// In-memory circular event buffer (up to 120 events) synced across tabs via env-namespaced localStorage
 const EVENT_LOGS_CACHE_KEY = 'kenax_pixel_event_logs';
+export const PIXEL_EVENT_LOGGED_EVENT = 'kenax:pixel-event-logged';
 let eventLogs: TrackedEventLog[] = [];
 const eventListeners: Array<(events: TrackedEventLog[]) => void> = [];
+let hasAttachedEventLogStorageListener = false;
 
-// Load cached event logs from localStorage
-try {
-  const cached = localStorage.getItem(EVENT_LOGS_CACHE_KEY);
-  if (cached) {
-    eventLogs = JSON.parse(cached);
-  }
-} catch {}
+function getEventLogsStorageKey(): string {
+  const { env } = resolveMetaEnvironment();
+  return getEnvStorageKey(EVENT_LOGS_CACHE_KEY, env);
+}
 
-function notifyListeners() {
+function readEventLogsFromStorage(): TrackedEventLog[] | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    localStorage.setItem(EVENT_LOGS_CACHE_KEY, JSON.stringify(eventLogs.slice(0, 100)));
+    const namespacedKey = getEventLogsStorageKey();
+    const rawNamespaced = window.localStorage.getItem(namespacedKey);
+    if (rawNamespaced) {
+      const parsed = JSON.parse(rawNamespaced);
+      if (Array.isArray(parsed)) return parsed;
+    }
+    // One-way compatibility read from legacy unprefixed key if namespaced key is empty
+    const rawLegacy = window.localStorage.getItem(EVENT_LOGS_CACHE_KEY);
+    if (rawLegacy) {
+      const parsedLegacy = JSON.parse(rawLegacy);
+      if (Array.isArray(parsedLegacy)) return parsedLegacy;
+    }
   } catch {}
-  eventListeners.forEach((fn) => fn([...eventLogs]));
+  return null;
+}
+
+function syncEventLogsFromStorage(): void {
+  const stored = readEventLogsFromStorage();
+  if (stored) {
+    eventLogs = stored.slice(0, 120);
+  }
+}
+
+function ensureEventLogStorageListener(): void {
+  if (hasAttachedEventLogStorageListener) return;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  hasAttachedEventLogStorageListener = true;
+  window.addEventListener('storage', (event: StorageEvent) => {
+    const namespacedKey = getEventLogsStorageKey();
+    if (event.key !== null && event.key !== namespacedKey && event.key !== EVENT_LOGS_CACHE_KEY) {
+      return;
+    }
+    syncEventLogsFromStorage();
+    const snapshot = [...eventLogs];
+    eventListeners.forEach((fn) => fn(snapshot));
+  });
+}
+
+// Initial hydrate
+syncEventLogsFromStorage();
+ensureEventLogStorageListener();
+
+function notifyListeners(latestLog?: TrackedEventLog) {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const namespacedKey = getEventLogsStorageKey();
+      window.localStorage.setItem(namespacedKey, JSON.stringify(eventLogs.slice(0, 100)));
+    } catch {}
+  }
+  const snapshot = [...eventLogs];
+  eventListeners.forEach((fn) => fn(snapshot));
+  if (
+    latestLog &&
+    typeof window !== 'undefined' &&
+    typeof window.dispatchEvent === 'function' &&
+    typeof CustomEvent === 'function'
+  ) {
+    try {
+      window.dispatchEvent(new CustomEvent(PIXEL_EVENT_LOGGED_EVENT, { detail: latestLog }));
+    } catch {}
+  }
 }
 
 export function subscribeToEventLogs(listener: (events: TrackedEventLog[]) => void) {
+  ensureEventLogStorageListener();
+  syncEventLogsFromStorage();
   eventListeners.push(listener);
   listener([...eventLogs]);
   return () => {
@@ -184,21 +241,27 @@ export function subscribeToEventLogs(listener: (events: TrackedEventLog[]) => vo
 
 export function clearEventLogs() {
   eventLogs = [];
-  try {
-    localStorage.removeItem(EVENT_LOGS_CACHE_KEY);
-  } catch {}
-  notifyListeners();
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(getEventLogsStorageKey());
+      window.localStorage.removeItem(EVENT_LOGS_CACHE_KEY);
+    } catch {}
+  }
+  const snapshot = [...eventLogs];
+  eventListeners.forEach((fn) => fn(snapshot));
 }
 
 export function getRecentEventLogs(): TrackedEventLog[] {
+  syncEventLogsFromStorage();
   return [...eventLogs];
 }
 
 function addEventLog(log: TrackedEventLog) {
+  syncEventLogsFromStorage();
   let enrichedPayload = log.payload || {};
   try {
-    if (typeof window !== 'undefined' && !enrichedPayload.utm_campaign) {
-      const storedLast = localStorage.getItem('kenax_attribution_last_touch');
+    if (typeof window !== 'undefined' && window.localStorage && !enrichedPayload.utm_campaign) {
+      const storedLast = window.localStorage.getItem('kenax_attribution_last_touch');
       if (storedLast) {
         const parsed = JSON.parse(storedLast);
         if (parsed && typeof parsed === 'object') {
@@ -217,8 +280,13 @@ function addEventLog(log: TrackedEventLog) {
       }
     }
   } catch {}
-  eventLogs = [{ ...log, payload: enrichedPayload }, ...eventLogs.slice(0, 119)];
-  notifyListeners();
+  const entry: TrackedEventLog = {
+    ...log,
+    timestamp: log.timestamp || new Date().toISOString(),
+    payload: enrichedPayload,
+  };
+  eventLogs = [entry, ...eventLogs.slice(0, 119)];
+  notifyListeners(entry);
 }
 
 /**
@@ -295,6 +363,68 @@ async function parseTrackingJsonSafe(response: Response): Promise<any | null> {
   }
 }
 
+function injectMetaPixelBootstrap(pixelId: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const alreadyInitedId =
+    window.__kenaxMetaPixelInitializedId || (isMetaInitialized ? currentActivePixelId : '');
+  if (alreadyInitedId && typeof window.fbq === 'function') {
+    return true;
+  }
+
+  currentActivePixelId = pixelId;
+  isMetaInitialized = true;
+  window.__kenaxMetaPixelInitializedId = pixelId;
+
+  try {
+    if (typeof window.fbq !== 'function') {
+      /* eslint-disable */
+      (function (f: any, b: any, e: any, v: any, n?: any, t?: any, s?: any) {
+        if (f.fbq) return;
+        n = f.fbq = function () {
+          n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
+        };
+        if (!f._fbq) f._fbq = n;
+        n.push = n;
+        n.loaded = !0;
+        n.version = '2.0';
+        n.queue = [];
+        if (b && typeof b.createElement === 'function') {
+          t = b.createElement(e);
+          t.async = !0;
+          t.src = v;
+          s = b.getElementsByTagName ? b.getElementsByTagName(e)[0] : null;
+          if (s && s.parentNode) {
+            s.parentNode.insertBefore(t, s);
+          } else if (b.head && typeof b.head.appendChild === 'function') {
+            b.head.appendChild(t);
+          }
+        }
+      })(window, typeof document !== 'undefined' ? document : null, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
+      /* eslint-enable */
+    }
+
+    if (typeof window.fbq === 'function') {
+      window.fbq('init', pixelId);
+      return true;
+    }
+  } catch (err) {
+    console.warn('[Meta Pixel Init Error]', err);
+  }
+  return false;
+}
+
+/**
+ * Synchronously guarantees Meta Pixel (single canonical ID 1860090335274653) is stubbed and
+ * initialized before any track call, eliminating child-before-parent React effect races.
+ */
+export function ensureMetaPixelInitialized(settings?: SiteSettings | null): boolean {
+  if (typeof window === 'undefined') return false;
+  const adv = settings?.advertiserSettings;
+  const pixelId = adv?.meta?.enabled ? resolveSingleMetaPixelId(adv.meta.pixelId) : '';
+  if (!pixelId) return false;
+  return injectMetaPixelBootstrap(pixelId);
+}
+
 /**
  * Initialize all tracking scripts (Meta Pixel, TikTok Pixel, Google Ads / GA4 / GTM, and Custom Scripts)
  */
@@ -304,47 +434,7 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
   if (!adv) return;
 
   // 1. Meta Pixel Script Injection (SINGLE PIXEL RULE — strictly one Pixel ID, never additionalPixelIds)
-  const meta = adv.meta;
-  const pixelId = meta?.enabled ? resolveSingleMetaPixelId(meta.pixelId) : '';
-  if (pixelId) {
-    const alreadyInitedId = window.__kenaxMetaPixelInitializedId || (isMetaInitialized ? currentActivePixelId : '');
-    if (!alreadyInitedId) {
-      currentActivePixelId = pixelId;
-      isMetaInitialized = true;
-      window.__kenaxMetaPixelInitializedId = pixelId;
-
-      try {
-        if (!window.fbq) {
-          /* eslint-disable */
-          (function (f: any, b: any, e: any, v: any, n?: any, t?: any, s?: any) {
-            if (f.fbq) return;
-            n = f.fbq = function () {
-              n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
-            };
-            if (!f._fbq) f._fbq = n;
-            n.push = n;
-            n.loaded = !0;
-            n.version = '2.0';
-            n.queue = [];
-            t = b.createElement(e);
-            t.async = !0;
-            t.src = v;
-            s = b.getElementsByTagName(e)[0];
-            if (s && s.parentNode) {
-              s.parentNode.insertBefore(t, s);
-            } else if (b.head) {
-              b.head.appendChild(t);
-            }
-          })(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
-          /* eslint-enable */
-        }
-
-        window.fbq('init', pixelId);
-      } catch (err) {
-        console.warn('[Meta Pixel Init Error]', err);
-      }
-    }
-  }
+  ensureMetaPixelInitialized(settings);
 
   // 2. TikTok Pixel Script Injection
   const tiktok = adv.tiktok;
@@ -619,9 +709,9 @@ export async function trackPixelPageView(
     const isDuplicatePageView =
       normalizedUrl === lastMetaPageViewUrl &&
       (nowMs - lastMetaPageViewAt < DEDUP_WINDOW_MS || Boolean(lastMetaPageViewAt));
-    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    if (hasFbq && !isDuplicatePageView) {
+    if (!isDuplicatePageView) {
+      ensureMetaPixelInitialized(settings);
       lastMetaPageViewUrl = normalizedUrl;
       lastMetaPageViewAt = nowMs;
 
@@ -631,7 +721,9 @@ export async function trackPixelPageView(
       if (testEventCode) pvOptions.test_event_code = testEventCode;
 
       try {
-        window.fbq('track', 'PageView', {}, pvOptions);
+        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
+          window.fbq('track', 'PageView', {}, pvOptions);
+        }
       } catch {}
 
       dispatchServerCAPI('PageView', eventId, { page_title: pageTitle, url }, {}, settings).catch(() => {});
@@ -733,9 +825,9 @@ export async function trackPixelViewContent(
     const nowMs = Date.now();
     const vcKey = String(product.id || '').trim();
     const isDupVc = vcKey && vcKey === lastMetaViewContentKey && nowMs - lastMetaViewContentAt < DEDUP_WINDOW_MS;
-    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    if (hasFbq && !isDupVc) {
+    if (!isDupVc) {
+      ensureMetaPixelInitialized(settings);
       lastMetaViewContentKey = vcKey;
       lastMetaViewContentAt = nowMs;
 
@@ -745,7 +837,9 @@ export async function trackPixelViewContent(
       if (testEventCode) vcOptions.test_event_code = testEventCode;
 
       try {
-        window.fbq('track', 'ViewContent', metaPayload, vcOptions);
+        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
+          window.fbq('track', 'ViewContent', metaPayload, vcOptions);
+        }
       } catch {}
 
       dispatchServerCAPI('ViewContent', eventId, metaPayload, {}, settings).catch(() => {});
@@ -875,36 +969,36 @@ export async function trackPixelAddToCart(
 
   // Meta Pixel (Browser)
   if (isMetaPixelReady(adv) && adv?.meta?.events?.addToCart !== false) {
-    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
-    if (hasFbq) {
-      const { isTest } = resolveMetaEnvironment();
-      const testEventCode = resolveEffectiveMetaTestCode(adv);
-      const atcOptions: Record<string, any> = { eventID: eventId };
-      if (testEventCode) atcOptions.test_event_code = testEventCode;
+    ensureMetaPixelInitialized(settings);
+    const { isTest } = resolveMetaEnvironment();
+    const testEventCode = resolveEffectiveMetaTestCode(adv);
+    const atcOptions: Record<string, any> = { eventID: eventId };
+    if (testEventCode) atcOptions.test_event_code = testEventCode;
 
-      try {
+    try {
+      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
         window.fbq('track', 'AddToCart', metaPayload, atcOptions);
-      } catch {}
+      }
+    } catch {}
 
-      dispatchServerCAPI('AddToCart', eventId, metaPayload, {}, settings).catch(() => {});
+    dispatchServerCAPI('AddToCart', eventId, metaPayload, {}, settings).catch(() => {});
 
-      addEventLog({
-        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        eventName: 'AddToCart',
-        platform: 'meta',
-        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
-        timestamp: nowIso,
-        payload: {
-          ...metaPayload,
-          env: isTest ? 'test' : 'production',
-          ...(testEventCode ? { test_event_code: testEventCode } : {}),
-        },
-        status: 'sent',
-        eventId,
-        deduplicated: true,
-        capiStatus: 'skipped',
-      });
-    }
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'AddToCart',
+      platform: 'meta',
+      channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: {
+        ...metaPayload,
+        env: isTest ? 'test' : 'production',
+        ...(testEventCode ? { test_event_code: testEventCode } : {}),
+      },
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // TikTok Pixel
@@ -1008,9 +1102,9 @@ export async function trackPixelInitiateCheckout(
     const icKey = `${contentIds.join(',')}:${Number(totalAmount) || 0}`;
     const isDupIc =
       icKey === lastMetaInitiateCheckoutKey && nowMs - lastMetaInitiateCheckoutAt < DEDUP_WINDOW_MS;
-    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    if (hasFbq && !isDupIc) {
+    if (!isDupIc) {
+      ensureMetaPixelInitialized(settings);
       lastMetaInitiateCheckoutKey = icKey;
       lastMetaInitiateCheckoutAt = nowMs;
 
@@ -1020,7 +1114,9 @@ export async function trackPixelInitiateCheckout(
       if (testEventCode) icOptions.test_event_code = testEventCode;
 
       try {
-        window.fbq('track', 'InitiateCheckout', metaPayload, icOptions);
+        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
+          window.fbq('track', 'InitiateCheckout', metaPayload, icOptions);
+        }
       } catch {}
 
       dispatchServerCAPI('InitiateCheckout', eventId, metaPayload, {}, settings).catch(() => {});
@@ -1178,38 +1274,38 @@ export async function trackPixelPurchase(
     adv?.meta?.events?.purchase !== false &&
     !hasMetaPurchaseFired(orderId)
   ) {
-    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
-    if (hasFbq) {
-      markMetaPurchaseFired(orderId);
-      const { isTest } = resolveMetaEnvironment();
-      const testEventCode = resolveEffectiveMetaTestCode(adv);
-      const pOptions: Record<string, any> = { eventID: eventId };
-      if (testEventCode) pOptions.test_event_code = testEventCode;
+    ensureMetaPixelInitialized(settings);
+    markMetaPurchaseFired(orderId);
+    const { isTest } = resolveMetaEnvironment();
+    const testEventCode = resolveEffectiveMetaTestCode(adv);
+    const pOptions: Record<string, any> = { eventID: eventId };
+    if (testEventCode) pOptions.test_event_code = testEventCode;
 
-      try {
+    try {
+      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
         window.fbq('track', 'Purchase', metaPayload, pOptions);
-      } catch (e) {
-        console.warn('[Meta Pixel Purchase Error]', e);
       }
-      dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings).catch(() => {});
-
-      addEventLog({
-        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        eventName: 'Purchase',
-        platform: 'meta',
-        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI (Deduplicated)',
-        timestamp: nowIso,
-        payload: {
-          ...safeLogPayload,
-          env: isTest ? 'test' : 'production',
-          ...(testEventCode ? { test_event_code: testEventCode } : {}),
-        },
-        status: 'sent',
-        eventId,
-        deduplicated: true,
-        capiStatus: 'skipped',
-      });
+    } catch (e) {
+      console.warn('[Meta Pixel Purchase Error]', e);
     }
+    dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings).catch(() => {});
+
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'Purchase',
+      platform: 'meta',
+      channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI (Deduplicated)',
+      timestamp: nowIso,
+      payload: {
+        ...safeLogPayload,
+        env: isTest ? 'test' : 'production',
+        ...(testEventCode ? { test_event_code: testEventCode } : {}),
+      },
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+      capiStatus: 'skipped',
+    });
   }
 
   // TikTok Pixel
@@ -1297,9 +1393,9 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
     const nowMs = Date.now();
     const searchKey = query.trim().toLowerCase();
     const isDupSearch = searchKey === lastMetaSearchKey && nowMs - lastMetaSearchAt < DEDUP_WINDOW_MS;
-    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
 
-    if (hasFbq && !isDupSearch) {
+    if (!isDupSearch) {
+      ensureMetaPixelInitialized(settings);
       lastMetaSearchKey = searchKey;
       lastMetaSearchAt = nowMs;
 
@@ -1309,7 +1405,9 @@ export async function trackPixelSearch(query: string, resultsCount: number = 0, 
       if (testEventCode) sOptions.test_event_code = testEventCode;
 
       try {
-        window.fbq('track', 'Search', { search_string: query.trim() }, sOptions);
+        if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
+          window.fbq('track', 'Search', { search_string: query.trim() }, sOptions);
+        }
       } catch {}
 
       dispatchServerCAPI('Search', eventId, { search_string: query.trim(), resultsCount }, {}, settings).catch(() => {});
@@ -1390,9 +1488,15 @@ export async function trackPixelCompleteRegistration(
   };
 
   if (isMetaPixelReady(adv)) {
+    ensureMetaPixelInitialized(settings);
+    const { isTest } = resolveMetaEnvironment();
+    const testEventCode = resolveEffectiveMetaTestCode(adv);
+    const regOptions: Record<string, any> = { eventID: eventId };
+    if (testEventCode) regOptions.test_event_code = testEventCode;
+
     try {
-      if (window.fbq) {
-        window.fbq('track', 'CompleteRegistration', customData, { eventID: eventId });
+      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
+        window.fbq('track', 'CompleteRegistration', customData, regOptions);
       }
     } catch {}
 
@@ -1400,15 +1504,19 @@ export async function trackPixelCompleteRegistration(
       phone: customer?.phone,
       email: customer?.email,
       name: customer?.name,
-    }).catch(() => {});
+    }, settings).catch(() => {});
 
     addEventLog({
       id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       eventName: 'CompleteRegistration',
       platform: 'meta',
-      channel: 'Meta Pixel + CAPI',
+      channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
       timestamp: nowIso,
-      payload: customData,
+      payload: {
+        ...customData,
+        env: isTest ? 'test' : 'production',
+        ...(testEventCode ? { test_event_code: testEventCode } : {}),
+      },
       status: 'sent',
       eventId,
       deduplicated: true,
@@ -1470,35 +1578,35 @@ export async function trackPixelContact(
   const customData = { channel, details };
 
   if (isMetaPixelReady(adv) && adv?.meta?.events?.contact !== false) {
-    const hasFbq = typeof window !== 'undefined' && typeof window.fbq === 'function';
-    if (hasFbq) {
-      const { isTest } = resolveMetaEnvironment();
-      const testEventCode = resolveEffectiveMetaTestCode(adv);
-      const cOptions: Record<string, any> = { eventID: eventId };
-      if (testEventCode) cOptions.test_event_code = testEventCode;
+    ensureMetaPixelInitialized(settings);
+    const { isTest } = resolveMetaEnvironment();
+    const testEventCode = resolveEffectiveMetaTestCode(adv);
+    const cOptions: Record<string, any> = { eventID: eventId };
+    if (testEventCode) cOptions.test_event_code = testEventCode;
 
-      try {
+    try {
+      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
         window.fbq('track', 'Contact', customData, cOptions);
-      } catch {}
+      }
+    } catch {}
 
-      dispatchServerCAPI('Contact', eventId, customData, {}, settings).catch(() => {});
+    dispatchServerCAPI('Contact', eventId, customData, {}, settings).catch(() => {});
 
-      addEventLog({
-        id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        eventName: 'Contact',
-        platform: 'meta',
-        channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
-        timestamp: nowIso,
-        payload: {
-          ...customData,
-          env: isTest ? 'test' : 'production',
-          ...(testEventCode ? { test_event_code: testEventCode } : {}),
-        },
-        status: 'sent',
-        eventId,
-        deduplicated: true,
-      });
-    }
+    addEventLog({
+      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      eventName: 'Contact',
+      platform: 'meta',
+      channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
+      timestamp: nowIso,
+      payload: {
+        ...customData,
+        env: isTest ? 'test' : 'production',
+        ...(testEventCode ? { test_event_code: testEventCode } : {}),
+      },
+      status: 'sent',
+      eventId,
+      deduplicated: true,
+    });
   }
 
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.contact !== false) {
@@ -1553,9 +1661,13 @@ export async function sendManualTestEvent(
   const adv = settings?.advertiserSettings;
 
   // Browser Pixel
-  if (window.fbq) {
+  ensureMetaPixelInitialized(settings);
+  if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
     try {
-      window.fbq('track', eventName, customPayload, { eventID: eventId });
+      const testEventCode = resolveEffectiveMetaTestCode(adv);
+      const opts: Record<string, any> = { eventID: eventId };
+      if (testEventCode) opts.test_event_code = testEventCode;
+      window.fbq('track', eventName, customPayload, opts);
     } catch (e) {}
   }
 

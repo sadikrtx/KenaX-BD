@@ -331,20 +331,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [itemsList, setItemsList] = useState<OrderItem[]>(() => cartItems.map(enrichOrderItem));
 
   const prevIsOpenRef = useRef(false);
+  const checkoutTrackedForOpenRef = useRef(false);
 
   // Initialize itemsList ONLY when the checkout modal transitions from closed to open
   useEffect(() => {
-    if (isOpen && !prevIsOpenRef.current) {
+    if (!isOpen) {
+      checkoutTrackedForOpenRef.current = false;
+      prevIsOpenRef.current = false;
+      return;
+    }
+
+    const initial = cartItems.map(enrichOrderItem);
+    if (!prevIsOpenRef.current) {
       lockedGatewayNumbersRef.current = {};
       lockedPayverifySyncedAtRef.current = undefined;
       setPayverifyVerifiedResult(null);
       setPayverifyCheckoutOpen(false);
       setPayverifyCheckoutSession(null);
-
-      const initial = cartItems.map(enrichOrderItem);
       setItemsList(initial);
+    }
 
-      // Track Meta / Google / TikTok InitiateCheckout on checkout opening
+    // Track Meta / Google / TikTok InitiateCheckout once per checkout open when cart has items
+    if (!checkoutTrackedForOpenRef.current && initial.length > 0 && siteSettings?.advertiserSettings?.meta) {
+      checkoutTrackedForOpenRef.current = true;
       try {
         const checkoutTotal = initial.reduce((sum, item) => sum + item.price * item.quantity, 0);
         trackPixelInitiateCheckout(
@@ -360,7 +369,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       } catch (e) {}
     }
     prevIsOpenRef.current = isOpen;
-  }, [isOpen, cartItems, products]);
+  }, [isOpen, cartItems, products, siteSettings?.advertiserSettings?.meta?.enabled, siteSettings?.advertiserSettings?.meta?.pixelId]);
 
   // Non-destructive enricher for product images while modal is open
   useEffect(() => {

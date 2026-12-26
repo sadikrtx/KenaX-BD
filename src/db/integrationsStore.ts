@@ -1218,7 +1218,7 @@ export class IntegrationsStore {
             lastActivityAt: null,
             lastActivitySummary: null,
             publicConfig: {
-              pixelId: String(metaSet.pixelId).trim() === '666689477545450' ? '1860090335274653' : String(metaSet.pixelId).trim(),
+              pixelId: '1860090335274653',
               testEventCode: metaSet.testEventCode || '',
             },
             secretMeta: meta,
@@ -1582,7 +1582,7 @@ export class IntegrationsStore {
             lastActivityAt: null,
             lastActivitySummary: null,
             publicConfig: {
-              pixelId: String(metaSet.pixelId).trim() === '666689477545450' ? '1860090335274653' : String(metaSet.pixelId).trim(),
+              pixelId: '1860090335274653',
               testEventCode: metaSet.testEventCode || '',
             },
             secretMeta: {},

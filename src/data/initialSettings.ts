@@ -509,6 +509,32 @@ export const INITIAL_WEBSITE_SETTINGS: WebsiteSettings = {
   autoUpdateOrderStatusFromWebhook: true,
   fraudAlertThresholdPercent: 70,
   advanceDeliveryFeeAmount: 120,
+  advertiserSettings: {
+    meta: {
+      enabled: true,
+      pixelId: '1860090335274653',
+      datasetId: '1860090335274653',
+      additionalPixelIds: [],
+      testEventCode: '',
+      enableAdvancedMatching: true,
+      catalogFeedEnabled: true,
+      catalogUpdateFrequency: 'hourly',
+      catalogBrandFallback: 'KenaX BD',
+      apiVersion: 'v20.0',
+      hasCapiToken: false,
+      capiTokenLast4: '',
+      status: 'connected',
+      events: {
+        pageView: true,
+        viewContent: true,
+        addToCart: true,
+        initiateCheckout: true,
+        purchase: true,
+        search: true,
+        contact: true,
+      },
+    },
+  },
 };
 
 export const INITIAL_DELIVERY_ZONES: DeliveryZone[] = [

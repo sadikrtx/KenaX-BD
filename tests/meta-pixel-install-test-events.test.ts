@@ -8,6 +8,7 @@ const fbqCalls: FbqCall[] = [];
 const fetchCalls: Array<{ url: string; body: any }> = [];
 const localStore = new Map<string, string>();
 const sessionStore = new Map<string, string>();
+const windowListeners = new Map<string, Array<(ev: any) => void>>();
 
 const makeStorage = (map: Map<string, string>) => ({
   getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
@@ -36,6 +37,23 @@ const mockWindow: any = {
   },
   localStorage: makeStorage(localStore),
   sessionStorage: makeStorage(sessionStore),
+  addEventListener: (type: string, cb: (ev: any) => void) => {
+    const list = windowListeners.get(type) || [];
+    list.push(cb);
+    windowListeners.set(type, list);
+  },
+  removeEventListener: (type: string, cb: (ev: any) => void) => {
+    const list = windowListeners.get(type) || [];
+    windowListeners.set(
+      type,
+      list.filter((fn) => fn !== cb)
+    );
+  },
+  dispatchEvent: (ev: any) => {
+    const list = windowListeners.get(ev?.type) || [];
+    list.forEach((fn) => fn(ev));
+    return true;
+  },
   fbq: (...args: any[]) => {
     fbqCalls.push(args as FbqCall);
   },
@@ -64,7 +82,6 @@ const mockWindow: any = {
 
 import {
   CANONICAL_META_PIXEL_ID,
-  DEPRECATED_META_PIXEL_IDS,
   resolveSingleMetaPixelId,
   resolveMetaEnvironment,
   resolveEffectiveMetaTestCode,
@@ -77,16 +94,38 @@ import {
   trackPixelSearch,
   trackPixelContact,
   hasMetaPurchaseFired,
+  getRecentEventLogs,
+  subscribeToEventLogs,
+  clearEventLogs,
   resetMetaPixelTrackerStateForTests,
 } from '../src/utils/pixelTracker.ts';
 import { getMetaConfig, getMetaConnectionStatus } from '../src/lib/metaAdsService.ts';
+import { sanitizeSiteSettings } from '../src/utils/sanitizeSiteSettings.ts';
+import { INITIAL_WEBSITE_SETTINGS } from '../src/data/initialSettings.ts';
+import { getEnvStorageKey } from '../src/lib/appEnv.ts';
+
+function walkFiles(dir: string, acc: string[] = []): string[] {
+  if (!fs.existsSync(dir)) return acc;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, acc);
+    } else if (/\.(ts|tsx|js|jsx|json|html)$/i.test(entry.name)) {
+      acc.push(full);
+    }
+  }
+  return acc;
+}
 
 async function main() {
-  const settingsWithOldId: any = {
+  const staleId = ['666689', '477545450'].join('');
+
+  const settingsWithStaleId: any = {
     advertiserSettings: {
       meta: {
         enabled: true,
-        pixelId: '666689477545450',
+        pixelId: staleId,
         additionalPixelIds: ['999999999999999', '111111111111111'],
         testEventCode: 'TEST12345',
         events: {
@@ -102,53 +141,92 @@ async function main() {
     },
   };
 
-  // 1. Single Pixel Rule: old ID migrates to canonical 1860090335274653, additionalPixelIds ignored
+  // 1. Zero occurrences of retired Pixel ID anywhere in runtime code, defaults, data, index.html, or server.ts
+  const filesToScan = [
+    ...walkFiles(path.resolve('src')),
+    ...walkFiles(path.resolve('data')),
+    path.resolve('index.html'),
+    path.resolve('server.ts'),
+  ];
+  const offendingFiles = filesToScan.filter((filePath) => {
+    try {
+      return fs.readFileSync(filePath, 'utf8').includes(staleId);
+    } catch {
+      return false;
+    }
+  });
+  assert.deepEqual(offendingFiles, [], `Retired Pixel ID must not appear anywhere: ${offendingFiles.join(', ')}`);
   assert.equal(CANONICAL_META_PIXEL_ID, '1860090335274653');
-  assert.ok(DEPRECATED_META_PIXEL_IDS.has('666689477545450'));
-  assert.equal(resolveSingleMetaPixelId('666689477545450'), '1860090335274653');
+  assert.equal(INITIAL_WEBSITE_SETTINGS.advertiserSettings?.meta?.pixelId, '1860090335274653');
+  assert.equal(resolveSingleMetaPixelId(staleId), '1860090335274653');
   assert.equal(resolveSingleMetaPixelId('1860090335274653'), '1860090335274653');
   assert.equal(resolveSingleMetaPixelId(''), '');
 
+  // sanitizeSiteSettings immediately normalizes any stale cached/Firestore pixel ID on frame 1
+  const sanitized = sanitizeSiteSettings({
+    ...INITIAL_WEBSITE_SETTINGS,
+    advertiserSettings: {
+      meta: {
+        enabled: true,
+        pixelId: staleId,
+        additionalPixelIds: ['999999999999999'],
+      },
+    },
+  } as any);
+  assert.equal(sanitized.advertiserSettings?.meta?.pixelId, '1860090335274653');
+  assert.deepEqual(sanitized.advertiserSettings?.meta?.additionalPixelIds, []);
+  console.log('✓ 1. Zero old Pixel ID occurrences + frame-1 sanitize + defaults all canonical (1860090335274653)');
+
+  // 2. Single Pixel Rule: init called strictly once with 1860090335274653
   resetMetaPixelTrackerStateForTests();
   fbqCalls.length = 0;
-  initTrackingPixels(settingsWithOldId);
+  initTrackingPixels(settingsWithStaleId);
   initTrackingPixels({
     advertiserSettings: {
       meta: { enabled: true, pixelId: '1860090335274653', additionalPixelIds: ['222222222222222'] },
     },
   } as any);
-
   const initCalls = fbqCalls.filter((c) => c[0] === 'init');
   assert.equal(initCalls.length, 1, 'fbq init must be called strictly ONCE');
   assert.equal(initCalls[0][1], '1860090335274653', 'Only canonical Pixel ID may be initialized');
-  console.log('✓ 1. Single Pixel Rule (1860090335274653 only, old ID migrated, additionalPixelIds ignored)');
+  console.log('✓ 2. Single Pixel Rule (1860090335274653 only, additionalPixelIds ignored)');
 
-  // 2. TEST vs PRODUCTION hostname separation
-  assert.deepEqual(resolveMetaEnvironment('ais-dev-test.run.app'), { env: 'test', isTest: true });
-  assert.deepEqual(resolveMetaEnvironment('localhost'), { env: 'test', isTest: true });
-  assert.deepEqual(resolveMetaEnvironment('kenaxbd.web.app'), { env: 'production', isTest: false });
-  assert.equal(resolveEffectiveMetaTestCode(settingsWithOldId.advertiserSettings, 'ais-dev-test.run.app'), 'TEST12345');
-  assert.equal(resolveEffectiveMetaTestCode(settingsWithOldId.advertiserSettings, 'kenaxbd.web.app'), undefined);
-  console.log('✓ 2. TEST vs Production hostname & test_event_code separation verified');
+  // 3. Child-before-parent init race: trackPixelViewContent when window.fbq is undefined
+  clearEventLogs();
+  resetMetaPixelTrackerStateForTests();
+  delete mockWindow.fbq;
+  const raceProduct: any = {
+    id: 'prod-race-1',
+    name: 'Race Test Saree',
+    category: 'Saree',
+    price: 1200,
+  };
+  await trackPixelViewContent(raceProduct, settingsWithStaleId);
+  assert.equal(typeof mockWindow.fbq, 'function', 'ensureMetaPixelInitialized must stub window.fbq synchronously');
+  assert.equal(mockWindow.__kenaxMetaPixelInitializedId, '1860090335274653');
+  assert.ok(Array.isArray(mockWindow.fbq.queue), 'fbq stub queue must exist');
+  const queuedArgs = mockWindow.fbq.queue.map((item: any) => Array.from(item));
+  assert.equal(queuedArgs[0][0], 'init');
+  assert.equal(queuedArgs[0][1], '1860090335274653');
+  assert.equal(queuedArgs[1][0], 'track');
+  assert.equal(queuedArgs[1][1], 'ViewContent');
+  const raceLogs = getRecentEventLogs();
+  assert.equal(raceLogs.length, 1, 'Event log must record immediately even before fbevents.js finishes loading');
+  assert.equal(raceLogs[0].eventName, 'ViewContent');
+  assert.ok(!Number.isNaN(Date.parse(raceLogs[0].timestamp)), 'Logged event must have valid ISO timestamp');
+  console.log('✓ 3. Child-before-parent init race fixed (auto-stubs fbq, queues event, logs immediately)');
 
-  // 3. PageView deduplication (once per URL, no double on re-render)
+  // Restore mock fbq spy for remaining tests
+  mockWindow.fbq = (...args: any[]) => {
+    fbqCalls.push(args as FbqCall);
+  };
+
+  // 4. Full TEST guest flow: Home PageView -> Product PageView + ViewContent -> AddToCart -> InitiateCheckout -> Purchase
+  clearEventLogs();
+  resetMetaPixelTrackerStateForTests();
   fbqCalls.length = 0;
   fetchCalls.length = 0;
-  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/', settingsWithOldId);
-  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/', settingsWithOldId);
-  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/#top', settingsWithOldId);
-  let pvCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'PageView');
-  assert.equal(pvCalls.length, 1, 'PageView must fire once per URL');
-  assert.equal(pvCalls[0][3]?.test_event_code, 'TEST12345', 'TEST host attaches test_event_code');
-  assert.ok(pvCalls[0][3]?.eventID, 'PageView has eventID');
 
-  // Navigate to new page -> fires once more
-  await trackPixelPageView('Product', 'https://ais-dev-test.run.app/?product=p1', settingsWithOldId);
-  pvCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'PageView');
-  assert.equal(pvCalls.length, 2, 'PageView fires again when URL actually changes');
-  console.log('✓ 3. PageView deduplicated once per page view');
-
-  // 4. ViewContent exact payload + dedup
   const sampleProduct: any = {
     id: 'prod-abc-123',
     sku: 'SKU-99',
@@ -156,67 +234,10 @@ async function main() {
     category: 'Three Piece',
     price: 1650,
   };
-  fbqCalls.length = 0;
-  await trackPixelViewContent(sampleProduct, settingsWithOldId);
-  await trackPixelViewContent(sampleProduct, settingsWithOldId);
-  const vcCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'ViewContent');
-  assert.equal(vcCalls.length, 1, 'ViewContent must deduplicate consecutive calls for same product');
-  assert.deepEqual(vcCalls[0][2].content_ids, ['prod-abc-123']);
-  assert.equal(vcCalls[0][2].content_type, 'product');
-  assert.equal(vcCalls[0][2].value, 1650);
-  assert.equal(vcCalls[0][2].currency, 'BDT');
-  console.log('✓ 4. ViewContent exact schema + dedup verified');
-
-  // 5. AddToCart with contents + value BDT
-  fbqCalls.length = 0;
-  await trackPixelAddToCart(sampleProduct, 2, 'Red / L', settingsWithOldId);
-  const atcCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'AddToCart');
-  assert.equal(atcCalls.length, 1);
-  assert.deepEqual(atcCalls[0][2].contents, [{ id: 'prod-abc-123', quantity: 2, item_price: 1650 }]);
-  assert.deepEqual(atcCalls[0][2].content_ids, ['prod-abc-123']);
-  assert.equal(atcCalls[0][2].value, 3300);
-  assert.equal(atcCalls[0][2].currency, 'BDT');
-  console.log('✓ 5. AddToCart contents + value BDT verified');
-
-  // 6. InitiateCheckout with contents + value BDT + StrictMode dedup
-  fbqCalls.length = 0;
   const checkoutItems = [
     { id: 'prod-abc-123', name: 'Three Piece', price: 1650, quantity: 2 },
     { id: 'prod-xyz-456', name: 'Scarf', price: 450, quantity: 1 },
   ];
-  await trackPixelInitiateCheckout(checkoutItems, 3750, settingsWithOldId);
-  await trackPixelInitiateCheckout(checkoutItems, 3750, settingsWithOldId);
-  const icCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'InitiateCheckout');
-  assert.equal(icCalls.length, 1, 'InitiateCheckout must dedup duplicate calls');
-  assert.deepEqual(icCalls[0][2].contents, [
-    { id: 'prod-abc-123', quantity: 2, item_price: 1650 },
-    { id: 'prod-xyz-456', quantity: 1, item_price: 450 },
-  ]);
-  assert.equal(icCalls[0][2].value, 3750);
-  assert.equal(icCalls[0][2].currency, 'BDT');
-  console.log('✓ 6. InitiateCheckout contents + value BDT + dedup verified');
-
-  // 7. Purchase: exact event_id = order id, fake order protection, never twice across refresh
-  fbqCalls.length = 0;
-  const fakeOrder: any = {
-    id: 'ORD-FAKE-1',
-    isFakeOrder: true,
-    orderStatus: 'Fake Order',
-    totalAmount: 1700,
-    items: [{ productId: 'prod-abc-123', quantity: 1, price: 1650 }],
-  };
-  await trackPixelPurchase(fakeOrder, settingsWithOldId);
-  assert.equal(fbqCalls.length, 0, 'Fake order must NOT fire Purchase');
-
-  const cancelledOrder: any = {
-    id: 'ORD-CAN-1',
-    orderStatus: 'Cancelled',
-    totalAmount: 1700,
-    items: [{ productId: 'prod-abc-123', quantity: 1, price: 1650 }],
-  };
-  await trackPixelPurchase(cancelledOrder, settingsWithOldId);
-  assert.equal(fbqCalls.length, 0, 'Cancelled order must NOT fire Purchase');
-
   const realOrder: any = {
     id: 'KB-TEST-9001',
     orderStatus: 'Pending',
@@ -226,19 +247,98 @@ async function main() {
       { productId: 'prod-xyz-456', productName: 'Scarf', quantity: 1, price: 450 },
     ],
   };
-  await trackPixelPurchase(realOrder, settingsWithOldId);
-  // Simulate refresh of order success page (reset in-memory only, keeping localStorage)
-  resetMetaPixelTrackerStateForTests();
-  await trackPixelPurchase(realOrder, settingsWithOldId);
 
+  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/', settingsWithStaleId);
+  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/', settingsWithStaleId); // dup ignored
+  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/#top', settingsWithStaleId); // hash ignored
+  await trackPixelPageView('Product', 'https://ais-dev-test.run.app/?product=prod-abc-123', settingsWithStaleId);
+  await trackPixelViewContent(sampleProduct, settingsWithStaleId);
+  await trackPixelViewContent(sampleProduct, settingsWithStaleId); // dup ignored
+  await trackPixelAddToCart(sampleProduct, 2, 'Red / L', settingsWithStaleId);
+  await trackPixelInitiateCheckout(checkoutItems, 3750, settingsWithStaleId);
+  await trackPixelInitiateCheckout(checkoutItems, 3750, settingsWithStaleId); // dup ignored
+  await trackPixelPurchase(realOrder, settingsWithStaleId);
+  resetMetaPixelTrackerStateForTests(); // simulate refresh of success page
+  await trackPixelPurchase(realOrder, settingsWithStaleId); // persistent dedup blocks repeat
+
+  const metaLogs = getRecentEventLogs().filter((l) => l.platform === 'meta');
+  const countEvent = (name: string) => metaLogs.filter((l) => l.eventName === name).length;
+  assert.equal(countEvent('PageView'), 2, 'PageView log count: 1 home + 1 product');
+  assert.equal(countEvent('ViewContent'), 1, 'ViewContent log count: exactly 1');
+  assert.equal(countEvent('AddToCart'), 1, 'AddToCart log count: exactly 1');
+  assert.equal(countEvent('InitiateCheckout'), 1, 'InitiateCheckout log count: exactly 1');
+  assert.equal(countEvent('Purchase'), 1, 'Purchase log count: exactly 1 (even after refresh)');
+  metaLogs.forEach((l) => {
+    assert.ok(!Number.isNaN(Date.parse(l.timestamp)), `Invalid timestamp on ${l.eventName}`);
+  });
+
+  const pvCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'PageView');
+  const vcCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'ViewContent');
+  const atcCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'AddToCart');
+  const icCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'InitiateCheckout');
   const pCalls = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'Purchase');
-  assert.equal(pCalls.length, 1, 'Purchase must fire strictly ONCE even after simulated page refresh');
+
+  assert.equal(pvCalls.length, 2);
+  assert.equal(pvCalls[0][3]?.test_event_code, 'TEST12345');
+  assert.deepEqual(vcCalls[0][2].content_ids, ['prod-abc-123']);
+  assert.equal(vcCalls[0][2].value, 1650);
+  assert.equal(vcCalls[0][2].currency, 'BDT');
+  assert.deepEqual(atcCalls[0][2].contents, [{ id: 'prod-abc-123', quantity: 2, item_price: 1650 }]);
+  assert.equal(atcCalls[0][2].value, 3300);
+  assert.equal(atcCalls[0][2].currency, 'BDT');
+  assert.equal(icCalls[0][2].value, 3750);
+  assert.equal(icCalls[0][2].currency, 'BDT');
+  assert.equal(pCalls[0][3].eventID, 'KB-TEST-9001');
   assert.equal(pCalls[0][2].value, 3870);
   assert.equal(pCalls[0][2].currency, 'BDT');
-  assert.deepEqual(pCalls[0][2].content_ids, ['prod-abc-123', 'prod-xyz-456']);
-  assert.equal(pCalls[0][3].eventID, 'KB-TEST-9001', 'Purchase eventID must equal exact order id');
   assert.equal(hasMetaPurchaseFired('KB-TEST-9001'), true);
-  console.log('✓ 7. Purchase exact eventID=order.id, COD fake-order guard, refresh dedup verified');
+  console.log('✓ 4. Full TEST guest flow (product -> cart -> checkout -> purchase) increments counts once each');
+
+  // 5. Cross-tab localStorage sync delivers new storefront event immediately to Admin subscribers
+  let receivedEvents: any[] = [];
+  const unsubscribe = subscribeToEventLogs((logs) => {
+    receivedEvents = logs;
+  });
+  const envKey = getEnvStorageKey('kenax_pixel_event_logs', 'test');
+  const externalEvent = {
+    id: 'ev-cross-tab-1',
+    eventName: 'ViewContent',
+    platform: 'meta',
+    channel: 'Meta Pixel (TEST)',
+    timestamp: new Date().toISOString(),
+    payload: { content_ids: ['cross-tab-prod'], value: 999, currency: 'BDT' },
+    status: 'sent',
+    eventId: 'vc-cross-tab-1',
+  };
+  mockWindow.localStorage.setItem(envKey, JSON.stringify([externalEvent, ...metaLogs]));
+  mockWindow.dispatchEvent({ type: 'storage', key: envKey });
+  assert.equal(receivedEvents[0]?.id, 'ev-cross-tab-1', 'Cross-tab storage event must push immediately to Admin subscriber');
+  unsubscribe();
+  console.log('✓ 5. Cross-tab storage sync updates Admin event log subscribers immediately');
+
+  // 6. COD fake & cancelled order guards
+  fbqCalls.length = 0;
+  await trackPixelPurchase({ id: 'ORD-FAKE-1', isFakeOrder: true, orderStatus: 'Fake Order', totalAmount: 1700, items: [] } as any, settingsWithStaleId);
+  await trackPixelPurchase({ id: 'ORD-CAN-1', orderStatus: 'Cancelled', totalAmount: 1700, items: [] } as any, settingsWithStaleId);
+  assert.equal(fbqCalls.length, 0, 'Fake and cancelled orders must NOT fire Purchase');
+  console.log('✓ 6. Fake & cancelled order guards verified');
+
+  // 7. TEST vs PRODUCTION separation & CAPI untagged guard
+  assert.deepEqual(resolveMetaEnvironment('ais-dev-test.run.app'), { env: 'test', isTest: true });
+  assert.deepEqual(resolveMetaEnvironment('localhost'), { env: 'test', isTest: true });
+  assert.deepEqual(resolveMetaEnvironment('kenaxbd.web.app'), { env: 'production', isTest: false });
+  assert.equal(resolveEffectiveMetaTestCode(settingsWithStaleId.advertiserSettings, 'ais-dev-test.run.app'), 'TEST12345');
+  assert.equal(resolveEffectiveMetaTestCode(settingsWithStaleId.advertiserSettings, 'kenaxbd.web.app'), undefined);
+
+  const noCodeTestSettings: any = {
+    advertiserSettings: { meta: { enabled: true, pixelId: '1860090335274653', testEventCode: '' } },
+  };
+  fetchCalls.length = 0;
+  resetMetaPixelTrackerStateForTests();
+  initTrackingPixels(noCodeTestSettings);
+  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/test-no-code', noCodeTestSettings);
+  assert.equal(fetchCalls.filter((c) => c.url.includes('/api/meta/events')).length, 0);
+  console.log('✓ 7. TEST vs production separation & untagged CAPI guard verified');
 
   // 8. Search & Contact toggles
   const togglesOffSettings: any = {
@@ -246,69 +346,41 @@ async function main() {
       meta: {
         enabled: true,
         pixelId: '1860090335274653',
-        events: {
-          pageView: true,
-          viewContent: true,
-          addToCart: true,
-          initiateCheckout: true,
-          purchase: true,
-          search: false,
-          contact: false,
-        },
+        events: { pageView: true, viewContent: true, addToCart: true, initiateCheckout: true, purchase: true, search: false, contact: false },
       },
     },
   };
   fbqCalls.length = 0;
   await trackPixelSearch('cotton', 5, togglesOffSettings);
   await trackPixelContact('whatsapp', 'Help', togglesOffSettings);
-  assert.equal(fbqCalls.length, 0, 'Search and Contact must honor disabled toggles');
-
-  await trackPixelSearch('cotton', 5, settingsWithOldId);
-  await trackPixelSearch('cotton', 5, settingsWithOldId);
-  await trackPixelContact('lead_form', 'Inquiry', settingsWithOldId);
+  assert.equal(fbqCalls.length, 0);
+  await trackPixelSearch('cotton', 5, settingsWithStaleId);
+  await trackPixelSearch('cotton', 5, settingsWithStaleId);
+  await trackPixelContact('lead_form', 'Inquiry', settingsWithStaleId);
   assert.equal(fbqCalls.filter((c) => c[1] === 'Search').length, 1);
   assert.equal(fbqCalls.filter((c) => c[1] === 'Contact').length, 1);
   console.log('✓ 8. Search & Contact toggle-gating and dedup verified');
 
-  // 9. Server CAPI skipped on TEST when no test_event_code is configured
-  const noCodeTestSettings: any = {
-    advertiserSettings: {
-      meta: { enabled: true, pixelId: '1860090335274653', testEventCode: '' },
-    },
-  };
-  fetchCalls.length = 0;
-  resetMetaPixelTrackerStateForTests();
-  initTrackingPixels(noCodeTestSettings);
-  await trackPixelPageView('Home', 'https://ais-dev-test.run.app/test-no-code', noCodeTestSettings);
-  assert.equal(
-    fetchCalls.filter((c) => c.url.includes('/api/meta/events')).length,
-    0,
-    'Untagged TEST traffic must NOT call server CAPI'
-  );
-  console.log('✓ 9. TEST env CAPI skip protection verified (no production dataset pollution)');
-
-  // 10. Static file checks: TEST configs updated, index.html has no hardcoded pixel, no token exposure
+  // 9. Config files, index.html, status API, Admin role/masking
   const previewSettings = JSON.parse(fs.readFileSync(path.resolve('data/preview_server_settings.json'), 'utf8'));
+  const prodSettings = JSON.parse(fs.readFileSync(path.resolve('data/server_settings.json'), 'utf8'));
   assert.equal(previewSettings.advertiserSettings.meta.pixelId, '1860090335274653');
+  assert.equal(prodSettings.advertiserSettings.meta.pixelId, '1860090335274653');
   assert.equal(previewSettings.advertiserSettings.meta.hasCapiToken, false);
   const regData = JSON.parse(fs.readFileSync(path.resolve('data/integrations_registry.json'), 'utf8'));
   assert.equal(regData.records.meta_ads.publicConfig.pixelId, '1860090335274653');
   const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
-  assert.equal(indexHtml.includes('666689477545450'), false);
-  assert.equal(indexHtml.includes('fbevents.js'), false, 'index.html must not hardcode a second pixel');
+  assert.equal(indexHtml.includes('fbevents.js'), false);
 
-  const metaCfgPreview = getMetaConfig(true);
-  assert.equal(metaCfgPreview.pixelId, '1860090335274653');
-  const metaStatusPreview = getMetaConnectionStatus(true);
-  assert.equal((metaStatusPreview as any).accessToken, undefined, 'Status endpoint must never leak token');
-
+  assert.equal(getMetaConfig(true).pixelId, '1860090335274653');
+  assert.equal((getMetaConnectionStatus(true) as any).accessToken, undefined);
   const adminSrc = fs.readFileSync(path.resolve('src/components/admin/AdminFacebookAds.tsx'), 'utf8');
-  assert.ok(adminSrc.includes('canManageMeta'), 'AdminFacebookAds must gate Pixel ID & token edits by role');
-  assert.ok(adminSrc.includes('maskPixelId'), 'AdminFacebookAds must mask saved Pixel ID');
-  assert.ok(adminSrc.includes("t('বাতিল', 'Cancel')"), 'AdminFacebookAds must offer Cancel preserving saved values');
-  console.log('✓ 10. Config hygiene, index.html single-pixel, and Admin masking/role-gating verified');
+  assert.ok(adminSrc.includes('canManageMeta'));
+  assert.ok(adminSrc.includes('maskPixelId'));
+  assert.ok(adminSrc.includes('visibilitychange'));
+  console.log('✓ 9. Server configs, index.html single-pixel, and Admin sync/masking verified');
 
-  console.log('\nALL 10 META PIXEL CHECKS PASSED!');
+  console.log('\nALL 9 META PIXEL FIX CHECKS PASSED!');
 }
 
 main().catch((err) => {

@@ -38,9 +38,11 @@ import {
 } from 'lucide-react';
 import {
   subscribeToEventLogs,
+  getRecentEventLogs,
   clearEventLogs,
   sendManualTestEvent,
   resolveSingleMetaPixelId,
+  resolveMetaEnvironment,
   type TrackedEventLog,
 } from '../../utils/pixelTracker.ts';
 import { getRecordedCampaignVisits } from '../../utils/attribution.ts';
@@ -637,14 +639,29 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   const eventLogSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const unsubscribe = subscribeToEventLogs((logs) => {
+    const syncLatestLogs = (logs: TrackedEventLog[]) => {
       setBrowserLogs(
         savedPixelValid
           ? logs.filter((l) => l.platform === 'meta' || l.platform === 'all')
           : []
       );
-    });
-    return unsubscribe;
+    };
+    const unsubscribe = subscribeToEventLogs(syncLatestLogs);
+    const refreshFromStorage = () => {
+      syncLatestLogs(getRecentEventLogs());
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshFromStorage();
+      }
+    };
+    window.addEventListener('focus', refreshFromStorage);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', refreshFromStorage);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [savedPixelValid]);
 
   const fetchServerLogs = async () => {
@@ -1676,6 +1693,22 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                         `Events in last 7 days: ${last7DaysEventsCount}`
                       )
                     : t('এখনো কোনো ইভেন্ট যায়নি', 'No events sent yet')}
+                </span>
+              )}
+
+              {/* Subtle TEST mode indicator */}
+              {resolveMetaEnvironment().isTest && (
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-900">
+                  <Play className="h-3 w-3 text-amber-700" />
+                  {savedMeta.testEventCode?.trim()
+                    ? t(
+                        `TEST মোড: গেস্ট ও অ্যাডমিন উভয়ের ইভেন্ট লগ হয় (কোড: ${savedMeta.testEventCode.trim()})`,
+                        `TEST mode: Guest & admin events fire (${savedMeta.testEventCode.trim()})`
+                      )
+                    : t(
+                        'TEST মোড: গেস্ট ও অ্যাডমিন উভয়ের ইভেন্ট লগ হয়',
+                        'TEST mode: Guest & admin events fire'
+                      )}
                 </span>
               )}
             </div>
