@@ -115,11 +115,20 @@ export function normalizeBdPhoneForMeta(phone?: string): string {
   return digits;
 }
 
+function redactSecret(input: string, secret?: string): string {
+  let out = String(input || '');
+  if (secret && secret.length >= 6) {
+    out = out.split(secret).join('••••');
+  }
+  return out.replace(/EAAG[A-Za-z0-9_-]{10,}/g, '••••').replace(/access_token=[^&\s"']+/gi, 'access_token=••••');
+}
+
 /**
  * Retrieve active Meta Configuration (Server-only vault + Environment Variables + sanitized public config)
  */
 export function getMetaConfig(isEnvPreview: boolean = false): {
   enabled: boolean;
+  capiEnabled: boolean;
   pixelId: string;
   datasetId?: string;
   accessToken: string;
@@ -131,6 +140,7 @@ export function getMetaConfig(isEnvPreview: boolean = false): {
   if (integrationsStore.isDisconnected('meta_ads')) {
     return {
       enabled: false,
+      capiEnabled: false,
       pixelId: '',
       accessToken: '',
       apiVersion: 'v20.0',
@@ -191,9 +201,13 @@ export function getMetaConfig(isEnvPreview: boolean = false): {
   const enabled = Boolean(
     settingsMeta.enabled !== false && (pixelId || accessToken)
   );
+  const capiEnabled = Boolean(
+    enabled && pixelId && accessToken && settingsMeta.capiEnabled !== false
+  );
 
   return {
     enabled,
+    capiEnabled,
     pixelId,
     datasetId: resolveSingleMetaPixelIdServer(settingsMeta.datasetId) || undefined,
     accessToken,
@@ -230,6 +244,26 @@ export async function sendMetaServerEvent(
     };
     addServerLog(log);
     return { success: false, message: 'Meta CAPI not configured' };
+  }
+
+  if (!config.capiEnabled) {
+    const log: MetaServerEventLog = {
+      id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      eventName: params.eventName,
+      eventId: params.eventId,
+      status: 'skipped',
+      errorMessage: 'Server CAPI toggle is OFF',
+      payloadSummary: {
+        eventName: params.eventName,
+        value: params.customData?.value,
+        currency: params.customData?.currency,
+        env: isEnvPreview ? 'test' : 'production',
+      },
+      sentAt: new Date().toISOString(),
+      timestamp: new Date().toLocaleTimeString(),
+    };
+    addServerLog(log);
+    return { success: false, message: 'Server CAPI toggle is OFF' };
   }
 
   const { pixelId, accessToken, apiVersion } = config;
@@ -289,6 +323,18 @@ export async function sendMetaServerEvent(
   if (hashedExternalId) userDataPayload.external_id = [hashedExternalId];
   if (u.country) userDataPayload.country = [sha256Node(u.country || 'bd')];
 
+  const normalizedCustomData: Record<string, any> = {
+    ...(params.customData && typeof params.customData === 'object' ? params.customData : {}),
+  };
+  if (normalizedCustomData.value !== undefined && !normalizedCustomData.currency) {
+    normalizedCustomData.currency = 'BDT';
+  }
+  if (Array.isArray(normalizedCustomData.content_ids)) {
+    normalizedCustomData.content_ids = normalizedCustomData.content_ids
+      .map((x: unknown) => String(x || '').trim())
+      .filter(Boolean);
+  }
+
   const eventObject: Record<string, any> = {
     event_name: params.eventName,
     event_time: params.eventTime || Math.floor(Date.now() / 1000),
@@ -296,7 +342,7 @@ export async function sendMetaServerEvent(
     event_source_url: params.eventSourceUrl || 'https://kenaxbd.com',
     action_source: params.actionSource || 'website',
     user_data: userDataPayload,
-    custom_data: params.customData || {},
+    custom_data: normalizedCustomData,
   };
 
   const payload: Record<string, any> = {
@@ -307,7 +353,8 @@ export async function sendMetaServerEvent(
     payload.test_event_code = testCode;
   }
 
-  const endpoint = `https://graph.facebook.com/${apiVersion}/${pixelId}/events?access_token=${accessToken}`;
+  // Pass token in Authorization header (NEVER in query string) so it never leaks in logs
+  const endpoint = `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(pixelId)}/events`;
 
   // Execute request with 1 safe retry for transient errors
   let attempt = 0;
@@ -322,6 +369,7 @@ export async function sendMetaServerEvent(
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify(payload),
       });
@@ -356,7 +404,10 @@ export async function sendMetaServerEvent(
           eventsReceived: received,
         };
       } else {
-        const errorMsg = resJson.error?.message || `Meta API Error (${response.status})`;
+        const errorMsg = redactSecret(
+          resJson.error?.message || `Meta API Error (${response.status})`,
+          accessToken
+        );
         lastError = errorMsg;
 
         // If client error (4xx like invalid token or bad format), don't retry
@@ -368,20 +419,22 @@ export async function sendMetaServerEvent(
         await new Promise((r) => setTimeout(r, 600));
       }
     } catch (err: any) {
-      lastError = err.message || 'Network error';
+      lastError = redactSecret(err.message || 'Network error', accessToken);
       await new Promise((r) => setTimeout(r, 600));
     }
   }
 
+  const safeLastError = redactSecret(lastError || 'Unknown CAPI failure', accessToken);
   const log: MetaServerEventLog = {
     id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     eventName: params.eventName,
     eventId: params.eventId,
     status: 'failed',
-    errorMessage: lastError || 'Unknown CAPI failure',
+    errorMessage: safeLastError,
     payloadSummary: {
       eventName: params.eventName,
-      value: params.customData?.value,
+      value: normalizedCustomData.value,
+      currency: normalizedCustomData.currency,
     },
     sentAt: new Date().toISOString(),
     timestamp: new Date().toLocaleTimeString(),
@@ -391,7 +444,7 @@ export async function sendMetaServerEvent(
 
   return {
     success: false,
-    message: lastError || 'Meta CAPI request failed',
+    message: safeLastError,
   };
 }
 
@@ -533,8 +586,10 @@ export function getMetaConnectionStatus(isEnvPreview: boolean = false) {
     capiStatus: capiConfigured ? connectionStatus : 'not_configured',
     pixelOnlyConfigured,
     enabled: config.enabled,
+    capiEnabled: config.capiEnabled,
     pixelId: config.pixelId ? `${config.pixelId.slice(0, 4)}••••${config.pixelId.slice(-4)}` : '',
     hasToken: Boolean(config.accessToken),
+    tokenLast4: config.accessToken ? config.accessToken.slice(-4) : '',
     testMode: Boolean(config.testEventCode),
     testEventCode: config.testEventCode || null,
     apiVersion: config.apiVersion,

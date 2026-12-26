@@ -229,6 +229,34 @@ export async function revokeIntegrationKey(id: string): Promise<ConnectorActionR
   return res;
 }
 
+export async function saveMetaCapiToken(
+  token: string,
+  pixelId?: string
+): Promise<{
+  ok: boolean;
+  configured?: boolean;
+  last4?: string;
+  verified?: boolean;
+  status?: string;
+  messageBn?: string;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    configured?: boolean;
+    last4?: string;
+    verified?: boolean;
+    status?: string;
+    messageBn?: string;
+    error?: string;
+  }>('/api/admin/integrations/meta_ads/capi-token', {
+    method: 'POST',
+    body: JSON.stringify({ token, pixelId }),
+  });
+  if (res.ok) dispatchIntegrationsUpdated();
+  return res;
+}
+
 export async function addCustomCourier(
   payload:
     | { entryType: 'manual'; name: string; phone: string; hubAddress: string }

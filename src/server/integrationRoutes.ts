@@ -2586,6 +2586,114 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     return res.json({ ok: true, result: testRes, snapshot: store.getAllPublicStates(appEnv) });
   });
 
+  // Dedicated Meta CAPI Access Token Save/Replace (server-side vault only; never logs or returns raw token)
+  app.post('/api/admin/integrations/meta_ads/capi-token', deps.requireSuperAdminStaff, async (req: any, res) => {
+    const appEnv = getReqAppEnv(req);
+    const storageId = resolveRecordStorageId('meta_ads', appEnv);
+    const rawToken = typeof req.body?.token === 'string'
+      ? req.body.token
+      : typeof req.body?.capiToken === 'string'
+      ? req.body.capiToken
+      : '';
+    const cleanToken = rawToken.trim();
+    if (!cleanToken || cleanToken.length < 12 || /\s/.test(cleanToken)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'সঠিক Meta CAPI Access Token দিন (কমপক্ষে ১২ অক্ষর, কোনো স্পেস নয়)।',
+      });
+    }
+
+    const reg = store.readRegistry();
+    const existingRec = reg.records[storageId];
+    const requestedPixelId = typeof req.body?.pixelId === 'string' ? req.body.pixelId.trim() : '';
+    const effectivePixelId =
+      (/^\d{10,20}$/.test(requestedPixelId) ? requestedPixelId : '') ||
+      String(existingRec?.publicConfig?.pixelId || '').trim() ||
+      '1860090335274653';
+
+    const mergedSecrets = { ...store.getSecretsMap(storageId), capiToken: cleanToken };
+    const secretMeta = store.setSecrets(storageId, mergedSecrets);
+    const last4 = cleanToken.slice(-4);
+    const now = new Date().toISOString();
+
+    // Best-effort Graph API check (never leaks token in error message; Events-only tokens still save cleanly)
+    let verified = false;
+    let verifyMessageBn = `CAPI টোকেন সার্ভারে সংরক্ষিত হয়েছে (••••${last4})।`;
+    let httpStatus: number | undefined;
+    try {
+      const doFetch = deps.fetchImpl || fetch;
+      const resp = await doFetch(
+        `https://graph.facebook.com/v20.0/${encodeURIComponent(effectivePixelId)}?fields=id,name`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${cleanToken}` },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      httpStatus = resp.status;
+      const json: any = await resp.json().catch(() => ({}));
+      if (resp.ok && json?.id) {
+        verified = true;
+        verifyMessageBn = `CAPI টোকেন যাচাই ও সংরক্ষিত হয়েছে (${json.name || json.id})।`;
+      } else {
+        const rawErr = String(json?.error?.message || `HTTP ${resp.status}`);
+        const safeErr = rawErr
+          .split(cleanToken)
+          .join('••••')
+          .replace(/EAAG[A-Za-z0-9_-]{10,}/g, '••••');
+        verifyMessageBn = `টোকেন সার্ভারে সংরক্ষিত হয়েছে (••••${last4}), তবে Pixel যাচাই সম্পন্ন হয়নি: ${safeErr.slice(0, 120)}`;
+      }
+    } catch {
+      verifyMessageBn = `টোকেন সার্ভারে সংরক্ষিত হয়েছে (••••${last4}) — Meta যাচাই এই মুহূর্তে সম্ভব হয়নি।`;
+    }
+
+    const nextStatus = verified ? 'connected' : 'partial';
+    if (existingRec) {
+      existingRec.secretMeta = secretMeta;
+      existingRec.status = nextStatus;
+      existingRec.disconnected = false;
+      existingRec.publicConfig = {
+        ...(existingRec.publicConfig || {}),
+        pixelId: effectivePixelId,
+      };
+      existingRec.lastTestedAt = now;
+      existingRec.lastTestOk = verified ? true : null;
+      existingRec.lastTestMessageBn = verifyMessageBn;
+      if (verified) existingRec.lastSuccessAt = now;
+      existingRec.updatedAt = now;
+      store.upsertRecord(existingRec);
+    } else {
+      store.upsertRecord({
+        id: storageId,
+        status: nextStatus,
+        disconnected: false,
+        lastTestedAt: now,
+        lastTestOk: verified ? true : null,
+        lastTestMessageBn: verifyMessageBn,
+        lastActivityAt: null,
+        lastActivitySummary: null,
+        publicConfig: { pixelId: effectivePixelId, testEventCode: '' },
+        secretMeta,
+        ...(verified ? { lastSuccessAt: now } : {}),
+        updatedAt: now,
+      });
+    }
+
+    store.resolveWarningsForIntegration('meta_ads');
+    logAction(req, 'Meta CAPI Token Saved', 'meta_ads', `Meta CAPI টোকেন সার্ভারে সংরক্ষিত হয়েছে (••••${last4})${verified ? ' — যাচাই সফল' : ''}।`);
+
+    return res.json({
+      ok: true,
+      configured: true,
+      last4,
+      verified,
+      status: nextStatus,
+      httpStatus,
+      messageBn: verifyMessageBn,
+      snapshot: store.getAllPublicStates(appEnv),
+    });
+  });
+
   // Deliberate Separate Step: Replace Key ("key বদলান") — tests new key before accepting!
   app.post('/api/admin/integrations/:id/replace-key', deps.requireSuperAdminStaff, async (req: any, res) => {
     const id = String(req.params.id || '').trim();

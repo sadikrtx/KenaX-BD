@@ -428,9 +428,15 @@ async function main() {
 
   const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
   assert.ok(serverSrc.includes('app.get("/api/meta/catalog/verify"'), 'Server verify route must exist');
-  assert.ok(adminSrc.includes('/api/meta/catalog/verify'), 'Admin must verify via server endpoint');
+  assert.ok(adminSrc.includes('const directResp = await fetch(xmlFeedUrl'), 'Admin must fetch live feed XML directly first');
+  assert.ok(adminSrc.includes('parseCatalogXmlClient(xmlText)'), 'Admin must parse <item> directly on HTTP 200 XML');
+  assert.ok(adminSrc.includes("ct.includes('application/json')"), 'Proxy fallback must reject SPA HTML HTTP 200 fallback');
+  assert.ok(adminSrc.includes('/api/meta/catalog/verify'), 'Admin keeps server endpoint as CORS fallback');
   assert.ok(adminSrc.includes('enrichedMissingImages'), 'Admin must list products missing public image URL');
-  console.log('✓ 7. Catalog Verify parser, gallery/color HTTP fallback & Admin missing-image list verified');
+  assert.ok(adminSrc.includes('onEditProduct(item.product!)'), 'Missing-image items must provide Edit link');
+  const portalSrc = fs.readFileSync(path.resolve('src/components/AdminPortal.tsx'), 'utf8');
+  assert.ok(portalSrc.includes('onEditProduct={(prod) => openEditProductPage(prod)}'), 'AdminPortal must wire onEditProduct to AdminFacebookAds');
+  console.log('✓ 7. Direct-first Catalog Verify, SPA HTML guard, gallery/color HTTP fallback & Edit link verified');
 
   console.log('\nALL 7 META CATALOG FEED, WORKER, PURCHASE & CAPI FIX CHECKS PASSED!');
 }

@@ -9,12 +9,18 @@ import {
   Copy,
   Check,
   Send,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
-import type { IntegrationPublicState } from '../../../lib/integrationCatalogue.ts';
+import {
+  CATALOGUE_BY_ID,
+  type IntegrationPublicState,
+} from '../../../lib/integrationCatalogue.ts';
 import {
   replaceIntegrationKey,
   revokeIntegrationKey,
   disconnectIntegration,
+  saveMetaCapiToken,
   sendMailchimpBulkOffer,
 } from '../../../lib/integrationsApiClient.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
@@ -33,8 +39,35 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
   onClose,
   onUpdated,
 }) => {
-  const secretEntries = Object.entries(integration.secretMeta || {});
+  const catFields = CATALOGUE_BY_ID[integration.id]?.fields || [];
+  const secretFieldDefs: Array<{ key: string; label: string; placeholder: string; configured: boolean; last4: string }> = [];
+  const seenKeys = new Set<string>();
+  for (const f of catFields) {
+    if (!f.secret) continue;
+    seenKeys.add(f.key);
+    const meta = integration.secretMeta?.[f.key];
+    secretFieldDefs.push({
+      key: f.key,
+      label: f.labelBn || f.key,
+      placeholder: f.placeholder || 'নতুন Key লিখুন',
+      configured: Boolean(meta?.configured),
+      last4: meta?.last4 || '',
+    });
+  }
+  for (const [k, meta] of Object.entries(integration.secretMeta || {})) {
+    if (seenKeys.has(k)) continue;
+    secretFieldDefs.push({
+      key: k,
+      label: k,
+      placeholder: 'নতুন Key লিখুন',
+      configured: Boolean(meta?.configured),
+      last4: meta?.last4 || '',
+    });
+  }
+  const hasAnyConfiguredSecret = secretFieldDefs.some((f) => f.configured);
+
   const [replacementSecrets, setReplacementSecrets] = useState<Record<string, string>>({});
+  const [visibleFields, setVisibleFields] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [confirmRevokeStep, setConfirmRevokeStep] = useState<0 | 1>(0);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -53,6 +86,25 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
+      if (integration.id === 'meta_ads' && cleaned.capiToken) {
+        const res = await saveMetaCapiToken(
+          cleaned.capiToken,
+          String(integration.publicConfig?.pixelId || '')
+        );
+        const ok = Boolean(res.ok);
+        setFeedback({
+          ok,
+          text:
+            res.messageBn ||
+            res.error ||
+            (ok ? 'CAPI টোকেন সার্ভারে সংরক্ষিত হয়েছে।' : 'CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।'),
+        });
+        if (ok) {
+          setReplacementSecrets({});
+          onUpdated?.();
+        }
+        return;
+      }
       const res = await replaceIntegrationKey(integration.id, cleaned);
       const ok = Boolean(res.ok && res.result?.ok);
       setFeedback({
@@ -126,77 +178,98 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
 
         <div className="p-4 sm:p-5 space-y-4">
           <form onSubmit={handleReplace} className="rounded-2xl bg-white border border-[#EAE0C8] p-4 space-y-3">
-            {secretEntries.length === 0 ? (
-              <p className="text-xs text-slate-500">কোনো গোপন Key সংরক্ষিত নেই।</p>
+            {secretFieldDefs.length === 0 ? (
+              <p className="text-xs text-slate-500">এই ইন্টিগ্রেশনে কোনো গোপন Key ফিল্ড নেই।</p>
             ) : (
-              secretEntries.map(([fieldKey, meta]) => (
-                <div key={fieldKey} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono font-bold text-slate-700">{fieldKey}</span>
-                    <span className="font-mono font-bold text-[#0F766E]">
-                      {meta.configured ? `set ••••${meta.last4}` : 'নেই'}
-                    </span>
+              secretFieldDefs.map((field) => {
+                const isShown = Boolean(visibleFields[field.key]);
+                return (
+                  <div key={field.key} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-slate-800 truncate">{field.label}</span>
+                      <span
+                        className={`font-mono font-bold shrink-0 ${
+                          field.configured ? 'text-[#0F766E]' : 'text-amber-700'
+                        }`}
+                      >
+                        {field.configured ? `সেট আছে ••••${field.last4}` : 'সেট নেই'}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={isShown ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={replacementSecrets[field.key] || ''}
+                        onChange={(e) =>
+                          setReplacementSecrets((prev) => ({ ...prev, [field.key]: e.target.value }))
+                        }
+                        placeholder={field.configured ? 'নতুন Key লিখে বদলান' : field.placeholder}
+                        className="w-full min-h-[44px] pl-3 pr-11 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={isShown ? 'লুকান' : 'দেখুন'}
+                        onClick={() =>
+                          setVisibleFields((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
+                        }
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-200/70 flex items-center justify-center cursor-pointer"
+                      >
+                        {isShown ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={replacementSecrets[fieldKey] || ''}
-                    onChange={(e) =>
-                      setReplacementSecrets((prev) => ({ ...prev, [fieldKey]: e.target.value }))
-                    }
-                    placeholder="নতুন Key লিখুন"
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                  />
-                </div>
-              ))
+                );
+              })
             )}
 
-            {secretEntries.length > 0 && (
+            {secretFieldDefs.length > 0 && (
               <button
                 type="submit"
                 disabled={submitting}
                 className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-                <span>Key সংরক্ষণ করুন</span>
+                <span>{hasAnyConfiguredSecret ? 'Key বদলান ও সেভ করুন' : 'Key সংরক্ষণ করুন'}</span>
               </button>
             )}
           </form>
 
-          {/* 2-Step Confirmed Revoke Key */}
-          <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-4 space-y-2.5">
-            <div className="text-xs font-extrabold text-rose-900">Key স্থায়ীভাবে মুছে ফেলুন</div>
-            {confirmRevokeStep === 0 ? (
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => setConfirmRevokeStep(1)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Key মুছুন</span>
-              </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
+          {/* 2-Step Confirmed Revoke Key (only shown when a secret is stored) */}
+          {hasAnyConfiguredSecret && (
+            <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-4 space-y-2.5">
+              <div className="text-xs font-extrabold text-rose-900">Key স্থায়ীভাবে মুছে ফেলুন</div>
+              {confirmRevokeStep === 0 ? (
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={handleRevoke}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  onClick={() => setConfirmRevokeStep(1)}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  নিশ্চিত — মুছুন
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Key মুছুন</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => setConfirmRevokeStep(0)}
-                  className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  বাতিল
-                </button>
-              </div>
-            )}
-          </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleRevoke}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    নিশ্চিত — মুছুন
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => setConfirmRevokeStep(0)}
+                    className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {feedback && (
             <div

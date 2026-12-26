@@ -1251,6 +1251,9 @@ export interface MetaPixelSettings {
   pixelId: string;
   additionalPixelIds?: string[];
   capiToken?: string;
+  capiEnabled?: boolean;
+  hasCapiToken?: boolean;
+  capiTokenLast4?: string;
   testEventCode?: string;
   datasetId?: string;
   domainVerification?: string;

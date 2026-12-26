@@ -17,7 +17,10 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   History,
+  KeyRound,
   RefreshCw,
   Save,
   Trash2,
@@ -36,6 +39,8 @@ import { useLanguage } from '../../context/LanguageContext.tsx';
 import {
   fetchIntegrationsSummary,
   INTEGRATIONS_UPDATED_EVENT,
+  revokeIntegrationKey,
+  saveMetaCapiToken,
 } from '../../lib/integrationsApiClient.ts';
 import { MUSE_CLOUDFLARE_WORKER_ORIGIN } from '../../lib/appEnv.ts';
 import { AdsPlatformOverviewSection } from './ads/AdsPlatformOverviewSection.tsx';
@@ -50,6 +55,7 @@ interface AdminFacebookAdsProps {
   currentRole?: UserRole;
   onRecordAudit?: (action: string, module: string, targetId?: string, details?: string) => void;
   onNavigateToIntegration?: () => void;
+  onEditProduct?: (product: Product) => void;
 }
 
 interface ServerEventLogItem {
@@ -87,6 +93,79 @@ interface UnifiedMetaEventLog {
 }
 
 type FacebookSubTab = 'overview' | 'setup' | 'catalog';
+
+function decodeXmlEntitiesClient(value: string): string {
+  return String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function parseCatalogXmlClient(xmlText: string): {
+  itemCount: number;
+  validImageCount: number;
+  missingImageItems: Array<{
+    id: string;
+    title: string;
+    rawImageLink?: string;
+    reason: 'missing' | 'base64' | 'non_http';
+  }>;
+  hasBase64Image: boolean;
+} | null {
+  const text = String(xmlText || '');
+  if (!/<rss[\s>]/i.test(text) || !/<channel[\s>]/i.test(text)) {
+    return null;
+  }
+  const itemMatches = text.match(/<item\b[\s\S]*?<\/item>/gi) || [];
+  let validImageCount = 0;
+  let hasBase64Image = false;
+  const missingImageItems: Array<{
+    id: string;
+    title: string;
+    rawImageLink?: string;
+    reason: 'missing' | 'base64' | 'non_http';
+  }> = [];
+
+  for (const itemXml of itemMatches) {
+    const idMatch =
+      itemXml.match(/<g:id>([\s\S]*?)<\/g:id>/i) || itemXml.match(/<id>([\s\S]*?)<\/id>/i);
+    const titleMatch =
+      itemXml.match(/<g:title>([\s\S]*?)<\/g:title>/i) ||
+      itemXml.match(/<title>([\s\S]*?)<\/title>/i);
+    const imgMatch =
+      itemXml.match(/<g:image_link>([\s\S]*?)<\/g:image_link>/i) ||
+      itemXml.match(/<image_link>([\s\S]*?)<\/image_link>/i);
+    const addImgMatches =
+      itemXml.match(/<g:additional_image_link>([\s\S]*?)<\/g:additional_image_link>/gi) || [];
+
+    const id = decodeXmlEntitiesClient((idMatch?.[1] || '').trim());
+    const title = decodeXmlEntitiesClient((titleMatch?.[1] || '').trim()) || id || 'Untitled';
+    const rawImg = decodeXmlEntitiesClient((imgMatch?.[1] || '').trim());
+    const hasBase64InItem =
+      /^data:image\//i.test(rawImg) || addImgMatches.some((m) => /data:image\//i.test(m));
+
+    if (hasBase64InItem) hasBase64Image = true;
+
+    if (/^https?:\/\//i.test(rawImg)) {
+      validImageCount += 1;
+    } else if (/^data:image\//i.test(rawImg)) {
+      missingImageItems.push({ id, title, rawImageLink: 'data:image/*', reason: 'base64' });
+    } else if (rawImg) {
+      missingImageItems.push({ id, title, rawImageLink: rawImg.slice(0, 100), reason: 'non_http' });
+    } else {
+      missingImageItems.push({ id, title, reason: 'missing' });
+    }
+  }
+
+  return {
+    itemCount: itemMatches.length,
+    validImageCount,
+    missingImageItems,
+    hasBase64Image,
+  };
+}
 
 const DEFAULT_META_EVENTS: MetaPixelEventToggles = {
   pageView: true,
@@ -171,6 +250,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   currentRole,
   onRecordAudit,
   onNavigateToIntegration,
+  onEditProduct,
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
@@ -202,6 +282,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     const canonicalPixelId = resolveSingleMetaPixelId(raw?.pixelId);
     return {
       enabled: raw?.enabled ?? true,
+      capiEnabled: raw?.capiEnabled ?? false,
       pixelId: canonicalPixelId,
       additionalPixelIds: [],
       testEventCode: raw?.testEventCode ?? '',
@@ -238,6 +319,16 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   const [justSavedSuccess, setJustSavedSuccess] = useState(false);
   const [copiedFeed, setCopiedFeed] = useState(false);
   const [disconnectStep, setDisconnectStep] = useState<0 | 1 | 2>(0);
+  // Inline CAPI token management state (never persisted to localStorage or siteSettings)
+  const [capiTokenInput, setCapiTokenInput] = useState('');
+  const [showCapiTokenInput, setShowCapiTokenInput] = useState(false);
+  const [isReplacingCapiToken, setIsReplacingCapiToken] = useState(false);
+  const [isSavingCapiToken, setIsSavingCapiToken] = useState(false);
+  const [confirmDeleteCapiStep, setConfirmDeleteCapiStep] = useState<0 | 1>(0);
+  const [capiActionFeedback, setCapiActionFeedback] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setDraftMeta(savedMeta);
@@ -257,6 +348,21 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
             last4: cm?.last4 || '',
             status: metaItem.disconnected ? 'disconnected' : metaItem.status,
           });
+          return;
+        }
+      } catch {}
+      try {
+        const sr = await fetch('/api/meta/status', { cache: 'no-store' });
+        const ct = String(sr.headers.get('content-type') || '').toLowerCase();
+        if (sr.ok && ct.includes('application/json')) {
+          const st = await sr.json();
+          if (active && st && typeof st === 'object') {
+            setVaultCapiMeta({
+              configured: Boolean(st.hasToken),
+              last4: String(st.tokenLast4 || ''),
+              status: st.hasToken ? (st.status || 'partial') : 'not_connected',
+            });
+          }
         }
       } catch {}
     };
@@ -271,6 +377,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   const savedPixelTrimmed = (savedMeta.pixelId || '').trim();
   const savedPixelValid = isValidPixelIdFormat(savedPixelTrimmed);
   const savedHasToken = vaultCapiMeta.configured && vaultCapiMeta.status !== 'disconnected';
+  const effectiveCapiToggleOn = Boolean(savedHasToken && draftMeta.capiEnabled);
   const draftPixelTrimmed = (draftMeta.pixelId || '').trim();
   const draftPixelIsEmpty = draftPixelTrimmed.length === 0;
   const draftPixelIsValid = isValidPixelIdFormat(draftPixelTrimmed);
@@ -280,6 +387,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     const draftEvents = draftMeta.events || DEFAULT_META_EVENTS;
     return (
       Boolean(draftMeta.enabled) !== Boolean(savedMeta.enabled) ||
+      Boolean(savedHasToken && draftMeta.capiEnabled) !== Boolean(savedHasToken && savedMeta.capiEnabled) ||
       draftPixelTrimmed !== savedPixelTrimmed ||
       (draftMeta.testEventCode || '').trim() !== (savedMeta.testEventCode || '').trim() ||
       Boolean(draftMeta.enableAdvancedMatching) !== Boolean(savedMeta.enableAdvancedMatching) ||
@@ -289,7 +397,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         (k) => Boolean(draftEvents[k]) !== Boolean(savedEvents[k])
       )
     );
-  }, [draftMeta, savedMeta, draftPixelTrimmed, savedPixelTrimmed]);
+  }, [draftMeta, savedMeta, draftPixelTrimmed, savedPixelTrimmed, savedHasToken]);
 
   // Event logs: browser + server CAPI merged
   const [browserLogs, setBrowserLogs] = useState<TrackedEventLog[]>([]);
@@ -497,35 +605,108 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
 
   const checkWorkerFeed = async () => {
     setWorkerFeedCheck((prev) => ({ ...prev, status: 'checking', error: null }));
+    const nowIso = new Date().toISOString();
+
+    // 1) Direct live GET fetch first (works on Firebase Hosting / static SPA where /api/meta/catalog/verify returns index.html)
     try {
-      const verifyEndpoint = `/api/meta/catalog/verify?url=${encodeURIComponent(xmlFeedUrl)}`;
-      const resp = await fetch(verifyEndpoint, { cache: 'no-store' });
-      const data = await resp.json().catch(() => null);
-      if (data && typeof data === 'object' && 'status' in data) {
-        if (data.status === 'live') {
-          setWorkerFeedCheck({
-            status: 'live',
-            itemCount: typeof data.itemCount === 'number' ? data.itemCount : 0,
-            validImageCount: typeof data.validImageCount === 'number' ? data.validImageCount : 0,
-            httpStatus: typeof data.httpStatus === 'number' ? data.httpStatus : 200,
-            verifiedAt: typeof data.verifiedAt === 'string' ? data.verifiedAt : new Date().toISOString(),
-            error: null,
-            missingImageItems: Array.isArray(data.missingImageItems) ? data.missingImageItems : [],
-            hasBase64Image: Boolean(data.hasBase64Image),
-          });
-          return;
-        }
+      const directResp = await fetch(xmlFeedUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/xml, text/xml, */*' },
+      });
+      const contentType = String(directResp.headers.get('content-type') || '').toLowerCase();
+
+      if (!directResp.ok) {
         setWorkerFeedCheck({
           status: 'offline',
           itemCount: null,
           validImageCount: null,
-          httpStatus: typeof data.httpStatus === 'number' ? data.httpStatus : null,
-          verifiedAt: typeof data.verifiedAt === 'string' ? data.verifiedAt : new Date().toISOString(),
-          error: typeof data.error === 'string' && data.error.trim()
-            ? data.error.trim()
-            : `HTTP ${data.httpStatus || 'ত্রুটি'}`,
+          httpStatus: directResp.status,
+          verifiedAt: nowIso,
+          error: `HTTP ${directResp.status}${
+            directResp.status === 404
+              ? t(' — ফিড রুট পাওয়া যায়নি', ' — Feed route not found')
+              : directResp.status >= 500
+              ? t(' — সার্ভার ত্রুটি', ' — Server error')
+              : ''
+          }`,
           missingImageItems: [],
           hasBase64Image: false,
+        });
+        return;
+      }
+
+      const xmlText = await directResp.text();
+      const parsed = parseCatalogXmlClient(xmlText);
+      if (!parsed) {
+        setWorkerFeedCheck({
+          status: 'offline',
+          itemCount: null,
+          validImageCount: null,
+          httpStatus: directResp.status,
+          verifiedAt: nowIso,
+          error: !contentType.includes('xml')
+            ? t(
+                `XML পাওয়া যায়নি (${contentType || 'unknown'})`,
+                `Expected XML, received ${contentType || 'unknown'}`
+              )
+            : t(
+                'অবৈধ RSS 2.0 XML (<rss>/<channel> নেই)',
+                'Invalid RSS 2.0 XML (missing <rss>/<channel>)'
+              ),
+          missingImageItems: [],
+          hasBase64Image: false,
+        });
+        return;
+      }
+
+      setWorkerFeedCheck({
+        status: 'live',
+        itemCount: parsed.itemCount,
+        validImageCount: parsed.validImageCount,
+        httpStatus: directResp.status,
+        verifiedAt: nowIso,
+        error: null,
+        missingImageItems: parsed.missingImageItems,
+        hasBase64Image: parsed.hasBase64Image,
+      });
+      return;
+    } catch {
+      // Fall through to server-side proxy ONLY when direct browser fetch fails (e.g. CORS / network block)
+    }
+
+    // 2) Server-side proxy fallback (accepts response ONLY if JSON — ignores SPA HTML 200 fallback)
+    try {
+      const verifyEndpoint = `/api/meta/catalog/verify?url=${encodeURIComponent(xmlFeedUrl)}`;
+      const resp = await fetch(verifyEndpoint, { cache: 'no-store' });
+      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        setWorkerFeedCheck({
+          status: 'offline',
+          itemCount: null,
+          validImageCount: null,
+          httpStatus: null,
+          verifiedAt: nowIso,
+          error: t(
+            'ব্রাউজার থেকে ফিড লোড করা যায়নি (CORS বা নেটওয়ার্ক ব্লক)',
+            'Could not fetch feed from browser (CORS or network error)'
+          ),
+          missingImageItems: [],
+          hasBase64Image: false,
+        });
+        return;
+      }
+      const data = await resp.json().catch(() => null);
+      if (data && data.status === 'live') {
+        setWorkerFeedCheck({
+          status: 'live',
+          itemCount: typeof data.itemCount === 'number' ? data.itemCount : 0,
+          validImageCount: typeof data.validImageCount === 'number' ? data.validImageCount : 0,
+          httpStatus: typeof data.httpStatus === 'number' ? data.httpStatus : 200,
+          verifiedAt: typeof data.verifiedAt === 'string' ? data.verifiedAt : nowIso,
+          error: null,
+          missingImageItems: Array.isArray(data.missingImageItems) ? data.missingImageItems : [],
+          hasBase64Image: Boolean(data.hasBase64Image),
         });
         return;
       }
@@ -533,9 +714,12 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         status: 'offline',
         itemCount: null,
         validImageCount: null,
-        httpStatus: resp.status || null,
-        verifiedAt: new Date().toISOString(),
-        error: `যাচাই সার্ভার ত্রুটি (HTTP ${resp.status})`,
+        httpStatus: typeof data?.httpStatus === 'number' ? data.httpStatus : null,
+        verifiedAt: typeof data?.verifiedAt === 'string' ? data.verifiedAt : nowIso,
+        error:
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error.trim()
+            : t('ফিড যাচাই ব্যর্থ হয়েছে', 'Feed verification failed'),
         missingImageItems: [],
         hasBase64Image: false,
       });
@@ -545,7 +729,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         itemCount: null,
         validImageCount: null,
         httpStatus: null,
-        verifiedAt: new Date().toISOString(),
+        verifiedAt: nowIso,
         error: err?.message ? String(err.message).slice(0, 120) : t('নেটওয়ার্ক ত্রুটি', 'Network error'),
         missingImageItems: [],
         hasBase64Image: false,
@@ -623,6 +807,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
 
       return {
         ...item,
+        product: prod || null,
         causeBn,
         causeEn,
       };
@@ -633,6 +818,157 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     navigator.clipboard.writeText(xmlFeedUrl);
     setCopiedFeed(true);
     window.setTimeout(() => setCopiedFeed(false), 1800);
+  };
+
+  // Save/Replace CAPI token in server-side vault only (never stored in client/settings/logs)
+  const handleSaveCapiToken = async () => {
+    if (!canManageMeta || isSavingCapiToken) return;
+    const clean = capiTokenInput.trim();
+    if (!clean || clean.length < 12 || /\s/.test(clean)) {
+      setCapiActionFeedback({
+        tone: 'error',
+        text: t(
+          'সঠিক CAPI Access Token দিন (কমপক্ষে ১২ অক্ষর, কোনো স্পেস নয়)।',
+          'Enter a valid CAPI Access Token (min 12 chars, no spaces).'
+        ),
+      });
+      return;
+    }
+
+    setIsSavingCapiToken(true);
+    setCapiActionFeedback(null);
+    try {
+      const res = await saveMetaCapiToken(clean, draftPixelTrimmed || savedPixelTrimmed);
+      if (!res.ok) {
+        setCapiActionFeedback({
+          tone: 'error',
+          text: res.error || res.messageBn || t('টোকেন সেভ করা যায়নি।', 'Failed to save token.'),
+        });
+        return;
+      }
+
+      const last4 = res.last4 || clean.slice(-4);
+      setCapiTokenInput('');
+      setShowCapiTokenInput(false);
+      setIsReplacingCapiToken(false);
+      setConfirmDeleteCapiStep(0);
+      setVaultCapiMeta({
+        configured: true,
+        last4,
+        status: res.status || (res.verified ? 'connected' : 'partial'),
+      });
+      // Enable Server CAPI toggle now that a real token is stored on the server
+      const nextMeta: MetaPixelSettings = {
+        ...savedMeta,
+        ...draftMeta,
+        capiEnabled: true,
+        hasCapiToken: true,
+        capiTokenLast4: last4,
+        pixelId: draftPixelTrimmed || savedPixelTrimmed,
+        status: res.verified ? 'connected' : 'not_configured',
+      };
+      delete (nextMeta as any).capiToken;
+      setDraftMeta(nextMeta);
+      await onUpdateSettings({
+        ...siteSettings,
+        advertiserSettings: {
+          ...(siteSettings.advertiserSettings || {}),
+          meta: nextMeta,
+        },
+      });
+      setCapiActionFeedback({
+        tone: 'success',
+        text: res.messageBn || t(`টোকেন সেভ হয়েছে (••••${last4})`, `Token saved (••••${last4})`),
+      });
+      showNotice(t('CAPI টোকেন সেভ হয়েছে', 'CAPI token saved'), 'success');
+    } catch (err: any) {
+      setCapiActionFeedback({
+        tone: 'error',
+        text: err?.message || t('সার্ভারে টোকেন সেভ ব্যর্থ হয়েছে।', 'Could not save token to server.'),
+      });
+    } finally {
+      setIsSavingCapiToken(false);
+    }
+  };
+
+  const handleDeleteCapiToken = async () => {
+    if (!canManageMeta || isSavingCapiToken) return;
+    setIsSavingCapiToken(true);
+    setCapiActionFeedback(null);
+    try {
+      const res = await revokeIntegrationKey('meta_ads');
+      if (!res.ok) {
+        setCapiActionFeedback({
+          tone: 'error',
+          text: res.error || t('টোকেন মুছে ফেলা যায়নি।', 'Could not delete token.'),
+        });
+        return;
+      }
+      setConfirmDeleteCapiStep(0);
+      setIsReplacingCapiToken(false);
+      setCapiTokenInput('');
+      setShowCapiTokenInput(false);
+      setVaultCapiMeta({ configured: false, last4: '', status: 'not_connected' });
+
+      const nextMeta: MetaPixelSettings = {
+        ...savedMeta,
+        ...draftMeta,
+        capiEnabled: false,
+        hasCapiToken: false,
+        capiTokenLast4: '',
+        status: 'not_configured',
+      };
+      delete (nextMeta as any).capiToken;
+      setDraftMeta(nextMeta);
+      await onUpdateSettings({
+        ...siteSettings,
+        advertiserSettings: {
+          ...(siteSettings.advertiserSettings || {}),
+          meta: nextMeta,
+        },
+      });
+      setCapiActionFeedback({
+        tone: 'success',
+        text: t('CAPI টোকেন মুছে ফেলা হয়েছে ও সার্ভার CAPI বন্ধ আছে।', 'CAPI token deleted and Server CAPI turned off.'),
+      });
+      showNotice(t('CAPI টোকেন মুছে ফেলা হয়েছে', 'CAPI token deleted'), 'success');
+    } catch (err: any) {
+      setCapiActionFeedback({
+        tone: 'error',
+        text: err?.message || t('টোকেন মুছতে ত্রুটি হয়েছে।', 'Error deleting token.'),
+      });
+    } finally {
+      setIsSavingCapiToken(false);
+    }
+  };
+
+  const handleToggleServerCapi = async (next: boolean) => {
+    if (!canManageMeta || !savedHasToken) return;
+    setDraftMeta((prev) => ({ ...prev, capiEnabled: next }));
+    try {
+      const cleanedMeta: MetaPixelSettings = {
+        ...savedMeta,
+        ...draftMeta,
+        capiEnabled: next,
+        pixelId: draftPixelTrimmed || savedPixelTrimmed,
+        status: draftPixelIsValid && savedHasToken ? 'connected' : 'not_configured',
+      };
+      delete (cleanedMeta as any).capiToken;
+      await onUpdateSettings({
+        ...siteSettings,
+        advertiserSettings: {
+          ...(siteSettings.advertiserSettings || {}),
+          meta: cleanedMeta,
+        },
+      });
+      showNotice(
+        next ? t('সার্ভার CAPI চালু হয়েছে', 'Server CAPI enabled') : t('সার্ভার CAPI বন্ধ হয়েছে', 'Server CAPI disabled'),
+        'success'
+      );
+    } catch {
+      setDraftMeta((prev) => ({ ...prev, capiEnabled: !next }));
+      showNotice(t('সেভ করা যায়নি', 'Save failed'), 'error');
+    }
   };
 
   // Save handler (never sends raw token in client settings)
@@ -648,6 +984,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       const cleanedMeta: MetaPixelSettings = {
         ...savedMeta,
         ...draftMeta,
+        capiEnabled: savedHasToken ? Boolean(draftMeta.capiEnabled) : false,
         pixelId: draftPixelTrimmed,
         testEventCode: (draftMeta.testEventCode || '').trim(),
         status: draftPixelIsValid && savedHasToken ? 'connected' : 'not_configured',
@@ -932,37 +1269,190 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                 </div>
               </div>
 
-              {/* Row 2: CAPI Token (আবশ্যক) */}
-              <div className="p-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-sm font-semibold text-slate-900">
-                    {t('২. CAPI টোকেন', '2. CAPI Token')}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400">
-                    {t('আবশ্যক', 'Required')}
-                  </span>
+              {/* Row 2: CAPI Token (Password input + Save + Replace + Delete + Server CAPI toggle) */}
+              <div className="p-5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-sm font-semibold text-slate-900">
+                      {t('২. CAPI টোকেন', '2. CAPI Token')}
+                    </span>
+                    <span className="text-xs font-medium text-slate-400">
+                      {t('আবশ্যক', 'Required')}
+                    </span>
+                    <span
+                      className={`text-xs font-semibold tabular-nums ${
+                        savedHasToken ? 'text-[#0F766E]' : 'text-amber-700'
+                      }`}
+                    >
+                      {savedHasToken
+                        ? `${t('সেট আছে', 'Set')}${vaultCapiMeta.last4 ? ` · ••••${vaultCapiMeta.last4}` : ''}`
+                        : t('সেট নেই', 'Not set')}
+                    </span>
+                  </div>
+
+                  {/* Server CAPI Toggle — enabled ONLY when a token is saved */}
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`text-xs font-semibold ${
+                        !savedHasToken
+                          ? 'text-slate-400'
+                          : effectiveCapiToggleOn
+                          ? 'text-[#0F766E]'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {t('সার্ভার CAPI', 'Server CAPI')}:{' '}
+                      {effectiveCapiToggleOn ? t('চালু', 'ON') : t('বন্ধ', 'OFF')}
+                    </span>
+                    <MinimalSwitch
+                      checked={effectiveCapiToggleOn}
+                      disabled={!canManageMeta || !savedHasToken}
+                      ariaLabel={t('সার্ভার CAPI চালু বা বন্ধ', 'Toggle Server CAPI')}
+                      onChange={handleToggleServerCapi}
+                    />
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`text-xs font-semibold tabular-nums ${
-                      savedHasToken ? 'text-[#0F766E]' : 'text-amber-700'
-                    }`}
-                  >
-                    {savedHasToken
-                      ? `${t('সেট আছে', 'Configured')}${vaultCapiMeta.last4 ? ` · ••${vaultCapiMeta.last4}` : ''}`
-                      : t('সেট নেই', 'Not set')}
-                  </span>
-                  {canManageMeta && onNavigateToIntegration && (
-                    <button
-                      type="button"
-                      onClick={onNavigateToIntegration}
-                      className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      {t('ইন্টিগ্রেশন', 'Manage')}
-                    </button>
-                  )}
-                </div>
+                {canManageMeta && (
+                  <div className="space-y-2.5">
+                    {/* Masked stored view + Replace / Delete actions */}
+                    {savedHasToken && !isReplacingCapiToken ? (
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="flex-1 min-w-0 h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 flex items-center gap-2 text-xs font-mono text-slate-700">
+                          <KeyRound className="h-3.5 w-3.5 text-[#0F766E] shrink-0" />
+                          <span className="truncate">
+                            ••••••••••••{vaultCapiMeta.last4 || '••••'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isSavingCapiToken}
+                            onClick={() => {
+                              setIsReplacingCapiToken(true);
+                              setConfirmDeleteCapiStep(0);
+                              setCapiActionFeedback(null);
+                            }}
+                            className="h-10 px-3.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            {t('বদলান', 'Replace')}
+                          </button>
+
+                          {confirmDeleteCapiStep === 0 ? (
+                            <button
+                              type="button"
+                              disabled={isSavingCapiToken}
+                              onClick={() => setConfirmDeleteCapiStep(1)}
+                              className="inline-flex h-10 items-center gap-1.5 px-3.5 rounded-lg border border-rose-200 bg-white text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>{t('মুছুন', 'Delete')}</span>
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isSavingCapiToken}
+                                onClick={handleDeleteCapiToken}
+                                className="h-10 px-3.5 rounded-lg bg-rose-600 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                              >
+                                {t('নিশ্চিত — মুছুন', 'Confirm Delete')}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingCapiToken}
+                                onClick={() => setConfirmDeleteCapiStep(0)}
+                                className="h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 cursor-pointer"
+                              >
+                                {t('বাতিল', 'Cancel')}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      /* Password Input + Save (shown when Not set OR when clicking Replace) */
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <input
+                            type={showCapiTokenInput ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            aria-label={t('Meta CAPI Access Token', 'Meta CAPI Access Token')}
+                            value={capiTokenInput}
+                            onChange={(e) => setCapiTokenInput(e.target.value)}
+                            placeholder="EAAG..."
+                            className="w-full h-10 rounded-lg border border-slate-200 bg-white pl-3 pr-10 text-xs font-mono text-slate-900 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15"
+                          />
+                          <button
+                            type="button"
+                            aria-label={showCapiTokenInput ? t('লুকান', 'Hide') : t('দেখুন', 'Show')}
+                            onClick={() => setShowCapiTokenInput((prev) => !prev)}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md text-slate-500 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                          >
+                            {showCapiTokenInput ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isSavingCapiToken || !capiTokenInput.trim()}
+                            onClick={handleSaveCapiToken}
+                            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#0F766E] px-4 text-xs font-semibold text-white hover:bg-[#0D655E] disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                          >
+                            {isSavingCapiToken ? (
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Save className="h-3.5 w-3.5" />
+                            )}
+                            <span>{t('সেভ করুন', 'Save')}</span>
+                          </button>
+                          {isReplacingCapiToken && (
+                            <button
+                              type="button"
+                              disabled={isSavingCapiToken}
+                              onClick={() => {
+                                setIsReplacingCapiToken(false);
+                                setCapiTokenInput('');
+                                setShowCapiTokenInput(false);
+                              }}
+                              className="h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 cursor-pointer"
+                            >
+                              {t('বাতিল', 'Cancel')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {capiActionFeedback && (
+                      <div
+                        role="status"
+                        className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
+                          capiActionFeedback.tone === 'success'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                            : 'border-rose-200 bg-rose-50 text-rose-900'
+                        }`}
+                      >
+                        {capiActionFeedback.tone === 'success' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0F766E]" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                        )}
+                        <span>{capiActionFeedback.text}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!canManageMeta && onNavigateToIntegration && (
+                  <div className="text-xs text-slate-400">
+                    {t('শুধু সুপার অ্যাডমিন CAPI টোকেন পরিবর্তন করতে পারেন।', 'Only Super Admin can manage CAPI token.')}
+                  </div>
+                )}
               </div>
 
               {/* Row 3: Test Event */}
@@ -1290,7 +1780,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                       {enrichedMissingImages.map((item) => (
                         <div
                           key={`${item.id}-${item.title}`}
-                          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-3 py-2 text-xs"
+                          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2 text-xs"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="font-mono text-[11px] font-semibold text-slate-700 shrink-0">
@@ -1300,9 +1790,24 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                               {item.title}
                             </span>
                           </div>
-                          <span className="text-amber-800 shrink-0">
-                            {isBn ? item.causeBn : item.causeEn}
-                          </span>
+                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                            <span className="text-amber-800">
+                              {isBn ? item.causeBn : item.causeEn}
+                            </span>
+                            {item.product && onEditProduct ? (
+                              <button
+                                type="button"
+                                onClick={() => onEditProduct(item.product!)}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-[#0F766E] hover:border-[#0F766E] hover:bg-teal-50/50 transition-colors cursor-pointer"
+                              >
+                                {t('এডিট', 'Edit')}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                {item.product ? item.product.sku || item.product.id : '—'}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>

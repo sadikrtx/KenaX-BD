@@ -833,6 +833,38 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
   }
 }
 
+function getActiveCustomerMetaUserData(): {
+  phone?: string;
+  email?: string;
+  name?: string;
+} {
+  if (typeof window === 'undefined') return {};
+  try {
+    const keys = [
+      getEnvStorageKey('kenax_current_customer'),
+      'kenax_current_customer',
+    ];
+    for (const key of keys) {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const phone = String(parsed.mobile || parsed.phone || '').trim();
+        const email = String(parsed.email || '').trim();
+        const name = String(parsed.name || parsed.fullName || '').trim();
+        if (phone || email || name) {
+          return {
+            ...(phone ? { phone } : {}),
+            ...(email ? { email } : {}),
+            ...(name ? { name } : {}),
+          };
+        }
+      }
+    }
+  } catch {}
+  return {};
+}
+
 /**
  * Dispatch Event to Backend Meta CAPI Proxy (/api/meta/events)
  * Guarantees server-side event delivery with exact same event_id for deduplication
@@ -855,6 +887,14 @@ async function dispatchServerCAPI(
     };
   }
 
+  // Respect explicit Server CAPI toggle (OFF blocks server-side send)
+  if (settings?.advertiserSettings?.meta?.capiEnabled === false) {
+    return {
+      success: false,
+      message: 'Server CAPI toggle is OFF',
+    };
+  }
+
   const { isTest, env } = resolveMetaEnvironment();
   const testEventCode = resolveEffectiveMetaTestCode(settings?.advertiserSettings);
 
@@ -868,15 +908,23 @@ async function dispatchServerCAPI(
 
   try {
     const attribution = captureUrlAttribution();
+    const sessionCustomer = getActiveCustomerMetaUserData();
+    const normalizedCustomData: Record<string, any> = {
+      ...(customData && typeof customData === 'object' ? customData : {}),
+    };
+    if (normalizedCustomData.value !== undefined && !normalizedCustomData.currency) {
+      normalizedCustomData.currency = 'BDT';
+    }
     const payload: Record<string, any> = {
       eventName,
       eventId,
       eventSourceUrl: typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app',
-      customData,
+      customData: normalizedCustomData,
       appEnv: env,
       isTestEnv: isTest,
       ...(testEventCode ? { testEventCode } : {}),
       userData: {
+        ...sessionCustomer,
         ...userData,
         fbp: attribution.fbp || getMetaFbp(),
         fbc: attribution.fbc || getMetaFbc(),

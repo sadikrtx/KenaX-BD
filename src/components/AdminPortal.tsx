@@ -4898,6 +4898,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               currentRole={activeRole}
               onRecordAudit={recordAuditLog}
               onNavigateToIntegration={() => navigateAdminTab('integration-settings')}
+              onEditProduct={(prod) => openEditProductPage(prod)}
             />
           )}
 
