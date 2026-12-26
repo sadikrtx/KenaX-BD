@@ -22,6 +22,8 @@
  *   if (catalogResp) return catalogResp;
  */
 
+import { handleAdminApiRequest } from './admin-api-routes.js';
+
 const DEFAULT_PROJECT_ID = 'gen-lang-client-0077501500';
 const DEFAULT_DATABASE_ID = '(default)';
 const DEFAULT_STOREFRONT_URL = 'https://kenaxbd.web.app';
@@ -444,6 +446,8 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
 
 export default {
   async fetch(request, env) {
+    const apiRes = await handleAdminApiRequest(request, env);
+    if (apiRes) return apiRes;
     const res = await handleCatalogFeedRequest(request, env);
     if (res) return res;
     return new Response(JSON.stringify({ ok: false, error: 'not found' }), {

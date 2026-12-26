@@ -101,6 +101,34 @@
         }
       },
       {
+        "source": "/api/admin/**",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/integrations/gated-tabs",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/meta/**",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
+        "source": "/api/courier/**",
+        "function": {
+          "functionId": "museIntegrationApi",
+          "region": "asia-southeast1"
+        }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

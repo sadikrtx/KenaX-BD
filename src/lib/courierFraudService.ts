@@ -230,13 +230,13 @@ export async function checkCourierFraud(
       });
 
       const ct = String(res.headers.get('content-type') || '').toLowerCase();
-      if (!res.ok || !ct.includes('application/json')) {
-        throw new Error(`Server returned HTTP ${res.status}`);
+      if (!ct.includes('application/json')) {
+        throw new Error(`API রাউটটি JSON পাঠায়নি (HTTP ${res.status})`);
       }
 
       const data = await res.json();
-      if (!data || typeof data !== 'object' || data.success === false) {
-        throw new Error(data?.message || 'Fraud check endpoint unavailable');
+      if (!res.ok || !data || typeof data !== 'object' || data.success === false) {
+        throw new Error(data?.message || data?.error || `Steadfast যাচাই ব্যর্থ (HTTP ${res.status})`);
       }
       const totalOrders = Number(data.totalOrders ?? 0);
       const deliveredOrders = Number(data.deliveredOrders ?? 0);
@@ -279,10 +279,11 @@ export async function checkCourierFraud(
       });
 
       return report;
-    } catch (err) {
+    } catch (err: any) {
       if (options?.throwOnError) {
         throw err;
       }
+      const errMsg = String(err?.message || '').trim();
       // Do NOT fabricate a checkedAt timestamp or cache a failed check as completed.
       const fallbackReport: CourierFraudReport = {
         phone: normalizedPhone,
@@ -293,7 +294,7 @@ export async function checkCourierFraud(
         successRate: 0,
         cancelledRate: 0,
         riskLevel: 'unknown',
-        riskReason: 'কুরিয়ার সার্ভার থেকে এই মুহূর্তে যাচাই করা যায়নি।',
+        riskReason: errMsg || 'কুরিয়ার সার্ভার থেকে এই মুহূর্তে যাচাই করা যায়নি।',
         checkedAt: '',
         checkFailed: true,
       };

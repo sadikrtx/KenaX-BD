@@ -7,6 +7,7 @@ const { onRequest } = require("firebase-functions/v2/https");
 const { initializeApp, getApps, getApp } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 const { getAuth } = require("firebase-admin/auth");
+const { mountAdminApiRoutes } = require("./adminApiRoutes");
 
 // ============================================================================
 // KenaX BD — Muse AI Integration API (Firebase Cloud Functions 2nd Gen)
@@ -841,9 +842,28 @@ function createIntegrationApp(adapterOverride) {
   const app = express();
   const getAdapter = () => adapterOverride || createFirestoreDataAdapter(getDb());
 
+  const allowedCorsOrigins = new Set([
+    "https://kenaxbd.web.app",
+    "https://kenaxbd.firebaseapp.com",
+    "https://gen-lang-client-0077501500.web.app",
+    "https://gen-lang-client-0077501500.firebaseapp.com",
+    "https://kenaxbd.com",
+    "https://www.kenaxbd.com",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+  ]);
   app.use(
     cors({
-      origin: true,
+      origin(origin, callback) {
+        if (!origin) return callback(null, true);
+        if (
+          allowedCorsOrigins.has(origin) ||
+          /^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/i.test(origin)
+        ) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: [
         "Content-Type",
@@ -3112,9 +3132,28 @@ ${itemsXml}
     }
   });
 
+  mountAdminApiRoutes(app, {
+    getDb,
+    vault: adapterOverride && adapterOverride.vault ? adapterOverride.vault : undefined,
+    requireSuperAdmin,
+    verifyAuthenticatedStaff,
+    fetchImpl: adapterOverride && adapterOverride.fetchImpl ? adapterOverride.fetchImpl : undefined,
+    getEncryptionKey: adapterOverride && adapterOverride.getEncryptionKey ? adapterOverride.getEncryptionKey : undefined,
+  });
+
   app.use("/api/staff-auth", staffAuthRouter);
   app.use("/api/integration", router);
   app.use("/", router);
+
+  // Unknown /api/* routes ALWAYS return honest JSON 404 (never SPA HTML)
+  app.use("/api", (req, res) => {
+    return res.status(404).json({
+      ok: false,
+      error: "api_route_not_found",
+      message: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+      now: new Date().toISOString(),
+    });
+  });
 
   // Final fallback error handler -> ALWAYS JSON
   app.use((err, _req, res, _next) => {
