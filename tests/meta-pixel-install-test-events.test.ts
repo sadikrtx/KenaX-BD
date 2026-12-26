@@ -419,28 +419,62 @@ async function main() {
   assert.equal(bootLogs[0].payload.source, 'index_html_boot');
   assert.equal(
     mockWindow.localStorage.getItem(getEnvStorageKey('kenax_meta_test_event_code', 'test')),
-    'TEST12345',
-    'TEST test_event_code must sync to localStorage for index.html boot PageView'
+    null,
+    'Stale localStorage test_event_code must stay purged'
   );
 
-  // Verify index.html never aborts on stale localStorage flag and logs errors to console
+  // Verify index.html reads ?test_event_code= from URL into sessionStorage and never hardcodes a code
   assert.equal(indexHtml.includes("if (enabledPref === 'false') return;"), false, 'index.html must not suppress pixel on stale localStorage');
+  assert.ok(indexHtml.includes("params.get('test_event_code')"), 'index.html must read ?test_event_code= from URL query');
+  assert.ok(indexHtml.includes('sessionStorage.setItem(codeKey, savedTestCode)'), 'index.html must store test_event_code in sessionStorage');
   assert.ok(indexHtml.includes("console.error('[Meta Pixel] Failed to load connect.facebook.net/en_US/fbevents.js"), 'index.html must log script load errors');
   assert.ok(indexHtml.includes("console.error('[Meta Pixel] Bootstrap error:'"), 'index.html must log bootstrap errors');
 
-  // Verify unhydrated guest fast-load (siteSettings undefined) STILL fires ViewContent with canonical ID + stored test_event_code
+  // Verify URL ?test_event_code= populates sessionStorage, purges stale localStorage, and passes to every fbq track call
   clearEventLogs();
   resetMetaPixelTrackerStateForTests();
   fbqCalls.length = 0;
-  mockWindow.localStorage.setItem(getEnvStorageKey('kenax_meta_test_event_code', 'test'), 'TEST_STORED_99');
+  mockWindow.localStorage.setItem(getEnvStorageKey('kenax_meta_test_event_code', 'test'), 'STALE_OLD_CODE');
+  mockWindow.sessionStorage.clear();
+  mockWindow.location.search = '?test_event_code=FRESH_URL_77';
   await trackPixelViewContent(sampleProduct, undefined);
-  const unhydratedInit = fbqCalls.filter((c) => c[0] === 'init');
-  const unhydratedVc = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'ViewContent');
-  assert.equal(unhydratedInit.length, 1);
-  assert.equal(unhydratedInit[0][1], '1860090335274653');
-  assert.equal(unhydratedVc.length, 1, 'Guest ViewContent must fire even before siteSettings hydrates');
-  assert.equal(unhydratedVc[0][3]?.test_event_code, 'TEST_STORED_99', 'Must fall back to stored TEST test_event_code');
-  mockWindow.localStorage.removeItem(getEnvStorageKey('kenax_meta_test_event_code', 'test'));
+  await trackPixelAddToCart(sampleProduct, 1, 'Blue', undefined);
+  mockWindow.location.search = ''; // simulate SPA navigation dropping query param
+  await trackPixelInitiateCheckout(checkoutItems, 3750, undefined);
+  assert.equal(
+    mockWindow.localStorage.getItem(getEnvStorageKey('kenax_meta_test_event_code', 'test')),
+    null,
+    'Stale localStorage test_event_code must be purged'
+  );
+  assert.equal(
+    mockWindow.sessionStorage.getItem(getEnvStorageKey('kenax_meta_test_event_code', 'test')),
+    'FRESH_URL_77',
+    'URL test_event_code must persist in sessionStorage across SPA flow'
+  );
+  assert.equal(fbqCalls.find((c) => c[1] === 'ViewContent')?.[3]?.test_event_code, 'FRESH_URL_77');
+  assert.equal(fbqCalls.find((c) => c[1] === 'AddToCart')?.[3]?.test_event_code, 'FRESH_URL_77');
+  assert.equal(fbqCalls.find((c) => c[1] === 'InitiateCheckout')?.[3]?.test_event_code, 'FRESH_URL_77');
+
+  // Verify Admin setting overrides URL/session code on TEST
+  assert.equal(
+    resolveEffectiveMetaTestCode(settingsWithStaleId.advertiserSettings, 'ais-dev-test.run.app', '?test_event_code=FRESH_URL_77'),
+    'TEST12345',
+    'Admin setting must override URL/session code on TEST'
+  );
+
+  // Verify Production ignores admin setting and sends NO test_event_code unless URL has it
+  mockWindow.sessionStorage.clear();
+  assert.equal(
+    resolveEffectiveMetaTestCode(settingsWithStaleId.advertiserSettings, 'kenaxbd.web.app', ''),
+    undefined,
+    'Production must send NO test_event_code when URL does not have it'
+  );
+  assert.equal(
+    resolveEffectiveMetaTestCode(settingsWithStaleId.advertiserSettings, 'kenaxbd.web.app', '?test_event_code=PROD_URL_88'),
+    'PROD_URL_88',
+    'Production must allow URL ?test_event_code= for live verification'
+  );
+  mockWindow.sessionStorage.clear();
 
   // Honest mirror check: blocked fbevents.js MUST log status='failed' AND emit console.error
   clearEventLogs();
@@ -471,7 +505,7 @@ async function main() {
   assert.ok(adminSrc.includes('maskPixelId'));
   assert.ok(adminSrc.includes('visibilitychange'));
   assert.ok(adminSrc.includes('__kenaxMetaPixelScriptStatus'));
-  console.log('✓ 9. Real fbevents.js base code in index.html, unhydrated guest firing, boot PageView dedup, console error logging, and Admin sync verified');
+  console.log('✓ 9. Real fbevents.js base code, URL test_event_code sessionStorage, TEST override, production guard, and error logging verified');
 
   console.log('\nALL 9 REAL META PIXEL (FBQ) CHECKS PASSED!');
 }

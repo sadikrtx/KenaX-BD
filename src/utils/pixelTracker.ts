@@ -65,22 +65,82 @@ export function resolveMetaEnvironment(hostname?: string): { env: AppEnv; isTest
   return { env, isTest: env === 'test' };
 }
 
-export function resolveEffectiveMetaTestCode(
-  adv?: SiteSettings['advertiserSettings'],
+const TEST_EVENT_CODE_REGEX = /^[A-Za-z0-9_-]{3,64}$/;
+
+function sanitizeTestEventCode(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  return TEST_EVENT_CODE_REGEX.test(clean) ? clean : '';
+}
+
+function purgeStaleLocalTestEventCode(env: AppEnv): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(getEnvStorageKey(META_TEST_CODE_PREF_BASE_KEY, env));
+    window.localStorage.removeItem(META_TEST_CODE_PREF_BASE_KEY);
+  } catch {}
+}
+
+/**
+ * Captures ?test_event_code=... from the URL query string and stores it in sessionStorage
+ * for the current browser session (never hardcoded, never persisted across sessions in localStorage).
+ */
+export function captureMetaTestEventCodeFromUrl(
+  search?: string,
   hostname?: string
 ): string | undefined {
+  const { env } = resolveMetaEnvironment(hostname);
+  purgeStaleLocalTestEventCode(env);
+
+  const rawSearch =
+    typeof search === 'string'
+      ? search
+      : typeof window !== 'undefined' && window.location
+        ? window.location.search || ''
+        : '';
+
+  if (!rawSearch) return undefined;
+  try {
+    const params = new URLSearchParams(rawSearch);
+    const code = sanitizeTestEventCode(params.get('test_event_code'));
+    if (code) {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        try {
+          window.sessionStorage.setItem(getEnvStorageKey(META_TEST_CODE_PREF_BASE_KEY, env), code);
+        } catch {}
+      }
+      return code;
+    }
+  } catch {}
+  return undefined;
+}
+
+export function resolveEffectiveMetaTestCode(
+  adv?: SiteSettings['advertiserSettings'],
+  hostname?: string,
+  search?: string
+): string | undefined {
   const { env, isTest } = resolveMetaEnvironment(hostname);
-  if (!isTest) return undefined;
-  const fromSettings = String(adv?.meta?.testEventCode || '').trim();
-  if (fromSettings) return fromSettings;
-  if (typeof window !== 'undefined' && window.localStorage) {
+  const fromUrl = captureMetaTestEventCodeFromUrl(search, hostname);
+
+  // Admin setting overrides URL/session on TEST only; never applied on production
+  if (isTest) {
+    const fromAdmin = sanitizeTestEventCode(adv?.meta?.testEventCode);
+    if (fromAdmin) return fromAdmin;
+  }
+
+  // Fresh URL query code takes effect immediately
+  if (fromUrl) return fromUrl;
+
+  // Fallback to URL-captured code stored in sessionStorage for this browser session
+  if (typeof window !== 'undefined' && window.sessionStorage) {
     try {
-      const stored = String(
-        window.localStorage.getItem(getEnvStorageKey(META_TEST_CODE_PREF_BASE_KEY, env)) || ''
-      ).trim();
-      if (stored) return stored;
+      const fromSession = sanitizeTestEventCode(
+        window.sessionStorage.getItem(getEnvStorageKey(META_TEST_CODE_PREF_BASE_KEY, env))
+      );
+      if (fromSession) return fromSession;
     } catch {}
   }
+
   return undefined;
 }
 
@@ -388,19 +448,16 @@ const META_TEST_CODE_PREF_BASE_KEY = 'kenax_meta_test_event_code';
 const FBEVENTS_SCRIPT_SRC = 'https://connect.facebook.net/en_US/fbevents.js';
 
 function syncMetaBootPrefsToStorage(adv?: SiteSettings['advertiserSettings']): void {
-  if (typeof window === 'undefined' || !window.localStorage || !adv?.meta) return;
+  if (typeof window === 'undefined' || !adv?.meta) return;
   try {
-    const { env, isTest } = resolveMetaEnvironment();
-    window.localStorage.setItem(
-      getEnvStorageKey(META_ENABLED_PREF_BASE_KEY, env),
-      adv.meta.enabled === false ? 'false' : 'true'
-    );
-    const codeKey = getEnvStorageKey(META_TEST_CODE_PREF_BASE_KEY, env);
-    const code = isTest ? String(adv.meta.testEventCode || '').trim() : '';
-    if (code) {
-      window.localStorage.setItem(codeKey, code);
-    } else {
-      window.localStorage.removeItem(codeKey);
+    const { env } = resolveMetaEnvironment();
+    // Keep any stale localStorage test_event_code purged so dead codes never stick across sessions
+    purgeStaleLocalTestEventCode(env);
+    if (window.localStorage) {
+      window.localStorage.setItem(
+        getEnvStorageKey(META_ENABLED_PREF_BASE_KEY, env),
+        adv.meta.enabled === false ? 'false' : 'true'
+      );
     }
   } catch {}
 }

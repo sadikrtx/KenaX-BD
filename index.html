@@ -152,11 +152,34 @@
           var envPrefix = isProd ? 'production:' : 'test:';
           var savedTestCode = '';
           try {
-            if (!isProd) {
-              savedTestCode = String(localStorage.getItem(envPrefix + 'kenax_meta_test_event_code') || '').trim();
+            var codeKey = envPrefix + 'kenax_meta_test_event_code';
+            // Purge any stale localStorage test_event_code from older builds
+            try {
+              localStorage.removeItem(codeKey);
+              localStorage.removeItem('kenax_meta_test_event_code');
+            } catch (rmErr) {}
+
+            var rawUrlCode = '';
+            try {
+              var params = new URLSearchParams(window.location && window.location.search ? window.location.search : '');
+              rawUrlCode = String(params.get('test_event_code') || '').trim();
+            } catch (paramErr) {}
+
+            if (/^[A-Za-z0-9_-]{3,64}$/.test(rawUrlCode)) {
+              savedTestCode = rawUrlCode;
+              try {
+                sessionStorage.setItem(codeKey, savedTestCode);
+              } catch (ssWriteErr) {}
+            } else {
+              try {
+                var fromSession = String(sessionStorage.getItem(codeKey) || '').trim();
+                if (/^[A-Za-z0-9_-]{3,64}$/.test(fromSession)) {
+                  savedTestCode = fromSession;
+                }
+              } catch (ssReadErr) {}
             }
           } catch (storageErr) {
-            console.warn('[Meta Pixel] Could not read test_event_code from localStorage:', storageErr);
+            console.warn('[Meta Pixel] Could not resolve test_event_code:', storageErr);
           }
 
           var PIXEL_ID = '1860090335274653';
