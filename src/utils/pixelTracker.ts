@@ -69,10 +69,19 @@ export function resolveEffectiveMetaTestCode(
   adv?: SiteSettings['advertiserSettings'],
   hostname?: string
 ): string | undefined {
-  const { isTest } = resolveMetaEnvironment(hostname);
+  const { env, isTest } = resolveMetaEnvironment(hostname);
   if (!isTest) return undefined;
-  const code = String(adv?.meta?.testEventCode || '').trim();
-  return code || undefined;
+  const fromSettings = String(adv?.meta?.testEventCode || '').trim();
+  if (fromSettings) return fromSettings;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const stored = String(
+        window.localStorage.getItem(getEnvStorageKey(META_TEST_CODE_PREF_BASE_KEY, env)) || ''
+      ).trim();
+      if (stored) return stored;
+    } catch {}
+  }
+  return undefined;
 }
 
 function getFiredPurchasesStorageKey(): string {
@@ -342,7 +351,10 @@ let currentTikTokPixelId = '';
 let currentGoogleConfigKey = '';
 
 function isMetaPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {
-  return Boolean(adv?.meta?.enabled && resolveSingleMetaPixelId(adv.meta.pixelId));
+  if (!adv?.meta) return true; // Guest fast-load before Firestore hydrates still uses canonical 1860090335274653
+  if (adv.meta.enabled === false) return false;
+  if (adv.meta.pixelId === '') return false; // Honor explicit disconnect/cleared pixel
+  return Boolean(resolveSingleMetaPixelId(adv.meta.pixelId || CANONICAL_META_PIXEL_ID));
 }
 
 function isTikTokPixelReady(adv?: SiteSettings['advertiserSettings']): boolean {
@@ -423,9 +435,18 @@ function ensureFbeventsScriptTag(): void {
     script.src = FBEVENTS_SCRIPT_SRC;
     script.onload = () => {
       window.__kenaxMetaPixelScriptStatus = 'loaded';
+      if (!window.fbq || typeof window.fbq.callMethod !== 'function') {
+        console.warn(
+          '[Meta Pixel] fbevents.js loaded but fbq.callMethod is unavailable (possible extension override).'
+        );
+      }
     };
-    script.onerror = () => {
+    script.onerror = (err) => {
       window.__kenaxMetaPixelScriptStatus = 'blocked';
+      console.error(
+        '[Meta Pixel] Failed to load connect.facebook.net/en_US/fbevents.js (blocked by ad-blocker, privacy extension, or network).',
+        err
+      );
     };
     const firstScript =
       typeof document.getElementsByTagName === 'function'
@@ -436,7 +457,9 @@ function ensureFbeventsScriptTag(): void {
     } else if (document.head && typeof document.head.appendChild === 'function') {
       document.head.appendChild(script);
     }
-  } catch {}
+  } catch (err) {
+    console.error('[Meta Pixel] Failed to inject fbevents.js script tag:', err);
+  }
 }
 
 function injectMetaPixelBootstrap(pixelId: string): boolean {
@@ -505,11 +528,13 @@ function sendFbqMetaEvent(
     (typeof window !== 'undefined' && window.__kenaxMetaPixelScriptStatus) || 'loading';
 
   if (typeof window === 'undefined' || typeof window.fbq !== 'function') {
+    const errorMessage = 'window.fbq unavailable — Meta Pixel did not send';
+    console.error(`[Meta Pixel] ${eventName} not sent: ${errorMessage}`);
     return {
       dispatched: false,
       fbqLoaded: false,
       scriptStatus,
-      errorMessage: 'window.fbq unavailable — Meta Pixel did not send',
+      errorMessage,
     };
   }
 
@@ -517,11 +542,13 @@ function sendFbqMetaEvent(
     window.fbq('track', eventName, payload, options);
     const fbqLoaded = Boolean(typeof window.fbq.callMethod === 'function');
     if (scriptStatus === 'blocked') {
+      const errorMessage = 'fbevents.js blocked by browser/ad-blocker or network';
+      console.error(`[Meta Pixel] ${eventName} blocked: ${errorMessage}`);
       return {
         dispatched: false,
         fbqLoaded,
         scriptStatus,
-        errorMessage: 'fbevents.js blocked by browser/ad-blocker or network',
+        errorMessage,
       };
     }
     return {
@@ -530,11 +557,13 @@ function sendFbqMetaEvent(
       scriptStatus,
     };
   } catch (err: any) {
+    const errorMessage = err?.message || 'fbq("track") threw an error';
+    console.error(`[Meta Pixel] ${eventName} fbq("track") error:`, err);
     return {
       dispatched: false,
       fbqLoaded: Boolean(typeof window.fbq?.callMethod === 'function'),
       scriptStatus,
-      errorMessage: err?.message || 'fbq("track") threw an error',
+      errorMessage,
     };
   }
 }
@@ -549,7 +578,10 @@ export function ensureMetaPixelInitialized(settings?: SiteSettings | null): bool
   if (adv?.meta) {
     syncMetaBootPrefsToStorage(adv);
   }
-  const pixelId = adv?.meta?.enabled ? resolveSingleMetaPixelId(adv.meta.pixelId) : '';
+  const pixelId =
+    adv?.meta?.enabled === false || adv?.meta?.pixelId === ''
+      ? ''
+      : resolveSingleMetaPixelId(adv?.meta?.pixelId || CANONICAL_META_PIXEL_ID);
   if (!pixelId) return false;
   return injectMetaPixelBootstrap(pixelId);
 }

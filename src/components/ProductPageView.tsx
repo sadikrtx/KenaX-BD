@@ -613,18 +613,18 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [product?.id]);
 
-  // Track Meta / TikTok / Google ViewContent strictly once per product ID (handles late-hydrating siteSettings)
+  // Track Meta / TikTok / Google ViewContent strictly once per product ID (never blocks guests waiting for settings)
   const lastTrackedViewContentProductIdRef = useRef<string>('');
   useEffect(() => {
     if (!product?.id) return;
     if (lastTrackedViewContentProductIdRef.current === product.id) return;
-    const metaConfig = siteSettings?.advertiserSettings?.meta;
-    if (!metaConfig) return;
     lastTrackedViewContentProductIdRef.current = product.id;
     try {
       trackPixelViewContent(product, siteSettings);
-    } catch {}
-  }, [product?.id, siteSettings?.advertiserSettings?.meta?.enabled, siteSettings?.advertiserSettings?.meta?.pixelId]);
+    } catch (err) {
+      console.error('[Meta Pixel] ViewContent tracking error:', err);
+    }
+  }, [product?.id]);
 
   // PART D: Deferred per-visitor browser-only Recently Viewed read & record (after main content renders, zero DB writes)
   useEffect(() => {

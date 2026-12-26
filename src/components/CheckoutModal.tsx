@@ -351,8 +351,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setItemsList(initial);
     }
 
-    // Track Meta / Google / TikTok InitiateCheckout once per checkout open when cart has items
-    if (!checkoutTrackedForOpenRef.current && initial.length > 0 && siteSettings?.advertiserSettings?.meta) {
+    // Track Meta / Google / TikTok InitiateCheckout once per checkout open when cart has items (never blocks guests waiting for settings)
+    if (!checkoutTrackedForOpenRef.current && initial.length > 0) {
       checkoutTrackedForOpenRef.current = true;
       try {
         const checkoutTotal = initial.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -366,7 +366,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           checkoutTotal,
           siteSettings
         );
-      } catch (e) {}
+      } catch (e) {
+        console.error('[Meta Pixel] InitiateCheckout tracking error:', e);
+      }
     }
     prevIsOpenRef.current = isOpen;
   }, [isOpen, cartItems, products, siteSettings?.advertiserSettings?.meta?.enabled, siteSettings?.advertiserSettings?.meta?.pixelId]);

@@ -423,14 +423,46 @@ async function main() {
     'TEST test_event_code must sync to localStorage for index.html boot PageView'
   );
 
-  // Honest mirror check: blocked fbevents.js MUST log status='failed', never falsely 'sent'
+  // Verify index.html never aborts on stale localStorage flag and logs errors to console
+  assert.equal(indexHtml.includes("if (enabledPref === 'false') return;"), false, 'index.html must not suppress pixel on stale localStorage');
+  assert.ok(indexHtml.includes("console.error('[Meta Pixel] Failed to load connect.facebook.net/en_US/fbevents.js"), 'index.html must log script load errors');
+  assert.ok(indexHtml.includes("console.error('[Meta Pixel] Bootstrap error:'"), 'index.html must log bootstrap errors');
+
+  // Verify unhydrated guest fast-load (siteSettings undefined) STILL fires ViewContent with canonical ID + stored test_event_code
   clearEventLogs();
   resetMetaPixelTrackerStateForTests();
-  mockWindow.__kenaxMetaPixelScriptStatus = 'blocked';
-  await trackPixelAddToCart(sampleProduct, 1, 'Black', settingsWithStaleId);
+  fbqCalls.length = 0;
+  mockWindow.localStorage.setItem(getEnvStorageKey('kenax_meta_test_event_code', 'test'), 'TEST_STORED_99');
+  await trackPixelViewContent(sampleProduct, undefined);
+  const unhydratedInit = fbqCalls.filter((c) => c[0] === 'init');
+  const unhydratedVc = fbqCalls.filter((c) => c[0] === 'track' && c[1] === 'ViewContent');
+  assert.equal(unhydratedInit.length, 1);
+  assert.equal(unhydratedInit[0][1], '1860090335274653');
+  assert.equal(unhydratedVc.length, 1, 'Guest ViewContent must fire even before siteSettings hydrates');
+  assert.equal(unhydratedVc[0][3]?.test_event_code, 'TEST_STORED_99', 'Must fall back to stored TEST test_event_code');
+  mockWindow.localStorage.removeItem(getEnvStorageKey('kenax_meta_test_event_code', 'test'));
+
+  // Honest mirror check: blocked fbevents.js MUST log status='failed' AND emit console.error
+  clearEventLogs();
+  resetMetaPixelTrackerStateForTests();
+  const capturedErrors: any[] = [];
+  const origConsoleError = console.error;
+  console.error = (...args: any[]) => {
+    capturedErrors.push(args.join(' '));
+  };
+  try {
+    mockWindow.__kenaxMetaPixelScriptStatus = 'blocked';
+    await trackPixelAddToCart(sampleProduct, 1, 'Black', settingsWithStaleId);
+  } finally {
+    console.error = origConsoleError;
+  }
   const blockedLogs = getRecentEventLogs();
   assert.equal(blockedLogs[0].status, 'failed', 'Blocked fbevents.js must honestly log status=failed');
   assert.ok(blockedLogs[0].errorMessage?.includes('blocked'));
+  assert.ok(
+    capturedErrors.some((msg) => msg.includes('[Meta Pixel]') && msg.includes('blocked')),
+    'Blocked fbevents.js must log error to console'
+  );
 
   assert.equal(getMetaConfig(true).pixelId, '1860090335274653');
   assert.equal((getMetaConnectionStatus(true) as any).accessToken, undefined);
@@ -439,7 +471,7 @@ async function main() {
   assert.ok(adminSrc.includes('maskPixelId'));
   assert.ok(adminSrc.includes('visibilitychange'));
   assert.ok(adminSrc.includes('__kenaxMetaPixelScriptStatus'));
-  console.log('✓ 9. Real fbevents.js base code in index.html, boot PageView dedup, honest blocked logging, and Admin sync verified');
+  console.log('✓ 9. Real fbevents.js base code in index.html, unhydrated guest firing, boot PageView dedup, console error logging, and Admin sync verified');
 
   console.log('\nALL 9 REAL META PIXEL (FBQ) CHECKS PASSED!');
 }
