@@ -38,11 +38,13 @@ import {
 import { useLanguage } from '../../context/LanguageContext.tsx';
 import {
   fetchIntegrationsSummary,
+  getCachedMetaCapiBadge,
   INTEGRATIONS_UPDATED_EVENT,
   revokeIntegrationKey,
   saveMetaCapiToken,
+  setCachedMetaCapiBadge,
 } from '../../lib/integrationsApiClient.ts';
-import { MUSE_CLOUDFLARE_WORKER_ORIGIN } from '../../lib/appEnv.ts';
+import { buildBackendApiUrl, MUSE_CLOUDFLARE_WORKER_ORIGIN } from '../../lib/appEnv.ts';
 import { AdsPlatformOverviewSection } from './ads/AdsPlatformOverviewSection.tsx';
 import { formatAdsCount, toBnDigits } from './ads/AdsCharts.tsx';
 import { KeyManagementModal, type KeyTokenStateChange } from './integrations/IntegrationKeyModals.tsx';
@@ -340,7 +342,28 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   useEffect(() => {
     let active = true;
     if (!canManageMeta) return;
+    const applyFallbackFromMeta = () => {
+      const badge = getCachedMetaCapiBadge();
+      if (badge?.configured) {
+        setVaultCapiMeta({
+          configured: true,
+          last4: badge.last4 || savedMeta.capiTokenLast4 || '',
+          status: badge.status || 'partial',
+        });
+        return true;
+      }
+      if (savedMeta.hasCapiToken) {
+        setVaultCapiMeta({
+          configured: true,
+          last4: savedMeta.capiTokenLast4 || '',
+          status: savedMeta.status === 'connected' ? 'connected' : 'partial',
+        });
+        return true;
+      }
+      return false;
+    };
     const loadVaultMeta = async () => {
+      applyFallbackFromMeta();
       try {
         const res = await fetchIntegrationsSummary();
         const metaItem = res.integrations?.find((i) => i.id === 'meta_ads');
@@ -355,19 +378,24 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         }
       } catch {}
       try {
-        const sr = await fetch('/api/meta/status', { cache: 'no-store' });
+        const sr = await fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' });
         const ct = String(sr.headers.get('content-type') || '').toLowerCase();
         if (sr.ok && ct.includes('application/json')) {
           const st = await sr.json();
           if (active && st && typeof st === 'object') {
+            const hasTok = Boolean(st.hasToken ?? st.hasCapiToken ?? st.configured ?? st.set);
             setVaultCapiMeta({
-              configured: Boolean(st.hasToken),
-              last4: String(st.tokenLast4 || ''),
-              status: st.hasToken ? (st.status || 'partial') : 'not_connected',
+              configured: hasTok,
+              last4: String(st.tokenLast4 || st.last4 || ''),
+              status: hasTok ? (st.status || 'partial') : 'not_connected',
             });
+            return;
           }
         }
       } catch {}
+      if (active) {
+        applyFallbackFromMeta();
+      }
     };
     loadVaultMeta();
     window.addEventListener(INTEGRATIONS_UPDATED_EVENT, loadVaultMeta);
@@ -375,7 +403,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       active = false;
       window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, loadVaultMeta);
     };
-  }, [canManageMeta]);
+  }, [canManageMeta, savedMeta.hasCapiToken, savedMeta.capiTokenLast4, savedMeta.status]);
 
   const savedPixelTrimmed = (savedMeta.pixelId || '').trim();
   const savedPixelValid = isValidPixelIdFormat(savedPixelTrimmed);
@@ -440,7 +468,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     }
     setIsLoadingLogs(true);
     try {
-      const res = await fetch('/api/meta/logs');
+      const res = await fetch(buildBackendApiUrl('/api/meta/logs'));
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.toLowerCase().includes('application/json')) {
         const data = await res.json();
@@ -851,12 +879,13 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       }
 
       const last4 = res.last4 || clean.slice(-4);
+      const isSavedSet = Boolean(res.configured ?? res.set ?? res.ok);
       setCapiTokenInput('');
       setShowCapiTokenInput(false);
       setIsReplacingCapiToken(false);
       setConfirmDeleteCapiStep(0);
       setVaultCapiMeta({
-        configured: true,
+        configured: isSavedSet,
         last4,
         status: res.status || (res.verified ? 'connected' : 'partial'),
       });
@@ -864,11 +893,11 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       const nextMeta: MetaPixelSettings = {
         ...savedMeta,
         ...draftMeta,
-        capiEnabled: true,
-        hasCapiToken: true,
+        capiEnabled: isSavedSet,
+        hasCapiToken: isSavedSet,
         capiTokenLast4: last4,
         pixelId: draftPixelTrimmed || savedPixelTrimmed,
-        status: res.verified ? 'connected' : 'not_configured',
+        status: isSavedSet && res.verified !== false ? 'connected' : 'not_configured',
       };
       delete (nextMeta as any).capiToken;
       setDraftMeta(nextMeta);
@@ -978,8 +1007,11 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     setVaultCapiMeta({
       configured: next.configured,
       last4: next.last4,
-      status: next.configured ? next.status || (next.verified ? 'connected' : 'partial') : 'not_connected',
+      status: next.configured ? next.status || (next.verified !== false ? 'connected' : 'partial') : 'not_connected',
     });
+    if (!next.configured) {
+      setCachedMetaCapiBadge(null);
+    }
     const nextMeta: MetaPixelSettings = {
       ...savedMeta,
       ...draftMeta,
@@ -987,7 +1019,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       hasCapiToken: next.configured,
       capiTokenLast4: next.configured ? next.last4 : '',
       pixelId: draftPixelTrimmed || savedPixelTrimmed,
-      status: next.configured && next.verified ? 'connected' : 'not_configured',
+      status: next.configured && next.verified !== false ? 'connected' : 'not_configured',
     };
     delete (nextMeta as any).capiToken;
     setDraftMeta(nextMeta);

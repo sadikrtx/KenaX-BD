@@ -703,6 +703,7 @@ function mountAdminApiRoutes(app, deps = {}) {
 
       return res.status(200).json({
         ok: true,
+        set: true,
         configured: true,
         last4: maskLast4(rawToken),
         verified: check.verified,
@@ -1341,9 +1342,9 @@ function mountAdminApiRoutes(app, deps = {}) {
   });
 
   // --------------------------------------------------------------------------
-  // POST /api/courier/check-fraud (Real Steadfast API)
+  // POST /api/admin/courier/fraud-check & /api/courier/check-fraud (Real Steadfast API)
   // --------------------------------------------------------------------------
-  app.post("/api/courier/check-fraud", async (req, res) => {
+  async function handleSteadfastFraudCheck(req, res) {
     try {
       const env = normalizeEnvSuffix(req);
       const { phone, apiKey, secretKey } = req.body || {};
@@ -1450,7 +1451,11 @@ function mountAdminApiRoutes(app, deps = {}) {
         message: err?.message || "ফ্রড চেক করতে সমস্যা হয়েছে।",
       });
     }
-  });
+  }
+
+  app.post("/api/admin/courier/fraud-check", handleSteadfastFraudCheck);
+  app.post("/api/courier/fraud-check", handleSteadfastFraudCheck);
+  app.post("/api/courier/check-fraud", handleSteadfastFraudCheck);
 }
 
 module.exports = {

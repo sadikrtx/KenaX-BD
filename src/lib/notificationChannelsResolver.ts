@@ -25,6 +25,7 @@ import {
   fetchAlertChannels,
   fetchGatedTabs,
   fetchIntegrationsHub,
+  getCachedMetaCapiBadge,
   type GatedTabsSnapshot,
   type IntegrationsHubSnapshot,
 } from './integrationsApiClient.ts';
@@ -338,15 +339,28 @@ async function buildIntegrationsFromFirestoreAndSnapshot(
       }
     } else if (cat.id === 'meta_ads') {
       const metaCfg = siteSettings?.advertiserSettings?.meta;
+      const cachedMetaBadge = getCachedMetaCapiBadge();
       const pixelId = String(metaCfg?.pixelId || publicConfig.pixelId || '').trim();
-      const hasCapi = Boolean(secretMeta.capiToken?.configured || (metaCfg?.capiToken && metaCfg.capiToken.trim()));
-      if (!disconnected && pixelId && metaCfg?.enabled !== false) {
+      const hasCapi = Boolean(
+        secretMeta.capiToken?.configured ||
+          metaCfg?.hasCapiToken ||
+          cachedMetaBadge?.configured ||
+          (metaCfg?.capiToken && metaCfg.capiToken.trim())
+      );
+      if (hasCapi && !secretMeta.capiToken?.configured) {
+        secretMeta.capiToken = {
+          configured: true,
+          last4: cachedMetaBadge?.last4 || metaCfg?.capiTokenLast4 || '',
+          updatedAt: cachedMetaBadge?.updatedAt,
+        };
+      }
+      if (!disconnected && (pixelId || hasCapi) && metaCfg?.enabled !== false) {
         status = hasCapi ? 'connected' : 'partial';
         lastTestOk = hasCapi ? lastTestOk : null;
         lastTestMessageBn = hasCapi
           ? 'Facebook Pixel ও CAPI টোকেন সেট আছে'
           : 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি';
-        publicConfig = { ...publicConfig, pixelId };
+        publicConfig = { ...publicConfig, ...(pixelId ? { pixelId } : {}) };
       }
     } else if (cat.id === 'tiktok_ads') {
       const ttCfg = siteSettings?.advertiserSettings?.tiktok;

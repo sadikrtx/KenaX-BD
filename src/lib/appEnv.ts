@@ -263,9 +263,28 @@ export function isCourierSandboxUrl(rawUrl?: string | null): boolean {
  * Production uses `/production`; test/preview/localhost uses `/test`.
  */
 export const MUSE_CLOUDFLARE_WORKER_ORIGIN = 'https://kenax-bd.sadikrtx3060.workers.dev';
+export const BACKEND_WORKER_ORIGIN = MUSE_CLOUDFLARE_WORKER_ORIGIN;
 
 export function getMuseWorkerBaseUrl(env: AppEnv = APP_ENV): string {
   return `${MUSE_CLOUDFLARE_WORKER_ORIGIN}/${env === 'production' ? 'production' : 'test'}`;
+}
+
+/**
+ * Resolves the Cloudflare Worker backend base URL:
+ * - TEST (preview, localhost, test hosts): https://kenax-bd.sadikrtx3060.workers.dev
+ * - PRODUCTION (kenaxbd.web.app):          https://kenax-bd.sadikrtx3060.workers.dev/production
+ */
+export function getBackendWorkerBaseUrl(env: AppEnv = APP_ENV): string {
+  return env === 'production'
+    ? `${BACKEND_WORKER_ORIGIN}/production`
+    : BACKEND_WORKER_ORIGIN;
+}
+
+export function buildBackendApiUrl(path: string, env: AppEnv = APP_ENV): string {
+  const raw = String(path || '').trim();
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const cleanPath = raw.startsWith('/') ? raw : `/${raw}`;
+  return `${getBackendWorkerBaseUrl(env)}${cleanPath}`;
 }
 
 /**

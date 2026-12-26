@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { buildStaffAuthHeaders } from './firebase.ts';
-import { APP_ENV } from './appEnv.ts';
+import { APP_ENV, buildBackendApiUrl, getEnvStorageKey } from './appEnv.ts';
 import {
   runClientAlertChannelTest,
   runClientIntegrationTest,
@@ -100,25 +100,88 @@ export interface ConnectorActionResponse {
   snapshot?: Omit<IntegrationsHubSnapshot, 'ok' | 'museWorkerSnippet'>;
 }
 
+const META_CAPI_BADGE_STORAGE_KEY = getEnvStorageKey('kenax_meta_capi_badge_meta');
+
+export interface CachedMetaCapiBadge {
+  configured: boolean;
+  last4: string;
+  status: string;
+  verified?: boolean;
+  updatedAt?: string;
+}
+
+export function getCachedMetaCapiBadge(): CachedMetaCapiBadge | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(META_CAPI_BADGE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.configured) return null;
+    return {
+      configured: true,
+      last4: String(parsed.last4 || ''),
+      status: String(parsed.status || 'partial'),
+      verified: Boolean(parsed.verified),
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedMetaCapiBadge(meta: CachedMetaCapiBadge | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!meta || !meta.configured) {
+      window.localStorage.removeItem(META_CAPI_BADGE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        META_CAPI_BADGE_STORAGE_KEY,
+        JSON.stringify({
+          configured: true,
+          last4: String(meta.last4 || '').slice(-4),
+          status: String(meta.status || 'partial'),
+          verified: Boolean(meta.verified),
+          updatedAt: meta.updatedAt || new Date().toISOString(),
+        })
+      );
+    }
+  } catch {}
+}
+
 export function isJsonApiResponse(res: Response): boolean {
   const ct = res.headers.get('content-type') || '';
   return ct.toLowerCase().includes('application/json');
 }
 
+async function buildWorkerSafeHeaders(extra: HeadersInit = {}): Promise<Record<string, string>> {
+  const staffHeaders = await buildStaffAuthHeaders({});
+  const out: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (staffHeaders.Authorization) {
+    out.Authorization = staffHeaders.Authorization;
+  }
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    for (const [k, v] of Object.entries(extra as Record<string, string>)) {
+      if (k.toLowerCase() === 'x-app-env') continue;
+      if (v !== undefined && v !== null) out[k] = String(v);
+    }
+  }
+  return out;
+}
+
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const authHeaders = await buildStaffAuthHeaders({});
-  const res = await fetch(path, {
+  const headers = await buildWorkerSafeHeaders(init.headers || {});
+  const targetUrl = buildBackendApiUrl(path);
+  const res = await fetch(targetUrl, {
     ...init,
-    headers: {
-      'X-App-Env': APP_ENV,
-      ...authHeaders,
-      ...(init.headers || {}),
-    },
+    headers,
   });
   if (!isJsonApiResponse(res)) {
     if (res.status >= 200 && res.status < 300) {
       throw new Error(
-        `API রাউটটি এই সার্ভারে JSON পাঠায়নি (${path}) — ব্যাকএন্ড API এন্ডপয়েন্ট কনফিগার বা চালু নেই।`
+        `API রাউটটি এই সার্ভারে JSON পাঠায়নি (${targetUrl}) — ব্যাকএন্ড API এন্ডপয়েন্ট কনফিগার বা চালু নেই।`
       );
     }
     throw new Error(`API অনুরোধ ব্যর্থ হয়েছে (HTTP ${res.status})`);
@@ -221,11 +284,15 @@ export async function replaceIntegrationKey(
 }
 
 export async function revokeIntegrationKey(id: string): Promise<ConnectorActionResponse> {
+  const cleanId = String(id || '').replace(/_(test|production)$/i, '');
   const res = await apiRequest<ConnectorActionResponse>(
     `/api/admin/integrations/${encodeURIComponent(id)}/revoke-key`,
     { method: 'DELETE' }
   );
-  if (res.ok) dispatchIntegrationsUpdated();
+  if (res.ok) {
+    if (cleanId === 'meta_ads') setCachedMetaCapiBadge(null);
+    dispatchIntegrationsUpdated();
+  }
   return res;
 }
 
@@ -234,6 +301,7 @@ export async function saveMetaCapiToken(
   pixelId?: string
 ): Promise<{
   ok: boolean;
+  set?: boolean;
   configured?: boolean;
   last4?: string;
   verified?: boolean;
@@ -243,6 +311,7 @@ export async function saveMetaCapiToken(
 }> {
   const res = await apiRequest<{
     ok: boolean;
+    set?: boolean;
     configured?: boolean;
     last4?: string;
     verified?: boolean;
@@ -253,8 +322,29 @@ export async function saveMetaCapiToken(
     method: 'POST',
     body: JSON.stringify({ token, pixelId }),
   });
-  if (res.ok) dispatchIntegrationsUpdated();
-  return res;
+  const isSet = Boolean(res.ok && (res.configured ?? res.set ?? true));
+  const last4 = res.last4 || String(token || '').trim().slice(-4);
+  const verified = Boolean(res.verified ?? res.set ?? res.ok);
+  const status = res.status || (verified ? 'connected' : isSet ? 'partial' : 'not_connected');
+  if (isSet) {
+    setCachedMetaCapiBadge({
+      configured: true,
+      last4,
+      status,
+      verified,
+      updatedAt: new Date().toISOString(),
+    });
+    dispatchIntegrationsUpdated();
+  }
+  return {
+    ...res,
+    ok: Boolean(res.ok),
+    set: Boolean(res.set ?? isSet),
+    configured: isSet,
+    last4,
+    verified,
+    status,
+  };
 }
 
 export async function addCustomCourier(
@@ -669,13 +759,10 @@ export async function triggerSteadfastWebhookTest(payload: {
   message: string;
   event: SteadfastWebhookLogEntry;
 }> {
-  const authHeaders = await buildStaffAuthHeaders({});
-  const res = await fetch('/api/courier/webhook-test', {
+  const headers = await buildWorkerSafeHeaders({ 'Content-Type': 'application/json' });
+  const res = await fetch(buildBackendApiUrl('/api/courier/webhook-test'), {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders,
-    },
+    headers,
     body: JSON.stringify(payload),
   });
   return res.json().catch(() => ({
@@ -751,7 +838,7 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
   enabled: boolean;
   widgetId: string;
 }> {
-  const res = await fetch('/api/storefront/xadik-widget', {
+  const res = await fetch(buildBackendApiUrl('/api/storefront/xadik-widget'), {
     method: 'GET',
     cache: 'no-store',
   });
@@ -815,9 +902,9 @@ export async function fetchPublicPayVerifyNumbers(
     return inflightPublicPayverify;
   }
 
-  inflightPublicPayverify = fetch('/api/public/payverify-numbers', {
+  inflightPublicPayverify = fetch(buildBackendApiUrl('/api/public/payverify-numbers'), {
     method: 'GET',
-    headers: { Accept: 'application/json', 'X-App-Env': APP_ENV },
+    headers: { 'Content-Type': 'application/json' },
     cache: 'no-store',
   })
     .then(async (res) => {
@@ -905,9 +992,9 @@ export async function createPayVerifyCheckoutSession(payload: {
   snapshotReceivingNumber?: string;
   sessionId?: string;
 }): Promise<PayVerifyCheckoutSessionResponse> {
-  const res = await fetch('/api/public/payverify/create-payment', {
+  const res = await fetch(buildBackendApiUrl('/api/public/payverify/create-payment'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-App-Env': APP_ENV },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
@@ -933,9 +1020,9 @@ export async function verifyPayVerifyCheckoutPayment(payload: {
   sessionId?: string;
   messageBn?: string;
 }> {
-  const res = await fetch('/api/public/payverify/verify-payment', {
+  const res = await fetch(buildBackendApiUrl('/api/public/payverify/verify-payment'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-App-Env': APP_ENV },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({ ok: false, messageBn: `HTTP ${res.status}` }));

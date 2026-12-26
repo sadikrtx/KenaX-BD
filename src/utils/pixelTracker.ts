@@ -1,6 +1,6 @@
 import type { Order, Product, SiteSettings } from '../types/index.ts';
 import { captureUrlAttribution, getMetaFbp, getMetaFbc } from './attribution.ts';
-import { getEnvStorageKey, resolveAppEnvForHost, type AppEnv } from '../lib/appEnv.ts';
+import { buildBackendApiUrl, getEnvStorageKey, resolveAppEnvForHost, type AppEnv } from '../lib/appEnv.ts';
 import {
   recordAnalyticsEvent,
   extractLandingPageSlugFromUrl,
@@ -1081,7 +1081,7 @@ async function dispatchServerCAPI(
       },
     };
 
-    const response = await fetch('/api/meta/events', {
+    const response = await fetch(buildBackendApiUrl('/api/meta/events'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1130,7 +1130,7 @@ async function dispatchServerTikTokEvents(
       },
     };
 
-    const response = await fetch('/api/tiktok/events', {
+    const response = await fetch(buildBackendApiUrl('/api/tiktok/events'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2367,7 +2367,7 @@ export async function sendManualTestEvent(
   }
 
   try {
-    const response = await fetch('/api/meta/test-event', {
+    const response = await fetch(buildBackendApiUrl('/api/meta/test-event'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2436,7 +2436,7 @@ export async function sendManualTikTokTestEvent(
   }
 
   try {
-    const response = await fetch('/api/tiktok/test-event', {
+    const response = await fetch(buildBackendApiUrl('/api/tiktok/test-event'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

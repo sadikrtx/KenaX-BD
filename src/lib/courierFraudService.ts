@@ -1,4 +1,5 @@
 import type { CourierBreakdownItem, CourierFraudReport, Order, SiteSettings } from '../types/index.ts';
+import { buildBackendApiUrl } from './appEnv.ts';
 import {
   SINGLE_COURIER_REGISTRY,
   isCourierConnectedInHub,
@@ -219,14 +220,14 @@ export async function checkCourierFraud(
 
   const fetchPromise = (async (): Promise<CourierFraudReport> => {
     try {
-      const res = await fetch('/api/courier/check-fraud', {
+      const res = await fetch(buildBackendApiUrl('/api/admin/courier/fraud-check'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           phone: normalizedPhone,
           courier: options?.courier || 'auto',
         }),
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(8000),
       });
 
       const ct = String(res.headers.get('content-type') || '').toLowerCase();
@@ -235,7 +236,7 @@ export async function checkCourierFraud(
       }
 
       const data = await res.json();
-      if (!res.ok || !data || typeof data !== 'object' || data.success === false) {
+      if (!res.ok || !data || typeof data !== 'object' || data.success === false || data.ok === false) {
         throw new Error(data?.message || data?.error || `Steadfast যাচাই ব্যর্থ (HTTP ${res.status})`);
       }
       const totalOrders = Number(data.totalOrders ?? 0);

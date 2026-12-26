@@ -1,5 +1,6 @@
 import type { CustomCourierConfig, DeliveryZoneItem, Order, SiteSettings } from '../types/index.ts';
 import { resolveVariantStockForProduct } from './stockUtils.ts';
+import { buildBackendApiUrl } from '../lib/appEnv.ts';
 
 export interface CourierRegistryEntry {
   id: string;
@@ -2564,12 +2565,11 @@ export async function executeCourierBookingForOrder(params: {
   const nowIso = new Date().toISOString();
 
   try {
-    const resp = await fetchImpl('/api/courier/create-consignment', {
+    const safeHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authHeaders?.Authorization) safeHeaders.Authorization = authHeaders.Authorization;
+    const resp = await fetchImpl(buildBackendApiUrl('/api/courier/create-consignment'), {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authHeaders || {}),
-      },
+      headers: safeHeaders,
       body: JSON.stringify(payload),
     });
     const data: any = await resp.json().catch(() => ({}));

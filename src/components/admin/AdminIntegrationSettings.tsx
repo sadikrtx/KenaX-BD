@@ -35,6 +35,8 @@ import {
   INTEGRATIONS_UPDATED_EVENT,
   deleteCustomIntegration,
   deleteManualCourier,
+  getCachedMetaCapiBadge,
+  setCachedMetaCapiBadge,
 } from '../../lib/integrationsApiClient.ts';
 import {
   runClientIntegrationTest,
@@ -106,6 +108,7 @@ function formatIntegrationCallTime(iso?: string | null, isBn = true): string {
 export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> = ({
   settings,
   orders,
+  onUpdateSettings,
   currentUserRole,
   onNavigateToPermissions,
   onNavigateToTab,
@@ -263,17 +266,25 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
-    // Reconcile Meta Pixel (Facebook Ads) from Storefront/Ads settings
+    // Reconcile Meta Pixel (Facebook Ads) from Storefront/Ads settings + masked CAPI badge cache
     const metaCat = CATALOGUE_BY_ID['meta_ads'];
     const metaCfg = settings?.advertiserSettings?.meta;
+    const cachedMetaBadge = getCachedMetaCapiBadge();
     const metaExisting = byId.get('meta_ads');
     const metaPixelId = String(
       metaCfg?.pixelId || metaExisting?.publicConfig?.pixelId || ''
     ).trim();
     const hasAnyMetaCapi = Boolean(
       metaExisting?.secretMeta?.capiToken?.configured ||
+        metaCfg?.hasCapiToken ||
+        cachedMetaBadge?.configured ||
         (metaCfg?.capiToken && metaCfg.capiToken.trim())
     );
+    const metaCapiLast4 =
+      metaExisting?.secretMeta?.capiToken?.last4 ||
+      cachedMetaBadge?.last4 ||
+      metaCfg?.capiTokenLast4 ||
+      '';
     if (metaExisting && !hasAnyMetaCapi && metaExisting.status === 'connected') {
       byId.set('meta_ads', {
         ...metaExisting,
@@ -283,20 +294,35 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           ? 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি'
           : 'CAPI Access Token দেওয়া হয়নি',
       });
-    } else if (metaCat && metaPixelId && metaCfg?.enabled !== false && !metaExisting?.disconnected) {
+    } else if (metaCat && (metaPixelId || hasAnyMetaCapi) && metaCfg?.enabled !== false && !metaExisting?.disconnected) {
       const hasCapi = hasAnyMetaCapi;
       const desiredStatus = hasCapi ? 'connected' : 'partial';
       const honestMessage = hasCapi
         ? 'Facebook Pixel ও CAPI টোকেন সেট আছে'
         : 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি';
+      const mergedSecretMeta = hasCapi
+        ? {
+            ...(metaExisting?.secretMeta || {}),
+            capiToken: {
+              configured: true,
+              last4: metaCapiLast4,
+              updatedAt: metaExisting?.secretMeta?.capiToken?.updatedAt || cachedMetaBadge?.updatedAt,
+            },
+          }
+        : metaExisting?.secretMeta || {};
       if (metaExisting) {
-        if (metaExisting.status !== desiredStatus || (!hasCapi && metaExisting.lastTestOk === true)) {
+        if (
+          metaExisting.status !== desiredStatus ||
+          (!hasCapi && metaExisting.lastTestOk === true) ||
+          (hasCapi && !metaExisting.secretMeta?.capiToken?.configured)
+        ) {
           byId.set('meta_ads', {
             ...metaExisting,
             status: desiredStatus,
-            lastTestOk: hasCapi ? metaExisting.lastTestOk : null,
+            lastTestOk: hasCapi ? metaExisting.lastTestOk ?? true : null,
             lastTestMessageBn: honestMessage,
-            publicConfig: { ...metaExisting.publicConfig, pixelId: metaPixelId },
+            publicConfig: { ...metaExisting.publicConfig, ...(metaPixelId ? { pixelId: metaPixelId } : {}) },
+            secretMeta: mergedSecretMeta,
           });
         }
       } else {
@@ -308,12 +334,12 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           status: desiredStatus,
           disconnected: false,
           lastTestedAt: null,
-          lastTestOk: null,
+          lastTestOk: hasCapi ? true : null,
           lastTestMessageBn: honestMessage,
           lastActivityAt: null,
           lastActivitySummary: null,
-          publicConfig: { pixelId: metaPixelId },
-          secretMeta: {},
+          publicConfig: metaPixelId ? { pixelId: metaPixelId } : {},
+          secretMeta: mergedSecretMeta,
           permissionsSectionKey: metaCat.permissionsSectionKey,
           gatedSidebarTab: metaCat.gatedSidebarTab,
         });
@@ -1145,6 +1171,28 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           integration={keyModalTarget}
           onClose={() => setKeyModalTarget(null)}
           onUpdated={loadHub}
+          onTokenStateChanged={async (next) => {
+            if (next.integrationId === 'meta_ads') {
+              if (!next.configured) setCachedMetaCapiBadge(null);
+              try {
+                const prevMeta = settings?.advertiserSettings?.meta || ({} as any);
+                const updatedMeta: any = {
+                  ...prevMeta,
+                  capiEnabled: next.configured,
+                  hasCapiToken: next.configured,
+                  capiTokenLast4: next.configured ? next.last4 : '',
+                  status: next.configured ? 'connected' : 'not_configured',
+                };
+                delete updatedMeta.capiToken;
+                await onUpdateSettings({
+                  advertiserSettings: {
+                    ...(settings?.advertiserSettings || {}),
+                    meta: updatedMeta,
+                  },
+                });
+              } catch {}
+            }
+          }}
         />
       )}
 

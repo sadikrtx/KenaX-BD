@@ -55,7 +55,7 @@ function buildCorsHeaders(request) {
     (ALLOWED_ORIGINS.has(origin) ||
       /^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/i.test(origin));
   const headers = {
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-App-Env',
     'Cache-Control': 'no-store',
     Vary: 'Origin',
@@ -253,7 +253,17 @@ async function safeReadJson(request) {
 
 export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch) {
   const url = new URL(request.url);
-  const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  let rawPath = url.pathname.replace(/\/+$/, '') || '/';
+  let targetEnv = 'test';
+  if (rawPath === '/production' || rawPath.startsWith('/production/')) {
+    targetEnv = 'production';
+    rawPath = rawPath.slice('/production'.length) || '/';
+  } else if (rawPath === '/test' || rawPath.startsWith('/test/')) {
+    targetEnv = 'test';
+    rawPath = rawPath.slice('/test'.length) || '/';
+  }
+  const pathname = rawPath;
+  const kvPrefix = `${targetEnv}:`;
 
   if (!pathname.startsWith('/api/admin/') && !pathname.startsWith('/api/meta/') && !pathname.startsWith('/api/courier/')) {
     return null;
@@ -267,16 +277,21 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
   if (pathname === '/api/meta/status' && request.method === 'GET') {
     let capiMeta = null;
     if (env && env.INTEGRATIONS_KV) {
-      const raw = await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null);
+      const raw =
+        (await env.INTEGRATIONS_KV.get(`${kvPrefix}meta_ads_meta`, { type: 'json' }).catch(() => null)) ||
+        (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null) : null);
       capiMeta = raw || null;
     }
     const configured = Boolean((capiMeta && capiMeta.configured) || (env && env.META_CAPI_ACCESS_TOKEN));
     return jsonResponse(
       {
         ok: true,
+        env: targetEnv,
         configured,
+        hasToken: configured,
         hasCapiToken: configured,
         last4: (capiMeta && capiMeta.last4) || '',
+        tokenLast4: (capiMeta && capiMeta.last4) || '',
         pixelId: safePixelId((capiMeta && capiMeta.pixelId) || (env && env.META_PIXEL_ID)),
         status: configured ? (capiMeta && capiMeta.status) || 'partial' : 'not_connected',
       },
@@ -357,11 +372,12 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       messageBn = `টোকেন সংরক্ষিত হয়েছে, কিন্তু যাচাই করা যায়নি: ${redactSecret(err.message, rawToken)}`;
     }
 
-    await env.INTEGRATIONS_KV.put('meta_ads_secret', encrypted);
+    await env.INTEGRATIONS_KV.put(`${kvPrefix}meta_ads_secret`, encrypted);
     await env.INTEGRATIONS_KV.put(
-      'meta_ads_meta',
+      `${kvPrefix}meta_ads_meta`,
       JSON.stringify({
         configured: true,
+        env: targetEnv,
         last4: maskLast4(rawToken),
         pixelId,
         status,
@@ -371,7 +387,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     );
 
     return jsonResponse(
-      { ok: true, configured: true, last4: maskLast4(rawToken), verified, status, httpStatus, messageBn },
+      { ok: true, set: true, configured: true, env: targetEnv, last4: maskLast4(rawToken), verified, status, httpStatus, messageBn },
       200,
       request
     );
@@ -498,7 +514,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       return jsonResponse({ success: false, ok: false, error: 'eventName and eventId are required' }, 400, request);
     }
 
-    const dedupKey = await sha256Hex(`${eventName}:${eventId}`);
+    const dedupKey = await sha256Hex(`${targetEnv}:${eventName}:${eventId}`);
     if (checkMemoryDedup(dedupKey)) {
       return jsonResponse({ success: true, ok: true, deduped: true, eventId, eventName }, 200, request);
     }
@@ -513,11 +529,15 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     let capiToken = String((env && env.META_CAPI_ACCESS_TOKEN) || '').trim();
     let pixelId = safePixelId(body.pixelId || (env && env.META_PIXEL_ID));
     if (!capiToken && env && env.INTEGRATIONS_KV) {
-      const enc = await env.INTEGRATIONS_KV.get('meta_ads_secret').catch(() => null);
+      const enc =
+        (await env.INTEGRATIONS_KV.get(`${kvPrefix}meta_ads_secret`).catch(() => null)) ||
+        (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_secret').catch(() => null) : null);
       if (enc) {
         capiToken = await decryptSecret(enc, env.INTEGRATIONS_ENCRYPTION_KEY).catch(() => '');
       }
-      const meta = await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null);
+      const meta =
+        (await env.INTEGRATIONS_KV.get(`${kvPrefix}meta_ads_meta`, { type: 'json' }).catch(() => null)) ||
+        (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null) : null);
       if (meta && meta.pixelId) pixelId = safePixelId(meta.pixelId);
     }
     if (!capiToken) {
@@ -591,8 +611,13 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     );
   }
 
-  // --- POST /api/courier/check-fraud ---
-  if (pathname === '/api/courier/check-fraud' && request.method === 'POST') {
+  // --- POST /api/admin/courier/fraud-check (plus /api/courier/fraud-check & /api/courier/check-fraud) ---
+  if (
+    (pathname === '/api/admin/courier/fraud-check' ||
+      pathname === '/api/courier/fraud-check' ||
+      pathname === '/api/courier/check-fraud') &&
+    request.method === 'POST'
+  ) {
     const parsed = await safeReadJson(request);
     if (!parsed.ok) {
       return jsonResponse({ success: false, ok: false, error: 'invalid_json' }, 400, request);

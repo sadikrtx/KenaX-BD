@@ -292,8 +292,8 @@ async function runTests() {
       assert.equal(pathaoJson.tested, true);
       assert.equal(pathaoJson.result.ok, false);
 
-      // 4f. Steadfast fraud check returns honest 503 when keys missing, real data when provided
-      const sfMissing = await fetch(`${srv.baseUrl}/api/courier/check-fraud`, {
+      // 4f. Steadfast fraud check returns honest 503 when keys missing, real data when provided (/api/admin/courier/fraud-check & /api/courier/check-fraud)
+      const sfMissing = await fetch(`${srv.baseUrl}/api/admin/courier/fraud-check`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ phone: '01711223344' }),
@@ -301,7 +301,7 @@ async function runTests() {
       assert.equal(sfMissing.status, 503);
       assert.equal(((await sfMissing.json()) as any).success, false);
 
-      const sfLive = await fetch(`${srv.baseUrl}/api/courier/check-fraud`, {
+      const sfLive = await fetch(`${srv.baseUrl}/api/admin/courier/fraud-check`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ phone: '01711223344', apiKey: 'testkey123', secretKey: 'testsecret123' }),
@@ -314,6 +314,7 @@ async function runTests() {
       assert.equal(sfJson.successRate, 90);
       assert.equal(sfJson.riskLevel, 'safe');
       assert.equal(sfJson.courierBreakdown.length, 2);
+      assert.equal(saveJson.set, true);
     } finally {
       await srv.close();
     }
@@ -321,11 +322,11 @@ async function runTests() {
     console.log('✓ Test 4: Functions CAPI encryption, dedup, Pathao reject, and Steadfast fraud check passed');
   }
 
-  // Test 5: Cloudflare Worker admin-api-routes returns honest JSON (never HTML)
+  // Test 5: Cloudflare Worker admin-api-routes handles /production prefix + /api/admin/courier/fraud-check + honest JSON
   {
     const { handleAdminApiRequest } = await import('../cloudflare-worker/admin-api-routes.js');
     const unauthRes = await handleAdminApiRequest(
-      new Request('https://kenax-bd.sadikrtx3060.workers.dev/api/admin/integrations/pathao/connect', {
+      new Request('https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/pathao/connect', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({}),
@@ -336,7 +337,7 @@ async function runTests() {
     assert.match(unauthRes.headers.get('content-type') || '', /application\/json/);
 
     const pathaoRes = await handleAdminApiRequest(
-      new Request('https://kenax-bd.sadikrtx3060.workers.dev/api/admin/integrations/pathao/connect', {
+      new Request('https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/pathao/connect', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -359,6 +360,17 @@ async function runTests() {
     assert.equal(pJson.ok, false);
     assert.equal(pJson.tested, true);
 
+    const fraudMissingRes = await handleAdminApiRequest(
+      new Request('https://kenax-bd.sadikrtx3060.workers.dev/api/admin/courier/fraud-check', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ phone: '01711223344' }),
+      }),
+      {}
+    );
+    assert.equal(fraudMissingRes.status, 503);
+    assert.equal(((await fraudMissingRes.json()) as any).ok, false);
+
     const statusRes = await handleAdminApiRequest(
       new Request('https://kenax-bd.sadikrtx3060.workers.dev/api/meta/status'),
       {}
@@ -366,10 +378,56 @@ async function runTests() {
     assert.equal(statusRes.status, 200);
     assert.equal(((await statusRes.json()) as any).configured, false);
     passed++;
-    console.log('✓ Test 5: Cloudflare Worker admin API routes return honest JSON passed');
+    console.log('✓ Test 5: Cloudflare Worker /production prefix & admin API routes return honest JSON passed');
   }
 
-  console.log(`\nALL ${passed}/5 BACKEND API ENDPOINT TESTS PASSED`);
+  // Test 6: Frontend Worker base URL routing (TEST root vs PRODUCTION /production prefix) + CORS header safety
+  {
+    const { getBackendWorkerBaseUrl, buildBackendApiUrl } = await import('../src/lib/appEnv.ts');
+    assert.equal(getBackendWorkerBaseUrl('test'), 'https://kenax-bd.sadikrtx3060.workers.dev');
+    assert.equal(
+      getBackendWorkerBaseUrl('production'),
+      'https://kenax-bd.sadikrtx3060.workers.dev/production'
+    );
+    assert.equal(
+      buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-token', 'test'),
+      'https://kenax-bd.sadikrtx3060.workers.dev/api/admin/integrations/meta_ads/capi-token'
+    );
+    assert.equal(
+      buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-token', 'production'),
+      'https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/meta_ads/capi-token'
+    );
+    assert.equal(
+      buildBackendApiUrl('/api/admin/integrations/pathao/connect', 'test'),
+      'https://kenax-bd.sadikrtx3060.workers.dev/api/admin/integrations/pathao/connect'
+    );
+    assert.equal(
+      buildBackendApiUrl('/api/admin/courier/fraud-check', 'production'),
+      'https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/courier/fraud-check'
+    );
+
+    const apiClientSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/lib/integrationsApiClient.ts'),
+      'utf8'
+    );
+    assert.ok(apiClientSource.includes('buildBackendApiUrl'), 'integrationsApiClient must use buildBackendApiUrl');
+    assert.ok(
+      apiClientSource.includes('buildWorkerSafeHeaders'),
+      'integrationsApiClient must strip disallowed CORS headers like X-App-Env'
+    );
+    const fraudSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/lib/courierFraudService.ts'),
+      'utf8'
+    );
+    assert.ok(
+      fraudSource.includes("buildBackendApiUrl('/api/admin/courier/fraud-check')"),
+      'courierFraudService must target Worker /api/admin/courier/fraud-check'
+    );
+    passed++;
+    console.log('✓ Test 6: Client Worker URL routing & CORS-safe headers passed');
+  }
+
+  console.log(`\nALL ${passed}/6 BACKEND API ENDPOINT TESTS PASSED`);
 }
 
 runTests().catch((err) => {

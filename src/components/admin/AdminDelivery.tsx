@@ -43,6 +43,7 @@ import {
 } from '../../utils/deliveryZoneHelper';
 import { useCourierIntegrationStatus } from '../../hooks/useCourierIntegrationStatus';
 import { buildStaffAuthHeaders } from '../../lib/firebase';
+import { buildBackendApiUrl } from '../../lib/appEnv';
 import {
   buildAdminUrlWithDestination,
   DeliverySection,
@@ -570,10 +571,12 @@ export const AdminDelivery: React.FC<AdminDeliveryProps> = ({
     if (ver.status !== 'success') return false;
 
     const credsPayload = buildCourierCredentialsPayload(courierId, settings);
-    const headers = await buildStaffAuthHeaders({ 'Content-Type': 'application/json' });
-    const response = await fetch('/api/courier/status-check', {
+    const staffHeaders = await buildStaffAuthHeaders({});
+    const workerHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (staffHeaders.Authorization) workerHeaders.Authorization = staffHeaders.Authorization;
+    const response = await fetch(buildBackendApiUrl('/api/courier/status-check'), {
       method: 'POST',
-      headers,
+      headers: workerHeaders,
       body: JSON.stringify({
         ...credsPayload,
         trackingCode: row.assignment.trackingId,

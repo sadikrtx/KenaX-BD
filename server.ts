@@ -9460,7 +9460,7 @@ DELIVERY & PRICING:
   // --- COURIER FRAUD & DELIVERY SUCCESS RATE CHECKER API ---
   const serverCourierFraudCache = new Map<string, { data: any; expiry: number }>();
 
-  app.post("/api/courier/check-fraud", async (req, res) => {
+  app.post(["/api/courier/check-fraud", "/api/admin/courier/fraud-check", "/api/courier/fraud-check"], async (req, res) => {
     try {
       const { phone, apiKey, secretKey, courier } = req.body || {};
       const rawPhone = String(phone || "").replace(/[^0-9]/g, "");
