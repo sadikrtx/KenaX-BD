@@ -352,6 +352,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     tone: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [workerStatusError, setWorkerStatusError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraftMeta(savedMeta);
@@ -360,26 +361,6 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
   useEffect(() => {
     let active = true;
     if (!canManageMeta) return;
-    const applyFallbackFromMeta = () => {
-      const badge = getCachedMetaCapiBadge();
-      if (badge?.configured) {
-        setVaultCapiMeta({
-          configured: true,
-          last4: badge.last4 || savedMeta.capiTokenLast4 || '',
-          status: badge.status || 'partial',
-        });
-        return true;
-      }
-      if (savedMeta.hasCapiToken) {
-        setVaultCapiMeta({
-          configured: true,
-          last4: savedMeta.capiTokenLast4 || '',
-          status: savedMeta.status === 'connected' ? 'connected' : 'partial',
-        });
-        return true;
-      }
-      return false;
-    };
     const RECENT_SAVE_GRACE_MS = 90 * 1000;
     const isRecentCachedBadge = (badge: ReturnType<typeof getCachedMetaCapiBadge>): boolean => {
       if (!badge?.configured) return false;
@@ -387,57 +368,85 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       return Number.isFinite(ts) && Date.now() - ts < RECENT_SAVE_GRACE_MS;
     };
     const loadVaultMeta = async () => {
-      applyFallbackFromMeta();
+      const statusUrl = buildBackendApiUrl('/api/meta/status');
       try {
-        const sr = await fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' });
+        const sr = await fetch(statusUrl, { cache: 'no-store' });
         const ct = String(sr.headers.get('content-type') || '').toLowerCase();
-        if (sr.ok && ct.includes('application/json')) {
-          const st = await sr.json();
-          if (active && st && typeof st === 'object') {
-            const hasTok = Boolean(st.hasToken ?? st.hasCapiToken ?? st.configured ?? st.set);
-            const last4 = String(st.tokenLast4 || st.last4 || '');
-            if (hasTok) {
-              const status = st.status || 'partial';
-              setVaultCapiMeta({
-                configured: true,
-                last4,
-                status,
-              });
-              setCachedMetaCapiBadge({
-                configured: true,
-                last4,
-                status,
-                verified: Boolean(st.verified ?? status === 'connected'),
-                updatedAt: st.updatedAt || new Date().toISOString(),
-              });
-              return;
-            }
-            // Guard against Cloudflare KV eventual-consistency lag right after a verified save
+        if (!sr.ok || !ct.includes('application/json')) {
+          if (active) {
+            setWorkerStatusError(
+              t(
+                `Worker স্ট্যাটাস পাওয়া যায়নি (HTTP ${sr.status})`,
+                `Worker status unavailable (HTTP ${sr.status})`
+              )
+            );
             const cached = getCachedMetaCapiBadge();
             if (isRecentCachedBadge(cached)) {
               setVaultCapiMeta({
                 configured: true,
-                last4: cached!.last4 || savedMeta.capiTokenLast4 || '',
+                last4: cached!.last4 || '',
                 status: cached!.status || 'partial',
               });
-              return;
+            } else {
+              setVaultCapiMeta({ configured: false, last4: '', status: 'not_connected' });
             }
-            if (savedMeta.hasCapiToken) {
-              setVaultCapiMeta({
-                configured: true,
-                last4: savedMeta.capiTokenLast4 || '',
-                status: savedMeta.status === 'connected' ? 'connected' : 'partial',
-              });
-              return;
-            }
-            setCachedMetaCapiBadge(null);
-            setVaultCapiMeta({ configured: false, last4: '', status: 'not_connected' });
+          }
+          return;
+        }
+        const st = await sr.json();
+        if (active && st && typeof st === 'object') {
+          setWorkerStatusError(null);
+          const hasTok = Boolean(st.hasToken === true || st.hasCapiToken === true || st.configured === true);
+          const last4 = String(st.tokenLast4 || st.last4 || '');
+          if (hasTok) {
+            const status = st.status || 'partial';
+            setVaultCapiMeta({
+              configured: true,
+              last4,
+              status,
+            });
+            setCachedMetaCapiBadge({
+              configured: true,
+              last4,
+              status,
+              verified: Boolean(st.verified ?? status === 'connected'),
+              updatedAt: st.updatedAt || new Date().toISOString(),
+            });
             return;
           }
+          // Only bridge Cloudflare KV eventual-consistency lag right after a verified Worker ok:true save
+          const cached = getCachedMetaCapiBadge();
+          if (isRecentCachedBadge(cached)) {
+            setVaultCapiMeta({
+              configured: true,
+              last4: cached!.last4 || '',
+              status: cached!.status || 'partial',
+            });
+            return;
+          }
+          // Never fall back to local-only siteSettings flags when Worker reports token absent
+          setCachedMetaCapiBadge(null);
+          setVaultCapiMeta({ configured: false, last4: '', status: 'not_connected' });
         }
-      } catch {}
-      if (active) {
-        applyFallbackFromMeta();
+      } catch (err: any) {
+        if (active) {
+          setWorkerStatusError(
+            t(
+              `Worker সার্ভারে সংযোগ করা যায়নি (${err?.message || 'network error'})`,
+              `Could not reach Worker (${err?.message || 'network error'})`
+            )
+          );
+          const cached = getCachedMetaCapiBadge();
+          if (isRecentCachedBadge(cached)) {
+            setVaultCapiMeta({
+              configured: true,
+              last4: cached!.last4 || '',
+              status: cached!.status || 'partial',
+            });
+          } else {
+            setVaultCapiMeta({ configured: false, last4: '', status: 'not_connected' });
+          }
+        }
       }
     };
     loadVaultMeta();
@@ -446,7 +455,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       active = false;
       window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, loadVaultMeta);
     };
-  }, [canManageMeta, savedMeta.hasCapiToken, savedMeta.capiTokenLast4, savedMeta.status]);
+  }, [canManageMeta, t]);
 
   const savedPixelTrimmed = (savedMeta.pixelId || '').trim();
   const savedPixelValid = isValidPixelIdFormat(savedPixelTrimmed);
@@ -1064,34 +1073,37 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     setCapiActionFeedback(null);
     try {
       const res = await saveMetaCapiToken(clean, draftPixelTrimmed || savedPixelTrimmed);
-      if (!res.ok) {
+      if (res.ok !== true || res.configured !== true) {
         setCapiActionFeedback({
           tone: 'error',
-          text: res.error || res.messageBn || t('টোকেন সেভ করা যায়নি।', 'Failed to save token.'),
+          text:
+            res.error ||
+            res.messageBn ||
+            t('Worker-এ টোকেন সেভ করা যায়নি।', 'Failed to save token to Worker.'),
         });
         return;
       }
 
       const last4 = res.last4 || clean.slice(-4);
-      const isSavedSet = Boolean(res.configured ?? res.set ?? res.ok);
+      setWorkerStatusError(null);
       setCapiTokenInput('');
       setShowCapiTokenInput(false);
       setIsReplacingCapiToken(false);
       setConfirmDeleteCapiStep(0);
       setVaultCapiMeta({
-        configured: isSavedSet,
+        configured: true,
         last4,
         status: res.status || (res.verified ? 'connected' : 'partial'),
       });
-      // Enable Server CAPI toggle now that a real token is stored on the server
+      // Enable Server CAPI toggle only after Worker confirmed ok:true
       const nextMeta: MetaPixelSettings = {
         ...savedMeta,
         ...draftMeta,
-        capiEnabled: isSavedSet,
-        hasCapiToken: isSavedSet,
+        capiEnabled: true,
+        hasCapiToken: true,
         capiTokenLast4: last4,
         pixelId: draftPixelTrimmed || savedPixelTrimmed,
-        status: isSavedSet ? (res.verified !== false ? 'connected' : 'partial') : 'not_configured',
+        status: res.verified === true ? 'connected' : 'partial',
       };
       delete (nextMeta as any).capiToken;
       setDraftMeta(nextMeta);
@@ -1768,6 +1780,23 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                         <span>{capiActionFeedback.text}</span>
                       </div>
                     )}
+                    {workerStatusError && !capiActionFeedback && (
+                      <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700">
+                        <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                        <span className="break-all">{workerStatusError}</span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col gap-1 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-[11px] font-mono text-slate-600">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 break-all">
+                        <span className="font-semibold text-slate-800">POST</span>
+                        <span>{buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-token')}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 break-all">
+                        <span className="font-semibold text-slate-800">POST</span>
+                        <span>{buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-event')}</span>
+                      </div>
+                    </div>
                   </div>
                 )}
 

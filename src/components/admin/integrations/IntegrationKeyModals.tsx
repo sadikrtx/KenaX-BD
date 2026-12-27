@@ -24,7 +24,7 @@ import {
   sendMailchimpBulkOffer,
 } from '../../../lib/integrationsApiClient.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
-import { IS_TEST_ENV } from '../../../lib/appEnv.ts';
+import { buildBackendApiUrl, IS_TEST_ENV } from '../../../lib/appEnv.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Key Management Modal (Masked ••••last4 only + Replace Key + 2-Step Revoke)
@@ -147,7 +147,7 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
           cleaned.capiToken,
           String(integration.publicConfig?.pixelId || '')
         );
-        const ok = Boolean(res.ok);
+        const ok = res.ok === true && res.configured === true;
         const savedLast4 = res.last4 || cleaned.capiToken.slice(-4);
         setFeedback({
           ok,
@@ -156,7 +156,7 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
             res.error ||
             (ok
               ? `CAPI Access Token সংরক্ষিত হয়েছে (Set ••••${savedLast4})।`
-              : 'CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।'),
+              : 'Worker-এ CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।'),
         });
         if (ok) {
           setSavedSecretOverrides((prev) => ({
@@ -170,8 +170,8 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
             integrationId: baseIntegrationId,
             configured: true,
             last4: savedLast4,
-            verified: Boolean(res.verified),
-            status: res.status || (res.verified ? 'connected' : 'partial'),
+            verified: res.verified === true,
+            status: res.status || (res.verified === true ? 'connected' : 'partial'),
             messageBn: res.messageBn,
           });
           onUpdated?.();
@@ -276,6 +276,12 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = ({
 
         <div className="p-4 sm:p-5 space-y-4">
           <form onSubmit={handleReplace} className="rounded-2xl bg-white border border-[#EAE0C8] p-4 space-y-3">
+            {isMetaAds && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-mono text-slate-600 break-all">
+                <span className="font-semibold text-slate-800">POST </span>
+                {buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-token')}
+              </div>
+            )}
             {secretFieldDefs.length === 0 ? (
               <p className="text-xs text-slate-500">এই ইন্টিগ্রেশনে কোনো গোপন Key ফিল্ড নেই।</p>
             ) : (

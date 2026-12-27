@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
-import { IS_TEST_ENV } from '../../lib/appEnv.ts';
+import { buildBackendApiUrl, IS_TEST_ENV } from '../../lib/appEnv.ts';
 import type { Order, SiteSettings, UserRole, StaffUser } from '../../types/index.ts';
 import {
   getCourierVerificationState,
@@ -164,6 +164,13 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [manualCouriers, setManualCouriers] = useState<ManualCourierEntry[]>([]);
   const [museWorkerSnippet, setMuseWorkerSnippet] = useState<string>('');
   const [musePermissionsActive, setMusePermissionsActive] = useState<boolean>(false);
+  const [workerMetaStatus, setWorkerMetaStatus] = useState<{
+    checked: boolean;
+    configured: boolean;
+    last4: string;
+    status: string;
+    updatedAt?: string;
+  }>({ checked: false, configured: false, last4: '', status: 'not_connected' });
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -207,14 +214,57 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const loadHub = useCallback(async () => {
     try {
       setLoadError(null);
-      const [data, musePermSnap, museMetaSnap] = await Promise.all([
+      const [data, musePermSnap, museMetaSnap, metaStatusRes] = await Promise.all([
         resolveCanonicalIntegrationsHub(),
         getDoc(doc(db, 'settings', 'musePermissions')).catch(() => null),
         getDoc(doc(db, 'settings', 'musePermissionMeta')).catch(() => null),
+        fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' }).catch(() => null),
       ]);
       setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);
       setMuseWorkerSnippet(data.museWorkerSnippet || '');
+      const cached = getCachedMetaCapiBadge();
+      const recentCached = Boolean(
+        cached?.configured &&
+          cached.updatedAt &&
+          Number.isFinite(Date.parse(cached.updatedAt)) &&
+          Date.now() - Date.parse(cached.updatedAt) < 90 * 1000
+      );
+      if (metaStatusRes && metaStatusRes.ok) {
+        const ct = String(metaStatusRes.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('application/json')) {
+          const st = await metaStatusRes.json().catch(() => null);
+          const hasTok = Boolean(st && (st.hasToken === true || st.hasCapiToken === true || st.configured === true));
+          if (hasTok) {
+            const last4 = String(st.tokenLast4 || st.last4 || '');
+            const status = String(st.status || 'partial');
+            const updatedAt = typeof st.updatedAt === 'string' ? st.updatedAt : new Date().toISOString();
+            setCachedMetaCapiBadge({
+              configured: true,
+              last4,
+              status,
+              verified: Boolean(st.verified ?? status === 'connected'),
+              updatedAt,
+            });
+            setWorkerMetaStatus({ checked: true, configured: true, last4, status, updatedAt });
+          } else if (recentCached && cached) {
+            setWorkerMetaStatus({
+              checked: true,
+              configured: true,
+              last4: cached.last4,
+              status: cached.status,
+              updatedAt: cached.updatedAt,
+            });
+          } else {
+            setCachedMetaCapiBadge(null);
+            setWorkerMetaStatus({ checked: true, configured: false, last4: '', status: 'not_connected' });
+          }
+        } else {
+          setWorkerMetaStatus({ checked: true, configured: recentCached && Boolean(cached?.configured), last4: recentCached ? cached?.last4 || '' : '', status: recentCached ? cached?.status || 'partial' : 'not_connected' });
+        }
+      } else {
+        setWorkerMetaStatus({ checked: true, configured: recentCached && Boolean(cached?.configured), last4: recentCached ? cached?.last4 || '' : '', status: recentCached ? cached?.status || 'partial' : 'not_connected' });
+      }
       const metaData = museMetaSnap?.exists() ? (museMetaSnap.data() as Record<string, any>) : null;
       const metaStatus = String(metaData?.status || '').toLowerCase();
       setMusePermissionsActive(
@@ -310,31 +360,22 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
-    // Reconcile Meta Pixel + CAPI honestly (never show Connected without CAPI token)
+    // Reconcile Meta Pixel + CAPI strictly from Worker status (no local-only token ghost)
     const metaCat = CATALOGUE_BY_ID['meta_ads'];
     const metaCfg = settings?.advertiserSettings?.meta;
-    const cachedMetaBadge = getCachedMetaCapiBadge();
     const metaExisting = byId.get('meta_ads');
     const metaPixelId = String(metaCfg?.pixelId || metaExisting?.publicConfig?.pixelId || '').trim();
-    const hasAnyMetaCapi = Boolean(
-      metaExisting?.secretMeta?.capiToken?.configured ||
-        metaCfg?.hasCapiToken ||
-        cachedMetaBadge?.configured ||
-        (metaCfg?.capiToken && metaCfg.capiToken.trim())
-    );
-    const metaCapiLast4 =
-      metaExisting?.secretMeta?.capiToken?.last4 ||
-      cachedMetaBadge?.last4 ||
-      metaCfg?.capiTokenLast4 ||
-      '';
+    const hasAnyMetaCapi = workerMetaStatus.configured === true;
+    const metaCapiLast4 = workerMetaStatus.last4 || '';
     if (metaExisting && !hasAnyMetaCapi && metaExisting.status === 'connected') {
       byId.set('meta_ads', {
         ...metaExisting,
         status: metaPixelId ? 'partial' : 'not_connected',
         lastTestOk: null,
         lastTestMessageBn: metaPixelId
-          ? 'শুধু Browser Pixel সেট আছে — Server CAPI টোকেন দেওয়া হয়নি'
-          : 'CAPI Access Token দেওয়া হয়নি',
+          ? 'শুধু Browser Pixel সেট আছে — Worker-এ CAPI টোকেন সেভ নেই'
+          : 'Worker-এ CAPI Access Token সেভ নেই',
+        secretMeta: {},
       });
     } else if (
       metaCat &&
@@ -353,10 +394,10 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
             capiToken: {
               configured: true,
               last4: metaCapiLast4,
-              updatedAt: metaExisting?.secretMeta?.capiToken?.updatedAt || cachedMetaBadge?.updatedAt,
+              updatedAt: workerMetaStatus.updatedAt,
             },
           }
-        : metaExisting?.secretMeta || {};
+        : {};
       if (metaExisting) {
         if (
           metaExisting.status !== desiredStatus ||
@@ -431,7 +472,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     }
 
     return Array.from(byId.values());
-  }, [integrations, settings, orders, musePermissionsActive]);
+  }, [integrations, settings, orders, musePermissionsActive, workerMetaStatus]);
 
   const integrationById = useMemo(() => {
     const map: Record<string, IntegrationPublicState> = {};
@@ -1255,7 +1296,11 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
                   capiEnabled: next.configured,
                   hasCapiToken: next.configured,
                   capiTokenLast4: next.configured ? next.last4 : '',
-                  status: next.configured ? 'connected' : 'not_configured',
+                  status: next.configured
+                    ? next.verified !== false
+                      ? 'connected'
+                      : 'partial'
+                    : 'not_configured',
                 };
                 delete updatedMeta.capiToken;
                 await onUpdateSettings({

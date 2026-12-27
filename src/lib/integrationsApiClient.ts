@@ -346,44 +346,107 @@ export async function saveMetaCapiToken(
   last4?: string;
   verified?: boolean;
   status?: string;
+  httpStatus?: number;
+  endpointUrl?: string;
+  updatedAt?: string;
   messageBn?: string;
   error?: string;
 }> {
-  const res = await apiRequest<{
-    ok: boolean;
-    set?: boolean;
-    configured?: boolean;
-    last4?: string;
-    verified?: boolean;
-    status?: string;
-    messageBn?: string;
-    error?: string;
-  }>('/api/admin/integrations/meta_ads/capi-token', {
-    method: 'POST',
-    body: JSON.stringify({ token, pixelId }),
-  });
-  const isSet = Boolean(res.ok && (res.configured ?? res.set ?? true));
-  const last4 = res.last4 || String(token || '').trim().slice(-4);
-  const verified = Boolean(res.verified ?? res.set ?? res.ok);
-  const status = res.status || (verified ? 'connected' : isSet ? 'partial' : 'not_connected');
-  if (isSet) {
-    setCachedMetaCapiBadge({
-      configured: true,
-      last4,
-      status,
-      verified,
-      updatedAt: new Date().toISOString(),
+  const cleanToken = String(token || '').trim();
+  const cleanPixelId = String(pixelId || '').trim();
+  const endpointUrl = buildBackendApiUrl(
+    '/api/admin/integrations/meta_ads/capi-token',
+    resolveCurrentAppEnv()
+  );
+  const bodyPayload: Record<string, string> = { token: cleanToken };
+  if (cleanPixelId) bodyPayload.pixelId = cleanPixelId;
+
+  let response: Response;
+  try {
+    const headers = await buildWorkerSafeHeaders();
+    response = await fetch(endpointUrl, {
+      method: 'POST',
+      headers,
+      cache: 'no-store',
+      body: JSON.stringify(bodyPayload),
     });
-    dispatchIntegrationsUpdated();
+  } catch (err: any) {
+    return {
+      ok: false,
+      set: false,
+      configured: false,
+      verified: false,
+      status: 'not_connected',
+      httpStatus: 0,
+      endpointUrl,
+      error: err?.message || 'Worker endpoint unreachable',
+      messageBn: `Worker সার্ভারে সংযোগ করা যায়নি (${err?.message || 'network error'})।`,
+    };
   }
+
+  if (!isJsonApiResponse(response)) {
+    return {
+      ok: false,
+      set: false,
+      configured: false,
+      verified: false,
+      status: 'not_connected',
+      httpStatus: response.status,
+      endpointUrl,
+      error: `HTTP ${response.status}: non-JSON response from Worker`,
+      messageBn: `Worker JSON উত্তর দেয়নি (HTTP ${response.status})।`,
+    };
+  }
+
+  const data = await response.json().catch(() => null);
+  const strictOk = Boolean(response.ok && data && data.ok === true);
+  const isSet = Boolean(strictOk && (data.configured ?? data.set ?? true) === true);
+
+  if (!strictOk || !isSet) {
+    const errText =
+      (data && (data.error || data.messageBn || data.message)) ||
+      `HTTP ${response.status}: token save rejected`;
+    return {
+      ok: false,
+      set: false,
+      configured: false,
+      verified: false,
+      status: 'not_connected',
+      httpStatus: response.status,
+      endpointUrl,
+      error: String(errText),
+      messageBn: String((data && data.messageBn) || errText),
+    };
+  }
+
+  const last4 = String(data.last4 || cleanToken.slice(-4));
+  const verified = data.verified === true;
+  const status = String(data.status || (verified ? 'connected' : 'partial'));
+  const updatedAt =
+    typeof data.updatedAt === 'string' && data.updatedAt
+      ? data.updatedAt
+      : new Date().toISOString();
+
+  setCachedMetaCapiBadge({
+    configured: true,
+    last4,
+    status,
+    verified,
+    updatedAt,
+  });
+  dispatchIntegrationsUpdated();
+
   return {
-    ...res,
-    ok: Boolean(res.ok),
-    set: Boolean(res.set ?? isSet),
-    configured: isSet,
+    ...data,
+    ok: true,
+    set: true,
+    configured: true,
     last4,
     verified,
     status,
+    httpStatus: response.status,
+    endpointUrl,
+    updatedAt,
   };
 }
 

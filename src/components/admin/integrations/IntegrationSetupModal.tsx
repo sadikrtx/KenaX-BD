@@ -22,7 +22,7 @@ import {
   saveMetaCapiToken,
 } from '../../../lib/integrationsApiClient.ts';
 import { signInWithGoogleDrive } from '../../../lib/googleDriveService.ts';
-import { APP_ENV, IS_PRODUCTION_ENV, IS_TEST_ENV } from '../../../lib/appEnv.ts';
+import { APP_ENV, buildBackendApiUrl, IS_PRODUCTION_ENV, IS_TEST_ENV } from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 
 interface IntegrationSetupModalProps {
@@ -244,19 +244,22 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
             return;
           }
           const tokenRes = await saveMetaCapiToken(cleanToken, cleanPixelId || undefined);
-          if (!tokenRes.ok) {
-            setErrorMsg(tokenRes.error || tokenRes.messageBn || 'CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।');
+          if (tokenRes.ok !== true || tokenRes.configured !== true) {
+            setErrorMsg(
+              tokenRes.error ||
+                tokenRes.messageBn ||
+                'Worker-এ CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।'
+            );
             setSubmitting(false);
             return;
           }
-          const isSet = Boolean(tokenRes.configured ?? tokenRes.set ?? tokenRes.ok);
           await onMetaSettingsSync?.({
             pixelId: cleanPixelId || undefined,
             testEventCode: cleanTestCode,
-            capiEnabled: isSet,
-            hasCapiToken: isSet,
+            capiEnabled: true,
+            hasCapiToken: true,
             capiTokenLast4: tokenRes.last4 || cleanToken.slice(-4),
-            status: isSet ? (tokenRes.verified !== false ? 'connected' : 'partial') : 'not_configured',
+            status: tokenRes.verified === true ? 'connected' : 'partial',
           });
         } else {
           await onMetaSettingsSync?.({
@@ -445,6 +448,12 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
 
           {/* Required Fields ONLY */}
           <div className="rounded-2xl bg-white border border-[#EAE0C8] p-4 space-y-3.5">
+            {item.id === 'meta_ads' && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-mono text-slate-600 break-all">
+                <span className="font-semibold text-slate-800">POST </span>
+                {buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-token')}
+              </div>
+            )}
             {visibleFields.map((field) => {
               if (field.type === 'checkbox') {
                 return (
