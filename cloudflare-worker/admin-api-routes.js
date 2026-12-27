@@ -95,14 +95,14 @@ export function buildCorsHeaders(request, env = {}) {
     origin &&
     (ALLOWED_ORIGINS.has(origin) ||
       extraAllowed.has(origin) ||
-      /^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/i.test(origin));
+      /^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/i.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin));
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Authorization, X-App-Env, X-Requested-With, Accept, Cache-Control, Pragma',
+      (request && request.headers && request.headers.get('Access-Control-Request-Headers')) || 'Content-Type, Authorization, X-App-Env, X-Admin-Token, X-Staff-Token, X-Requested-With, Accept, Cache-Control, Pragma',
     'Access-Control-Max-Age': '86400',
     'Cache-Control': 'no-store',
-    Vary: 'Origin',
+    Vary: 'Origin, Access-Control-Request-Headers',
   };
   if (isAllowed) {
     headers['Access-Control-Allow-Origin'] = origin;
@@ -549,10 +549,10 @@ async function verifyHmacStaffToken(token, env) {
 
 async function authorizeAdminRequest(request, env, fetchImpl = fetch) {
   const auth = String(request.headers.get('Authorization') || '').trim();
-  if (!auth.startsWith('Bearer ')) {
+  if (!/^Bearer\s+/i.test(auth)) {
     return { ok: false, reason: 'missing_bearer' };
   }
-  const token = auth.slice(7).trim();
+  const token = auth.replace(/^Bearer\s+/i, '').trim();
   if (token.length < 20) {
     return { ok: false, reason: 'token_too_short' };
   }
