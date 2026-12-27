@@ -36,7 +36,7 @@ const META_LOGS_MAX = 100;
 const ANALYTICS_EVENTS_MAX = 1200;
 
 const ALLOWED_ORIGINS = new Set([
-  'https://kenaxbd.web.app',
+  'https://kenaxbd.web.app',  'https://kena-x-bd.vercel.app',
   'https://kenaxbd.firebaseapp.com',
   'https://gen-lang-client-0077501500.web.app',
   'https://gen-lang-client-0077501500.firebaseapp.com',
@@ -1149,7 +1149,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
   }
 
   // --- POST /api/admin/integrations/pathao/connect ---
-  if ((pathname === '/api/admin/integrations/steadfast/connect' && request.method === 'POST') || (pathname === '/api/admin/integrations/steadfast' && (request.method === 'PUT' || request.method === 'POST' || request.method === 'PATCH'))) { return handleSteadfastSave(request, env, targetEnv, fetchImpl); } if (pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') {
+  if ((pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') || (pathname === '/api/admin/integrations/pathao' && (request.method === 'PUT' || request.method === 'POST' || request.method === 'PATCH'))) { return handleSteadfastSave(request, env, targetEnv, fetchImpl); } if (pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') {
     const authResult = await authorizeAdminRequest(request, env, fetchImpl);
     if (!authResult.ok) {
       return jsonResponse(

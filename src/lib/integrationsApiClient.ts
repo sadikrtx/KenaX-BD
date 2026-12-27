@@ -249,7 +249,7 @@ export async function testIntegration(
   id: string,
   _override?: { publicConfig?: Record<string, any>; secrets?: Record<string, string> }
 ): Promise<ConnectorActionResponse> {
-  const outcome = await runClientIntegrationTest(id);
+  const outcome = id === 'pathao' ? await (async () => { try { const server = await apiRequest<any>('/api/admin/integrations/pathao/connect', { method: 'POST', body: JSON.stringify(_override ? { publicConfig: _override.publicConfig || {}, secrets: _override.secrets || {}, appEnv: resolveCurrentAppEnv(), isTestEnv: resolveCurrentAppEnv() === 'test' } : { useStoredServerConfig: true }) }); if (server?.ok) return { ok: true, status: 'pass', messageBn: 'Pathao server config PASS', env: server.env || 'server', envBadgeLabel: 'PASS', workerBaseUrl: server.baseUrl, endpointChecked: '/api/admin/integrations/pathao/connect', detailBn: String(server.storeName || server.storeId || '') } as any; } catch { /* fall back to client check */ } return runClientIntegrationTest(id); })() : await runClientIntegrationTest(id);
   dispatchIntegrationsUpdated();
   return {
     ok: outcome.ok,
