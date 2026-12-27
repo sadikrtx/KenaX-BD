@@ -99,7 +99,7 @@ export function buildCorsHeaders(request, env = {}) {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      (request && request.headers && request.headers.get('Access-Control-Request-Headers')) || 'Content-Type, Authorization, X-App-Env, X-Admin-Token, X-Staff-Token, X-Requested-With, Accept, Cache-Control, Pragma',
+      'Content-Type, Authorization, Accept, Cache-Control, Pragma, X-Requested-With, X-App-Env, X-Environment, X-KenaX-Env, X-Admin-Token, X-Admin-Session, X-Admin-Email, X-Admin-Uid, X-Staff-Token, X-Firebase-Auth' + (((request && request.headers && request.headers.get('Access-Control-Request-Headers')) || '').split(',').map((h) => h.trim()).filter((h) => h && !['content-type','authorization','accept','cache-control','pragma','x-requested-with','x-app-env','x-environment','x-kenax-env','x-admin-token','x-admin-session','x-admin-email','x-admin-uid','x-staff-token','x-firebase-auth'].includes(h.toLowerCase())).map((h) => ', ' + h).join('')),
     'Access-Control-Max-Age': '86400',
     'Cache-Control': 'no-store',
     Vary: 'Origin, Access-Control-Request-Headers',
@@ -1661,14 +1661,14 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
     };
 
     const endpoints = [...new Set([storedSteadfast?.baseUrl, 'https://portal.packzy.com', 'https://portal.steadfast.com.bd'].filter(Boolean).map((base) => `${String(base).replace(/\/+$/, '')}/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`))]; const legacyEndpoints = [
-      `https://portal.packzy.com/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`,
-      `https://portal.steadfast.com.bd/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`,
+      `https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
+      `https://portal.steadfast.com.bd/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
     ];
 
     let lastStatus = 502;
     let lastError = 'Steadfast upstream request failed.';
 
-    for (const endpoint of endpoints) {
+    for (const endpoint of [...endpoints, ...legacyEndpoints]) {
       try {
         const sfRes = await fetchImpl(endpoint, {
           method: 'GET',
