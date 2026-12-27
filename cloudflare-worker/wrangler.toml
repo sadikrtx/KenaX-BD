@@ -10,11 +10,17 @@ STOREFRONT_BASE_URL = "https://kenaxbd.web.app"
 ADMIN_EMAILS = "sadikrtx3060@gmail.com"
 
 # Configure the following bindings/secrets in Cloudflare (never commit values):
-#   wrangler kv namespace create INTEGRATIONS_KV
-#   wrangler secret put INTEGRATIONS_ENCRYPTION_KEY
-#   wrangler secret put ADMIN_API_TOKEN            # optional static bearer token
-#   wrangler secret put STAFF_AUTH_TOKEN_SECRET    # optional >=32-char HMAC secret matching Express
-#   wrangler secret put STEADFAST_API_KEY
-#   wrangler secret put STEADFAST_SECRET_KEY
-#   wrangler secret put META_CAPI_ACCESS_TOKEN     # optional fallback token
-
+#   1. npx wrangler kv namespace create INTEGRATIONS_KV
+#      Then uncomment and paste the returned id below:
+# [[kv_namespaces]]
+# binding = "INTEGRATIONS_KV"
+# id = "<PASTE_KV_NAMESPACE_ID>"
+#
+#   2. npx wrangler secret put INTEGRATIONS_ENCRYPTION_KEY
+#   3. Optional secrets:
+#      npx wrangler secret put ADMIN_API_TOKEN            # optional static bearer token
+#      npx wrangler secret put STAFF_AUTH_TOKEN_SECRET    # optional >=32-char HMAC secret matching Express
+#      npx wrangler secret put STEADFAST_API_KEY
+#      npx wrangler secret put STEADFAST_SECRET_KEY
+#      npx wrangler secret put META_CAPI_ACCESS_TOKEN     # optional fallback token
+#   4. npx wrangler deploy
