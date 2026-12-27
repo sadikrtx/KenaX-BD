@@ -12,9 +12,9 @@ ADMIN_EMAILS = "sadikrtx3060@gmail.com"
 # Configure the following bindings/secrets in Cloudflare (never commit values):
 #   1. npx wrangler kv namespace create INTEGRATIONS_KV
 #      Then uncomment and paste the returned id below:
-# [[kv_namespaces]]
-# binding = "INTEGRATIONS_KV"
-# id = "<PASTE_KV_NAMESPACE_ID>"
+[[kv_namespaces]]
+binding = "INTEGRATIONS_KV"
+id = "e4013e59d2574790b6be8fa3690f4915"
 #
 #   2. npx wrangler secret put INTEGRATIONS_ENCRYPTION_KEY
 #   3. Optional secrets:
