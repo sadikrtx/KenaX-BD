@@ -4,5 +4,17 @@ compatibility_date = "2024-11-01"
 
 [vars]
 FIREBASE_PROJECT_ID = "gen-lang-client-0077501500"
+FIREBASE_PROJECT_IDS = "gen-lang-client-0077501500,kenaxbd"
 FIRESTORE_DATABASE_ID = "(default)"
 STOREFRONT_BASE_URL = "https://kenaxbd.web.app"
+ADMIN_EMAILS = "sadikrtx3060@gmail.com"
+
+# Configure the following bindings/secrets in Cloudflare (never commit values):
+#   wrangler kv namespace create INTEGRATIONS_KV
+#   wrangler secret put INTEGRATIONS_ENCRYPTION_KEY
+#   wrangler secret put ADMIN_API_TOKEN            # optional static bearer token
+#   wrangler secret put STAFF_AUTH_TOKEN_SECRET    # optional >=32-char HMAC secret matching Express
+#   wrangler secret put STEADFAST_API_KEY
+#   wrangler secret put STEADFAST_SECRET_KEY
+#   wrangler secret put META_CAPI_ACCESS_TOKEN     # optional fallback token
+

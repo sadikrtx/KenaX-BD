@@ -5,7 +5,10 @@
  *   - INTEGRATIONS_ENCRYPTION_KEY (32-byte hex/base64 or >=16-char passphrase secret)
  *   - STEADFAST_API_KEY / STEADFAST_SECRET_KEY (optional Worker secrets for fraud check)
  *   - META_CAPI_ACCESS_TOKEN / META_PIXEL_ID (optional Worker secrets for CAPI fallback)
- *   - ADMIN_API_TOKEN (optional Worker secret for bearer auth when calling Worker admin routes)
+ *   - ADMIN_API_TOKEN (optional Worker secret for static bearer auth when calling Worker admin routes)
+ *   - STAFF_AUTH_TOKEN_SECRET (optional >=32-char secret matching Express server HMAC staff tokens)
+ *   - ADMIN_EMAILS (optional comma-separated admin email allowlist; defaults to sadikrtx3060@gmail.com)
+ *   - FIREBASE_PROJECT_ID (optional extra allowed Firebase project ID alongside test+prod)
  *   - INTEGRATIONS_KV (optional KV namespace binding for persisting encrypted secrets & dedup keys)
  *
  * Routes handled:
@@ -243,23 +246,341 @@ function safePixelId(candidate) {
   return DEFAULT_META_PIXEL_ID;
 }
 
-function isAuthorizedAdmin(request, env) {
-  const auth = String(request.headers.get('Authorization') || '').trim();
-  if (!auth.startsWith('Bearer ')) return false;
-  const token = auth.slice(7).trim();
-  if (token.length < 20) return false;
-  const configuredToken = String((env && env.ADMIN_API_TOKEN) || '').trim();
-  if (configuredToken) {
-    if (token.length !== configuredToken.length) return false;
-    let diff = 0;
-    for (let i = 0; i < token.length; i++) {
-      diff |= token.charCodeAt(i) ^ configuredToken.charCodeAt(i);
-    }
-    return diff === 0;
+const DEFAULT_ALLOWED_FIREBASE_PROJECTS = Object.freeze([
+  'gen-lang-client-0077501500', // TEST Firebase project
+  'kenaxbd', // PRODUCTION Firebase project
+]);
+const DEFAULT_ADMIN_EMAILS = Object.freeze(['sadikrtx3060@gmail.com']);
+const FIREBASE_JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+const FIREBASE_JWKS_DEFAULT_TTL_MS = 60 * 60 * 1000;
+const FIREBASE_JWKS_MAX_TTL_MS = 6 * 60 * 60 * 1000;
+const FIREBASE_JWKS_MIN_REFRESH_GAP_MS = 30 * 1000;
+const CLOCK_SKEW_SECONDS = 300;
+const ADMIN_ROLE_SET = new Set(['super_admin', 'admin']);
+
+let firebaseJwksCache = {
+  keysByKid: null,
+  expiresAtMs: 0,
+  lastFetchedAtMs: 0,
+};
+
+function base64UrlToBytes(input) {
+  const clean = String(input || '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!clean || /[^A-Za-z0-9+/=]/.test(clean)) return null;
+  const padLen = (4 - (clean.length % 4)) % 4;
+  try {
+    return base64ToBytes(clean + '='.repeat(padLen));
+  } catch {
+    return null;
   }
-  // If no static ADMIN_API_TOKEN is configured, require a well-formed Firebase JWT to be verified
-  // strictly via Cloud Functions (reject honestly with 401 rather than trusting unverified tokens).
-  return false;
+}
+
+function decodeBase64UrlJson(segment) {
+  const bytes = base64UrlToBytes(segment);
+  if (!bytes) return null;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function timingSafeEqualStrings(aStr, bStr) {
+  const a = new TextEncoder().encode(String(aStr || ''));
+  const b = new TextEncoder().encode(String(bStr || ''));
+  if (a.length === 0 || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function getAllowedFirebaseProjects(env) {
+  const set = new Set(DEFAULT_ALLOWED_FIREBASE_PROJECTS);
+  const envProj = String((env && env.FIREBASE_PROJECT_ID) || '').trim();
+  if (envProj) set.add(envProj);
+  const extraList = String((env && env.FIREBASE_PROJECT_IDS) || '').trim();
+  if (extraList) {
+    for (const item of extraList.split(',')) {
+      const clean = item.trim();
+      if (clean) set.add(clean);
+    }
+  }
+  return set;
+}
+
+function getAllowedAdminEmails(env) {
+  const set = new Set(DEFAULT_ADMIN_EMAILS);
+  const extra = String((env && env.ADMIN_EMAILS) || '').trim();
+  if (extra) {
+    for (const item of extra.split(',')) {
+      const clean = item.trim().toLowerCase();
+      if (clean) set.add(clean);
+    }
+  }
+  return set;
+}
+
+function parseCacheControlMaxAgeMs(headerVal) {
+  const m = String(headerVal || '').match(/max-age\s*=\s*(\d+)/i);
+  if (!m) return FIREBASE_JWKS_DEFAULT_TTL_MS;
+  const sec = Number.parseInt(m[1], 10);
+  if (!Number.isFinite(sec) || sec <= 0) return FIREBASE_JWKS_DEFAULT_TTL_MS;
+  return Math.min(Math.max(sec * 1000, 60 * 1000), FIREBASE_JWKS_MAX_TTL_MS);
+}
+
+async function fetchFirebaseJwksMap(forceRefresh, fetchImpl) {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    firebaseJwksCache.keysByKid &&
+    now < firebaseJwksCache.expiresAtMs
+  ) {
+    return firebaseJwksCache.keysByKid;
+  }
+  if (
+    forceRefresh &&
+    firebaseJwksCache.keysByKid &&
+    now - firebaseJwksCache.lastFetchedAtMs < FIREBASE_JWKS_MIN_REFRESH_GAP_MS
+  ) {
+    return firebaseJwksCache.keysByKid;
+  }
+  const jwksRes = await fetchImpl(FIREBASE_JWKS_URL, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!jwksRes || !jwksRes.ok) {
+    throw new Error(`jwks_fetch_failed_${jwksRes ? jwksRes.status : 0}`);
+  }
+  const jwksJson = await jwksRes.json().catch(() => null);
+  const list = jwksJson && Array.isArray(jwksJson.keys) ? jwksJson.keys : [];
+  const map = new Map();
+  for (const jwk of list) {
+    if (jwk && typeof jwk.kid === 'string' && jwk.kty === 'RSA') {
+      map.set(jwk.kid, jwk);
+    }
+  }
+  if (map.size === 0) {
+    throw new Error('jwks_empty');
+  }
+  const ttlMs = parseCacheControlMaxAgeMs(
+    jwksRes.headers && typeof jwksRes.headers.get === 'function'
+      ? jwksRes.headers.get('Cache-Control')
+      : ''
+  );
+  firebaseJwksCache = {
+    keysByKid: map,
+    expiresAtMs: now + ttlMs,
+    lastFetchedAtMs: now,
+  };
+  return map;
+}
+
+async function verifyFirebaseIdToken(token, env, fetchImpl) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return { ok: false, reason: 'malformed_jwt' };
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+  if (!header || !payload) return { ok: false, reason: 'invalid_jwt_encoding' };
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid.trim()) {
+    return { ok: false, reason: 'unsupported_jwt_alg' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = Number(payload.exp);
+  const iat = Number(payload.iat);
+  if (!Number.isFinite(exp) || exp <= nowSec) {
+    return { ok: false, reason: 'token_expired' };
+  }
+  if (!Number.isFinite(iat) || iat > nowSec + CLOCK_SKEW_SECONDS) {
+    return { ok: false, reason: 'invalid_iat' };
+  }
+  if (payload.auth_time !== undefined) {
+    const authTime = Number(payload.auth_time);
+    if (!Number.isFinite(authTime) || authTime > nowSec + CLOCK_SKEW_SECONDS) {
+      return { ok: false, reason: 'invalid_auth_time' };
+    }
+  }
+
+  const allowedProjects = getAllowedFirebaseProjects(env);
+  const aud = String(payload.aud || '').trim();
+  const iss = String(payload.iss || '').trim();
+  if (!aud || !allowedProjects.has(aud)) {
+    return { ok: false, reason: 'invalid_audience' };
+  }
+  if (iss !== `https://securetoken.google.com/${aud}`) {
+    return { ok: false, reason: 'invalid_issuer' };
+  }
+  const sub = String(payload.sub || '').trim();
+  if (!sub || sub.length > 128) {
+    return { ok: false, reason: 'invalid_subject' };
+  }
+
+  let keysMap;
+  try {
+    keysMap = await fetchFirebaseJwksMap(false, fetchImpl);
+  } catch {
+    return { ok: false, reason: 'jwks_unavailable' };
+  }
+  let jwk = keysMap.get(header.kid);
+  if (!jwk) {
+    try {
+      keysMap = await fetchFirebaseJwksMap(true, fetchImpl);
+      jwk = keysMap.get(header.kid);
+    } catch {
+      return { ok: false, reason: 'jwks_unavailable' };
+    }
+  }
+  if (!jwk) {
+    return { ok: false, reason: 'unknown_kid' };
+  }
+
+  const sigBytes = base64UrlToBytes(sigB64);
+  if (!sigBytes || sigBytes.length === 0) {
+    return { ok: false, reason: 'invalid_signature_encoding' };
+  }
+
+  let validSig = false;
+  try {
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+    validSig = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      cryptoKey,
+      sigBytes,
+      signingInput
+    );
+  } catch {
+    return { ok: false, reason: 'signature_verify_error' };
+  }
+  if (!validSig) {
+    return { ok: false, reason: 'invalid_signature' };
+  }
+
+  const emailLower = String(payload.email || '').trim().toLowerCase();
+  const emailVerified = payload.email_verified === true;
+  const roleLower = String(payload.role || '').trim().toLowerCase();
+  const allowedEmails = getAllowedAdminEmails(env);
+  const isAdmin =
+    (emailVerified && Boolean(emailLower) && allowedEmails.has(emailLower)) ||
+    payload.admin === true ||
+    ADMIN_ROLE_SET.has(roleLower);
+
+  if (!isAdmin) {
+    return { ok: false, reason: 'forbidden_not_admin' };
+  }
+  return { ok: true, method: 'firebase_jwt', email: emailLower || undefined, uid: sub, projectId: aud };
+}
+
+async function verifyHmacStaffToken(token, env) {
+  const secret = String((env && env.STAFF_AUTH_TOKEN_SECRET) || '').trim();
+  if (secret.length < 32) return { ok: false, reason: 'staff_secret_not_configured' };
+
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return { ok: false, reason: 'malformed_staff_jwt' };
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+  if (!header || !payload) return { ok: false, reason: 'invalid_staff_jwt_encoding' };
+  if (header.alg !== 'HS256') return { ok: false, reason: 'unsupported_staff_alg' };
+  if (payload.iss !== 'kenaxbd-staff-auth' || !payload.sub) {
+    return { ok: false, reason: 'invalid_staff_issuer' };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = Number(payload.exp);
+  if (!Number.isFinite(exp) || exp <= nowSec) {
+    return { ok: false, reason: 'staff_token_expired' };
+  }
+
+  const sigBytes = base64UrlToBytes(sigB64);
+  if (!sigBytes || sigBytes.length === 0) {
+    return { ok: false, reason: 'invalid_staff_sig_encoding' };
+  }
+  let validSig = false;
+  try {
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    validSig = await crypto.subtle.verify(
+      'HMAC',
+      hmacKey,
+      sigBytes,
+      new TextEncoder().encode(`${headerB64}.${payloadB64}`)
+    );
+  } catch {
+    return { ok: false, reason: 'staff_sig_verify_error' };
+  }
+  if (!validSig) {
+    return { ok: false, reason: 'invalid_staff_signature' };
+  }
+
+  const roleLower = String(payload.role || '').trim().toLowerCase();
+  const emailLower = String(payload.email || '').trim().toLowerCase();
+  const allowedEmails = getAllowedAdminEmails(env);
+  if (!ADMIN_ROLE_SET.has(roleLower) && !(emailLower && allowedEmails.has(emailLower))) {
+    return { ok: false, reason: 'forbidden_staff_role' };
+  }
+  return { ok: true, method: 'hmac_staff_jwt', email: emailLower || undefined, staffId: String(payload.sub) };
+}
+
+async function authorizeAdminRequest(request, env, fetchImpl = fetch) {
+  const auth = String(request.headers.get('Authorization') || '').trim();
+  if (!auth.startsWith('Bearer ')) {
+    return { ok: false, reason: 'missing_bearer' };
+  }
+  const token = auth.slice(7).trim();
+  if (token.length < 20) {
+    return { ok: false, reason: 'token_too_short' };
+  }
+
+  // 1. Static ADMIN_API_TOKEN (constant-time match)
+  const configuredToken = String((env && env.ADMIN_API_TOKEN) || '').trim();
+  if (configuredToken && timingSafeEqualStrings(token, configuredToken)) {
+    return { ok: true, method: 'static_admin_token' };
+  }
+
+  // 2. Signed JWT (Firebase Auth RS256 ID token via JWKS, or HMAC-SHA256 staff token)
+  const parts = token.split('.');
+  if (parts.length === 3) {
+    const header = decodeBase64UrlJson(parts[0]);
+    if (header && header.alg === 'RS256') {
+      return verifyFirebaseIdToken(token, env, fetchImpl);
+    }
+    if (header && header.alg === 'HS256') {
+      return verifyHmacStaffToken(token, env);
+    }
+    return { ok: false, reason: 'unsupported_jwt_alg' };
+  }
+
+  return { ok: false, reason: 'invalid_credentials' };
+}
+
+async function isAuthorizedAdmin(request, env, fetchImpl = fetch) {
+  const result = await authorizeAdminRequest(request, env, fetchImpl);
+  return result.ok === true;
+}
+
+export function _resetFirebaseJwksCacheForTests() {
+  firebaseJwksCache = {
+    keysByKid: null,
+    expiresAtMs: 0,
+    lastFetchedAtMs: 0,
+  };
 }
 
 function isSha256Hex(value) {
@@ -652,11 +973,13 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
 
   // --- POST /api/admin/integrations/meta_ads/capi-token ---
   if (pathname === '/api/admin/integrations/meta_ads/capi-token' && request.method === 'POST') {
-    if (!isAuthorizedAdmin(request, env)) {
+    const authResult = await authorizeAdminRequest(request, env, fetchImpl);
+    if (!authResult.ok) {
       return jsonResponse(
         {
           ok: false,
           error: 'unauthorized',
+          reason: authResult.reason,
           messageBn: 'অননুমোদিত অনুরোধ: বৈধ অ্যাডমিন টোকেন প্রয়োজন।',
         },
         401,
@@ -760,11 +1083,13 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
   // --- DELETE /api/admin/integrations/:id/revoke-key ---
   const revokeMatch = pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/revoke-key$/);
   if (revokeMatch && request.method === 'DELETE') {
-    if (!isAuthorizedAdmin(request, env)) {
+    const authResult = await authorizeAdminRequest(request, env, fetchImpl);
+    if (!authResult.ok) {
       return jsonResponse(
         {
           ok: false,
           error: 'unauthorized',
+          reason: authResult.reason,
           messageBn: 'অননুমোদিত অনুরোধ: বৈধ অ্যাডমিন টোকেন প্রয়োজন।',
         },
         401,
@@ -811,9 +1136,10 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
 
   // --- POST /api/admin/integrations/pathao/connect ---
   if (pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') {
-    if (!isAuthorizedAdmin(request, env)) {
+    const authResult = await authorizeAdminRequest(request, env, fetchImpl);
+    if (!authResult.ok) {
       return jsonResponse(
-        { ok: false, tested: false, error: 'unauthorized', messageBn: 'অননুমোদিত অনুরোধ।' },
+        { ok: false, tested: false, error: 'unauthorized', reason: authResult.reason, messageBn: 'অননুমোদিত অনুরোধ।' },
         401,
         request
       );

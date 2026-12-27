@@ -403,9 +403,12 @@ export async function saveMetaCapiToken(
   const isSet = Boolean(strictOk && (data.configured ?? data.set ?? true) === true);
 
   if (!strictOk || !isSet) {
-    const errText =
+    const baseErr =
       (data && (data.error || data.messageBn || data.message)) ||
       `HTTP ${response.status}: token save rejected`;
+    const reasonSuffix =
+      data && typeof data.reason === 'string' && data.reason ? ` (${data.reason})` : '';
+    const errText = `${baseErr}${reasonSuffix}`;
     return {
       ok: false,
       set: false,
@@ -415,7 +418,7 @@ export async function saveMetaCapiToken(
       httpStatus: response.status,
       endpointUrl,
       error: String(errText),
-      messageBn: String((data && data.messageBn) || errText),
+      messageBn: String(data && data.messageBn ? `${data.messageBn}${reasonSuffix}` : errText),
     };
   }
 
