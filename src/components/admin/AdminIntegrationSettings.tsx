@@ -171,7 +171,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     status: string;
     updatedAt?: string;
   }>({ checked: false, configured: false, last4: '', status: 'not_connected' });
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [activeCategory, setActiveCategory] = useState<'all' | CategoryGroupId>('all');

@@ -90,6 +90,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
     const savedPub = currentState?.publicConfig || {};
     const initialPub: Record<string, any> = { ...savedPub };
 
+
     if (item.modeSelector && !initialPub[item.modeSelector.field]) {
       initialPub[item.modeSelector.field] = item.modeSelector.defaultValue;
     }
@@ -105,7 +106,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
       if (initialPub.protectRegister === undefined) initialPub.protectRegister = true;
     }
 
-    setPublicValues(initialPub);
+    if (item.id === 'pathao' && IS_TEST_ENV && (!initialPub.baseUrl || String(initialPub.baseUrl).includes('api-hermes.pathao.com'))) { initialPub.baseUrl = 'https://courier-api-sandbox.pathao.com'; initialPub.environment = 'sandbox'; } if (item.id === 'pathao' && IS_TEST_ENV && (!initialPub.baseUrl || String(initialPub.baseUrl).includes('api-hermes.pathao.com'))) { initialPub.baseUrl = 'https://courier-api-sandbox.pathao.com'; initialPub.environment = 'sandbox'; } setPublicValues(initialPub);
     setSecretValues({});
     setRevealedSecrets({});
     setIsEditingSaved(!isAlreadySaved);
