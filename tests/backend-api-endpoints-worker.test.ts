@@ -274,6 +274,34 @@ async function runTests() {
       assert.equal(ev2.success, true);
       assert.equal(ev2.deduped, true);
 
+      // 4d-2. /api/admin/integrations/meta_ads/capi-event supports nested { event, test_event_code } & pre-hashed user_data
+      const hashedEm = crypto.createHash('sha256').update('nested@example.com').digest('hex');
+      const hashedPh = crypto.createHash('sha256').update('8801911223344').digest('hex');
+      const capiEvRes = await fetch(`${srv.baseUrl}/api/admin/integrations/meta_ads/capi-event`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          event: {
+            event_name: 'Purchase',
+            event_id: 'KB-998877',
+            event_source_url: 'https://kenaxbd.web.app/checkout',
+            user_data: { em: [hashedEm], ph: [hashedPh], fbp: 'fb.1.123.456' },
+            custom_data: { value: 1990, currency: 'BDT', content_ids: ['SKU-FN-1'] },
+          },
+          test_event_code: 'TEST9988',
+        }),
+      });
+      const capiEvJson: any = await capiEvRes.json();
+      assert.equal(capiEvRes.status, 200);
+      assert.equal(capiEvJson.ok, true);
+      assert.equal(capiEvJson.deduped, false);
+      const lastGraphBody = JSON.parse(capturedCalls[capturedCalls.length - 1]?.init?.body);
+      assert.equal(lastGraphBody.test_event_code, 'TEST9988');
+      assert.equal(lastGraphBody.data[0].event_id, 'KB-998877');
+      assert.equal(lastGraphBody.data[0].user_data.em[0], hashedEm);
+      assert.equal(lastGraphBody.data[0].user_data.ph[0], hashedPh);
+      assert.deepEqual(lastGraphBody.data[0].custom_data.content_ids, ['SKU-FN-1']);
+
       // 4e. Pathao dummy credentials rejected honestly with HTTP 401 JSON
       const pathaoRes = await fetch(`${srv.baseUrl}/api/admin/integrations/pathao/connect`, {
         method: 'POST',
@@ -396,6 +424,14 @@ async function runTests() {
     assert.equal(
       buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-token', 'production'),
       'https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/meta_ads/capi-token'
+    );
+    assert.equal(
+      buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-event', 'test'),
+      'https://kenax-bd.sadikrtx3060.workers.dev/api/admin/integrations/meta_ads/capi-event'
+    );
+    assert.equal(
+      buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-event', 'production'),
+      'https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/meta_ads/capi-event'
     );
     assert.equal(
       buildBackendApiUrl('/api/admin/integrations/pathao/connect', 'test'),

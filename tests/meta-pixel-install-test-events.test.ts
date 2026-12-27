@@ -76,7 +76,7 @@ const mockWindow: any = {
     ok: true,
     status: 200,
     headers: { get: () => 'application/json' },
-    json: async () => ({ success: true }),
+    json: async () => ({ ok: true, success: true }),
   };
 };
 
@@ -337,7 +337,14 @@ async function main() {
   resetMetaPixelTrackerStateForTests();
   initTrackingPixels(noCodeTestSettings);
   await trackPixelPageView('Home', 'https://ais-dev-test.run.app/test-no-code', noCodeTestSettings);
-  assert.equal(fetchCalls.filter((c) => c.url.includes('/api/meta/events')).length, 0);
+  assert.equal(
+    fetchCalls.filter(
+      (c) =>
+        c.url.includes('/api/meta/events') ||
+        c.url.includes('/api/admin/integrations/meta_ads/capi-event')
+    ).length,
+    0
+  );
   console.log('✓ 7. TEST vs production separation & untagged CAPI guard verified');
 
   // 8. Search & Contact toggles

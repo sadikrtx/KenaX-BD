@@ -1119,8 +1119,42 @@ function getActiveCustomerMetaUserData(): {
   return {};
 }
 
+async function buildHashedMetaCapiUserData(
+  userInput: {
+    phone?: string;
+    email?: string;
+    name?: string;
+    city?: string;
+    externalId?: string;
+  },
+  attribution: ReturnType<typeof captureUrlAttribution>
+): Promise<Record<string, any>> {
+  const normalized = buildMetaAdvancedMatchingPayload(userInput);
+  const hashed = await hashMetaAdvancedMatchingObject(normalized);
+  const userData: Record<string, any> = {};
+  for (const [k, hex] of Object.entries(hashed)) {
+    if (hex) userData[k] = [hex];
+  }
+
+  const rawExternalId = String(
+    userInput.externalId || normalizeBdPhoneForMetaClient(userInput.phone) || ''
+  ).trim();
+  if (rawExternalId) {
+    const extHash = await sha256HexBrowser(rawExternalId);
+    if (extHash && extHash.length === 64) {
+      userData.external_id = [extHash];
+    }
+  }
+
+  const fbp = attribution.fbp || getMetaFbp();
+  const fbc = attribution.fbc || getMetaFbc();
+  if (fbp) userData.fbp = fbp;
+  if (fbc) userData.fbc = fbc;
+  return userData;
+}
+
 /**
- * Dispatch Event to Backend Meta CAPI Proxy (/api/meta/events)
+ * Dispatch Event to Backend Meta CAPI Worker (/api/admin/integrations/meta_ads/capi-event)
  * Guarantees server-side event delivery with exact same event_id for deduplication
  */
 async function dispatchServerCAPI(
@@ -1173,39 +1207,60 @@ async function dispatchServerCAPI(
     );
     const normalizedCustomData: Record<string, any> = {
       ...(customData && typeof customData === 'object' ? customData : {}),
+      currency: 'BDT',
     };
+    if (Array.isArray(normalizedCustomData.contents)) {
+      normalizedCustomData.contents = normalizedCustomData.contents
+        .map((c: any) => {
+          if (!c || typeof c !== 'object') return null;
+          const resolvedId = resolveCatalogContentId(c) || String(c.id || '').trim();
+          if (!resolvedId) return null;
+          return {
+            ...c,
+            id: resolvedId,
+          };
+        })
+        .filter(Boolean);
+    }
     if (Array.isArray(normalizedCustomData.content_ids)) {
       normalizedCustomData.content_ids = normalizedCustomData.content_ids
         .map((id: unknown) => resolveCatalogContentId({ id: String(id || '').trim() }) || String(id || '').trim())
         .filter(Boolean);
+    } else if (Array.isArray(normalizedCustomData.contents) && normalizedCustomData.contents.length > 0) {
+      normalizedCustomData.content_ids = normalizedCustomData.contents.map((c: any) => c.id);
     }
-    if (normalizedCustomData.value !== undefined) {
-      normalizedCustomData.currency = 'BDT';
+    if (normalizedCustomData.value !== undefined && normalizedCustomData.value !== '') {
+      const numericVal = Number(normalizedCustomData.value);
+      if (Number.isFinite(numericVal) && numericVal >= 0) {
+        normalizedCustomData.value = Math.round(numericVal * 100) / 100;
+      }
     }
+
     const mergedUser = {
       ...sessionCustomer,
       ...userData,
     };
+    const hashedUserData = await buildHashedMetaCapiUserData(mergedUser, attribution);
+    const eventSourceUrl =
+      typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app';
+
     const payload: Record<string, any> = {
-      eventName,
-      eventId,
+      event: {
+        event_name: eventName,
+        event_id: eventId,
+        event_time: Math.floor(Date.now() / 1000),
+        event_source_url: eventSourceUrl,
+        action_source: 'website',
+        user_data: hashedUserData,
+        custom_data: normalizedCustomData,
+      },
+      ...(testEventCode ? { test_event_code: testEventCode } : {}),
       pixelId,
-      eventSourceUrl: typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app',
-      customData: normalizedCustomData,
       appEnv: env,
       isTestEnv: isTest,
-      ...(testEventCode ? { testEventCode } : {}),
-      userData: {
-        ...mergedUser,
-        ...(mergedUser.phone || mergedUser.externalId
-          ? { externalId: mergedUser.externalId || mergedUser.phone }
-          : {}),
-        fbp: attribution.fbp || getMetaFbp(),
-        fbc: attribution.fbc || getMetaFbc(),
-      },
     };
 
-    const response = await fetch(buildBackendApiUrl('/api/meta/events'), {
+    const response = await fetch(buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-event', env), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1214,7 +1269,7 @@ async function dispatchServerCAPI(
     });
 
     const resJson = await parseTrackingJsonSafe(response);
-    const ok = Boolean(response.ok && resJson?.success);
+    const ok = Boolean(response.ok && resJson && resJson.ok === true);
     return {
       success: ok,
       skipped: !ok && Boolean(resJson?.skipped),
@@ -2379,15 +2434,10 @@ export async function trackPixelCompleteRegistration(
     const { isTest } = resolveMetaEnvironment();
     const testEventCode = resolveEffectiveMetaTestCode(adv);
     const fbqRes = sendFbqMetaEvent('CompleteRegistration', customData, eventId, settings);
-
-    dispatchServerCAPI('CompleteRegistration', eventId, customData, {
-      phone: customer?.phone,
-      email: customer?.email,
-      name: customer?.name,
-    }, settings).catch(() => {});
+    const logId = `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
     addEventLog({
-      id: `ev-meta-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: logId,
       eventName: 'CompleteRegistration',
       platform: 'meta',
       channel: isTest ? 'Meta Pixel (TEST)' : 'Meta Pixel + CAPI',
@@ -2402,8 +2452,17 @@ export async function trackPixelCompleteRegistration(
       status: fbqRes.dispatched ? 'sent' : 'failed',
       eventId,
       deduplicated: true,
+      capiStatus: 'skipped',
       ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
+
+    await dispatchServerCAPI('CompleteRegistration', eventId, customData, {
+      phone: customer?.phone,
+      email: customer?.email,
+      name: customer?.name,
+    }, settings)
+      .then((res) => updateEventLogCapiStatus(logId, eventId, res))
+      .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
   }
 
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.completeRegistration !== false) {
@@ -2541,18 +2600,33 @@ export async function sendManualTestEvent(
 ): Promise<{ success: boolean; message: string; statusCode?: number }> {
   const eventId = `test-${eventName.toLowerCase()}-${Date.now()}`;
   const adv = settings?.advertiserSettings;
+  const { isTest, env } = resolveMetaEnvironment();
   const pixelId = resolveSingleMetaPixelId(adv?.meta?.pixelId || CANONICAL_META_PIXEL_ID);
   const testEventCode = resolveEffectiveMetaTestCode(adv);
   const normalizedCustomPayload: Record<string, any> = {
     ...(customPayload && typeof customPayload === 'object' ? customPayload : {}),
+    currency: 'BDT',
   };
+  if (Array.isArray(normalizedCustomPayload.contents)) {
+    normalizedCustomPayload.contents = normalizedCustomPayload.contents
+      .map((c: any) => {
+        if (!c || typeof c !== 'object') return null;
+        const resolvedId = resolveCatalogContentId(c) || String(c.id || '').trim();
+        if (!resolvedId) return null;
+        return { ...c, id: resolvedId };
+      })
+      .filter(Boolean);
+  }
   if (Array.isArray(normalizedCustomPayload.content_ids)) {
     normalizedCustomPayload.content_ids = normalizedCustomPayload.content_ids
       .map((id: unknown) => resolveCatalogContentId({ id: String(id || '').trim() }) || String(id || '').trim())
       .filter(Boolean);
   }
-  if (normalizedCustomPayload.value !== undefined) {
-    normalizedCustomPayload.currency = 'BDT';
+  if (normalizedCustomPayload.value !== undefined && normalizedCustomPayload.value !== '') {
+    const numericVal = Number(normalizedCustomPayload.value);
+    if (Number.isFinite(numericVal) && numericVal >= 0) {
+      normalizedCustomPayload.value = Math.round(numericVal * 100) / 100;
+    }
   }
 
   // Browser Pixel
@@ -2568,28 +2642,33 @@ export async function sendManualTestEvent(
   try {
     const sessionCustomer = getActiveCustomerMetaUserData();
     const attribution = captureUrlAttribution();
-    const response = await fetch(buildBackendApiUrl('/api/meta/test-event'), {
+    const hashedUserData = await buildHashedMetaCapiUserData(sessionCustomer, attribution);
+    const eventSourceUrl =
+      typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app';
+    const response = await fetch(buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-event', env), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        eventName,
-        eventId,
-        pixelId,
-        eventSourceUrl: typeof window !== 'undefined' ? window.location.href : 'https://kenaxbd.web.app',
-        customData: normalizedCustomPayload,
-        ...(testEventCode ? { testEventCode } : {}),
-        userData: {
-          ...sessionCustomer,
-          fbp: attribution.fbp || getMetaFbp(),
-          fbc: attribution.fbc || getMetaFbc(),
+        event: {
+          event_name: eventName,
+          event_id: eventId,
+          event_time: Math.floor(Date.now() / 1000),
+          event_source_url: eventSourceUrl,
+          action_source: 'website',
+          user_data: hashedUserData,
+          custom_data: normalizedCustomPayload,
         },
+        ...(testEventCode ? { test_event_code: testEventCode } : {}),
+        pixelId,
+        appEnv: env,
+        isTestEnv: isTest,
       }),
     });
 
     const resJson = await parseTrackingJsonSafe(response);
-    const isSuccess = Boolean(response.ok && resJson?.success);
+    const isSuccess = Boolean(response.ok && resJson && resJson.ok === true);
     const fallbackFailure = response.ok
       ? 'Meta CAPI response returned unsuccessful status'
       : `HTTP ${response.status}: CAPI endpoint unavailable`;
@@ -2600,10 +2679,10 @@ export async function sendManualTestEvent(
       platform: 'meta',
       channel: 'Meta Pixel + CAPI (Test Mode)',
       timestamp: new Date().toISOString(),
-      payload: { ...customPayload, testEventCode: adv?.meta?.testEventCode || 'None' },
+      payload: { ...normalizedCustomPayload, testEventCode: adv?.meta?.testEventCode || 'None' },
       status: isSuccess ? 'sent' : 'failed',
       eventId,
-      capiStatus: isSuccess ? 'sent' : 'failed',
+      capiStatus: isSuccess ? 'sent' : resJson?.skipped ? 'skipped' : 'failed',
       deduplicated: true,
       errorMessage: isSuccess ? undefined : resJson?.message || fallbackFailure,
     });

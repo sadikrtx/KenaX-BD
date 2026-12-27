@@ -9,6 +9,7 @@ const crypto = require("crypto");
 //   - GET    /api/admin/integrations/summary
 //   - GET    /api/integrations/gated-tabs
 //   - POST   /api/admin/integrations/meta_ads/capi-token
+//   - POST   /api/admin/integrations/meta_ads/capi-event
 //   - POST   /api/admin/integrations/:id/connect        (Pathao, Steadfast, Meta Ads)
 //   - POST   /api/admin/integrations/:id/replace-key
 //   - POST   /api/admin/integrations/:id/disconnect
@@ -211,6 +212,180 @@ function sha256Hex(value) {
   const clean = String(value || "").trim().toLowerCase();
   if (!clean) return "";
   return crypto.createHash("sha256").update(clean, "utf8").digest("hex");
+}
+
+function isSha256Hex(value) {
+  return /^[0-9a-f]{64}$/i.test(String(value || "").trim());
+}
+
+const ALLOWED_META_CAPI_EVENTS = new Set([
+  "PageView",
+  "ViewContent",
+  "AddToCart",
+  "InitiateCheckout",
+  "Purchase",
+  "Search",
+  "Contact",
+  "CompleteRegistration",
+]);
+
+function sanitizeEventSourceUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return undefined;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString().slice(0, 500);
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return undefined;
+}
+
+function sanitizeTestEventCode(rawCode) {
+  const clean = String(rawCode || "").trim();
+  return /^[A-Za-z0-9_-]{3,64}$/.test(clean) ? clean : undefined;
+}
+
+function extractSha256List(rawVal) {
+  const arr = Array.isArray(rawVal) ? rawVal : rawVal !== undefined && rawVal !== null ? [rawVal] : [];
+  const hashes = arr
+    .map((v) => String(v || "").trim().toLowerCase())
+    .filter((v) => isSha256Hex(v));
+  return hashes.length > 0 ? hashes : null;
+}
+
+function buildFunctionsMetaUserData(userInput, clientIp, clientUa) {
+  const input = userInput && typeof userInput === "object" ? userInput : {};
+  const userData = {};
+
+  const preHashedEm = extractSha256List(input.em);
+  if (preHashedEm) {
+    userData.em = preHashedEm;
+  } else {
+    const rawEmail = Array.isArray(input.em) ? input.em[0] : input.em ?? input.email;
+    if (rawEmail) {
+      const cleanEmail = String(rawEmail).trim().toLowerCase();
+      if (cleanEmail) userData.em = [isSha256Hex(cleanEmail) ? cleanEmail : sha256Hex(cleanEmail)];
+    }
+  }
+
+  const preHashedPh = extractSha256List(input.ph);
+  if (preHashedPh) {
+    userData.ph = preHashedPh;
+  } else {
+    const rawPhoneVal = Array.isArray(input.ph) ? input.ph[0] : input.ph ?? input.phone;
+    if (rawPhoneVal) {
+      const rawPhone = String(rawPhoneVal).trim();
+      if (isSha256Hex(rawPhone)) {
+        userData.ph = [rawPhone.toLowerCase()];
+      } else {
+        const normalizedPh = normalizePhoneForMeta(rawPhone);
+        if (normalizedPh.length >= 10) userData.ph = [sha256Hex(normalizedPh)];
+      }
+    }
+  }
+
+  const preHashedFn = extractSha256List(input.fn);
+  const preHashedLn = extractSha256List(input.ln);
+  if (preHashedFn) userData.fn = preHashedFn;
+  if (preHashedLn) userData.ln = preHashedLn;
+  if (!userData.fn && input.fn && typeof input.fn === "string") {
+    const cleanFn = input.fn.trim().toLowerCase();
+    if (cleanFn) userData.fn = [sha256Hex(cleanFn)];
+  }
+  if (!userData.ln && input.ln && typeof input.ln === "string") {
+    const cleanLn = input.ln.trim().toLowerCase();
+    if (cleanLn) userData.ln = [sha256Hex(cleanLn)];
+  }
+  if (!userData.fn && input.name) {
+    const cleanName = String(input.name).trim().toLowerCase().replace(/\s+/g, " ");
+    if (cleanName) {
+      const parts = cleanName.split(" ");
+      if (parts[0]) userData.fn = [sha256Hex(parts[0])];
+      if (!userData.ln && parts.length > 1) userData.ln = [sha256Hex(parts.slice(1).join(" "))];
+    }
+  }
+
+  const preHashedCt = extractSha256List(input.ct);
+  if (preHashedCt) {
+    userData.ct = preHashedCt;
+  } else {
+    const rawCity = Array.isArray(input.ct) ? input.ct[0] : input.ct ?? input.city;
+    if (rawCity) {
+      const cleanCity = String(rawCity).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (cleanCity) userData.ct = [isSha256Hex(cleanCity) ? cleanCity : sha256Hex(cleanCity)];
+    }
+  }
+
+  const preHashedCountry = extractSha256List(input.country);
+  if (preHashedCountry) {
+    userData.country = preHashedCountry;
+  } else if (typeof input.country === "string" && input.country.trim()) {
+    userData.country = [sha256Hex(input.country.trim().toLowerCase().slice(0, 2))];
+  } else if (userData.em || userData.ph || userData.fn || userData.ct) {
+    userData.country = [sha256Hex("bd")];
+  }
+
+  if (input.fbp) userData.fbp = String(input.fbp).slice(0, 200);
+  if (input.fbc) userData.fbc = String(input.fbc).slice(0, 200);
+
+  const preHashedExt = extractSha256List(input.external_id);
+  if (preHashedExt) {
+    userData.external_id = preHashedExt;
+  } else {
+    const rawExt = Array.isArray(input.external_id)
+      ? input.external_id[0]
+      : input.external_id ?? input.externalId;
+    if (rawExt) {
+      const cleanExt = String(rawExt).trim();
+      if (cleanExt) {
+        userData.external_id = [isSha256Hex(cleanExt) ? cleanExt.toLowerCase() : sha256Hex(cleanExt)];
+      }
+    }
+  }
+
+  if (clientIp) userData.client_ip_address = String(clientIp);
+  if (clientUa) userData.client_user_agent = String(clientUa);
+  return userData;
+}
+
+function normalizeFunctionsMetaCustomData(rawInput) {
+  const input = rawInput && typeof rawInput === "object" ? rawInput : {};
+  const out = { ...input, currency: "BDT" };
+  if (input.value !== undefined && input.value !== null && input.value !== "") {
+    const numVal = Number(input.value);
+    if (Number.isFinite(numVal) && numVal >= 0) {
+      out.value = Math.round(numVal * 100) / 100;
+    }
+  }
+  if (Array.isArray(input.contents)) {
+    const cleanContents = input.contents
+      .map((c) => {
+        if (!c || typeof c !== "object") return null;
+        const id = String(c.id || c.sku || c.productId || "").trim();
+        if (!id) return null;
+        return {
+          id,
+          quantity: Math.max(1, Number(c.quantity) || 1),
+          ...(c.item_price !== undefined ? { item_price: Number(c.item_price) || 0 } : {}),
+        };
+      })
+      .filter(Boolean);
+    if (cleanContents.length > 0) out.contents = cleanContents;
+  }
+  if (Array.isArray(input.content_ids)) {
+    const cleanIds = input.content_ids.map((id) => String(id || "").trim()).filter(Boolean);
+    if (cleanIds.length > 0) out.content_ids = cleanIds;
+  } else if (Array.isArray(out.contents) && out.contents.length > 0) {
+    out.content_ids = out.contents.map((c) => c.id);
+  }
+  if (Array.isArray(out.content_ids) && out.content_ids.length > 0 && !out.content_type) {
+    out.content_type = "product";
+  }
+  if (input.order_id) out.order_id = String(input.order_id).trim();
+  return out;
 }
 
 function safeResolvePixelId(candidate) {
@@ -1122,14 +1297,26 @@ function mountAdminApiRoutes(app, deps = {}) {
   async function handleMetaServerEvent(req, res, isTestEndpoint = false) {
     const env = normalizeEnvSuffix(req);
     const body = req.body || {};
-    const eventName = String(body.eventName || (isTestEndpoint ? "PageView" : "")).trim();
-    const eventId = String(body.eventId || (isTestEndpoint ? `test_${Date.now()}` : "")).trim();
+    const nestedEvent = body.event && typeof body.event === "object" ? body.event : null;
+    const rawEventName = String(
+      (nestedEvent && (nestedEvent.event_name || nestedEvent.eventName)) ||
+        body.eventName ||
+        (isTestEndpoint ? "PageView" : "")
+    ).trim();
+    const eventName = ALLOWED_META_CAPI_EVENTS.has(rawEventName) ? rawEventName : "";
+    const eventId = String(
+      (nestedEvent && (nestedEvent.event_id || nestedEvent.eventId)) ||
+        body.eventId ||
+        (isTestEndpoint ? `test_${Date.now()}` : "")
+    )
+      .trim()
+      .slice(0, 120);
     if (!eventName || !eventId) {
       return res.status(400).json({
         success: false,
         ok: false,
-        error: "missing_event_fields",
-        message: "eventName and eventId are required",
+        error: rawEventName && !eventName ? "invalid_event_name" : "missing_event_fields",
+        message: "event_name and event_id are required",
       });
     }
 
@@ -1147,8 +1334,8 @@ function mountAdminApiRoutes(app, deps = {}) {
 
     const vault = getVault();
     try {
-      const existsInDb = await vault.checkAndMarkEventDedup(dedupHash, DEDUP_TTL_MS);
-      if (existsInDb) {
+      const seenInDb = await vault.readIntegrationDoc(`${META_DEDUP_COLLECTION}_${dedupHash}`);
+      if (seenInDb && seenInDb.expiresAt > Date.now()) {
         return res.json({
           success: true,
           ok: true,
@@ -1182,41 +1369,47 @@ function mountAdminApiRoutes(app, deps = {}) {
       });
     }
 
-    const userInput = body.userData && typeof body.userData === "object" ? body.userData : {};
-    const customInput = body.customData && typeof body.customData === "object" ? body.customData : {};
+    const nestedUserData = nestedEvent && (nestedEvent.user_data || nestedEvent.userData);
+    const userInput =
+      nestedUserData && typeof nestedUserData === "object"
+        ? nestedUserData
+        : body.userData && typeof body.userData === "object"
+          ? body.userData
+          : {};
+    const rawCustomInput =
+      (nestedEvent && (nestedEvent.custom_data || nestedEvent.customData)) || body.customData;
+    const customData = normalizeFunctionsMetaCustomData(rawCustomInput);
+    const cleanTestCode = sanitizeTestEventCode(body.test_event_code || body.testEventCode);
+    const safeSourceUrl = sanitizeEventSourceUrl(
+      (nestedEvent && (nestedEvent.event_source_url || nestedEvent.eventSourceUrl)) ||
+        body.eventSourceUrl
+    );
+    const rawEventTime = Number(nestedEvent && (nestedEvent.event_time || nestedEvent.eventTime));
+    const eventTime =
+      Number.isFinite(rawEventTime) && rawEventTime > 1577836800
+        ? Math.floor(rawEventTime)
+        : Math.floor(Date.now() / 1000);
+
     const clientIp =
       String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() ||
       req.socket?.remoteAddress ||
       undefined;
     const clientUa = String(req.headers["user-agent"] || "").trim() || undefined;
-
-    const userData = {
-      ...(userInput.email ? { em: [sha256Hex(userInput.email)] } : {}),
-      ...(userInput.phone ? { ph: [sha256Hex(normalizePhoneForMeta(userInput.phone))] } : {}),
-      ...(userInput.fbp ? { fbp: String(userInput.fbp) } : {}),
-      ...(userInput.fbc ? { fbc: String(userInput.fbc) } : {}),
-      ...(clientIp ? { client_ip_address: clientIp } : {}),
-      ...(clientUa ? { client_user_agent: clientUa } : {}),
-    };
-
-    const customData = {
-      currency: "BDT",
-      ...customInput,
-    };
+    const userData = buildFunctionsMetaUserData(userInput, clientIp, clientUa);
 
     const payload = {
       data: [
         {
           event_name: eventName,
-          event_time: Math.floor(Date.now() / 1000),
+          event_time: eventTime,
           event_id: eventId,
           action_source: "website",
-          ...(body.eventSourceUrl ? { event_source_url: String(body.eventSourceUrl) } : {}),
+          ...(safeSourceUrl ? { event_source_url: safeSourceUrl } : {}),
           user_data: userData,
           custom_data: customData,
         },
       ],
-      ...(body.testEventCode ? { test_event_code: String(body.testEventCode).trim() } : {}),
+      ...(cleanTestCode ? { test_event_code: cleanTestCode } : {}),
     };
 
     const graphUrl = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`;
@@ -1241,7 +1434,7 @@ function mountAdminApiRoutes(app, deps = {}) {
       status: ok ? "success" : "error",
       httpStatus: resp.status,
       eventsReceived: Number(json?.events_received || 0),
-      testEventCode: body.testEventCode ? String(body.testEventCode).trim() : null,
+      testEventCode: cleanTestCode || null,
       error: ok ? null : redactSecret(json?.error?.message || `HTTP ${resp.status}`, capiToken),
     };
     recordInMemoryLog(logEntry);
@@ -1262,6 +1455,11 @@ function mountAdminApiRoutes(app, deps = {}) {
       });
     }
 
+    // Mark dedup strictly AFTER Meta Graph API succeeds
+    try {
+      await vault.checkAndMarkEventDedup(dedupHash, DEDUP_TTL_MS);
+    } catch {}
+
     return res.json({
       success: true,
       ok: true,
@@ -1273,6 +1471,18 @@ function mountAdminApiRoutes(app, deps = {}) {
       message: "Meta CAPI event sent successfully.",
     });
   }
+
+  app.post("/api/admin/integrations/meta_ads/capi-event", async (req, res) => {
+    try {
+      return await handleMetaServerEvent(req, res, false);
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        ok: false,
+        message: redactSecret(err?.message || "Failed to send Meta CAPI event."),
+      });
+    }
+  });
 
   app.post("/api/meta/events", async (req, res) => {
     try {

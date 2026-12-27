@@ -17,6 +17,7 @@
  *   GET    /api/analytics/events
  *   POST   /api/analytics/events
  *   POST   /api/admin/integrations/meta_ads/capi-token
+ *   POST   /api/admin/integrations/meta_ads/capi-event
  *   POST   /api/admin/integrations/pathao/connect
  *   POST   /api/admin/integrations/steadfast/connect
  *   DELETE /api/admin/integrations/:id/revoke-key
@@ -352,55 +353,140 @@ function normalizeWorkerMetaCustomData(rawInput) {
   return out;
 }
 
+const ALLOWED_META_CAPI_EVENTS = new Set([
+  'PageView',
+  'ViewContent',
+  'AddToCart',
+  'InitiateCheckout',
+  'Purchase',
+  'Search',
+  'Contact',
+  'CompleteRegistration',
+]);
+
+function sanitizeEventSourceUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return undefined;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().slice(0, 500);
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return undefined;
+}
+
+function sanitizeTestEventCode(rawCode) {
+  const clean = String(rawCode || '').trim();
+  return /^[A-Za-z0-9_-]{3,64}$/.test(clean) ? clean : undefined;
+}
+
+function extractSha256List(rawVal) {
+  const arr = Array.isArray(rawVal) ? rawVal : rawVal !== undefined && rawVal !== null ? [rawVal] : [];
+  const hashes = arr
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter((v) => isSha256Hex(v));
+  return hashes.length > 0 ? hashes : null;
+}
+
 async function buildWorkerMetaUserData(userInput, request) {
   const input = userInput && typeof userInput === 'object' ? userInput : {};
   const userData = {};
 
-  if (input.email) {
-    const cleanEmail = String(input.email).trim().toLowerCase();
-    if (cleanEmail) {
-      userData.em = [isSha256Hex(cleanEmail) ? cleanEmail : await sha256Hex(cleanEmail)];
-    }
-  }
-
-  if (input.phone) {
-    const rawPhone = String(input.phone).trim();
-    if (isSha256Hex(rawPhone)) {
-      userData.ph = [rawPhone.toLowerCase()];
-    } else {
-      const normalizedPh = normalizePhoneForMeta(rawPhone);
-      if (normalizedPh.length >= 10) {
-        userData.ph = [await sha256Hex(normalizedPh)];
+  const preHashedEm = extractSha256List(input.em);
+  if (preHashedEm) {
+    userData.em = preHashedEm;
+  } else {
+    const rawEmail = Array.isArray(input.em) ? input.em[0] : input.em ?? input.email;
+    if (rawEmail) {
+      const cleanEmail = String(rawEmail).trim().toLowerCase();
+      if (cleanEmail) {
+        userData.em = [isSha256Hex(cleanEmail) ? cleanEmail : await sha256Hex(cleanEmail)];
       }
     }
   }
 
-  if (input.name) {
+  const preHashedPh = extractSha256List(input.ph);
+  if (preHashedPh) {
+    userData.ph = preHashedPh;
+  } else {
+    const rawPhoneVal = Array.isArray(input.ph) ? input.ph[0] : input.ph ?? input.phone;
+    if (rawPhoneVal) {
+      const rawPhone = String(rawPhoneVal).trim();
+      if (isSha256Hex(rawPhone)) {
+        userData.ph = [rawPhone.toLowerCase()];
+      } else {
+        const normalizedPh = normalizePhoneForMeta(rawPhone);
+        if (normalizedPh.length >= 10) {
+          userData.ph = [await sha256Hex(normalizedPh)];
+        }
+      }
+    }
+  }
+
+  const preHashedFn = extractSha256List(input.fn);
+  const preHashedLn = extractSha256List(input.ln);
+  if (preHashedFn) userData.fn = preHashedFn;
+  if (preHashedLn) userData.ln = preHashedLn;
+  if (!userData.fn && input.fn && typeof input.fn === 'string') {
+    const cleanFn = input.fn.trim().toLowerCase();
+    if (cleanFn) userData.fn = [await sha256Hex(cleanFn)];
+  }
+  if (!userData.ln && input.ln && typeof input.ln === 'string') {
+    const cleanLn = input.ln.trim().toLowerCase();
+    if (cleanLn) userData.ln = [await sha256Hex(cleanLn)];
+  }
+  if (!userData.fn && input.name) {
     const cleanName = String(input.name).trim().toLowerCase().replace(/\s+/g, ' ');
     if (cleanName) {
       const parts = cleanName.split(' ');
       if (parts[0]) userData.fn = [await sha256Hex(parts[0])];
-      if (parts.length > 1) userData.ln = [await sha256Hex(parts.slice(1).join(' '))];
+      if (!userData.ln && parts.length > 1) userData.ln = [await sha256Hex(parts.slice(1).join(' '))];
     }
   }
 
-  if (input.city) {
-    const cleanCity = String(input.city).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (cleanCity) {
-      userData.ct = [isSha256Hex(cleanCity) ? cleanCity : await sha256Hex(cleanCity)];
+  const preHashedCt = extractSha256List(input.ct);
+  if (preHashedCt) {
+    userData.ct = preHashedCt;
+  } else {
+    const rawCity = Array.isArray(input.ct) ? input.ct[0] : input.ct ?? input.city;
+    if (rawCity) {
+      const cleanCity = String(rawCity).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (cleanCity) {
+        userData.ct = [isSha256Hex(cleanCity) ? cleanCity : await sha256Hex(cleanCity)];
+      }
     }
   }
 
-  if (userData.em || userData.ph || userData.fn || userData.ct) {
+  const preHashedCountry = extractSha256List(input.country);
+  if (preHashedCountry) {
+    userData.country = preHashedCountry;
+  } else if (typeof input.country === 'string' && input.country.trim()) {
+    userData.country = [await sha256Hex(input.country.trim().toLowerCase().slice(0, 2))];
+  } else if (userData.em || userData.ph || userData.fn || userData.ct) {
     userData.country = [await sha256Hex('bd')];
   }
 
-  if (input.fbp) userData.fbp = String(input.fbp);
-  if (input.fbc) userData.fbc = String(input.fbc);
-  if (input.externalId) {
-    const cleanExt = String(input.externalId).trim();
-    if (cleanExt) userData.external_id = [await sha256Hex(cleanExt)];
+  if (input.fbp) userData.fbp = String(input.fbp).slice(0, 200);
+  if (input.fbc) userData.fbc = String(input.fbc).slice(0, 200);
+
+  const preHashedExt = extractSha256List(input.external_id);
+  if (preHashedExt) {
+    userData.external_id = preHashedExt;
+  } else {
+    const rawExt = Array.isArray(input.external_id)
+      ? input.external_id[0]
+      : input.external_id ?? input.externalId;
+    if (rawExt) {
+      const cleanExt = String(rawExt).trim();
+      if (cleanExt) {
+        userData.external_id = [isSha256Hex(cleanExt) ? cleanExt.toLowerCase() : await sha256Hex(cleanExt)];
+      }
+    }
   }
+
   const ip = request.headers.get('CF-Connecting-IP') || input.clientIp;
   const ua = request.headers.get('User-Agent') || input.clientUserAgent;
   if (ip) userData.client_ip_address = String(ip);
@@ -740,18 +826,43 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     }
   }
 
-  // --- POST /api/meta/events & POST /api/meta/test-event ---
-  if ((pathname === '/api/meta/events' || pathname === '/api/meta/test-event') && request.method === 'POST') {
+  // --- POST /api/admin/integrations/meta_ads/capi-event (plus /api/meta/events & /api/meta/test-event aliases) ---
+  if (
+    (pathname === '/api/admin/integrations/meta_ads/capi-event' ||
+      pathname === '/api/meta/events' ||
+      pathname === '/api/meta/test-event') &&
+    request.method === 'POST'
+  ) {
     const isManualTestRoute = pathname === '/api/meta/test-event';
     const parsed = await safeReadJson(request);
     if (!parsed.ok) {
       return jsonResponse({ success: false, ok: false, error: 'invalid_json' }, 400, request);
     }
     const body = parsed.data || {};
-    const eventName = String(body.eventName || (isManualTestRoute ? 'PageView' : '')).trim();
-    const eventId = String(body.eventId || (isManualTestRoute ? `test-${Date.now()}` : '')).trim();
+    const nestedEvent = body.event && typeof body.event === 'object' ? body.event : null;
+    const rawEventName = String(
+      (nestedEvent && (nestedEvent.event_name || nestedEvent.eventName)) ||
+        body.eventName ||
+        (isManualTestRoute ? 'PageView' : '')
+    ).trim();
+    const eventName = ALLOWED_META_CAPI_EVENTS.has(rawEventName) ? rawEventName : '';
+    const eventId = String(
+      (nestedEvent && (nestedEvent.event_id || nestedEvent.eventId)) ||
+        body.eventId ||
+        (isManualTestRoute ? `test-${Date.now()}` : '')
+    )
+      .trim()
+      .slice(0, 120);
     if (!eventName || !eventId) {
-      return jsonResponse({ success: false, ok: false, error: 'eventName and eventId are required' }, 400, request);
+      return jsonResponse(
+        {
+          success: false,
+          ok: false,
+          error: rawEventName && !eventName ? 'invalid_event_name' : 'event_name and event_id are required',
+        },
+        400,
+        request
+      );
     }
 
     const dedupKey = await sha256Hex(`${targetEnv}:${eventName}:${eventId}`);
@@ -780,8 +891,19 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       if (meta && meta.pixelId) pixelId = safePixelId(meta.pixelId);
     }
 
-    const normalizedCustomData = normalizeWorkerMetaCustomData(body.customData);
-    const cleanTestCode = body.testEventCode ? String(body.testEventCode).trim() : undefined;
+    const rawCustomData =
+      (nestedEvent && (nestedEvent.custom_data || nestedEvent.customData)) || body.customData;
+    const normalizedCustomData = normalizeWorkerMetaCustomData(rawCustomData);
+    const cleanTestCode = sanitizeTestEventCode(body.test_event_code || body.testEventCode);
+    const safeSourceUrl = sanitizeEventSourceUrl(
+      (nestedEvent && (nestedEvent.event_source_url || nestedEvent.eventSourceUrl)) ||
+        body.eventSourceUrl
+    );
+    const rawEventTime = Number(nestedEvent && (nestedEvent.event_time || nestedEvent.eventTime));
+    const eventTime =
+      Number.isFinite(rawEventTime) && rawEventTime > 1577836800
+        ? Math.floor(rawEventTime)
+        : Math.floor(Date.now() / 1000);
     const orderId = normalizedCustomData.order_id || (eventName === 'Purchase' && eventId ? eventId : undefined);
     const nowIso = new Date().toISOString();
 
@@ -818,12 +940,16 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       );
     }
 
+    const nestedUserData =
+      nestedEvent && (nestedEvent.user_data || nestedEvent.userData);
     const rawUserInput =
-      body.userData && typeof body.userData === 'object'
-        ? body.userData
-        : isManualTestRoute
-          ? { email: 'test@kenaxbd.com', phone: '01700000000', name: 'KenaX Test Customer' }
-          : {};
+      nestedUserData && typeof nestedUserData === 'object'
+        ? nestedUserData
+        : body.userData && typeof body.userData === 'object'
+          ? body.userData
+          : isManualTestRoute
+            ? { email: 'test@kenaxbd.com', phone: '01700000000', name: 'KenaX Test Customer' }
+            : {};
     const userData = await buildWorkerMetaUserData(rawUserInput, request);
 
     const resp = await fetchImpl(
@@ -839,10 +965,10 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
           data: [
             {
               event_name: eventName,
-              event_time: Math.floor(Date.now() / 1000),
+              event_time: eventTime,
               event_id: eventId,
               action_source: 'website',
-              ...(body.eventSourceUrl ? { event_source_url: String(body.eventSourceUrl) } : {}),
+              ...(safeSourceUrl ? { event_source_url: safeSourceUrl } : {}),
               user_data: userData,
               custom_data: normalizedCustomData,
             },

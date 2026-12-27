@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   clearEventLogs,
   getRecentEventLogs,
@@ -193,12 +195,20 @@ async function runTests() {
     getElementsByTagName: () => [{}],
   };
 
+  const workerCapiFetchCalls: Array<{ url: string; body: any }> = [];
+
   globalThis.fetch = (async (input: any, init?: any): Promise<Response> => {
     const urlStr = typeof input === 'string' ? input : input?.url || '';
     if (urlStr.includes('graph.facebook.com/')) {
       return workerFetchImpl(input, init);
     }
     if (urlStr.startsWith('https://kenax-bd.sadikrtx3060.workers.dev')) {
+      if (urlStr.includes('/api/admin/integrations/meta_ads/capi-event')) {
+        workerCapiFetchCalls.push({
+          url: urlStr,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        });
+      }
       const req = new Request(urlStr, {
         method: init?.method || 'GET',
         headers: init?.headers || {},
@@ -280,7 +290,29 @@ async function runTests() {
       settings
     );
 
-    // 2. Assert all 5 events delivered to Meta Graph API via Worker with exact event_id, BDT, test_event_code, hashed phone/email, and catalog SKU <g:id>
+    // 2. Assert every funnel event POSTed to Worker /api/admin/integrations/meta_ads/capi-event with nested { event, test_event_code } & client-hashed PII
+    assert.equal(workerCapiFetchCalls.length, 5, 'Every Meta funnel event must POST to Worker capi-event endpoint');
+    for (const c of workerCapiFetchCalls) {
+      assert.equal(
+        c.url,
+        'https://kenax-bd.sadikrtx3060.workers.dev/api/admin/integrations/meta_ads/capi-event',
+        'TEST env must target Worker capi-event URL'
+      );
+      assert.ok(c.body?.event?.event_name && c.body?.event?.event_id, 'Must send nested event object');
+      assert.equal(c.body?.event?.custom_data?.currency, 'BDT', 'Must send currency BDT');
+      assert.equal(c.body?.test_event_code, 'TEST40416', 'Must include test_event_code');
+    }
+    const purchaseReqBody = workerCapiFetchCalls[4].body;
+    assert.equal(purchaseReqBody.event.event_name, 'Purchase');
+    assert.equal(purchaseReqBody.event.event_id, 'KB-404416');
+    assert.equal(purchaseReqBody.event.custom_data.value, 2960);
+    assert.deepEqual(purchaseReqBody.event.custom_data.content_ids, ['SKU-KB-0099']);
+    assert.equal(purchaseReqBody.event.user_data.ph[0], sha256('8801712345678'), 'Client must pre-hash phone before sending to Worker');
+    assert.equal(purchaseReqBody.event.user_data.em[0], sha256('karim@example.com'), 'Client must pre-hash email before sending to Worker');
+    assert.equal(JSON.stringify(purchaseReqBody).includes('01712345678'), false, 'Raw phone must not leave client');
+    assert.equal(JSON.stringify(purchaseReqBody).includes('karim@example.com'), false, 'Raw email must not leave client');
+
+    // Assert all 5 events delivered to Meta Graph API via Worker with exact event_id, BDT, test_event_code, hashed phone/email, and catalog SKU <g:id>
     assert.equal(metaGraphPayloads.length, 5, 'All 5 funnel events must reach Meta Graph API via Worker');
     const names = metaGraphPayloads.map((p) => p.body?.data?.[0]?.event_name);
     assert.deepEqual(names, ['PageView', 'ViewContent', 'AddToCart', 'InitiateCheckout', 'Purchase']);
@@ -362,22 +394,51 @@ async function runTests() {
     assert.equal(productFiltered.funnel[4].count, 1);
     assert.equal(productFiltered.totalRevenue, 2960);
 
-    // 6. Verify retry after missing-token CAPI skip/fail (dedup must NOT block once token is valid)
+    // 6. Verify retry after missing-token CAPI skip/fail (dedup must NOT block once token is valid) & strict ok:true count check
+    const prevProdHost = mockWindow.location.hostname;
+    mockWindow.location.hostname = 'kenaxbd.web.app';
+    mockWindow.location.href = 'https://kenaxbd.web.app/checkout';
+    clearEventLogs();
+    const callsBeforeNoToken = workerCapiFetchCalls.length;
+    await trackPixelPurchase(
+      {
+        id: 'KB-NO-TOKEN-01',
+        customerName: 'Rahim Mia',
+        customerMobile: '01812345678',
+        totalAmount: 1450,
+        items: [{ productId: productRow.id, productName: productRow.name, price: 1450, quantity: 1 }],
+      } as any,
+      settings
+    );
+    const prodCapiReq = workerCapiFetchCalls[callsBeforeNoToken];
+    assert.equal(
+      prodCapiReq?.url,
+      'https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/meta_ads/capi-event',
+      'Production hostname must use /production/api/admin/integrations/meta_ads/capi-event'
+    );
+    const noTokenLog = getRecentEventLogs().find((l) => l.eventId === 'KB-NO-TOKEN-01');
+    assert.ok(noTokenLog && noTokenLog.capiStatus !== 'sent', 'Server count/capiStatus MUST NOT become sent when Worker returns ok:false');
+    mockWindow.location.hostname = prevProdHost;
+    mockWindow.location.href = 'https://ais-dev-test.run.app/?test_event_code=TEST40416';
+
     const prodEnvRes = await handleAdminApiRequest(
-      new Request('https://kenax-bd.sadikrtx3060.workers.dev/production/api/meta/events', {
+      new Request('https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/meta_ads/capi-event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          eventName: 'Purchase',
-          eventId: 'KB-RETRY-01',
+          event: {
+            event_name: 'Purchase',
+            event_id: 'KB-RETRY-01',
+            custom_data: { value: 500, currency: 'BDT', content_ids: ['SKU-KB-0099'] },
+          },
           pixelId: '1860090335274653',
-          customData: { value: 500, currency: 'BDT', content_ids: ['SKU-KB-0099'] },
         }),
       }),
       workerEnv,
       workerFetchImpl as any
     );
     const prodEnvJson = await prodEnvRes!.json();
+    assert.equal(prodEnvJson.ok, false);
     assert.equal(prodEnvJson.skipped, true);
     assert.equal(prodEnvJson.error, 'capi_token_not_configured');
 
@@ -393,22 +454,50 @@ async function runTests() {
     assert.equal(saveProdTokenRes!.status, 200);
 
     const retryRes = await handleAdminApiRequest(
-      new Request('https://kenax-bd.sadikrtx3060.workers.dev/production/api/meta/events', {
+      new Request('https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/meta_ads/capi-event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          eventName: 'Purchase',
-          eventId: 'KB-RETRY-01',
+          event: {
+            event_name: 'Purchase',
+            event_id: 'KB-RETRY-01',
+            custom_data: { value: 500, currency: 'BDT', content_ids: ['SKU-KB-0099'] },
+          },
           pixelId: '1860090335274653',
-          customData: { value: 500, currency: 'BDT', content_ids: ['SKU-KB-0099'] },
         }),
       }),
       workerEnv,
       workerFetchImpl as any
     );
     const retryJson = await retryRes!.json();
-    assert.equal(retryRes!.status, 200, 'Retry with same eventId must succeed after token is saved');
-    assert.equal(retryJson.success, true);
+    assert.equal(retryRes!.status, 200, 'Retry with same event_id must succeed after token is saved');
+    assert.equal(retryJson.ok, true);
+
+    const dupWorkerRes = await handleAdminApiRequest(
+      new Request('https://kenax-bd.sadikrtx3060.workers.dev/production/api/admin/integrations/meta_ads/capi-event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: {
+            event_name: 'Purchase',
+            event_id: 'KB-RETRY-01',
+            custom_data: { value: 500, currency: 'BDT', content_ids: ['SKU-KB-0099'] },
+          },
+          pixelId: '1860090335274653',
+        }),
+      }),
+      workerEnv,
+      workerFetchImpl as any
+    );
+    const dupWorkerJson = await dupWorkerRes!.json();
+    assert.equal(dupWorkerJson.ok, true);
+    assert.equal(dupWorkerJson.deduped, true, 'Repeat POST with same event_id must deduplicate cleanly on Worker');
+
+    // 7. Verify Purchase fires ONLY upon confirmed order placement (never in CheckoutModal open)
+    const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+    const orderWriteIdx = appSrc.indexOf("createOrderTransactionallyInDB(preparedOrder, 'KB')");
+    const purchaseTrackIdx = appSrc.indexOf('trackPixelPurchase(newOrder, siteSettings)');
+    assert.ok(orderWriteIdx > 0 && purchaseTrackIdx > orderWriteIdx, 'Purchase must fire strictly AFTER confirmed Firestore write');
 
     console.log('ALL SERVER CAPI + OVERVIEW AGGREGATION + CATALOG SKU MATCH TESTS PASSED!');
   } finally {
