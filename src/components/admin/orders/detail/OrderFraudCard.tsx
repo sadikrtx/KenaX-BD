@@ -216,17 +216,33 @@ export const OrderFraudCard: React.FC<OrderFraudCardProps> = ({
         </button>
       </div>
 
+      {/* Honest Error State when Worker check fails */}
+      {fraudReport?.checkFailed && !isChecking ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800 space-y-0.5"
+        >
+          <div className="font-semibold flex items-center gap-1.5">
+            <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+            <span>{isBn ? 'ফ্রড চেক ব্যর্থ হয়েছে' : 'Fraud check failed'}</span>
+          </div>
+          <p className="font-mono text-[11px] text-red-700 break-words">
+            {fraudReport.riskReason || (isBn ? 'Worker থেকে সাড়া পাওয়া যায়নি।' : 'Worker request failed.')}
+          </p>
+        </div>
+      ) : null}
+
       {/* Inline Loading State */}
       {isChecking && !evaluation ? (
-        <div className="rounded-xl bg-[#FFF9EC] border border-[#EAE0C8] p-4 flex items-center gap-3 text-xs font-semibold text-slate-700">
+        <div className="rounded-lg bg-slate-50 border border-slate-200 p-3.5 flex items-center gap-2.5 text-xs font-medium text-slate-700">
           <RefreshCw className="w-4 h-4 text-[#0F766E] animate-spin shrink-0" />
           <span>
             {isBn ? 'কুরিয়ার ইতিহাস যাচাই করা হচ্ছে...' : 'Checking courier delivery history...'}
           </span>
         </div>
       ) : !evaluation ? (
-        <div className="rounded-xl bg-[#FFF9EC] border border-[#EAE0C8] p-3.5 text-xs text-slate-700 space-y-1">
-          <p className="font-bold text-slate-800">
+        <div className="rounded-lg bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600">
+          <p className="font-medium">
             {isEffectiveConfigured
               ? isBn
                 ? 'ফলাফল এখনো লোড হয়নি — উপরের বাটনে ক্লিক করে ইনলাইনে চেক করুন।'
@@ -238,52 +254,80 @@ export const OrderFraudCard: React.FC<OrderFraudCardProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {/* Risk Band + Aggregate Summary */}
-          <div className="rounded-xl bg-[#FFF9EC]/70 border border-[#EAE0C8] p-3.5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-extrabold border ${bandStyles.badge}`}
-              >
-                {evaluation.noConfiguredCouriers ? 'কনফিগার করা নেই' : evaluation.bandLabel}
-              </span>
-              {!evaluation.noConfiguredCouriers && evaluation.aggregateTotal > 0 && (
-                <span className="text-sm font-extrabold text-slate-900 tabular-nums">
-                  সফলতা {toBanglaDigits(evaluation.overallSuccessRate)}%
-                </span>
-              )}
-            </div>
+          {/* Risk Band + Real 4-Metric Summary */}
+          {(() => {
+            const isLiveSource =
+              Boolean(effectiveReport?.checkedAt) &&
+              typeof effectiveReport?.courierSource === 'string' &&
+              effectiveReport.courierSource.trim().length > 0 &&
+              !effectiveReport.courierSource.toLowerCase().includes('kenax') &&
+              !effectiveReport.courierSource.toLowerCase().includes('order history') &&
+              effectiveReport.courierSource !== 'unconfigured';
+            const showUnconfiguredNotice = evaluation.noConfiguredCouriers && !isLiveSource;
+            const liveSuccessRate = effectiveReport?.successRate ?? 0;
+            const liveBadgeLabel = showUnconfiguredNotice
+              ? 'কনফিগার করা নেই'
+              : effectiveReport && effectiveReport.totalOrders > 0
+                ? liveSuccessRate < threshold
+                  ? 'উচ্চ ঝুঁকি'
+                  : liveSuccessRate < Math.min(100, threshold + 10)
+                    ? 'সতর্ক'
+                    : 'নিরাপদ'
+                : evaluation.bandLabel;
+            return (
+              <div className="rounded-lg bg-slate-50/70 border border-slate-200 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold border ${bandStyles.badge}`}
+                  >
+                    {liveBadgeLabel}
+                  </span>
+                  {!showUnconfiguredNotice && effectiveReport && (
+                    <span className="text-[11px] font-mono text-slate-500">
+                      Total: {effectiveReport.totalOrders}
+                    </span>
+                  )}
+                </div>
 
-            {evaluation.noConfiguredCouriers ? (
-              <p className="text-xs font-semibold text-slate-600">
-                কোনো কুরিয়ার ইন্টিগ্রেশন কনফিগার করা নেই।
-              </p>
-            ) : evaluation.aggregateTotal > 0 ? (
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-lg bg-white border border-slate-200/80 py-2 px-2">
-                  <span className="text-[11px] font-semibold text-slate-500 block">মোট</span>
-                  <span className="text-sm font-extrabold text-slate-900 tabular-nums">
-                    {toBanglaDigits(evaluation.aggregateTotal)}
-                  </span>
-                </div>
-                <div className="rounded-lg bg-white border border-emerald-200/80 py-2 px-2">
-                  <span className="text-[11px] font-semibold text-emerald-700 block">সফল</span>
-                  <span className="text-sm font-extrabold text-emerald-800 tabular-nums">
-                    {toBanglaDigits(evaluation.aggregateDelivered)}
-                  </span>
-                </div>
-                <div className="rounded-lg bg-white border border-rose-200/80 py-2 px-2">
-                  <span className="text-[11px] font-semibold text-rose-700 block">বাতিল</span>
-                  <span className="text-sm font-extrabold text-rose-800 tabular-nums">
-                    {toBanglaDigits(evaluation.aggregateCancelled)}
-                  </span>
-                </div>
+                {showUnconfiguredNotice ? (
+                  <p className="text-xs font-medium text-slate-600">
+                    কোনো কুরিয়ার ইন্টিগ্রেশন কনফিগার করা নেই।
+                  </p>
+                ) : effectiveReport && effectiveReport.totalOrders > 0 ? (
+                  <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums font-mono">
+                    <div className="rounded-md bg-white border border-slate-200 py-1.5 px-1">
+                      <span className="text-[10px] font-sans font-medium text-slate-500 block">Delivered</span>
+                      <span className="text-sm font-bold text-emerald-700">
+                        {effectiveReport.deliveredOrders}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-white border border-slate-200 py-1.5 px-1">
+                      <span className="text-[10px] font-sans font-medium text-slate-500 block">Return</span>
+                      <span className="text-sm font-bold text-amber-700">
+                        {effectiveReport.returnedOrders ?? 0}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-white border border-slate-200 py-1.5 px-1">
+                      <span className="text-[10px] font-sans font-medium text-slate-500 block">Cancel</span>
+                      <span className="text-sm font-bold text-red-600">
+                        {effectiveReport.cancelledOrders}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-white border border-slate-200 py-1.5 px-1">
+                      <span className="text-[10px] font-sans font-medium text-slate-500 block">Success</span>
+                      <span className="text-sm font-bold text-slate-900">
+                        {effectiveReport.successRate}%
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs font-medium text-slate-600">
+                    এই নম্বরের কোনো ডেলিভারি ইতিহাস পাওয়া যায়নি।
+                  </p>
+                )}
               </div>
-            ) : (
-              <p className="text-xs font-semibold text-slate-600">
-                এই নম্বরের কোনো ডেলিভারি ইতিহাস পাওয়া যায়নি।
-              </p>
-            )}
-          </div>
+            );
+          })()}
 
           {/* One-line করণীয় Advice + Risk-Band Contact Icon Actions (ADDENDUM FC2) */}
           <div

@@ -23,6 +23,7 @@ export interface ChartBarItem {
 
 export interface ChartSeriesPoint {
   label: string;
+  tooltipLabel?: string;
   primary: number;
   secondary?: number;
 }
@@ -468,28 +469,36 @@ export const SaasBarChart: React.FC<SaasBarChartProps> = ({
 interface SaasLineAreaChartProps {
   title: string;
   subtitle?: string;
+  scopeText?: string;
   data: ChartSeriesPoint[];
   primaryLabel?: string;
   secondaryLabel?: string;
+  yAxisLabel?: string;
+  xAxisLabel?: string;
   primaryFormat?: 'number' | 'currency';
   secondaryFormat?: 'number' | 'currency';
   primaryColor?: string;
   secondaryColor?: string;
   emptyText?: string;
+  headerExtra?: React.ReactNode;
   className?: string;
 }
 
 export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
   title,
   subtitle,
+  scopeText,
   data,
   primaryLabel = 'Primary',
   secondaryLabel = 'Secondary',
+  yAxisLabel,
+  xAxisLabel,
   primaryFormat = 'currency',
   secondaryFormat = 'number',
-  primaryColor = '#EA580C',
-  secondaryColor = '#2563EB',
+  primaryColor = '#0F766E',
+  secondaryColor = '#F2A007',
   emptyText = 'No trend records available yet',
+  headerExtra,
   className = '',
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -501,33 +510,32 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
   const hasData = data.length > 0;
   const hasSecondary = data.some((d) => typeof d.secondary === 'number');
 
-  const W = 560;
-  const H = 185;
-  const padX = 20;
+  const W = 640;
+  const H = 220;
+  const padLeft = 58;
+  const padRight = hasSecondary && primaryFormat !== secondaryFormat ? 40 : 18;
   const padTop = 18;
-  const padBottom = 26;
-  const innerW = W - padX * 2;
+  const padBottom = xAxisLabel ? 42 : 28;
+  const innerW = W - padLeft - padRight;
   const innerH = H - padTop - padBottom;
 
-  const maxPrimary = Math.max(1, ...data.map((d) => d.primary || 0));
-  const maxSecondary = Math.max(1, ...data.map((d) => d.secondary || 0));
+  const rawMaxPrimary = Math.max(0, ...data.map((d) => d.primary || 0));
+  const rawMaxSecondary = Math.max(0, ...data.map((d) => d.secondary || 0));
   const useSharedScale = primaryFormat === secondaryFormat;
-  const sharedMax = Math.max(maxPrimary, maxSecondary);
+  const maxPrimary = rawMaxPrimary > 0 ? rawMaxPrimary : 1;
+  const maxSecondary = rawMaxSecondary > 0 ? rawMaxSecondary : 1;
+  const scalePrimary = useSharedScale ? Math.max(maxPrimary, maxSecondary) : maxPrimary;
+  const scaleSecondary = useSharedScale ? Math.max(maxPrimary, maxSecondary) : maxSecondary;
 
   const points = data.map((d, idx) => {
     const x =
       data.length <= 1
-        ? padX + innerW / 2
-        : padX + (idx / (data.length - 1)) * innerW;
-    const y1 =
-      padTop +
-      innerH -
-      ((d.primary || 0) / (useSharedScale ? sharedMax : maxPrimary)) * innerH;
+        ? padLeft + innerW / 2
+        : padLeft + (idx / (data.length - 1)) * innerW;
+    const y1 = padTop + innerH - ((d.primary || 0) / scalePrimary) * innerH;
     const y2 =
       typeof d.secondary === 'number'
-        ? padTop +
-          innerH -
-          (d.secondary / (useSharedScale ? sharedMax : maxSecondary)) * innerH
+        ? padTop + innerH - (d.secondary / scaleSecondary) * innerH
         : null;
     return { ...d, x, y1, y2, idx };
   });
@@ -546,36 +554,47 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
         .join(' ')
     : '';
 
+  // Keep X-axis tick labels uncluttered for 7 / 30 / 90 day continuous series
+  const maxTicks = 7;
+  const tickStep =
+    points.length <= maxTicks ? 1 : Math.ceil((points.length - 1) / (maxTicks - 1));
+  const shouldShowXTick = (idx: number) =>
+    idx === 0 || idx === points.length - 1 || (idx % tickStep === 0 && points.length - 1 - idx >= Math.ceil(tickStep * 0.55));
+
   const activePoint = hoveredIdx !== null ? points[hoveredIdx] : null;
+  const tooltipPct = activePoint ? Math.min(82, Math.max(18, (activePoint.x / W) * 100)) : 50;
 
   return (
     <div
       className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between ${className}`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-2.5">
         <div className="min-w-0">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-            <TrendingUp className="w-4 h-4 text-[#EA580C] shrink-0" />
-            <span className="truncate">{title}</span>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <TrendingUp className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span>{title}</span>
           </h3>
           {subtitle && (
-            <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+            <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
               {subtitle}
             </p>
           )}
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] shrink-0">
-          <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
-            <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: resolvedPrimary }} />
-            {primaryLabel}
-          </span>
-          {hasSecondary && (
-            <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
-              <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: resolvedSecondary }} />
-              {secondaryLabel}
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex items-center gap-3 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
+              <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: resolvedPrimary }} />
+              {primaryLabel}
             </span>
-          )}
+            {hasSecondary && (
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
+                <span className="w-2.5 h-0.5 rounded-full" style={{ backgroundColor: resolvedSecondary }} />
+                {secondaryLabel}
+              </span>
+            )}
+          </div>
+          {headerExtra}
         </div>
       </div>
 
@@ -584,16 +603,25 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
           {emptyText}
         </div>
       ) : (
-        <div className="relative">
+        <div className="relative pt-1">
+          {/* Interactive Hover / Focus Tooltip */}
           {activePoint && (
-            <div className="mb-1.5 px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-[11px] font-medium flex flex-wrap items-center justify-between gap-3 tabular-nums">
-              <span className="font-semibold text-slate-200">{activePoint.label}</span>
+            <div
+              role="tooltip"
+              style={{ left: `${tooltipPct}%` }}
+              className="pointer-events-none absolute top-0 -translate-x-1/2 z-20 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-[11px] font-medium shadow-lg border border-slate-700 whitespace-nowrap tabular-nums"
+            >
+              <div className="font-bold text-slate-100 mb-0.5">
+                {activePoint.tooltipLabel || activePoint.label}
+              </div>
               <div className="flex items-center gap-3">
-                <span style={{ color: '#FDBA74' }}>
+                <span className="inline-flex items-center gap-1 text-teal-300">
+                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: resolvedPrimary }} />
                   {primaryLabel}: <strong>{formatChartValue(activePoint.primary, primaryFormat)}</strong>
                 </span>
                 {typeof activePoint.secondary === 'number' && (
-                  <span style={{ color: '#93C5FD' }}>
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: resolvedSecondary }} />
                     {secondaryLabel}:{' '}
                     <strong>{formatChartValue(activePoint.secondary, secondaryFormat)}</strong>
                   </span>
@@ -602,30 +630,72 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
             </div>
           )}
 
-          <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-44 overflow-visible">
+          <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-52 sm:h-56 overflow-visible">
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={resolvedPrimary} stopOpacity="0.22" />
+                <stop offset="0%" stopColor={resolvedPrimary} stopOpacity="0.2" />
                 <stop offset="100%" stopColor={resolvedPrimary} stopOpacity="0.01" />
               </linearGradient>
             </defs>
 
-            {/* Gridlines */}
-            {[0, 0.33, 0.66, 1].map((frac, idx) => {
+            {/* Horizontal gridlines + Left Y-axis ticks */}
+            {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
               const y = padTop + innerH * frac;
+              const val = Math.round(scalePrimary * (1 - frac));
+              const secVal = Math.round(scaleSecondary * (1 - frac));
               return (
-                <line
-                  key={idx}
-                  x1={padX}
-                  x2={W - padX}
-                  y1={y}
-                  y2={y}
-                  stroke="currentColor"
-                  strokeDasharray="3 3"
-                  className="text-slate-200 dark:text-slate-800"
-                />
+                <g key={idx}>
+                  <line
+                    x1={padLeft}
+                    x2={W - padRight}
+                    y1={y}
+                    y2={y}
+                    stroke="currentColor"
+                    strokeDasharray={frac === 1 ? undefined : '3 3'}
+                    className={
+                      frac === 1
+                        ? 'text-slate-300 dark:text-slate-700'
+                        : 'text-slate-100 dark:text-slate-800'
+                    }
+                  />
+                  <text
+                    x={padLeft - 8}
+                    y={y + 3.5}
+                    textAnchor="end"
+                    className="fill-slate-400 dark:fill-slate-500 text-[10px] font-medium tabular-nums"
+                  >
+                    {rawMaxPrimary === 0 && frac < 1
+                      ? ''
+                      : formatChartValue(val, primaryFormat)}
+                  </text>
+                  {hasSecondary && primaryFormat !== secondaryFormat && (frac === 0 || frac === 0.5 || frac === 1) && (
+                    <text
+                      x={W - padRight + 8}
+                      y={y + 3.5}
+                      textAnchor="start"
+                      className="fill-slate-400 dark:fill-slate-500 text-[10px] font-medium tabular-nums"
+                    >
+                      {rawMaxSecondary === 0 && frac < 1
+                        ? ''
+                        : formatChartValue(secVal, secondaryFormat)}
+                    </text>
+                  )}
+                </g>
               );
             })}
+
+            {/* Y-axis label */}
+            {yAxisLabel && (
+              <text
+                x={12}
+                y={padTop + innerH / 2}
+                textAnchor="middle"
+                transform={`rotate(-90 12 ${padTop + innerH / 2})`}
+                className="fill-slate-400 dark:fill-slate-500 text-[10px] font-semibold"
+              >
+                {yAxisLabel}
+              </text>
+            )}
 
             {/* Area & Lines */}
             {primaryArea && <path d={primaryArea} fill={`url(#${gradId})`} />}
@@ -634,7 +704,7 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
                 d={primaryLine}
                 fill="none"
                 stroke={resolvedPrimary}
-                strokeWidth="2.5"
+                strokeWidth="2.25"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -664,52 +734,206 @@ export const SaasLineAreaChart: React.FC<SaasLineAreaChartProps> = ({
               />
             )}
 
-            {/* Interactive Dots + Invisible wide hit zones */}
+            {/* Interactive Dots + Spaced X-axis labels + Hit zones */}
             {points.map((p) => {
               const isActive = hoveredIdx === p.idx;
               const hitW = points.length > 1 ? innerW / points.length : innerW;
+              const showDot = points.length <= 31 || isActive || p.primary > 0 || (p.secondary || 0) > 0;
               return (
                 <g key={`${p.label}-${p.idx}`}>
-                  <circle
-                    cx={p.x}
-                    cy={p.y1}
-                    r={isActive ? 5 : 3}
-                    fill={resolvedPrimary}
-                    stroke={ct.dotHaloStroke}
-                    strokeWidth={isActive ? 2 : 1}
-                  />
-                  {p.y2 !== null && (
+                  {showDot && (
+                    <circle
+                      cx={p.x}
+                      cy={p.y1}
+                      r={isActive ? 5 : points.length > 35 ? 2 : 2.75}
+                      fill={resolvedPrimary}
+                      stroke={ct.dotHaloStroke}
+                      strokeWidth={isActive ? 2 : 1}
+                    />
+                  )}
+                  {showDot && p.y2 !== null && (
                     <circle
                       cx={p.x}
                       cy={p.y2}
-                      r={isActive ? 4.5 : 2.5}
+                      r={isActive ? 4.5 : points.length > 35 ? 1.75 : 2.25}
                       fill={resolvedSecondary}
                       stroke={ct.dotHaloStroke}
                       strokeWidth={1}
                     />
                   )}
-                  <text
-                    x={p.x}
-                    y={H - 6}
-                    textAnchor="middle"
-                    className="fill-slate-400 dark:fill-slate-500 text-[10px] font-medium"
-                  >
-                    {p.label}
-                  </text>
+                  {shouldShowXTick(p.idx) && (
+                    <text
+                      x={p.x}
+                      y={padTop + innerH + 15}
+                      textAnchor={
+                        p.idx === 0
+                          ? 'start'
+                          : p.idx === points.length - 1
+                          ? 'end'
+                          : 'middle'
+                      }
+                      className="fill-slate-400 dark:fill-slate-500 text-[10px] font-medium"
+                    >
+                      {p.label}
+                    </text>
+                  )}
                   <rect
                     x={p.x - hitW / 2}
-                    y={0}
+                    y={padTop}
                     width={hitW}
-                    height={H}
+                    height={innerH + 20}
                     fill="transparent"
-                    className="cursor-crosshair"
+                    tabIndex={0}
+                    aria-label={`${p.tooltipLabel || p.label}: ${primaryLabel} ${formatChartValue(p.primary, primaryFormat)}${typeof p.secondary === 'number' ? `, ${secondaryLabel} ${formatChartValue(p.secondary, secondaryFormat)}` : ''}`}
+                    className="cursor-crosshair focus:outline-none"
                     onMouseEnter={() => setHoveredIdx(p.idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
+                    onFocus={() => setHoveredIdx(p.idx)}
+                    onBlur={() => setHoveredIdx(null)}
                   />
                 </g>
               );
             })}
+
+            {/* X-axis label */}
+            {xAxisLabel && (
+              <text
+                x={padLeft + innerW / 2}
+                y={H - 6}
+                textAnchor="middle"
+                className="fill-slate-400 dark:fill-slate-500 text-[10px] font-semibold"
+              >
+                {xAxisLabel}
+              </text>
+            )}
           </svg>
+        </div>
+      )}
+
+      {scopeText && (
+        <p className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+          {scopeText}
+        </p>
+      )}
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 3b. Compact KPI Horizontal Bars Card (replaces decorative donuts in Orders)
+ * ========================================================================== */
+export interface KpiBarDatum {
+  id?: string;
+  label: string;
+  value: number;
+  color: string;
+  hint?: string;
+}
+
+interface SaasKpiBarsCardProps {
+  title: string;
+  subtitle?: string;
+  totalLabel?: string;
+  data: KpiBarDatum[];
+  valueFormat?: 'number' | 'currency';
+  emptyText?: string;
+  activeId?: string;
+  onSelectBar?: (item: KpiBarDatum) => void;
+  className?: string;
+}
+
+export const SaasKpiBarsCard: React.FC<SaasKpiBarsCardProps> = ({
+  title,
+  subtitle,
+  totalLabel,
+  data,
+  valueFormat = 'number',
+  emptyText = 'No records available yet',
+  activeId,
+  onSelectBar,
+  className = '',
+}) => {
+  const ct = useChartTheme();
+  const total = data.reduce((s, d) => s + Math.max(0, d.value || 0), 0);
+  const nonZero = data.filter((d) => d.value > 0);
+  const displayRows = nonZero.length > 0 ? data : [];
+
+  return (
+    <div
+      className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between ${className}`}
+    >
+      <div className="flex items-start justify-between gap-2 mb-3">
+        <div className="min-w-0">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
+            <BarChart3 className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span className="truncate">{title}</span>
+          </h3>
+          {subtitle && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              {subtitle}
+            </p>
+          )}
+        </div>
+        {total > 0 && (
+          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
+            {totalLabel ? `${totalLabel}: ` : ''}
+            {formatChartValue(total, valueFormat)}
+          </span>
+        )}
+      </div>
+
+      {displayRows.length === 0 ? (
+        <div className="py-5 text-center text-xs text-slate-400 dark:text-slate-500">
+          {emptyText}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {displayRows.map((item, idx) => {
+            const val = Math.max(0, item.value || 0);
+            const pct = total > 0 ? (val / total) * 100 : 0;
+            const barWidth = val > 0 ? Math.max(3, Math.round(pct)) : 0;
+            const pctText = pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+            const isSelected = Boolean(activeId && item.id && activeId === item.id);
+            const barColor = ct.series(item.color);
+
+            return (
+              <button
+                key={`${item.label}-${idx}`}
+                type="button"
+                disabled={!onSelectBar || val === 0}
+                onClick={() => onSelectBar?.(item)}
+                className={`w-full text-left rounded-lg px-2 py-1.5 transition-colors border ${
+                  isSelected
+                    ? 'bg-teal-50/70 dark:bg-teal-950/30 border-[#0F766E]/40'
+                    : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                } ${onSelectBar && val > 0 ? 'cursor-pointer' : 'cursor-default'}`}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                  <span className="inline-flex items-center gap-1.5 min-w-0 font-semibold text-slate-700 dark:text-slate-200">
+                    <span
+                      className="w-2 h-2 rounded-sm shrink-0"
+                      style={{ backgroundColor: barColor }}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 shrink-0 tabular-nums">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {formatChartValue(val, valueFormat)}
+                    </span>
+                    <span className="text-[10.5px] font-medium text-slate-400 w-9 text-right">
+                      {pctText}
+                    </span>
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${barWidth}%`, backgroundColor: barColor }}
+                  />
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

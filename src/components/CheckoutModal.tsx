@@ -47,7 +47,7 @@ import {
   registerCustomerViaServer,
   syncGuestCustomerViaServer,
 } from '../lib/firebase';
-import { detectCustomerPublicIp, CHECKOUT_IP_BLOCKED_MESSAGE_BN } from '../utils/ipBlockSystem';
+import { detectCustomerPublicIp, getCachedCustomerPublicIp, CHECKOUT_IP_BLOCKED_MESSAGE_BN } from '../utils/ipBlockSystem';
 import {
   cleanBDPhoneNumber,
   isValidBDMobileNumber,
@@ -774,6 +774,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (isOpen) {
       incompleteSessionRef.current = createSessionState();
       userTouchedCheckoutFormRef.current = false;
+      if (!cachedCheckoutIpRef.current) {
+        const cached = getCachedCustomerPublicIp();
+        if (cached) {
+          cachedCheckoutIpRef.current = cached;
+        } else {
+          detectCustomerPublicIp()
+            .then((ip) => {
+              if (ip) cachedCheckoutIpRef.current = ip;
+            })
+            .catch(() => {});
+        }
+      }
     }
   }, [isOpen]);
 
@@ -887,23 +899,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const finalTotal = Math.max(0, subtotal - discountAmount + deliveryCharge);
 
-  // Quietly capture abandoned/partial Store Checkout leads (debounced ~1.1s)
+  // Quietly capture abandoned/partial Store Checkout leads (debounced ~650ms, never blocks submit or IP lookup)
   useEffect(() => {
-    if (!isOpen || isSubmitting || incompleteSessionRef.current.completed) return;
+    if (!isOpen || incompleteSessionRef.current.completed) return;
     if (itemsList.length === 0) return;
     const rawName = (deliveryName || customerName || '').trim();
     const rawMobile = (deliveryMobile || customerMobile || '').trim();
     const rawAddr = (fullAddress || '').trim();
     if (rawName.length < 2 && rawMobile.replace(/[^0-9]/g, '').length < 4 && rawAddr.length < 4) return;
 
-    const timer = window.setTimeout(async () => {
+    const timer = window.setTimeout(() => {
       if (incompleteSessionRef.current.completed) return;
-      let ip = cachedCheckoutIpRef.current;
-      if (!ip) {
-        try {
-          ip = await detectCustomerPublicIp();
-          cachedCheckoutIpRef.current = ip;
-        } catch {}
+      const ip = cachedCheckoutIpRef.current || getCachedCustomerPublicIp();
+      if (ip && !cachedCheckoutIpRef.current) {
+        cachedCheckoutIpRef.current = ip;
       }
 
       const firstItem = itemsList[0];
@@ -947,12 +956,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       incompleteSessionRef.current.hasCaptured = true;
       upsertIncompleteOrderInDB(leadPayload).catch(() => {});
-    }, 1100);
+    }, 650);
 
     return () => window.clearTimeout(timer);
   }, [
     isOpen,
-    isSubmitting,
     deliveryName,
     customerName,
     deliveryMobile,
@@ -1340,11 +1348,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       if (itemsList.length > 0 && (rawMobile || rawName || rawAddress)) {
         try {
-          let ip = cachedCheckoutIpRef.current;
-          if (!ip) {
-            ip = await detectCustomerPublicIp().catch(() => '');
-            if (ip) cachedCheckoutIpRef.current = ip;
-          }
+          const ip = cachedCheckoutIpRef.current || getCachedCustomerPublicIp();
           const firstItem = itemsList[0];
           const totalQty = itemsList.reduce((sum, it) => sum + (it.quantity || 1), 0);
           const variantSummary = itemsList
@@ -1422,13 +1426,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setIsSubmitting(true);
     }
 
-    // Part B1 & B3: Lightweight public IP capture + single store block list check (silent fallback never breaks checkout)
-    let capturedCustomerIp = '';
+    // Part B1 & B3: Bounded IP capture + store block check (1500ms hard cap — never blocks checkout)
+    let capturedCustomerIp = cachedCheckoutIpRef.current || getCachedCustomerPublicIp();
     try {
-      capturedCustomerIp = await detectCustomerPublicIp();
-      const ipBlockCheck = await checkIpBlockedForCheckout(capturedCustomerIp);
+      let ipCheckTimer: ReturnType<typeof setTimeout> | null = null;
+      const ipBlockCheck = await Promise.race([
+        (async () => {
+          if (!capturedCustomerIp) {
+            const ip = await detectCustomerPublicIp().catch(() => '');
+            if (ip) {
+              capturedCustomerIp = ip;
+              cachedCheckoutIpRef.current = ip;
+            }
+          }
+          return await checkIpBlockedForCheckout(capturedCustomerIp);
+        })(),
+        new Promise<{ isBlocked: boolean; ip: string; message: string }>((resolve) => {
+          ipCheckTimer = setTimeout(
+            () => resolve({ isBlocked: false, ip: capturedCustomerIp, message: '' }),
+            1500
+          );
+        }),
+      ]).finally(() => {
+        if (ipCheckTimer !== null) clearTimeout(ipCheckTimer);
+      });
       if (ipBlockCheck.ip) {
         capturedCustomerIp = ipBlockCheck.ip;
+        cachedCheckoutIpRef.current = ipBlockCheck.ip;
       }
       if (ipBlockCheck.isBlocked) {
         setIsSubmitting(false);
@@ -1443,7 +1467,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       // Never block or break checkout if IP lookup fails
     }
 
-    // Server-backed Order Protection evaluation (unrestricted customers proceed untouched)
+    // Server-backed Order Protection evaluation (bounded 1600ms fail-open cap)
     const effectivePhoneForProtection = cleanBDPhoneNumber(deliveryMobile || customerMobile);
     const effectivePaymentOption: PaymentOptionType =
       forcedAdvanceOverride?.paymentOptionType || resolvedPaymentOptionType;
@@ -1455,11 +1479,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     let appliedProtectionRuleName: string | undefined;
 
     try {
-      const opEval = await evaluateOrderProtectionOnServer({
-        phone: effectivePhoneForProtection,
-        customerName: customerName.trim(),
-        fullAddress: fullAddress.trim(),
-        isTestOrder: false,
+      let opTimer: ReturnType<typeof setTimeout> | null = null;
+      const opEval = await Promise.race([
+        evaluateOrderProtectionOnServer({
+          phone: effectivePhoneForProtection,
+          customerName: customerName.trim(),
+          fullAddress: fullAddress.trim(),
+          isTestOrder: false,
+        }),
+        new Promise<null>((resolve) => {
+          opTimer = setTimeout(() => resolve(null), 1600);
+        }),
+      ]).finally(() => {
+        if (opTimer !== null) clearTimeout(opTimer);
       });
 
       if (opEval && opEval.restricted && opEval.action) {
@@ -1498,7 +1530,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setProtectionRestrictedAction(null);
       }
     } catch {
-      // Fail-open on network glitch; server POST /api/orders still enforces hard rules
+      // Fail-open on network glitch; order creation proceeds cleanly
     }
 
     // Rule 3 & 4: When PayVerify is connected and an advance option is selected,
@@ -1588,29 +1620,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     );
     let finalCustomerId = currentCustomerIsRealSamePhone ? currentCustomer?.id : undefined;
 
-    if (!finalCustomerId) {
-      const guestEmail = customerEmail.trim().toLowerCase();
-      const guestPhone = checkoutPhone || customerMobile.trim() || deliveryMobile.trim();
-      const guestName = customerName.trim() || deliveryName.trim() || 'Guest Customer';
-      const defaultAddrObj = {
-        id: 'addr-' + Date.now(),
-        label: 'Default Address',
-        name: deliveryName.trim() || guestName,
-        mobile: deliveryMobile.trim() || guestPhone,
-        division,
-        district,
-        upazila,
-        area: area.trim() || upazila,
-        fullAddress: fullAddress.trim(),
-        isDefault: true,
-      };
+    const guestEmailForSync = customerEmail.trim().toLowerCase();
+    const guestPhoneForSync = checkoutPhone || customerMobile.trim() || deliveryMobile.trim();
+    const guestNameForSync = customerName.trim() || deliveryName.trim() || 'Guest Customer';
+    const defaultAddrObjForSync = {
+      id: 'addr-' + Date.now(),
+      label: 'Default Address',
+      name: deliveryName.trim() || guestNameForSync,
+      mobile: deliveryMobile.trim() || guestPhoneForSync,
+      division,
+      district,
+      upazila,
+      area: area.trim() || upazila,
+      fullAddress: fullAddress.trim(),
+      isDefault: true,
+    };
 
-      if (shouldCreateAccount && guestPassword && guestPassword.trim().length >= 6 && guestEmail) {
+    if (!finalCustomerId) {
+      if (shouldCreateAccount && guestPassword && guestPassword.trim().length >= 6 && guestEmailForSync) {
         try {
           const regRes = await registerCustomerViaServer({
-            name: guestName,
-            email: guestEmail,
-            mobile: guestPhone,
+            name: guestNameForSync,
+            email: guestEmailForSync,
+            mobile: guestPhoneForSync,
             password: guestPassword.trim(),
           });
           if (regRes.ok && regRes.customer) {
@@ -1623,22 +1655,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         } catch {}
       }
 
+      // Resolve canonical phone-keyed customer ID synchronously so order creation NEVER waits on guest link endpoints
       if (!finalCustomerId) {
-        try {
-          const linkRes = await syncGuestCustomerViaServer({
-            mobile: guestPhone,
-            name: guestName,
-            email: guestEmail,
-            address: defaultAddrObj,
-          });
-          if (linkRes.ok && linkRes.customerId && !isPseudoStaffCustomerId(linkRes.customerId)) {
-            finalCustomerId = linkRes.customerId;
-          }
-        } catch {}
-      }
-
-      if (!finalCustomerId) {
-        finalCustomerId = buildPhoneCustomerId(guestPhone) || 'cust-phone-unknown';
+        finalCustomerId = buildPhoneCustomerId(guestPhoneForSync) || 'cust-phone-unknown';
       }
     }
 
@@ -1785,6 +1804,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       updatedAt: nowISO,
     };
 
+    const firstItemForLead = itemsList[0];
+    const totalQtyForLead = itemsList.reduce((sum, it) => sum + (it.quantity || 1), 0);
+    const variantSummaryForLead = itemsList
+      .map((it) => it.variant || [it.selectedColor, it.selectedSize].filter(Boolean).join(' · '))
+      .filter(Boolean)
+      .join(', ');
+
     try {
       setErrors((prev) => {
         const next = { ...prev };
@@ -1793,6 +1819,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       });
       const saved = await Promise.resolve(onOrderPlaced(orderData));
       const confirmed = (saved && typeof saved === 'object' ? saved : orderData) as Order;
+
+      // Sync guest customer link strictly AFTER order creation succeeds (non-blocking)
+      if (!currentCustomerIsRealSamePhone && guestPhoneForSync) {
+        syncGuestCustomerViaServer({
+          mobile: guestPhoneForSync,
+          orderId: confirmed.id,
+          name: guestNameForSync,
+          email: guestEmailForSync,
+          address: defaultAddrObjForSync,
+        }).catch(() => {});
+      }
 
       incompleteSessionRef.current.completed = true;
       if (incompleteSessionRef.current.hasCaptured) {
@@ -1810,7 +1847,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           zoneId: activeZoneConfig.id,
           sourceType: 'store',
           landingPageName: 'স্টোর',
-          quantity: itemsList.reduce((sum, it) => sum + (it.quantity || 1), 0),
+          productId: firstItemForLead?.productId,
+          productName:
+            itemsList.length > 1
+              ? `${firstItemForLead?.productName || 'পণ্য'} (+${itemsList.length - 1})`
+              : firstItemForLead?.productName,
+          variantSummary: variantSummaryForLead || undefined,
+          quantity: totalQtyForLead,
           estimatedTotal: finalTotal,
           items: itemsList,
           ...(capturedCustomerIp ? { customerIp: capturedCustomerIp } : {}),
@@ -1838,6 +1881,41 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         }
       } catch {}
       console.error('[CheckoutModal] Order save failed:', err);
+
+      // Ensure failed checkout attempts still preserve an incomplete lead for admin follow-up
+      if (!incompleteSessionRef.current.hasCaptured && itemsList.length > 0) {
+        incompleteSessionRef.current.hasCaptured = true;
+        const cleanMob = cleanBDPhoneNumber(orderData.customerMobile || orderData.deliveryMobile);
+        upsertIncompleteOrderInDB({
+          id: incompleteSessionRef.current.id,
+          sessionKey: incompleteSessionRef.current.sessionKey,
+          customerName: orderData.deliveryName || orderData.customerName,
+          customerMobile: cleanMob || orderData.deliveryMobile || '',
+          normalizedPhone: normalizeBDPhoneNumber(cleanMob || orderData.deliveryMobile || ''),
+          fullAddress: orderData.fullAddress || '',
+          division,
+          district,
+          upazila,
+          zoneId: activeZoneConfig.id,
+          sourceType: 'store',
+          landingPageName: 'স্টোর',
+          productId: firstItemForLead?.productId,
+          productName:
+            itemsList.length > 1
+              ? `${firstItemForLead?.productName || 'পণ্য'} (+${itemsList.length - 1})`
+              : firstItemForLead?.productName,
+          variantSummary: variantSummaryForLead || undefined,
+          quantity: totalQtyForLead,
+          estimatedTotal: finalTotal,
+          items: itemsList,
+          ...(capturedCustomerIp ? { customerIp: capturedCustomerIp } : {}),
+          progressStage: 'address_reached',
+          status: 'abandoned',
+          createdAt: incompleteSessionRef.current.createdAt,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
+
       setErrors((prev) => ({
         ...prev,
         general: realErrMsg,

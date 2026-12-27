@@ -17,7 +17,10 @@ import {
   type IntegrationCatalogueItem,
   type IntegrationPublicState,
 } from '../../../lib/integrationCatalogue.ts';
-import { connectIntegration } from '../../../lib/integrationsApiClient.ts';
+import {
+  connectIntegration,
+  saveMetaCapiToken,
+} from '../../../lib/integrationsApiClient.ts';
 import { signInWithGoogleDrive } from '../../../lib/googleDriveService.ts';
 import { APP_ENV, IS_PRODUCTION_ENV, IS_TEST_ENV } from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
@@ -28,6 +31,14 @@ interface IntegrationSetupModalProps {
   onClose: () => void;
   onConnected?: () => void;
   onOpenOwnerTab?: (tabId: string) => void;
+  onMetaSettingsSync?: (metaUpdate: {
+    pixelId?: string;
+    testEventCode?: string;
+    capiEnabled?: boolean;
+    hasCapiToken?: boolean;
+    capiTokenLast4?: string;
+    status?: string;
+  }) => Promise<void> | void;
 }
 
 function generateVerifyTokenValue(): string {
@@ -51,6 +62,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
   currentState,
   onClose,
   onConnected,
+  onMetaSettingsSync,
 }) => {
   const item: IntegrationCatalogueItem | undefined = CATALOGUE_BY_ID[integrationId];
 
@@ -214,6 +226,52 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
     setSubmitting(true);
     setErrorMsg(null);
     try {
+      if (item.id === 'meta_ads') {
+        const cleanPixelId = String(cleanPublic.pixelId || '').trim();
+        const cleanTestCode = String(cleanPublic.testEventCode || '').trim();
+        const cleanToken = String(cleanSecrets.capiToken || '').trim();
+
+        if (!cleanToken && !isAlreadySaved) {
+          setErrorMsg('সঠিক CAPI Access Token দিন (কমপক্ষে ১২ অক্ষর)।');
+          setSubmitting(false);
+          return;
+        }
+
+        if (cleanToken) {
+          if (cleanToken.length < 12 || /\s/.test(cleanToken)) {
+            setErrorMsg('CAPI Access Token কমপক্ষে ১২ অক্ষরের হতে হবে এবং স্পেস থাকা যাবে না।');
+            setSubmitting(false);
+            return;
+          }
+          const tokenRes = await saveMetaCapiToken(cleanToken, cleanPixelId || undefined);
+          if (!tokenRes.ok) {
+            setErrorMsg(tokenRes.error || tokenRes.messageBn || 'CAPI টোকেন সংরক্ষণ ব্যর্থ হয়েছে।');
+            setSubmitting(false);
+            return;
+          }
+          const isSet = Boolean(tokenRes.configured ?? tokenRes.set ?? tokenRes.ok);
+          await onMetaSettingsSync?.({
+            pixelId: cleanPixelId || undefined,
+            testEventCode: cleanTestCode,
+            capiEnabled: isSet,
+            hasCapiToken: isSet,
+            capiTokenLast4: tokenRes.last4 || cleanToken.slice(-4),
+            status: isSet && tokenRes.verified !== false ? 'connected' : 'not_configured',
+          });
+        } else {
+          await onMetaSettingsSync?.({
+            pixelId: cleanPixelId || undefined,
+            testEventCode: cleanTestCode,
+          });
+        }
+
+        setSecretValues({});
+        setIsEditingSaved(false);
+        onConnected?.();
+        onClose();
+        return;
+      }
+
       const res = await connectIntegration(item.id, cleanPublic, cleanSecrets);
       const ok = Boolean(res.ok && res.result?.ok);
       if (ok) {

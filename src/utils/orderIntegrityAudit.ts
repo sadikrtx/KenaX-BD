@@ -99,6 +99,86 @@ export interface OrderIdGapReport {
   otherMissingReferencedIds: MissingOrderGapEntry[];
 }
 
+export interface OrderIdGapRange {
+  id: string;
+  startOrderId: string;
+  endOrderId: string;
+  startSeq: number;
+  endSeq: number;
+  count: number;
+  hasReferences: boolean;
+  referencedCount: number;
+  entries: MissingOrderGapEntry[];
+}
+
+/**
+ * Groups consecutive missing KB sequence IDs into compact ranges
+ * (e.g., `KB-404010 – KB-404015 (6)`) while preserving single referenced IDs
+ * and non-KB IDs as individual rows.
+ */
+export function groupMissingGapEntriesIntoRanges(
+  entries: MissingOrderGapEntry[],
+  options: { referencedOnly?: boolean } = {}
+): OrderIdGapRange[] {
+  const { referencedOnly = false } = options;
+  const filtered = (Array.isArray(entries) ? entries : []).filter((e) =>
+    referencedOnly ? e.hasReferences : true
+  );
+  if (filtered.length === 0) return [];
+
+  const sequential = filtered
+    .filter((e) => Number.isFinite(e.sequenceNumber) && e.sequenceNumber >= 0)
+    .sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+  const nonSequential = filtered.filter(
+    (e) => !Number.isFinite(e.sequenceNumber) || e.sequenceNumber < 0
+  );
+
+  const ranges: OrderIdGapRange[] = [];
+
+  for (const entry of sequential) {
+    const prev = ranges[ranges.length - 1];
+    // Group strictly consecutive sequence numbers into the same range
+    if (prev && entry.sequenceNumber === prev.endSeq + 1) {
+      prev.endSeq = entry.sequenceNumber;
+      prev.endOrderId = entry.orderId;
+      prev.count += 1;
+      prev.entries.push(entry);
+      if (entry.hasReferences) {
+        prev.hasReferences = true;
+        prev.referencedCount += 1;
+      }
+    } else {
+      ranges.push({
+        id: entry.orderId,
+        startOrderId: entry.orderId,
+        endOrderId: entry.orderId,
+        startSeq: entry.sequenceNumber,
+        endSeq: entry.sequenceNumber,
+        count: 1,
+        hasReferences: entry.hasReferences,
+        referencedCount: entry.hasReferences ? 1 : 0,
+        entries: [entry],
+      });
+    }
+  }
+
+  for (const entry of nonSequential) {
+    ranges.push({
+      id: entry.orderId,
+      startOrderId: entry.orderId,
+      endOrderId: entry.orderId,
+      startSeq: -1,
+      endSeq: -1,
+      count: 1,
+      hasReferences: entry.hasReferences,
+      referencedCount: entry.hasReferences ? 1 : 0,
+      entries: [entry],
+    });
+  }
+
+  return ranges;
+}
+
 function classifyStockLogHint(log: StockLog): { bn: string; en: string } {
   const mt = String(log.movementType || '').toLowerCase();
   const reason = String(log.reason || '').toLowerCase();

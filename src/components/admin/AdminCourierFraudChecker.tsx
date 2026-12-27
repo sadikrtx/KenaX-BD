@@ -945,6 +945,7 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
   const [phoneInput, setPhoneInput] = useState<string>(activeReport?.phone || '');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [failedPhone, setFailedPhone] = useState<string | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
 
   useEffect(() => {
@@ -952,6 +953,7 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
       setPhoneInput(activeReport.phone);
       setValidationError(null);
       setApiError(null);
+      setFailedPhone(null);
     }
   }, [activeReport]);
 
@@ -985,17 +987,11 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
     [registeredCouriers, hubStatusMap, siteSettings, orders]
   );
 
-  const configuredCount = useMemo(
-    () =>
-      registeredCouriers.filter((c) => isCourierConfiguredForFraudCheck(c.id, evalOptions))
-        .length,
-    [registeredCouriers, evalOptions]
-  );
-
   const handleRunCheck = useCallback(
     async (e?: React.FormEvent) => {
       if (e) e.preventDefault();
       setApiError(null);
+      setFailedPhone(null);
 
       const validation = validateAndNormalizeBDPhone(phoneInput);
       if (!validation.valid) {
@@ -1005,26 +1001,6 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
 
       setValidationError(null);
       setPhoneInput(validation.normalized);
-
-      // ADDENDUM (FC): If zero couriers are configured, do not fabricate results — record empty check cleanly
-      if (configuredCount === 0 && !internalHub.loading) {
-        const noCourierReport: CourierFraudReport = {
-          phone: validation.normalized,
-          totalOrders: 0,
-          deliveredOrders: 0,
-          cancelledOrders: 0,
-          returnedOrders: 0,
-          successRate: 0,
-          cancelledRate: 0,
-          riskLevel: 'unknown',
-          courierSource: 'unconfigured',
-          courierBreakdown: [],
-          checkedAt: new Date().toISOString(),
-        };
-        onReportChange(noCourierReport);
-        return;
-      }
-
       setIsChecking(true);
 
       try {
@@ -1040,21 +1016,91 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
         };
 
         onReportChange(normalizedReport);
-      } catch {
-        setApiError(
-          'কুরিয়ার সার্ভার থেকে এই মুহূর্তে তথ্য আনা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
-        );
+      } catch (err: any) {
+        const rawMessage = String(err?.message || '').trim();
+        setFailedPhone(validation.normalized);
+        setApiError(rawMessage || 'Worker fraud-check request failed.');
       } finally {
         setIsChecking(false);
       }
     },
-    [phoneInput, configuredCount, internalHub.loading, onReportChange]
+    [phoneInput, onReportChange]
   );
 
   const evaluation = useMemo(() => {
     if (!activeReport) return null;
     return computeFraudEvaluation(activeReport, threshold, advanceFee, evalOptions);
   }, [activeReport, threshold, advanceFee, evalOptions]);
+
+  // Direct Worker response metrics stay visible even when credentials live server-side only.
+  const isLiveWorkerReport = useMemo(() => {
+    if (!activeReport || activeReport.checkFailed || !activeReport.checkedAt) return false;
+    const src = String(activeReport.courierSource || '').trim().toLowerCase();
+    if (!src || src === 'unconfigured' || src.includes('kenax') || src.includes('order history')) {
+      return false;
+    }
+    return true;
+  }, [activeReport]);
+
+  const displayMetrics = useMemo(() => {
+    if (!activeReport) {
+      return { total: 0, delivered: 0, returned: 0, cancelled: 0, successRate: 0 };
+    }
+    const delivered = Math.max(0, Math.round(Number(activeReport.deliveredOrders || 0)));
+    const returned = Math.max(0, Math.round(Number(activeReport.returnedOrders || 0)));
+    const cancelled = Math.max(0, Math.round(Number(activeReport.cancelledOrders || 0)));
+    const reportedTotal = Math.max(0, Math.round(Number(activeReport.totalOrders || 0)));
+    const total = reportedTotal > 0 ? reportedTotal : delivered + returned + cancelled;
+    const successRate =
+      typeof activeReport.successRate === 'number' && Number.isFinite(activeReport.successRate)
+        ? Math.max(0, Math.min(100, Math.round(activeReport.successRate)))
+        : total > 0
+          ? Math.round((delivered / total) * 100)
+          : 0;
+    return { total, delivered, returned, cancelled, successRate };
+  }, [activeReport]);
+
+  const effectiveBand = useMemo<{
+    bandKey: RiskBandKey;
+    bandLabel: string;
+    adviceText: string;
+  } | null>(() => {
+    if (!evaluation) return null;
+    if (isLiveWorkerReport && evaluation.noConfiguredCouriers) {
+      if (displayMetrics.total === 0) {
+        return {
+          bandKey: 'no_data',
+          bandLabel: 'তথ্য নেই',
+          adviceText: 'নতুন নম্বর — প্রয়োজনে ফোনে নিশ্চিত করে নিন',
+        };
+      }
+      const safeFloor = Math.min(100, threshold + 10);
+      if (displayMetrics.successRate < threshold) {
+        return {
+          bandKey: 'high_risk',
+          bandLabel: 'উচ্চ ঝুঁকি',
+          adviceText: `আগে ৳${toBanglaDigits(advanceFee)} অগ্রিম ডেলিভারি চার্জ নিন`,
+        };
+      }
+      if (displayMetrics.successRate < safeFloor) {
+        return {
+          bandKey: 'caution',
+          bandLabel: 'সতর্ক',
+          adviceText: 'অর্ডার পাঠানোর আগে ফোনে একবার নিশ্চিত করুন',
+        };
+      }
+      return {
+        bandKey: 'safe',
+        bandLabel: 'নিরাপদ',
+        adviceText: 'নিশ্চিন্তে ডেলিভারি দিন',
+      };
+    }
+    return {
+      bandKey: evaluation.bandKey,
+      bandLabel: evaluation.bandLabel,
+      adviceText: evaluation.adviceText,
+    };
+  }, [evaluation, isLiveWorkerReport, displayMetrics, threshold, advanceFee]);
 
   const ownShopInfo = useMemo(() => {
     if (!activeReport?.phone) {
@@ -1077,6 +1123,8 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
     () => (evaluation ? isTestOrZeroRealDeliveryEntry(evaluation, ownShopInfo) : false),
     [evaluation, ownShopInfo]
   );
+
+  const showResultCard = Boolean(activeReport && evaluation && effectiveBand && !apiError);
 
   const visibleCourierRows = useMemo(() => {
     if (!evaluation) return [];
@@ -1141,9 +1189,10 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
    * COMPACT MODE (ADDENDUM FC2 — Small Header Quick-Check Dropdown / Sheet)
    * ------------------------------------------------------------------------ */
   if (compact) {
-    const style = evaluation ? getBandColorClasses(evaluation.bandKey) : null;
-    const contactActions = evaluation
-      ? getContactActionsForBand(evaluation.bandKey, evaluation.noConfiguredCouriers)
+    const style = effectiveBand ? getBandColorClasses(effectiveBand.bandKey) : null;
+    const hideConfiguredGate = isLiveWorkerReport || (evaluation && !evaluation.noConfiguredCouriers);
+    const contactActions = effectiveBand
+      ? getContactActionsForBand(effectiveBand.bandKey, !hideConfiguredGate)
       : { showCall: false, showWhatsApp: false };
 
     return (
@@ -1161,10 +1210,14 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                 onChange={(e) => {
                   setPhoneInput(e.target.value);
                   if (validationError) setValidationError(null);
+                  if (apiError) {
+                    setApiError(null);
+                    setFailedPhone(null);
+                  }
                 }}
                 placeholder="017XXXXXXXX"
                 aria-label="গ্রাহকের মোবাইল নম্বর"
-                className={`w-full min-h-[44px] pl-9 pr-3 py-2 text-sm font-semibold text-slate-900 bg-white border rounded-xl focus:outline-none transition-colors ${
+                className={`w-full min-h-[42px] pl-9 pr-3 py-2 text-sm font-mono font-semibold text-slate-900 bg-white border rounded-lg focus:outline-none transition-colors ${
                   validationError
                     ? 'border-red-400 focus:border-red-600 focus:ring-2 focus:ring-red-500/15'
                     : 'border-slate-300 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15'
@@ -1174,14 +1227,14 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
             <button
               type="submit"
               disabled={isChecking}
-              className="min-h-[44px] px-4 py-2 rounded-full bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-60 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+              className="min-h-[42px] px-3.5 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-60 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
             >
               {isChecking ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Search className="w-4 h-4" />
+                <Search className="w-3.5 h-3.5" />
               )}
-              <span>{isChecking ? 'যাচাই...' : 'যাচাই করুন'}</span>
+              <span>{isChecking ? 'Checking...' : 'Check'}</span>
             </button>
           </div>
 
@@ -1192,20 +1245,25 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
             </p>
           )}
           {apiError && (
-            <p role="alert" className="text-xs font-medium text-red-600 flex items-center gap-1">
-              <XCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>{apiError}</span>
-            </p>
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 space-y-0.5"
+            >
+              <div className="font-semibold flex items-center gap-1.5">
+                <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                <span>Check failed{failedPhone ? ` · ${failedPhone}` : ''}</span>
+              </div>
+              <p className="text-red-700 leading-snug break-words">{apiError}</p>
+            </div>
           )}
         </form>
 
         {/* Compact Result (NO own-store history inside popup) */}
-        {activeReport && evaluation && style && (
+        {showResultCard && activeReport && evaluation && effectiveBand && style && (
           <div className={`bg-white rounded-xl border ${style.cardBorder} p-3 space-y-2.5`}>
-            {/* Band Chip + Overall % */}
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
               <div className="min-w-0">
-                <div className="text-xs font-bold text-slate-800 tabular-nums truncate">
+                <div className="text-xs font-mono font-bold text-slate-900 tabular-nums truncate">
                   {activeReport.phone}
                 </div>
                 {ownShopInfo.knownCustomerName && (
@@ -1215,106 +1273,86 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                 )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {!evaluation.noConfiguredCouriers && evaluation.bandKey !== 'no_data' && !isTestDataProfile && (
-                  <span
-                    className={`text-lg font-extrabold tabular-nums ${style.percentText}`}
-                  >
-                    {toBanglaDigits(evaluation.overallSuccessRate)}%
-                  </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border shrink-0 ${
+                  isTestDataProfile && !isLiveWorkerReport
+                    ? 'bg-amber-50 text-amber-900 border-amber-200'
+                    : style.badgeBg
+                }`}
+              >
+                {isTestDataProfile && !isLiveWorkerReport ? (
+                  <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                ) : (
+                  style.icon
                 )}
-                <span
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                    isTestDataProfile
-                      ? 'bg-amber-50 text-amber-900 border-amber-200'
-                      : style.badgeBg
-                  }`}
-                >
-                  {isTestDataProfile ? (
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                  ) : (
-                    style.icon
-                  )}
-                  <span>
-                    {isTestDataProfile
-                      ? 'টেস্ট ডেটা — আসল ডেলিভারি হয়নি'
-                      : evaluation.noConfiguredCouriers
-                        ? 'কনফিগার করা নেই'
-                        : evaluation.bandLabel}
-                  </span>
+                <span>
+                  {isTestDataProfile && !isLiveWorkerReport
+                    ? 'টেস্ট ডেটা'
+                    : !hideConfiguredGate
+                      ? 'কনফিগার করা নেই'
+                      : effectiveBand.bandLabel}
                 </span>
-              </div>
+              </span>
             </div>
 
-            {/* No Configured Couriers Notice OR Compact Per-Courier 1-line List */}
-            {evaluation.noConfiguredCouriers ? (
+            {!hideConfiguredGate ? (
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-700">
+                <span className="font-medium text-slate-700">
                   কোনো কুরিয়ার কনফিগার করা নেই
                 </span>
                 {onNavigateToIntegration && (
                   <button
                     type="button"
                     onClick={onNavigateToIntegration}
-                    className="text-xs font-bold text-[#0F766E] hover:underline shrink-0 cursor-pointer"
+                    className="text-xs font-semibold text-[#0F766E] hover:underline shrink-0 cursor-pointer"
                   >
                     Integration-এ যান
                   </button>
                 )}
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
-                {visibleCourierRows.map((row) => (
-                  <div
-                    key={row.courierId}
-                    className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <span className="font-semibold text-slate-800 truncate">
-                      {row.courierName}
-                    </span>
-
-                    {row.state === 'data' ? (
-                      <span className="font-semibold tabular-nums shrink-0 text-slate-700">
-                        <span className="text-emerald-700">
-                          সফল {toBanglaDigits(row.successRate)}%
-                        </span>
-                        <span className="mx-1 text-slate-300">·</span>
-                        <span className="text-red-600">
-                          বাতিল {toBanglaDigits(row.cancelledRate)}%
-                        </span>
-                      </span>
-                    ) : row.state === 'no_data' ? (
-                      <span className="text-[11px] font-medium text-slate-400 shrink-0">
-                        তথ্য নেই
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 shrink-0">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-semibold">
-                          কনফিগার করা নেই
-                        </span>
-                        {onNavigateToIntegration && (
-                          <button
-                            type="button"
-                            onClick={onNavigateToIntegration}
-                            className="text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                          >
-                            Integration-এ যান
-                          </button>
-                        )}
-                      </span>
-                    )}
+              <>
+                <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums">
+                  <div className="rounded-lg bg-slate-50 border border-slate-200/80 py-1.5 px-1">
+                    <div className="text-[10px] font-medium text-slate-500">Delivered</div>
+                    <div className="text-sm font-bold text-emerald-700">
+                      {displayMetrics.delivered}
+                    </div>
                   </div>
-                ))}
-              </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200/80 py-1.5 px-1">
+                    <div className="text-[10px] font-medium text-slate-500">Return</div>
+                    <div className="text-sm font-bold text-amber-700">
+                      {displayMetrics.returned}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200/80 py-1.5 px-1">
+                    <div className="text-[10px] font-medium text-slate-500">Cancel</div>
+                    <div className="text-sm font-bold text-red-600">
+                      {displayMetrics.cancelled}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200/80 py-1.5 px-1">
+                    <div className="text-[10px] font-medium text-slate-500">Success</div>
+                    <div className={`text-sm font-bold ${style.percentText}`}>
+                      {displayMetrics.total > 0 ? `${displayMetrics.successRate}%` : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span className="truncate">{activeReport.courierSource || 'Steadfast API'}</span>
+                  <span className="font-mono tabular-nums shrink-0">Total: {displayMetrics.total}</span>
+                </div>
+              </>
             )}
 
             {/* One-line করণীয় + Risk-Band Icon-Only Contact Actions */}
             <div
               className={`rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 ${style.adviceBox}`}
             >
-              <div className="text-xs font-bold leading-snug min-w-0">
+              <div className="text-xs font-semibold leading-snug min-w-0">
                 <span className="mr-1">করণীয়:</span>
-                <span>{evaluation.adviceText}</span>
+                <span>{effectiveBand.adviceText}</span>
               </div>
 
               {(contactActions.showCall || contactActions.showWhatsApp) && (
@@ -1326,7 +1364,7 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                       rel="noopener noreferrer"
                       aria-label="হোয়াটসঅ্যাপ মেসেজ"
                       title="হোয়াটসঅ্যাপ মেসেজ"
-                      className="min-h-[40px] min-w-[40px] rounded-lg bg-[#0F766E] hover:bg-[#0D665F] text-white flex items-center justify-center transition-colors"
+                      className="min-h-[36px] min-w-[36px] rounded-lg bg-[#0F766E] hover:bg-[#0D665F] text-white flex items-center justify-center transition-colors"
                     >
                       <MessageCircle className="w-4 h-4" />
                     </a>
@@ -1336,7 +1374,7 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                       href={telHref}
                       aria-label="কল করুন"
                       title="কল করুন"
-                      className="min-h-[40px] min-w-[40px] rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 flex items-center justify-center transition-colors"
+                      className="min-h-[36px] min-w-[36px] rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 flex items-center justify-center transition-colors"
                     >
                       <Phone className="w-4 h-4 text-[#0F766E]" />
                     </a>
@@ -1345,15 +1383,14 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
               )}
             </div>
 
-            {/* Bottom Action: বিস্তারিত দেখুন */}
             {onOpenFullPageWithReport && (
               <button
                 type="button"
                 onClick={() => onOpenFullPageWithReport(activeReport)}
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#FFF9EC] hover:bg-[#F5ECD4] text-[#0F766E] border border-[#EAE0C8] text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-[#0F766E] border border-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <span>বিস্তারিত দেখুন</span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -1367,15 +1404,21 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
    * ------------------------------------------------------------------------ */
   return (
     <div className="space-y-4">
-      {/* SECTION 1 — THE CHECK */}
-      <div className="bg-white rounded-2xl border border-[#EAE0C8] shadow-2xs p-4 sm:p-6">
-        <form onSubmit={handleRunCheck} noValidate className="max-w-2xl mx-auto">
-          <label
-            htmlFor="main-fraud-phone-input"
-            className="block text-sm font-semibold text-slate-800 mb-2"
-          >
-            গ্রাহকের মোবাইল নম্বর
-          </label>
+      {/* Lookup Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-4 sm:p-5">
+        <form onSubmit={handleRunCheck} noValidate className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="main-fraud-phone-input"
+              className="text-sm font-semibold text-slate-800"
+            >
+              গ্রাহকের মোবাইল নম্বর
+            </label>
+            <span className="text-[11px] font-mono text-slate-500">
+              POST /api/admin/courier/fraud-check
+            </span>
+          </div>
+
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <div className="relative flex-1 min-w-0">
               <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1387,9 +1430,13 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                 onChange={(e) => {
                   setPhoneInput(e.target.value);
                   if (validationError) setValidationError(null);
+                  if (apiError) {
+                    setApiError(null);
+                    setFailedPhone(null);
+                  }
                 }}
                 placeholder="017XXXXXXXX"
-                className={`w-full min-h-[46px] pl-10 pr-4 py-2.5 text-base font-medium text-slate-900 bg-white border rounded-xl focus:outline-none transition-colors ${
+                className={`w-full h-11 pl-10 pr-4 text-sm sm:text-base font-mono font-medium text-slate-900 bg-white border rounded-lg focus:outline-none transition-colors ${
                   validationError
                     ? 'border-red-400 focus:border-red-600 focus:ring-2 focus:ring-red-500/15'
                     : 'border-slate-300 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15'
@@ -1399,17 +1446,17 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
             <button
               type="submit"
               disabled={isChecking}
-              className="min-h-[46px] px-6 py-2.5 rounded-full bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
+              className="h-11 px-5 rounded-lg bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
             >
               {isChecking ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>যাচাই করা হচ্ছে...</span>
+                  <span>Checking...</span>
                 </>
               ) : (
                 <>
                   <Search className="w-4 h-4" />
-                  <span>যাচাই করুন</span>
+                  <span>Check Phone</span>
                 </>
               )}
             </button>
@@ -1418,7 +1465,7 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
           {validationError && (
             <p
               role="alert"
-              className="mt-2.5 text-sm font-medium text-red-600 flex items-center gap-1.5"
+              className="text-xs sm:text-sm font-medium text-red-600 flex items-center gap-1.5"
             >
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{validationError}</span>
@@ -1426,90 +1473,109 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
           )}
 
           {apiError && (
-            <p
+            <div
               role="alert"
-              className="mt-2.5 text-sm font-medium text-red-600 flex items-center gap-1.5"
+              className="mt-1 rounded-lg border border-red-200 bg-red-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
-              <XCircle className="w-4 h-4 shrink-0" />
-              <span>{apiError}</span>
-            </p>
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-sm font-semibold text-red-900 flex items-center gap-1.5">
+                  <XCircle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>
+                    Steadfast lookup failed{failedPhone ? ` for ${failedPhone}` : ''}
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm font-mono text-red-700 break-words">
+                  {apiError}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isChecking}
+                onClick={() => handleRunCheck()}
+                className="h-9 px-3.5 rounded-lg bg-white hover:bg-red-100/60 border border-red-200 text-red-800 text-xs font-semibold shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
           )}
         </form>
       </div>
 
-      {/* SECTION 2 — THE RESULT */}
-      {activeReport &&
+      {/* Live Result Card */}
+      {showResultCard &&
+        activeReport &&
         evaluation &&
+        effectiveBand &&
         (() => {
-          const style = getBandColorClasses(evaluation.bandKey);
+          const style = getBandColorClasses(effectiveBand.bandKey);
+          const hasConfiguredOrLive = isLiveWorkerReport || !evaluation.noConfiguredCouriers;
           const contactActions = getContactActionsForBand(
-            evaluation.bandKey,
-            evaluation.noConfiguredCouriers
+            effectiveBand.bandKey,
+            !hasConfiguredOrLive
           );
           const showHighRiskOrdersBtn =
-            evaluation.bandKey === 'high_risk' &&
-            !evaluation.noConfiguredCouriers &&
+            effectiveBand.bandKey === 'high_risk' &&
+            hasConfiguredOrLive &&
             ownShopInfo.totalOwnOrders > 0 &&
             Boolean(onNavigateToOrdersWithPhone);
 
           return (
-            <div
-              className={`bg-white rounded-2xl border ${style.cardBorder} shadow-2xs p-4 sm:p-6 space-y-5`}
-            >
-              {/* Top Header: Checked Number, Known Customer Name, Risk Band Badge */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-4 sm:p-5 space-y-4">
+              {/* Top Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-100">
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight tabular-nums">
+                    <span className="text-lg font-mono font-bold text-slate-900 tracking-tight tabular-nums">
                       {activeReport.phone}
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-bold border ${
-                        isTestDataProfile
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold border ${
+                        isTestDataProfile && !isLiveWorkerReport
                           ? 'bg-amber-50 text-amber-900 border-amber-200'
                           : style.badgeBg
                       }`}
                     >
-                      {isTestDataProfile ? (
-                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      {isTestDataProfile && !isLiveWorkerReport ? (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                       ) : (
                         style.icon
                       )}
                       <span>
-                        {isTestDataProfile
+                        {isTestDataProfile && !isLiveWorkerReport
                           ? 'টেস্ট ডেটা — আসল ডেলিভারি হয়নি'
-                          : evaluation.noConfiguredCouriers
+                          : !hasConfiguredOrLive
                             ? 'কনফিগার করা নেই'
-                            : evaluation.bandLabel}
+                            : effectiveBand.bandLabel}
                       </span>
                     </span>
+                    {isLiveWorkerReport && activeReport.courierSource && (
+                      <span className="text-[11px] font-mono text-slate-500 border border-slate-200 bg-slate-50 px-2 py-0.5 rounded-md">
+                        {activeReport.courierSource}
+                      </span>
+                    )}
                   </div>
 
                   {ownShopInfo.knownCustomerName && (
-                    <div className="flex items-center gap-1.5 text-sm font-medium text-slate-700 pt-0.5">
-                      <User className="w-4 h-4 text-[#0F766E] shrink-0" />
-                      <span>গ্রাহকের নাম:</span>
-                      <span className="font-semibold text-slate-900">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                      <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-semibold text-slate-800">
                         {ownShopInfo.knownCustomerName}
                       </span>
                     </div>
                   )}
                 </div>
 
-                <div className="text-xs text-slate-500 flex items-center gap-1.5 shrink-0">
+                <div className="text-xs text-slate-500 flex items-center gap-1.5 shrink-0 tabular-nums">
                   <Clock className="w-3.5 h-3.5 text-slate-400" />
                   <span>{formatBanglaFullDate(activeReport.checkedAt, true)}</span>
                 </div>
               </div>
 
-              {/* State 0: ZERO Configured Couriers (ADDENDUM FC) */}
-              {evaluation.noConfiguredCouriers ? (
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start sm:items-center gap-3">
-                    <span className="w-9 h-9 rounded-xl bg-slate-200/80 text-slate-600 flex items-center justify-center shrink-0">
-                      <Plug className="w-4 h-4" />
-                    </span>
-                    <p className="text-sm sm:text-base font-semibold text-slate-800">
+              {!hasConfiguredOrLive ? (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Plug className="w-4 h-4 text-slate-500 shrink-0" />
+                    <p className="text-sm font-medium text-slate-700">
                       কোনো কুরিয়ার ইন্টিগ্রেশন কনফিগার করা নেই
                     </p>
                   </div>
@@ -1517,191 +1583,160 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                     <button
                       type="button"
                       onClick={onNavigateToIntegration}
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D665F] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D665F] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
                     >
                       <span>Integration-এ যান</span>
-                      <ArrowRight className="w-4 h-4" />
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-              ) : evaluation.bandKey === 'no_data' ? (
-                /* State (b): Configured Couriers Exist, No History For This Number */
-                <div className="space-y-4">
-                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-center">
-                    <p className="text-base sm:text-lg font-semibold text-slate-700">
-                      এই নম্বরের কোনো ডেলিভারি ইতিহাস পাওয়া যায়নি
-                    </p>
-                  </div>
-
-                  {/* Per-Courier Breakdown showing configured ("তথ্য নেই") vs unconfigured ("কনফিগার করা নেই") */}
-                  <div className="bg-white border border-slate-200/80 rounded-xl p-4">
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className="text-sm font-bold text-slate-800">
-                        কুরিয়ার-ভিত্তিক অবস্থা
-                      </span>
-                      {selectedCourierId && onSelectCourierId && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectCourierId(null)}
-                          className="text-xs font-semibold text-[#0F766E] hover:underline flex items-center gap-1 cursor-pointer"
-                        >
-                          <Filter className="w-3.5 h-3.5" />
-                          <span>সব কুরিয়ার দেখুন</span>
-                        </button>
-                      )}
-                    </div>
-                    <div className="divide-y divide-slate-100">
-                      {visibleCourierRows.map((row) => (
-                        <div
-                          key={row.courierId}
-                          className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-sm"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Truck className="w-4 h-4 text-[#0F766E] shrink-0" />
-                            <span className="font-semibold text-slate-800 truncate">
-                              {row.courierName}
-                            </span>
-                          </div>
-
-                          {row.state === 'not_configured' ? (
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">
-                                কনফিগার করা নেই
-                              </span>
-                              {onNavigateToIntegration && (
-                                <button
-                                  type="button"
-                                  onClick={onNavigateToIntegration}
-                                  className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                                >
-                                  Integration-এ যান
-                                </button>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-xs font-medium text-slate-400">
-                              তথ্য নেই
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
               ) : (
-                /* State (a): Configured Courier History Exists */
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-                  {/* Big Honest Overall Success % Figure */}
-                  <div className="md:col-span-5 bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between">
-                    <div>
-                      <div className="text-xs font-semibold text-slate-600">
-                        সামগ্রিক ডেলিভারি সাফল্যের হার
+                <div className="space-y-4">
+                  {/* Real Response KPI Grid: Delivered / Returned / Cancelled / Success % */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <div className="text-xs font-medium text-slate-500">Delivered</div>
+                      <div className="mt-1 text-2xl font-bold text-emerald-700 font-mono">
+                        {displayMetrics.delivered}
                       </div>
-                      <div
-                        className={`text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums mt-2 ${style.percentText}`}
-                      >
-                        {toBanglaDigits(evaluation.overallSuccessRate)}%
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        of {displayMetrics.total} total parcels
                       </div>
                     </div>
 
-                    <div className="mt-4 pt-3 border-t border-slate-200/80 grid grid-cols-3 gap-2 text-center">
-                      <div>
-                        <div className="text-xs text-slate-500">মোট পার্সেল</div>
-                        <div className="text-sm sm:text-base font-bold text-slate-900 tabular-nums">
-                          {toBanglaDigits(evaluation.aggregateTotal)}
-                        </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <div className="text-xs font-medium text-slate-500">Returned</div>
+                      <div className="mt-1 text-2xl font-bold text-amber-700 font-mono">
+                        {displayMetrics.returned}
                       </div>
-                      <div>
-                        <div className="text-xs text-slate-500">সফল ডেলিভারি</div>
-                        <div className="text-sm sm:text-base font-bold text-emerald-700 tabular-nums">
-                          {toBanglaDigits(evaluation.aggregateDelivered)}
-                        </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        {displayMetrics.total > 0
+                          ? `${activeReport.returnedRate ?? Math.round((displayMetrics.returned / displayMetrics.total) * 100)}% of total`
+                          : 'No history'}
                       </div>
-                      <div>
-                        <div className="text-xs text-slate-500">বাতিল/রিটার্ন</div>
-                        <div className="text-sm sm:text-base font-bold text-red-600 tabular-nums">
-                          {toBanglaDigits(evaluation.aggregateCancelled)}
-                        </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <div className="text-xs font-medium text-slate-500">Cancelled</div>
+                      <div className="mt-1 text-2xl font-bold text-red-600 font-mono">
+                        {displayMetrics.cancelled}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        {displayMetrics.total > 0
+                          ? `${activeReport.cancelledRate ?? Math.round((displayMetrics.cancelled / displayMetrics.total) * 100)}% of total`
+                          : 'No history'}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <div className="text-xs font-medium text-slate-500">Success Rate</div>
+                      <div className={`mt-1 text-2xl font-bold font-mono ${style.percentText}`}>
+                        {displayMetrics.total > 0 ? `${displayMetrics.successRate}%` : '—'}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        Threshold {threshold}%
                       </div>
                     </div>
                   </div>
 
-                  {/* Per-Courier Breakdown */}
-                  <div className="md:col-span-7 bg-white border border-slate-200/80 rounded-xl p-4 flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className="text-sm font-bold text-slate-800">
-                        কুরিয়ার-ভিত্তিক হিসাব
-                      </span>
-                      {selectedCourierId && onSelectCourierId && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectCourierId(null)}
-                          className="text-xs font-semibold text-[#0F766E] hover:underline flex items-center gap-1 cursor-pointer"
-                        >
-                          <Filter className="w-3.5 h-3.5" />
-                          <span>সব কুরিয়ার দেখুন</span>
-                        </button>
-                      )}
+                  {displayMetrics.total === 0 && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                      এই নম্বরের কোনো ডেলিভারি ইতিহাস পাওয়া যায়নি (0 parcels returned by Steadfast)।
                     </div>
+                  )}
 
-                    <div className="divide-y divide-slate-100">
-                      {visibleCourierRows.map((row) => (
-                        <div
-                          key={row.courierId}
-                          className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-sm"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Truck className="w-4 h-4 text-[#0F766E] shrink-0" />
-                            <span className="font-semibold text-slate-800 truncate">
-                              {row.courierName}
-                            </span>
+                  {/* Per-Courier Breakdown (when returned or locally configured) */}
+                  {((activeReport.courierBreakdown && activeReport.courierBreakdown.length > 0) ||
+                    !evaluation.noConfiguredCouriers) && (
+                    <div className="border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700">
+                          Courier Breakdown
+                        </span>
+                        {selectedCourierId && onSelectCourierId && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectCourierId(null)}
+                            className="text-xs font-semibold text-[#0F766E] hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <Filter className="w-3.5 h-3.5" />
+                            <span>সব কুরিয়ার দেখুন</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="divide-y divide-slate-100 px-4">
+                        {(activeReport.courierBreakdown && activeReport.courierBreakdown.length > 0
+                          ? activeReport.courierBreakdown.map((b) => ({
+                              courierId: b.courier.toLowerCase(),
+                              courierName: b.courier,
+                              totalOrders: b.totalOrders,
+                              deliveredOrders: b.deliveredOrders,
+                              returnedOrders: b.returnedOrders ?? 0,
+                              cancelledOrders: b.cancelledOrders,
+                              successRate: b.successRate,
+                              cancelledRate: b.cancelledRate,
+                              state: 'data' as const,
+                            }))
+                          : visibleCourierRows.map((row) => ({
+                              ...row,
+                              returnedOrders: 0,
+                            }))
+                        ).map((row) => (
+                          <div
+                            key={row.courierId}
+                            className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Truck className="w-4 h-4 text-slate-400 shrink-0" />
+                              <span className="font-semibold text-slate-800 truncate">
+                                {row.courierName}
+                              </span>
+                            </div>
+
+                            {row.state === 'data' ? (
+                              <div className="flex flex-wrap items-center justify-end gap-3 text-xs tabular-nums font-mono">
+                                <span className="text-emerald-700 font-semibold">
+                                  D: {row.deliveredOrders}
+                                </span>
+                                <span className="text-amber-700 font-semibold">
+                                  R: {row.returnedOrders}
+                                </span>
+                                <span className="text-red-600 font-semibold">
+                                  C: {row.cancelledOrders}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">
+                                  {row.successRate}%
+                                </span>
+                              </div>
+                            ) : row.state === 'no_data' ? (
+                              <span className="text-xs text-slate-400">তথ্য নেই</span>
+                            ) : (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-medium">
+                                  কনফিগার করা নেই
+                                </span>
+                                {onNavigateToIntegration && (
+                                  <button
+                                    type="button"
+                                    onClick={onNavigateToIntegration}
+                                    className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                                  >
+                                    Integration-এ যান
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
-
-                          {row.state === 'data' ? (
-                            <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-2.5 text-xs sm:text-sm tabular-nums">
-                              <span className="text-slate-600 font-medium">
-                                সফল/মোট:{' '}
-                                <strong className="text-slate-900">
-                                  {toBanglaDigits(row.deliveredOrders)}/
-                                  {toBanglaDigits(row.totalOrders)}
-                                </strong>
-                              </span>
-                              <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-semibold">
-                                সফল {toBanglaDigits(row.successRate)}%
-                              </span>
-                              <span className="px-2 py-0.5 rounded-md bg-red-50 text-red-700 font-semibold">
-                                বাতিল {toBanglaDigits(row.cancelledRate)}%
-                              </span>
-                            </div>
-                          ) : row.state === 'no_data' ? (
-                            <span className="text-xs font-medium text-slate-400">
-                              তথ্য নেই
-                            </span>
-                          ) : (
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">
-                                কনফিগার করা নেই
-                              </span>
-                              {onNavigateToIntegration && (
-                                <button
-                                  type="button"
-                                  onClick={onNavigateToIntegration}
-                                  className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                                >
-                                  Integration-এ যান
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
 
               {/* Our Shop's OWN Order History for this Phone Number */}
-              <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-4">
+              <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-3.5">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-800 mb-2">
                   <span className="w-7 h-7 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
                     <ShoppingBag className="w-3.5 h-3.5" />
@@ -1745,16 +1780,16 @@ export const CourierFraudCheckSharedView: React.FC<CourierFraudCheckSharedViewPr
                 )}
               </div>
 
-              {/* State (c): One-Line করণীয় Advice + Risk-Band Contact Actions (ADDENDUM FC2) */}
-              {!evaluation.noConfiguredCouriers && (
+              {/* One-Line করণীয় Advice + Risk-Band Contact Actions */}
+              {hasConfiguredOrLive && (
                 <div
-                  className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${style.adviceBox}`}
+                  className={`rounded-lg border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${style.adviceBox}`}
                 >
-                  <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                  <div className="flex items-start sm:items-center gap-2 min-w-0">
                     {style.icon}
-                    <div className="text-sm sm:text-base font-bold">
+                    <div className="text-xs sm:text-sm font-semibold">
                       <span className="mr-1.5">করণীয়:</span>
-                      <span>{evaluation.adviceText}</span>
+                      <span>{effectiveBand.adviceText}</span>
                     </div>
                   </div>
 
@@ -1944,14 +1979,14 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
   };
 
   return (
-    <div className="min-h-screen bg-[#FFF9EC] rounded-2xl p-3 sm:p-6 space-y-6 text-slate-900 max-w-full overflow-x-hidden">
-      {/* Page Heading — Single Heading in Bangla Matching Sidebar Name, Zero Subtitles */}
+    <div className="min-h-screen bg-slate-50/60 rounded-xl p-3 sm:p-5 space-y-5 text-slate-900 max-w-full overflow-x-hidden">
+      {/* Page Heading */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight truncate">
             কুরিয়ার ফ্রড চেকার
           </h1>
         </div>
@@ -1975,11 +2010,9 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
       {/* SECTION 3 — PER-COURIER OVERVIEW */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-8 h-8 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
-              <Truck className="w-4 h-4" />
-            </span>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+          <div className="flex items-center gap-2 min-w-0">
+            <Truck className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
               কুরিয়ার পারফরম্যান্স সারসংক্ষেপ
             </h2>
           </div>
@@ -1987,14 +2020,14 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
             <button
               type="button"
               onClick={() => setSelectedCourierId(null)}
-              className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-[#0F766E] bg-white border border-[#EAE0C8] hover:bg-slate-50 cursor-pointer shrink-0"
+              className="h-8 px-3 rounded-lg text-xs font-semibold text-[#0F766E] bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer shrink-0"
             >
               সব কুরিয়ার দেখুন
             </button>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {perCourierOverview.map((courier) => {
             const isSelected = selectedCourierId === courier.courierId;
             const isBest = bestCourierId === courier.courierId;
@@ -2005,36 +2038,32 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
               return (
                 <div
                   key={courier.courierId}
-                  className="w-full bg-white rounded-2xl p-4 border border-[#EAE0C8] shadow-2xs flex flex-col justify-between gap-3"
+                  className="w-full bg-white rounded-xl p-4 border border-slate-200 shadow-2xs flex flex-col justify-between gap-3"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
-                        <Truck className="w-4 h-4" />
-                      </div>
-                      <span className="font-bold text-slate-800 text-base truncate">
-                        {courier.courierName}
-                      </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-md bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                      <Truck className="w-3.5 h-3.5" />
                     </div>
+                    <span className="font-semibold text-slate-800 text-sm truncate">
+                      {courier.courierName}
+                    </span>
                   </div>
 
-                  <div className="space-y-2.5">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">
+                  <div className="space-y-2">
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-medium">
                       <Plug className="w-3 h-3" />
                       <span>কনফিগার করা নেই</span>
                     </span>
 
                     {onNavigateToIntegration && (
-                      <div>
-                        <button
-                          type="button"
-                          onClick={onNavigateToIntegration}
-                          className="min-h-[44px] sm:min-h-[36px] w-full px-3 py-1.5 rounded-xl bg-[#FFF9EC] hover:bg-[#F5ECD4] text-[#0F766E] border border-[#EAE0C8] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <span>Integration-এ যান</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={onNavigateToIntegration}
+                        className="h-9 w-full px-3 rounded-lg bg-slate-50 hover:bg-slate-100 text-[#0F766E] border border-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <span>Integration-এ যান</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
                     )}
                   </div>
                 </div>
@@ -2051,52 +2080,51 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
                   )
                 }
                 aria-pressed={isSelected}
-                className={`w-full min-h-[44px] text-left bg-white rounded-2xl p-4 transition-all cursor-pointer border ${
+                className={`w-full text-left bg-white rounded-xl p-4 transition-colors cursor-pointer border ${
                   isSelected
-                    ? 'border-[#0F766E] ring-2 ring-[#0F766E]/20 shadow-xs'
-                    : 'border-[#EAE0C8] hover:border-[#0F766E]/50 shadow-2xs'
+                    ? 'border-[#0F766E] ring-2 ring-[#0F766E]/15 shadow-xs'
+                    : 'border-slate-200 hover:border-slate-300 shadow-2xs'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
-                      <Truck className="w-4 h-4" />
+                    <div className="w-7 h-7 rounded-md bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                      <Truck className="w-3.5 h-3.5" />
                     </div>
-                    <span className="font-bold text-slate-900 text-base truncate">
+                    <span className="font-semibold text-slate-900 text-sm truncate">
                       {courier.courierName}
                     </span>
                   </div>
 
                   {isBest && (
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#F2A007]/20 text-amber-900 border border-[#F2A007]/40 shrink-0">
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#F2A007]/20 text-amber-900 border border-[#F2A007]/40 shrink-0">
                       সেরা
                     </span>
                   )}
                 </div>
 
                 {courier.state === 'data' ? (
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <div className="text-xs text-slate-500">সফলতার হার</div>
+                        <div className="text-[11px] text-slate-500">Success</div>
                         <div
-                          className={`text-xl font-extrabold tabular-nums ${
+                          className={`text-lg font-bold font-mono tabular-nums ${
                             isBelowThreshold ? 'text-red-600' : 'text-[#0F766E]'
                           }`}
                         >
-                          {toBanglaDigits(courier.successRate)}%
+                          {courier.successRate}%
                         </div>
                       </div>
                       <div>
-                        <div className="text-xs text-slate-500">বাতিলের হার</div>
-                        <div className="text-xl font-extrabold text-slate-700 tabular-nums">
-                          {toBanglaDigits(courier.cancelledRate)}%
+                        <div className="text-[11px] text-slate-500">Cancel</div>
+                        <div className="text-lg font-bold font-mono text-slate-700 tabular-nums">
+                          {courier.cancelledRate}%
                         </div>
                       </div>
                     </div>
 
-                    {/* Slim Soft Success Bar */}
-                    <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all ${
                           isBelowThreshold ? 'bg-red-500' : 'bg-[#0F766E]'
@@ -2107,19 +2135,18 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
                       />
                     </div>
 
-                    <div className="flex items-center justify-between text-xs text-slate-600 pt-0.5 tabular-nums">
-                      <span>মোট পার্সেল: {toBanglaDigits(courier.totalOrders)} টি</span>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
+                      <span>Total: {courier.totalOrders}</span>
                       <span>
-                        সফল: {toBanglaDigits(courier.deliveredOrders)}/
-                        {toBanglaDigits(courier.totalOrders)}
+                        {courier.deliveredOrders}/{courier.totalOrders}
                       </span>
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-3 py-1">
-                    <div className="text-base font-semibold text-slate-400">তথ্য নেই</div>
-                    <div className="w-full h-2 rounded-full bg-slate-100" />
-                    <div className="text-xs text-slate-400">মোট পার্সেল: ০ টি</div>
+                  <div className="space-y-2.5 py-0.5">
+                    <div className="text-sm font-medium text-slate-400">তথ্য নেই</div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-100" />
+                    <div className="text-[11px] font-mono text-slate-400">Total: 0</div>
                   </div>
                 )}
               </button>
@@ -2129,7 +2156,7 @@ export const AdminCourierFraudChecker: React.FC<AdminCourierFraudCheckerProps> =
       </section>
 
       {/* SECTION 4 — RECENT CHECKS (LAST 5 ONLY) */}
-      <section className="bg-white rounded-2xl border border-[#EAE0C8] shadow-2xs p-4 sm:p-6 space-y-3">
+      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-lg bg-[#F2A007]/15 text-amber-800 flex items-center justify-center shrink-0">

@@ -205,6 +205,30 @@ async function getCachedDeletedCustomerIds(envCollectionName?: string): Promise<
 // Auth is initialized and persisted in ./firebaseClient.ts and re-exported above.
 
 /**
+ * Race any async operation against an explicit deadline so stalled network streams
+ * or non-responsive backend calls never leave checkout spinning indefinitely.
+ */
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label = 'Operation'
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/**
  * Waits for Firebase Auth persistence hydration (`auth.authStateReady()`) and returns
  * the authenticated Firebase User, or `null` if no Firebase Auth session is active.
  */
@@ -1713,10 +1737,23 @@ function buildCanonicalOrderDoc(order: Order, assignedOrderNumber: string, nowIs
   };
 }
 
+function resolveOrderCustomerIdSync(orderInput: Order): string {
+  const normalizedPhone = getOrderCanonicalPhone(orderInput);
+  const rawCustomerId = String(orderInput.customerId || '').trim();
+  if (
+    rawCustomerId &&
+    !isPseudoStaffCustomerId(rawCustomerId) &&
+    rawCustomerId !== 'cust-guest' &&
+    rawCustomerId !== 'cust-unknown'
+  ) {
+    return rawCustomerId;
+  }
+  return normalizedPhone ? buildPhoneCustomerId(normalizedPhone) : 'cust-unknown';
+}
+
 /**
- * ONE WRITE PATH helper:
- * Resolves and upserts the real phone-keyed customer record BEFORE an order is written to Firestore.
- * Guarantees NO order is ever written with a missing customerId, `cust-guest`, or `staff-cust-*`.
+ * Post-order customer record sync helper:
+ * Upserts the real phone-keyed customer record cleanly without blocking checkout submission.
  */
 async function ensureCustomerForOrderBeforeWrite(
   orderInput: Order,
@@ -1724,9 +1761,7 @@ async function ensureCustomerForOrderBeforeWrite(
 ): Promise<string> {
   const normalizedPhone = getOrderCanonicalPhone(orderInput);
   if (!normalizedPhone) {
-    return orderInput.customerId && !isPseudoStaffCustomerId(orderInput.customerId)
-      ? orderInput.customerId
-      : 'cust-unknown';
+    return resolveOrderCustomerIdSync(orderInput);
   }
 
   const fallbackPhoneId = buildPhoneCustomerId(normalizedPhone);
@@ -1735,7 +1770,7 @@ async function ensureCustomerForOrderBeforeWrite(
   // Path 1: Authenticated staff (can list & update Firestore customers directly)
   if (auth.currentUser) {
     try {
-      const custSnap = await getDocs(collection(db, 'customers'));
+      const custSnap = await withTimeout(getDocs(collection(db, 'customers')), 2500, 'Customers list');
       const existingCustomers: CustomerRecord[] = [];
       custSnap.forEach((d) => {
         const data = d.data() as CustomerRecord;
@@ -1756,14 +1791,18 @@ async function ensureCustomerForOrderBeforeWrite(
           updatedAt: nowIso,
         });
         await deleteDoc(doc(db, 'deletedCustomers', upserted.customer.id)).catch(() => {});
-        await setDoc(
-          doc(db, 'customers', upserted.customer.id),
-          {
-            ...cleaned,
-            ...(upserted.isNew ? { createdAtServer: serverTimestamp() } : {}),
-            updatedAtServer: serverTimestamp(),
-          },
-          { merge: true }
+        await withTimeout(
+          setDoc(
+            doc(db, 'customers', upserted.customer.id),
+            {
+              ...cleaned,
+              ...(upserted.isNew ? { createdAtServer: serverTimestamp() } : {}),
+              updatedAtServer: serverTimestamp(),
+            },
+            { merge: true }
+          ),
+          2500,
+          'Customer upsert'
         );
         // Clean up any merged duplicates if authorized
         for (const dupId of upserted.mergedDuplicateIds) {
@@ -1777,29 +1816,41 @@ async function ensureCustomerForOrderBeforeWrite(
   }
 
   // Path 2: Storefront guest / non-staff customer
-  // 2a. Upsert via server endpoint (returns ONLY canonical customerId & type — zero PII leak)
+  // 2a. Upsert via server endpoint (returns ONLY canonical customerId & type — zero PII leak, bounded timeout)
   let resolvedId = fallbackPhoneId;
-  try {
-    const res = await fetch('/api/customers/upsert-from-order', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...getEnvApiHeaders(),
-      },
-      body: JSON.stringify({
-        mobile: normalizedPhone,
-        name: String(orderInput.customerName || orderInput.deliveryName || 'Guest Customer').trim(),
-        email: cleanCustomerEmail(orderInput.customerEmail),
-        address: orderAddr,
-        isTest: Boolean((orderInput as any).isTest),
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.ok && data?.customerId && !isPseudoStaffCustomerId(data.customerId)) {
-      resolvedId = String(data.customerId);
+  {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1800);
+    try {
+      const res = await fetch('/api/customers/upsert-from-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...getEnvApiHeaders(),
+        },
+        body: JSON.stringify({
+          mobile: normalizedPhone,
+          name: String(orderInput.customerName || orderInput.deliveryName || 'Guest Customer').trim(),
+          email: cleanCustomerEmail(orderInput.customerEmail),
+          address: orderAddr,
+          isTest: Boolean((orderInput as any).isTest),
+        }),
+        signal: controller.signal,
+      });
+      const contentType = res.headers?.get?.('content-type') || '';
+      if (!contentType || contentType.toLowerCase().includes('application/json')) {
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.ok && data?.customerId && !isPseudoStaffCustomerId(data.customerId)) {
+          resolvedId = String(data.customerId);
+        }
+      }
+    } catch {
+      // Silent non-blocking fallback
+    } finally {
+      clearTimeout(timer);
     }
-  } catch {}
+  }
 
   // 2b. Ensure the customer doc exists in Cloud Firestore directly via `isValidPublicCustomerCreate`
   // (succeeds if doc does not yet exist; silently ignored if doc already exists under zero-trust rules)
@@ -1832,11 +1883,15 @@ async function ensureCustomerForOrderBeforeWrite(
       updatedAt: nowIso,
       isV2Account: true,
     });
-    await setDoc(doc(db, 'customers', resolvedId), {
-      ...publicGuestDoc,
-      createdAtServer: serverTimestamp(),
-      updatedAtServer: serverTimestamp(),
-    });
+    await withTimeout(
+      setDoc(doc(db, 'customers', resolvedId), {
+        ...publicGuestDoc,
+        createdAtServer: serverTimestamp(),
+        updatedAtServer: serverTimestamp(),
+      }),
+      2500,
+      'Public guest customer create'
+    );
   } catch {
     // Existing customer doc in Firestore cannot be overwritten by unauthenticated client — expected & safe.
   }
@@ -1846,8 +1901,8 @@ async function ensureCustomerForOrderBeforeWrite(
 
 /**
  * Atomically increment `system/orderCounter` (or `incompleteOrderCounter`) AND write `orders/{KB-######}`
- * inside ONE single Cloud Firestore transaction in the `(default)` database.
- * Guarantees unique, strictly increasing order numbers and ensures the customer record exists FIRST.
+ * inside ONE single Cloud Firestore transaction in the `(default)` database, bounded by strict timeouts.
+ * Customer sync & notifications run strictly AFTER order write succeeds so checkout never hangs.
  */
 export async function createOrderTransactionallyInDB(
   orderInput: Order,
@@ -1858,9 +1913,9 @@ export async function createOrderTransactionallyInDB(
   const baseStart = prefix === 'INC' ? 100000 : 404400;
   const nowIso = orderInput.createdAt || new Date().toISOString();
 
-  // ONE WRITE PATH: Upsert/resolve real phone-keyed customer record BEFORE writing the order
+  // Resolve canonical phone-keyed customer ID synchronously so order creation never blocks on customer upserts
   const normalizedPhone = getOrderCanonicalPhone(orderInput);
-  const resolvedCustomerId = await ensureCustomerForOrderBeforeWrite(orderInput, nowIso);
+  const resolvedCustomerId = resolveOrderCustomerIdSync(orderInput);
   const preparedInput: Order = {
     ...orderInput,
     customerId: resolvedCustomerId,
@@ -1876,31 +1931,55 @@ export async function createOrderTransactionallyInDB(
 
   let assignedOrderNumber = '';
   try {
-    assignedOrderNumber = await runTransaction(db, async (tx) => {
-      const counterSnap = await tx.get(counterRef);
-      const currentRaw = counterSnap.exists() ? Number(counterSnap.data()?.current || baseStart) : baseStart;
-      const safeCurrent = Number.isFinite(currentRaw) && currentRaw >= baseStart ? Math.floor(currentRaw) : baseStart;
-      const next = safeCurrent + 1;
-      const orderNumber = `${prefix}-${String(next).padStart(6, '0')}`;
+    assignedOrderNumber = await withTimeout(
+      runTransaction(db, async (tx) => {
+        const counterSnap = await tx.get(counterRef);
+        const rawCurrent = counterSnap.exists() ? Number(counterSnap.data()?.current) : baseStart;
+        // Strictly increment existing integer counter so firestore.rules (`incoming().current == resource.data.current + 1`) always holds
+        const next =
+          counterSnap.exists() && Number.isFinite(rawCurrent) && Number.isInteger(rawCurrent)
+            ? rawCurrent + 1
+            : baseStart + 1;
+        const orderNumber = `${prefix}-${String(next).padStart(6, '0')}`;
 
-      const orderDocPayload = buildCanonicalOrderDoc(preparedInput, orderNumber, nowIso);
+        const orderDocPayload = buildCanonicalOrderDoc(preparedInput, orderNumber, nowIso);
 
-      tx.set(
-        counterRef,
-        {
-          prefix,
-          current: next,
-          updatedAt: serverTimestamp(),
-          updatedAtServer: serverTimestamp(),
-        },
-        { merge: true }
+        tx.set(
+          counterRef,
+          {
+            prefix,
+            current: next,
+            updatedAt: serverTimestamp(),
+            updatedAtServer: serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        tx.set(doc(db, 'orders', orderNumber), orderDocPayload);
+        return orderNumber;
+      }),
+      6000,
+      'Order creation transaction'
+    );
+  } catch (txErr) {
+    // Fallback direct write to `orders/{prefix-...}` if the counter transaction stalled/timed out or counter rules blocked
+    const fallbackSeq = `${String(baseStart + 100000 + (Date.now() % 800000))}${String(Math.floor(Math.random() * 90 + 10))}`;
+    const fallbackOrderNumber = `${prefix}-${fallbackSeq}`;
+    try {
+      const fallbackPayload = buildCanonicalOrderDoc(preparedInput, fallbackOrderNumber, nowIso);
+      await withTimeout(
+        setDoc(doc(db, 'orders', fallbackOrderNumber), fallbackPayload),
+        6000,
+        'Order direct save'
       );
-
-      tx.set(doc(db, 'orders', orderNumber), orderDocPayload);
-      return orderNumber;
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `orders/${assignedOrderNumber || prefix}`);
+      assignedOrderNumber = fallbackOrderNumber;
+    } catch (fallbackErr) {
+      handleFirestoreError(
+        fallbackErr || txErr,
+        OperationType.CREATE,
+        `orders/${assignedOrderNumber || fallbackOrderNumber || prefix}`
+      );
+    }
   }
 
   const confirmedOrder: Order = {
@@ -1918,27 +1997,41 @@ export async function createOrderTransactionallyInDB(
     isV2Order: true,
   } as Order;
 
-  // Non-blocking post-write side effects (never fail an already-saved order)
-  runPostOrderSaveEffects(confirmedOrder, nowIso).catch(() => {});
+  // Non-blocking post-write side effects (customer upsert, backend mirror, email, same-tab event)
+  runPostOrderSaveEffects(confirmedOrder, nowIso, { ensureCustomer: true }).catch(() => {});
 
   return confirmedOrder;
 }
 
-async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<void> {
-  // 2. Non-blocking mirror to Express backend (also updates server customer orderIds & recomputed stats)
+async function runPostOrderSaveEffects(
+  order: Order,
+  nowIso: string,
+  options?: { ensureCustomer?: boolean }
+): Promise<void> {
+  // 1. Non-blocking customer upsert in Firestore & Express backend
+  if (options?.ensureCustomer) {
+    ensureCustomerForOrderBeforeWrite(order, nowIso).catch(() => {});
+  }
+
+  // 2. Non-blocking mirror to Express backend (bounded timeout)
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     fetch('/api/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
       body: JSON.stringify(order),
-    }).catch(() => {});
+      signal: controller.signal,
+    })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
   } catch {}
 
   // 3. Link finalized order ID onto the customer record in Cloud Firestore when authorized
   if (auth.currentUser && order.customerId && !isPseudoStaffCustomerId(order.customerId)) {
     try {
       const custRef = doc(db, 'customers', order.customerId);
-      const custSnap = await getDoc(custRef);
+      const custSnap = await withTimeout(getDoc(custRef), 2500, 'Customer fetch');
       if (custSnap.exists()) {
         const existing = { ...(custSnap.data() as CustomerRecord), id: custSnap.id };
         const upserted = upsertCustomerForOrder([existing], order, { nowIso });
@@ -1954,10 +2047,14 @@ async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<vo
             updatedAt: nowIso,
             isV2Account: true,
           });
-          await setDoc(
-            custRef,
-            { ...cleaned, updatedAtServer: serverTimestamp() },
-            { merge: true }
+          await withTimeout(
+            setDoc(
+              custRef,
+              { ...cleaned, updatedAtServer: serverTimestamp() },
+              { merge: true }
+            ),
+            2500,
+            'Customer order link'
           );
         }
       }
@@ -1973,8 +2070,10 @@ async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<vo
     }
   } catch {}
 
-  // 5. Trigger background order confirmation email
+  // 5. Trigger background order confirmation email (bounded timeout)
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     fetch('/api/email/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
@@ -1984,7 +2083,10 @@ async function runPostOrderSaveEffects(order: Order, nowIso: string): Promise<vo
         template: 'Order Confirmation',
         data: order,
       }),
-    }).catch(() => {});
+      signal: controller.signal,
+    })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
   } catch {}
 }
 
@@ -1993,9 +2095,9 @@ export async function saveOrderToDB(order: Order): Promise<void> {
   order.isV2Order = true;
   const nowIso = order.createdAt || new Date().toISOString();
 
-  // ONE WRITE PATH: Upsert/resolve real phone-keyed customer record BEFORE saving the order
+  // Resolve real phone-keyed customer ID synchronously BEFORE saving the order
   const normalizedPhone = getOrderCanonicalPhone(order);
-  const resolvedCustomerId = await ensureCustomerForOrderBeforeWrite(order, nowIso);
+  const resolvedCustomerId = resolveOrderCustomerIdSync(order);
   order.customerId = resolvedCustomerId;
   if (normalizedPhone) {
     order.customerMobile = normalizedPhone;
@@ -2006,12 +2108,12 @@ export async function saveOrderToDB(order: Order): Promise<void> {
 
   // 1. Write authoritatively to Cloud Firestore `orders` collection with serverTimestamp()
   try {
-    await setDoc(doc(db, 'orders', order.id), payload);
+    await withTimeout(setDoc(doc(db, 'orders', order.id), payload), 7000, 'Order save');
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `orders/${order.id}`);
   }
 
-  await runPostOrderSaveEffects(order, nowIso);
+  runPostOrderSaveEffects(order, nowIso, { ensureCustomer: true }).catch(() => {});
 }
 
 // Permanently delete a stamped test order from Cloud Firestore (Admin/Super Admin only)
@@ -2363,6 +2465,8 @@ export async function registerCustomerViaServer(payload: {
   mobile: string;
   password: string;
 }): Promise<CustomerAuthResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
   try {
     const res = await fetch('/api/staff-auth/customer/register', {
       method: 'POST',
@@ -2372,6 +2476,7 @@ export async function registerCustomerViaServer(payload: {
         ...getEnvApiHeaders(),
       },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok && data?.customer) {
@@ -2386,14 +2491,18 @@ export async function registerCustomerViaServer(payload: {
       };
       try {
         const cleaned = cleanFirestoreData(registeredCust);
-        await setDoc(
-          doc(db, 'customers', registeredCust.id),
-          {
-            ...cleaned,
-            updatedAtServer: serverTimestamp(),
-            ...(data.attachedFromGuest ? {} : { createdAtServer: serverTimestamp() }),
-          },
-          auth.currentUser ? { merge: true } : undefined
+        await withTimeout(
+          setDoc(
+            doc(db, 'customers', registeredCust.id),
+            {
+              ...cleaned,
+              updatedAtServer: serverTimestamp(),
+              ...(data.attachedFromGuest ? {} : { createdAtServer: serverTimestamp() }),
+            },
+            auth.currentUser ? { merge: true } : undefined
+          ),
+          2500,
+          'Customer registration Firestore sync'
         );
       } catch {
         // Unauthenticated client cannot overwrite an existing guest doc in Firestore; server store & admin migration handle sync
@@ -2411,6 +2520,8 @@ export async function registerCustomerViaServer(payload: {
       error: 'network_error',
       message: 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -2538,6 +2649,8 @@ export async function syncGuestCustomerViaServer(payload: {
   email?: string;
   address?: any;
 }): Promise<{ ok: boolean; customerId?: string; alreadyRegistered?: boolean }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
   try {
     const res = await fetch('/api/staff-auth/customer/guest-order-link', {
       method: 'POST',
@@ -2547,12 +2660,19 @@ export async function syncGuestCustomerViaServer(payload: {
         ...getEnvApiHeaders(),
       },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
+    const contentType = res.headers?.get?.('content-type') || '';
+    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+      return { ok: false };
+    }
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok) {
       return { ok: true, customerId: data.customerId, alreadyRegistered: Boolean(data.alreadyRegistered) };
     }
-  } catch {}
+  } catch {} finally {
+    clearTimeout(timer);
+  }
   return { ok: false };
 }
 
@@ -4942,7 +5062,11 @@ export async function updateCartActivityStatusInDB(
     ...(extra || {}),
   };
   try {
-    await updateDoc(doc(db, 'cartActivities', cartId), updateData);
+    await withTimeout(
+      updateDoc(doc(db, 'cartActivities', cartId), updateData),
+      3000,
+      'Cart activity status update'
+    );
   } catch (err) {
     console.warn('[KenaX BD] Firestore updateCartActivityStatusInDB error:', err);
   }
@@ -7079,12 +7203,16 @@ export async function checkIpBlockedForCheckout(rawIp?: string): Promise<{
 }> {
   const normIp = normalizeClientIp(rawIp);
 
-  // 1. Check authoritative Firestore zero-PII active index (single-doc get, works even without Express server)
+  // 1. Check authoritative Firestore zero-PII active index (single-doc get bounded by 1200ms)
   if (normIp) {
     const safeKey = ipToSafeDocKey(normIp);
     if (safeKey) {
       try {
-        const snap = await getDoc(doc(db, 'blockedIpIndex', safeKey));
+        const snap = await withTimeout(
+          getDoc(doc(db, 'blockedIpIndex', safeKey)),
+          1200,
+          'blockedIpIndex check'
+        );
         if (snap.exists() && snap.data()?.active === true) {
           return {
             isBlocked: true,
@@ -7098,18 +7226,18 @@ export async function checkIpBlockedForCheckout(rawIp?: string): Promise<{
     }
   }
 
-  // 2. Also check Express server mirror (checks req headers / server store)
+  // 2. Also check Express server mirror (checks req headers / server store, bounded by 1200ms)
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
     const res = await fetch('/api/ip-management/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(normIp ? { ip: normIp } : {}),
       signal: controller.signal,
     });
-    clearTimeout(timer);
-    if (res.ok) {
+    const contentType = res.headers?.get?.('content-type') || '';
+    if (res.ok && (!contentType || contentType.toLowerCase().includes('application/json'))) {
       const data = await res.json().catch(() => ({}));
       const serverIp = normalizeClientIp(data?.ip) || normIp;
       if (data?.isBlocked) {
@@ -7124,7 +7252,11 @@ export async function checkIpBlockedForCheckout(rawIp?: string): Promise<{
         const serverKey = ipToSafeDocKey(serverIp);
         if (serverKey) {
           try {
-            const snap2 = await getDoc(doc(db, 'blockedIpIndex', serverKey));
+            const snap2 = await withTimeout(
+              getDoc(doc(db, 'blockedIpIndex', serverKey)),
+              1200,
+              'blockedIpIndex server IP check'
+            );
             if (snap2.exists() && snap2.data()?.active === true) {
               return {
                 isBlocked: true,
@@ -7138,6 +7270,8 @@ export async function checkIpBlockedForCheckout(rawIp?: string): Promise<{
     }
   } catch {
     // Silent fallback
+  } finally {
+    clearTimeout(timer);
   }
 
   return {
@@ -7393,7 +7527,11 @@ export async function upsertIncompleteOrderInDB(
   };
 
   try {
-    await setDoc(doc(db, 'incompleteOrders', safeId), cleanFirestoreData(payload), { merge: true });
+    await withTimeout(
+      setDoc(doc(db, 'incompleteOrders', safeId), cleanFirestoreData(payload), { merge: true }),
+      4000,
+      'Incomplete order save'
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `incompleteOrders/${safeId}`);
   }

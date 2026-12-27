@@ -90,6 +90,7 @@ interface UnifiedMetaEventLog {
   timestamp: string;
   source: 'browser' | 'server' | 'both';
   status: 'sent' | 'simulated' | 'failed' | 'skipped' | 'disabled';
+  capiStatus?: 'sent' | 'skipped' | 'failed';
   serverVerified?: boolean;
   amount?: number;
   currency?: string;
@@ -304,7 +305,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     const canonicalPixelId = resolveSingleMetaPixelId(raw?.pixelId);
     return {
       enabled: raw?.enabled ?? true,
-      capiEnabled: raw?.capiEnabled ?? false,
+      capiEnabled: raw?.capiEnabled ?? Boolean(raw?.hasCapiToken),
       pixelId: canonicalPixelId,
       additionalPixelIds: [],
       testEventCode: raw?.testEventCode ?? '',
@@ -385,11 +386,11 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       try {
         const res = await fetchIntegrationsSummary();
         const metaItem = res.integrations?.find((i) => i.id === 'meta_ads');
-        if (active && metaItem) {
-          const cm = metaItem.secretMeta?.capiToken;
+        if (active && metaItem && metaItem.secretMeta?.capiToken?.configured) {
+          const cm = metaItem.secretMeta.capiToken;
           setVaultCapiMeta({
-            configured: Boolean(cm?.configured),
-            last4: cm?.last4 || '',
+            configured: true,
+            last4: cm.last4 || '',
             status: metaItem.disconnected ? 'disconnected' : metaItem.status,
           });
           return;
@@ -402,11 +403,22 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
           const st = await sr.json();
           if (active && st && typeof st === 'object') {
             const hasTok = Boolean(st.hasToken ?? st.hasCapiToken ?? st.configured ?? st.set);
+            const last4 = String(st.tokenLast4 || st.last4 || '');
+            const status = hasTok ? (st.status || 'partial') : 'not_connected';
             setVaultCapiMeta({
               configured: hasTok,
-              last4: String(st.tokenLast4 || st.last4 || ''),
-              status: hasTok ? (st.status || 'partial') : 'not_connected',
+              last4,
+              status,
             });
+            if (hasTok) {
+              setCachedMetaCapiBadge({
+                configured: true,
+                last4,
+                status,
+                verified: Boolean(st.verified ?? status === 'connected'),
+                updatedAt: st.updatedAt,
+              });
+            }
             return;
           }
         }
@@ -532,18 +544,26 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       const rawVal = b.payload?.value !== undefined ? Number(b.payload.value) : undefined;
       const amount = rawVal !== undefined && Number.isFinite(rawVal) ? rawVal : undefined;
       const hasServerPair = savedHasToken && b.capiStatus === 'sent';
+      const isCapiOnly = Boolean(b.payload?.capiOnly);
+      const capiErr =
+        b.capiStatus !== 'sent'
+          ? b.payload?.capiError ||
+            (b.capiStatus === 'failed' ? b.payload?.capiMessage : undefined) ||
+            b.errorMessage
+          : b.errorMessage;
       map.set(key, {
         id: b.id,
         eventId: b.eventId,
         eventName: normalizeEventName(b.eventName),
         timestamp: b.timestamp,
-        source: hasServerPair ? 'both' : 'browser',
+        source: isCapiOnly ? 'server' : hasServerPair ? 'both' : 'browser',
         status: b.status,
+        capiStatus: b.capiStatus,
         serverVerified: hasServerPair,
         amount,
         currency: b.payload?.currency || 'BDT',
         orderId: b.payload?.order_id,
-        errorMessage: b.errorMessage,
+        errorMessage: capiErr,
         isTest: Boolean(
           b.channel?.toLowerCase().includes('test') || b.eventName.startsWith('Test:')
         ),
@@ -561,17 +581,19 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
 
       if (existing) {
         if (isVerifiedServerSent) {
-          existing.source = 'both';
+          existing.source = existing.source === 'server' ? 'server' : 'both';
           existing.serverVerified = true;
+          existing.capiStatus = 'sent';
         }
         if (existing.amount === undefined && amount !== undefined) {
           existing.amount = amount;
         }
-        if (s.status === 'failed' && existing.status !== 'failed') {
+        if (s.status === 'failed' || (s.status === 'skipped' && s.errorMessage)) {
           existing.errorMessage = s.errorMessage || existing.errorMessage;
+          existing.capiStatus = s.status === 'failed' ? 'failed' : 'skipped';
         }
       } else {
-        if (!isVerifiedServerSent && !savedHasToken) {
+        if (!isVerifiedServerSent && !savedHasToken && s.status !== 'failed' && !s.errorMessage) {
           continue;
         }
         map.set(key, {
@@ -581,6 +603,11 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
           timestamp: ts,
           source: 'server',
           status: s.status,
+          capiStatus: isVerifiedServerSent
+            ? 'sent'
+            : s.status === 'failed'
+              ? 'failed'
+              : 'skipped',
           serverVerified: isVerifiedServerSent,
           amount,
           currency: s.payloadSummary?.currency || 'BDT',
@@ -673,13 +700,24 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     for (const l of scopedDrawerLogs) {
       byEvent[l.eventName] = (byEvent[l.eventName] || 0) + 1;
       bySource[l.source] += 1;
-      if (l.status === 'sent') byStatus.sent += 1;
-      else if (l.status === 'failed') byStatus.failed += 1;
+      if (l.status === 'failed' || l.capiStatus === 'failed') byStatus.failed += 1;
+      else if (l.status === 'sent') byStatus.sent += 1;
       else if (l.status === 'simulated') byStatus.simulated += 1;
       else if (l.status === 'skipped') byStatus.skipped += 1;
     }
     return { byEvent, bySource, byStatus };
   }, [scopedDrawerLogs]);
+
+  const capiErrorLogs = useMemo(
+    () =>
+      scopedDrawerLogs.filter(
+        (l) =>
+          l.capiStatus === 'failed' ||
+          l.status === 'failed' ||
+          (Boolean(l.errorMessage) && l.capiStatus !== 'sent')
+      ),
+    [scopedDrawerLogs]
+  );
 
   const filteredEventLogs = useMemo(() => {
     const todayKey = getDhakaDateKey(new Date().toISOString());
@@ -691,8 +729,12 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       if (drawerSourceFilter !== 'ALL' && l.source !== drawerSourceFilter) {
         return false;
       }
-      if (drawerStatusFilter !== 'ALL' && l.status !== drawerStatusFilter) {
-        return false;
+      if (drawerStatusFilter !== 'ALL') {
+        if (drawerStatusFilter === 'failed') {
+          if (l.status !== 'failed' && l.capiStatus !== 'failed') return false;
+        } else if (l.status !== drawerStatusFilter) {
+          return false;
+        }
       }
       if (drawerDateFilter !== 'all') {
         if (drawerDateFilter === 'today') {
@@ -2106,6 +2148,43 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                 </button>
               </div>
 
+              {capiErrorLogs.length > 0 && (
+                <div
+                  data-testid="catalog-events-capi-error-banner"
+                  className="mx-5 mt-4 mb-2 rounded-lg border border-rose-200 bg-rose-50/90 px-4 py-3 flex flex-wrap items-start justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-semibold text-rose-900">
+                        {t(
+                          `সার্ভার CAPI ডেলিভারিতে ${formatAdsCount(capiErrorLogs.length, true)}টি ত্রুটি পাওয়া গেছে`,
+                          `${capiErrorLogs.length} Server CAPI error(s) detected`
+                        )}
+                      </p>
+                      <p className="text-xs text-rose-700 break-words">
+                        {capiErrorLogs[0].eventName}
+                        {capiErrorLogs[0].orderId ? ` (${capiErrorLogs[0].orderId})` : ''}:{' '}
+                        {capiErrorLogs[0].errorMessage ||
+                          t('সার্ভার CAPI পাঠানো যায়নি', 'Server CAPI delivery failed')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="catalog-events-view-capi-errors-btn"
+                    onClick={() => {
+                      fetchServerLogs();
+                      setDrawerStatusFilter('failed');
+                      setEventLogDrawerOpen(true);
+                    }}
+                    className="h-8 px-3 rounded-lg border border-rose-300 bg-white text-xs font-semibold text-rose-700 hover:bg-rose-100/60 cursor-pointer shrink-0"
+                  >
+                    {t('ত্রুটি দেখুন', 'View errors')}
+                  </button>
+                </div>
+              )}
+
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
@@ -2500,26 +2579,33 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                         {log.orderId && ` · ${log.orderId}`}
                       </div>
                       {log.errorMessage && (
-                        <div className="text-xs text-rose-600 mt-1 truncate">{log.errorMessage}</div>
+                        <div className="text-xs text-rose-600 mt-1 break-words">{log.errorMessage}</div>
                       )}
                     </div>
-                    <span
-                      className={`text-xs font-semibold shrink-0 ${
-                        log.status === 'sent'
-                          ? 'text-[#0F766E]'
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span
+                        className={`text-xs font-semibold ${
+                          log.status === 'sent'
+                            ? 'text-[#0F766E]'
+                            : log.status === 'failed'
+                            ? 'text-rose-600'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {log.status === 'sent'
+                          ? t('পাঠানো', 'Sent')
                           : log.status === 'failed'
-                          ? 'text-rose-600'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {log.status === 'sent'
-                        ? t('পাঠানো', 'Sent')
-                        : log.status === 'failed'
-                        ? t('ব্যর্থ', 'Failed')
-                        : log.status === 'simulated'
-                        ? t('সিমুলেটেড', 'Simulated')
-                        : t('বাদ', 'Skipped')}
-                    </span>
+                          ? t('ব্যর্থ', 'Failed')
+                          : log.status === 'simulated'
+                          ? t('সিমুলেটেড', 'Simulated')
+                          : t('বাদ', 'Skipped')}
+                      </span>
+                      {log.capiStatus === 'failed' && log.status !== 'failed' && (
+                        <span className="text-[11px] font-semibold text-rose-600">
+                          {t('CAPI ব্যর্থ', 'CAPI Failed')}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 ))
               )}

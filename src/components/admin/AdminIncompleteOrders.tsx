@@ -24,6 +24,7 @@ import {
 } from '../../lib/landingPageHelpers';
 import { hasPermission } from '../../lib/permissions';
 import { formatBanglaOrderDateTime } from '../../utils/orderStatusMachine';
+import { formatDhakaDateTimeParts } from '../../utils/adminProductsHelpers';
 import { normalizeBDPhoneNumber } from '../../utils/phoneUtils';
 import { resolveOrderByAnyId } from '../../utils/orderIntegrityAudit';
 
@@ -294,10 +295,16 @@ export const AdminIncompleteOrders: React.FC<AdminIncompleteOrdersProps> = ({
                       <span className="font-semibold text-slate-800">ঠিকানা:</span>{' '}
                       {lead.fullAddress || 'ঠিকানা নেই'}
                     </p>
-                    <p className="text-[11px] text-slate-500">
-                      {formatBanglaOrderDateTime(lead.updatedAt || lead.createdAt, true)}
-                      {lead.customerIp ? ` · IP: ${lead.customerIp}` : ''}
-                    </p>
+                    {(() => {
+                      const dtParts = formatDhakaDateTimeParts(lead.updatedAt || lead.createdAt, true);
+                      return (
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          <span className="font-semibold text-slate-700">{dtParts.date}</span>
+                          {dtParts.time ? ` · ${dtParts.time}` : ''}
+                          {lead.customerIp ? ` · IP: ${lead.customerIp}` : ''}
+                        </p>
+                      );
+                    })()}
                   </div>
 
                   {(lead.status === 'converted_later' || lead.status === 'converted_manual') && (() => {
@@ -412,7 +419,7 @@ export const AdminIncompleteOrders: React.FC<AdminIncompleteOrdersProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-extrabold text-slate-600">
-                  <th className="py-3 px-4 whitespace-nowrap">সময়</th>
+                  <th className="py-3 px-2.5 w-[104px] whitespace-nowrap">সময়</th>
                   <th className="py-3 px-4 whitespace-nowrap">নাম ও মোবাইল</th>
                   <th className="py-3 px-4 whitespace-nowrap">ঠিকানা</th>
                   <th className="py-3 px-4 whitespace-nowrap">পণ্য ও উৎস</th>
@@ -424,6 +431,9 @@ export const AdminIncompleteOrders: React.FC<AdminIncompleteOrdersProps> = ({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {filteredLeads.map((lead) => {
                   const cleanMob = normalizeBDPhoneNumber(lead.customerMobile || '');
+                  const dtParts = formatDhakaDateTimeParts(lead.updatedAt || lead.createdAt, true, {
+                    includeYear: false,
+                  });
                   const waHref = cleanMob
                     ? `https://wa.me/${cleanMob.startsWith('0') ? `88${cleanMob}` : cleanMob}?text=${encodeURIComponent(
                         `আসসালামু আলাইকুম${lead.customerName ? ` ${lead.customerName}` : ''}, আমাদের স্টোরে আপনার অসম্পূর্ণ অর্ডারটি সম্পন্ন করতে সহায়তা করতে পারি?`
@@ -432,8 +442,21 @@ export const AdminIncompleteOrders: React.FC<AdminIncompleteOrdersProps> = ({
 
                   return (
                     <tr key={lead.id} className="group kx-order-row">
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-600">
-                        {formatBanglaOrderDateTime(lead.updatedAt || lead.createdAt, true)}
+                      <td
+                        data-testid="incomplete-order-time-cell"
+                        className="py-2.5 px-2.5 w-[104px] max-w-[108px] align-top tabular-nums"
+                        title={formatBanglaOrderDateTime(lead.updatedAt || lead.createdAt, true)}
+                      >
+                        <div className="flex flex-col leading-tight">
+                          <span className="text-[11px] font-bold text-slate-800 whitespace-nowrap">
+                            {dtParts.date}
+                          </span>
+                          {dtParts.time && (
+                            <span className="text-[10.5px] font-medium text-slate-500 mt-0.5 whitespace-nowrap">
+                              {dtParts.time}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4">
                         <p className="font-bold text-slate-900">{lead.customerName || 'নাম দেওয়া হয়নি'}</p>

@@ -2432,6 +2432,7 @@ export interface CourierBreakdownItem {
   courier: string;
   totalOrders: number;
   deliveredOrders: number;
+  returnedOrders?: number;
   cancelledOrders: number;
   successRate: number;
   cancelledRate: number;
@@ -2444,6 +2445,7 @@ export interface CourierFraudReport {
   cancelledOrders: number;
   returnedOrders?: number;
   successRate: number; // percentage (0 to 100)
+  returnedRate?: number; // percentage (0 to 100)
   cancelledRate?: number; // percentage (0 to 100)
   riskLevel: 'safe' | 'moderate' | 'high_risk' | 'unknown';
   riskReason?: string;
@@ -2451,6 +2453,7 @@ export interface CourierFraudReport {
   courierBreakdown?: CourierBreakdownItem[];
   checkedAt: string;
   checkFailed?: boolean;
+  httpStatus?: number;
   rawDetails?: any;
 }
 

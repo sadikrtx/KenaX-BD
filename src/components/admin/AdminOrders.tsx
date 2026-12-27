@@ -57,7 +57,15 @@ import {
   sendTakeoverRequest,
   type PresenceActor,
 } from '../../lib/orderPresenceService';
-import { buildOrderIdGapReport } from '../../utils/orderIntegrityAudit';
+import {
+  buildOrderIdGapReport,
+  groupMissingGapEntriesIntoRanges,
+} from '../../utils/orderIntegrityAudit';
+import {
+  buildContinuousOrderTrendSeries,
+  computeConfirmedOrdersKpis,
+  type OrderTrendRangeDays,
+} from '../../utils/ordersAnalyticsHelpers';
 import { getOptimizedImageUrl, handleImageError } from '../../utils/imageOptimizer';
 import {
   checkCourierFraud,
@@ -132,7 +140,7 @@ import {
 } from './orders/detail';
 import { BatchInvoiceModal } from './orders/BatchInvoiceModal';
 import {
-  SaasDonutChart,
+  SaasKpiBarsCard,
   SaasLineAreaChart,
   CollapsibleAnalyticsPanel,
   SAAS_CHART_COLORS,
@@ -433,6 +441,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   );
 
   const [isGapReportOpen, setIsGapReportOpen] = useState(false);
+  const [gapReferencedOnly, setGapReferencedOnly] = useState(false);
+  const [expandedGapRangeIds, setExpandedGapRangeIds] = useState<Record<string, boolean>>({});
+  const [trendRangeDays, setTrendRangeDays] = useState<OrderTrendRangeDays>(30);
   const gapReport = useMemo(
     () =>
       buildOrderIdGapReport({
@@ -443,6 +454,14 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         activityLogs,
       }),
     [orders, stockLogs, incompleteOrders, cartActivities, activityLogs]
+  );
+  const gapRanges = useMemo(
+    () =>
+      groupMissingGapEntriesIntoRanges(
+        [...gapReport.missingEntries, ...gapReport.otherMissingReferencedIds],
+        { referencedOnly: gapReferencedOnly }
+      ),
+    [gapReport.missingEntries, gapReport.otherMissingReferencedIds, gapReferencedOnly]
   );
   const effectiveCacheScope =
     cacheScope || adminDataCache.makeScope(currentStaff?.id || currentStaff?.email || 'staff', currentRole);
@@ -1812,9 +1831,10 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
       if (rep.checkFailed || !rep.checkedAt) {
         setSelectedFraudModalReport({ order, report: null });
         showSaveNotification(
-          isBn
-            ? 'কুরিয়ার ফ্রড চেক API এখন সাড়া দিচ্ছে না।'
-            : 'Courier fraud check API did not respond.',
+          rep.riskReason ||
+            (isBn
+              ? 'কুরিয়ার ফ্রড চেক API এখন সাড়া দিচ্ছে না।'
+              : 'Courier fraud check API did not respond.'),
           'error'
         );
         return;
@@ -1842,8 +1862,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         });
       }
       setSelectedFraudModalReport({ report: rep, order });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Fraud check error:', err);
+      showSaveNotification(err?.message || 'Courier fraud check failed.', 'error');
       setSelectedFraudModalReport((prev) => prev || { order, report: null });
     } finally {
       setCheckingFraudFor(null);
@@ -1854,7 +1875,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   const handleRunInlineFraudCheck = async (order: Order, forceFresh: boolean = false) => {
     const phone = order.deliveryMobile || order.customerMobile || order.phone || '';
     const normPhone = normalizePhoneForCourier(phone);
-    if (!normPhone || normPhone.length < 10 || !courierApiConfigured) return;
+    if (!normPhone || normPhone.length < 10) return;
 
     setCheckingFraudFor(order.id);
     try {
@@ -1862,6 +1883,11 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         forceFresh,
       });
       if (rep.checkFailed || !rep.checkedAt) {
+        setFraudReports((prev) => ({ ...prev, [order.id]: rep }));
+        showSaveNotification(
+          rep.riskReason || (isBn ? 'ফ্রড চেক ব্যর্থ হয়েছে।' : 'Fraud check failed.'),
+          'error'
+        );
         return;
       }
       setFraudReportsByPhone((prev) => ({ ...prev, [normPhone]: rep }));
@@ -2787,77 +2813,166 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             </div>
           </div>
 
-          {/* Collapsible Live Visual Analytics for Orders */}
-          <CollapsibleAnalyticsPanel
-            title={isBn ? 'অর্ডার চার্ট ও বিশ্লেষণ (পাই ও গ্রাফ)' : 'Order Charts & Visual Analytics'}
-            defaultOpen={false}
-          >
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              <SaasDonutChart
-                title={isBn ? 'অর্ডার স্ট্যাটাস বিভাজন' : 'Status Distribution'}
-                subtitle={`${scopedOrders.length} ${isBn ? 'টি অর্ডার' : 'orders'}`}
-                centerLabel={isBn ? 'মোট' : 'Total'}
-                onSelectSlice={(s) => {
-                  if (s.id) handleSelectTab(s.id as OrderTabId);
-                }}
-                data={[
-                  { id: 'pending', label: isBn ? 'অপেক্ষমাণ' : 'Pending', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'pending').length, color: '#D97706' },
-                  { id: 'confirmed', label: isBn ? 'নিশ্চিত' : 'Confirmed', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'confirmed').length, color: '#0284C7' },
-                  { id: 'processing', label: isBn ? 'প্রক্রিয়াধীন' : 'Processing', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'processing').length, color: '#2563EB' },
-                  { id: 'in_transit', label: isBn ? 'ট্রানজিটে' : 'In Transit', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'in_transit').length, color: '#7C3AED' },
-                  { id: 'delivered', label: isBn ? 'ডেলিভার্ড' : 'Delivered', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'delivered').length, color: '#059669' },
-                  { id: 'cancelled', label: isBn ? 'বাতিল / ফেরত' : 'Cancelled / Returned', value: scopedOrders.filter((o) => ['cancelled', 'returned', 'failed_delivery', 'spam'].includes(getOrderTabBucket(o))).length, color: '#E11D48' },
-                ]}
-              />
+          {/* Analytics: Confirmed-only KPIs on Confirmed Orders page, OR Compact KPI Bars + Continuous 7/30/90d Trend Chart on All Orders */}
+          {isConfirmedOrdersSection ? (
+            (() => {
+              const kpi = computeConfirmedOrdersKpis(scopedOrders);
+              return (
+                <div
+                  data-testid="confirmed-orders-kpi-strip"
+                  className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+                >
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3">
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {isBn ? 'কনফার্মড অর্ডার' : 'Confirmed Orders'}
+                    </p>
+                    <p className="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                      {isBn ? toBanglaDigits(kpi.count) : kpi.count}
+                    </p>
+                    <p className="text-[10.5px] text-slate-400 mt-0.5">
+                      {isBn ? `${toBanglaDigits(kpi.uniqueCustomers)} জন গ্রাহক` : `${kpi.uniqueCustomers} customers`}
+                    </p>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3">
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {isBn ? 'মোট কনফার্মড মূল্য' : 'Confirmed Value'}
+                    </p>
+                    <p className="text-xl font-extrabold text-[#0F766E] dark:text-teal-400 mt-0.5 tabular-nums">
+                      ৳{Math.round(kpi.totalValue).toLocaleString()}
+                    </p>
+                    <p className="text-[10.5px] text-slate-400 mt-0.5">
+                      {isBn ? 'শুধু কনফার্মড ধাপের অর্ডার' : 'Confirmed stage only'}
+                    </p>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3">
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {isBn ? 'গড় অর্ডার মূল্য' : 'Avg. Order Value'}
+                    </p>
+                    <p className="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                      ৳{kpi.avgOrderValue.toLocaleString()}
+                    </p>
+                    <p className="text-[10.5px] text-slate-400 mt-0.5">
+                      {isBn ? 'প্রতি কনফার্মড অর্ডার' : 'Per confirmed order'}
+                    </p>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3">
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {isBn ? 'COD বনাম প্রিপেইড' : 'COD vs Prepaid'}
+                    </p>
+                    <p className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                      {isBn
+                        ? `${toBanglaDigits(kpi.codCount)} / ${toBanglaDigits(kpi.prepaidCount)}`
+                        : `${kpi.codCount} / ${kpi.prepaidCount}`}
+                    </p>
+                    <p className="text-[10.5px] text-slate-400 mt-0.5">
+                      {isBn ? 'ক্যাশ অন ডেলিভারি / পেইড' : 'COD / Paid split'}
+                    </p>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <CollapsibleAnalyticsPanel
+              title={isBn ? 'অর্ডার বিশ্লেষণ ও ট্রেন্ড চার্ট' : 'Order KPI Bars & Trend Analytics'}
+              defaultOpen={false}
+            >
+              {(() => {
+                const trend = buildContinuousOrderTrendSeries(scopedOrders, trendRangeDays, isBn);
+                const scopeNote = isBn
+                  ? `স্কোপ: ${showTestOrdersOnly ? 'শুধুমাত্র টেস্ট অর্ডার' : 'বর্তমান তালিকার অর্ডার'} · গত ${toBanglaDigits(trendRangeDays)} দিন (${trend.fromIsoDate} – ${trend.toIsoDate}) · মোট ${toBanglaDigits(trend.totalOrders)}টি অর্ডার · বিক্রয় হিসাবে বাতিল/ফেরত/স্প্যাম বাদ`
+                  : `Scope: ${showTestOrdersOnly ? 'Test orders only' : 'Current scoped orders (non-test)'} · Last ${trendRangeDays} days (${trend.fromIsoDate} – ${trend.toIsoDate}) · ${trend.totalOrders} orders · Revenue excludes Cancelled/Returned/Spam`;
+                return (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    <div className="lg:col-span-4 space-y-4">
+                      <SaasKpiBarsCard
+                        title={isBn ? 'অর্ডার স্ট্যাটাস বিভাজন' : 'Status Breakdown'}
+                        subtitle={
+                          isBn
+                            ? `মোট ${toBanglaDigits(scopedOrders.length)}টি অর্ডার (ক্লিক করে ফিল্টার করুন)`
+                            : `${scopedOrders.length} orders (click a bar to filter)`
+                        }
+                        activeId={activeTab}
+                        onSelectBar={(item) => {
+                          if (item.id) handleSelectTab(item.id as OrderTabId);
+                        }}
+                        data={[
+                          { id: 'pending', label: isBn ? 'অপেক্ষমাণ' : 'Pending', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'pending').length, color: '#D97706' },
+                          { id: 'confirmed', label: isBn ? 'নিশ্চিত' : 'Confirmed', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'confirmed').length, color: '#0284C7' },
+                          { id: 'processing', label: isBn ? 'প্রক্রিয়াধীন' : 'Processing', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'processing').length, color: '#2563EB' },
+                          { id: 'in_transit', label: isBn ? 'ট্রানজিটে' : 'In Transit', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'in_transit').length, color: '#7C3AED' },
+                          { id: 'delivered', label: isBn ? 'ডেলিভার্ড' : 'Delivered', value: scopedOrders.filter((o) => getOrderTabBucket(o) === 'delivered').length, color: '#059669' },
+                          { id: 'cancelled', label: isBn ? 'বাতিল / ফেরত' : 'Cancelled / Returned', value: scopedOrders.filter((o) => ['cancelled', 'returned', 'failed_delivery', 'spam'].includes(getOrderTabBucket(o))).length, color: '#E11D48' },
+                        ]}
+                      />
 
-              <SaasDonutChart
-                title={isBn ? 'অর্ডার সোর্স চ্যানেল' : 'Order Channel Share'}
-                subtitle={isBn ? 'উৎস অনুযায়ী' : 'By acquisition channel'}
-                centerLabel={isBn ? 'চ্যানেল' : 'Channels'}
-                data={(() => {
-                  const map = new Map<string, number>();
-                  scopedOrders.forEach((o) => {
-                    const ch = (o.sourceChannel || o.source || o.orderSource || 'Website').trim();
-                    map.set(ch, (map.get(ch) || 0) + 1);
-                  });
-                  return Array.from(map.entries())
-                    .sort((a, b) => b[1] - a[1])
-                    .slice(0, 6)
-                    .map(([label, value], idx) => ({
-                      label,
-                      value,
-                      color: SAAS_CHART_COLORS[idx % SAAS_CHART_COLORS.length],
-                    }));
-                })()}
-              />
+                      <SaasKpiBarsCard
+                        title={isBn ? 'অর্ডার সোর্স চ্যানেল' : 'Channel Share'}
+                        subtitle={isBn ? 'উৎস অনুযায়ী অর্ডার সংখ্যা' : 'Orders by acquisition channel'}
+                        data={(() => {
+                          const map = new Map<string, number>();
+                          scopedOrders.forEach((o) => {
+                            const ch = (o.sourceChannel || o.source || o.orderSource || 'Website').trim();
+                            map.set(ch, (map.get(ch) || 0) + 1);
+                          });
+                          return Array.from(map.entries())
+                            .sort((a, b) => b[1] - a[1])
+                            .slice(0, 6)
+                            .map(([label, value], idx) => ({
+                              label,
+                              value,
+                              color: SAAS_CHART_COLORS[idx % SAAS_CHART_COLORS.length],
+                            }));
+                        })()}
+                      />
+                    </div>
 
-              <SaasLineAreaChart
-                title={isBn ? 'দৈনিক অর্ডার ও বিক্রয় গ্রাফ' : 'Daily Orders & Revenue'}
-                subtitle={isBn ? 'তারিখ ভিত্তিক' : 'Grouped by order date'}
-                primaryLabel={isBn ? 'বিক্রয় (৳)' : 'Revenue'}
-                secondaryLabel={isBn ? 'অর্ডার' : 'Orders'}
-                primaryFormat="currency"
-                secondaryFormat="number"
-                data={(() => {
-                  const byDay = new Map<string, { primary: number; secondary: number; sortKey: number }>();
-                  scopedOrders.forEach((o) => {
-                    if (!o.createdAt) return;
-                    const dt = new Date(o.createdAt);
-                    if (isNaN(dt.getTime())) return;
-                    const key = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-                    const cur = byDay.get(key) || { primary: 0, secondary: 0, sortKey: new Date(dt.toDateString()).getTime() };
-                    cur.primary += o.orderStatus !== 'Cancelled' ? (o.totalAmount || 0) : 0;
-                    cur.secondary += 1;
-                    byDay.set(key, cur);
-                  });
-                  return Array.from(byDay.entries())
-                    .sort((a, b) => a[1].sortKey - b[1].sortKey)
-                    .slice(-10)
-                    .map(([label, v]) => ({ label, primary: v.primary, secondary: v.secondary }));
-                })()}
-              />
-            </div>
-          </CollapsibleAnalyticsPanel>
+                    <div className="lg:col-span-8">
+                      <SaasLineAreaChart
+                        className="h-full"
+                        title={isBn ? 'দৈনিক অর্ডার ও বিক্রয় ট্রেন্ড' : 'Daily Orders & Revenue Trend'}
+                        subtitle={
+                          isBn
+                            ? `মোট বিক্রয়: ৳${Math.round(trend.totalRevenue).toLocaleString()} · অর্ডার: ${toBanglaDigits(trend.totalOrders)}`
+                            : `Total revenue: ৳${Math.round(trend.totalRevenue).toLocaleString()} · Orders: ${trend.totalOrders}`
+                        }
+                        scopeText={scopeNote}
+                        primaryLabel={isBn ? 'বিক্রয় (৳)' : 'Revenue'}
+                        secondaryLabel={isBn ? 'অর্ডার' : 'Orders'}
+                        yAxisLabel={isBn ? 'বিক্রয় (৳)' : 'Revenue (BDT)'}
+                        xAxisLabel={isBn ? 'তারিখ (ঢাকা সময়)' : 'Date (Dhaka)'}
+                        primaryFormat="currency"
+                        secondaryFormat="number"
+                        headerExtra={
+                          <div
+                            data-testid="orders-trend-range-selector"
+                            className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5"
+                            role="group"
+                            aria-label={isBn ? 'ট্রেন্ড সময়সীমা' : 'Trend date range'}
+                          >
+                            {([7, 30, 90] as OrderTrendRangeDays[]).map((d) => (
+                              <button
+                                key={d}
+                                type="button"
+                                onClick={() => setTrendRangeDays(d)}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                  trendRangeDays === d
+                                    ? 'bg-[#0F766E] text-white shadow-xs'
+                                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                {isBn ? `${toBanglaDigits(d)} দিন` : `${d}d`}
+                              </button>
+                            ))}
+                          </div>
+                        }
+                        data={trend.points}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+            </CollapsibleAnalyticsPanel>
+          )}
 
           {/* Quick Confirm from Pending card on Confirmed Orders page */}
           {isConfirmedOrdersSection && (() => {
@@ -4115,54 +4230,162 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 </div>
               </div>
 
-              {gapReport.missingEntries.length === 0 &&
-              gapReport.otherMissingReferencedIds.length === 0 ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-center text-xs font-bold text-emerald-800">
+              {/* Plain-language Explanation */}
+              <div className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 p-3 text-[11.5px] text-teal-950 dark:text-teal-100 leading-relaxed">
+                <p className="font-bold mb-0.5">
+                  {isBn ? 'কেন আইডি গ্যাপ তৈরি হয়?' : 'Why do Order ID gaps occur?'}
+                </p>
+                <p>
                   {isBn
+                    ? 'অর্ডার নম্বর অ্যাটমিক কাউন্টার থেকে তৈরি হয়। কোনো চেকআউট ব্যর্থ হলে, একাধিক অর্ডার একসাথে তৈরি হলে বা টেস্ট অর্ডার মুছে ফেললে মাঝে কিছু নম্বর ফাঁকা থাকতে পারে। শুধুমাত্র "অন্যত্র রেফারেন্সড" চিহ্নিত আইডিগুলো যাচাই করুন।'
+                    : 'Order IDs come from an atomic sequence counter. Aborted checkouts, failed transactions, concurrent writes, or deleted test orders naturally leave gaps. You only need to review IDs flagged as "Referenced Elsewhere".'}
+                </p>
+              </div>
+
+              {/* Filter Toggle: All Missing vs Referenced Only */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  data-testid="gap-report-filter-group"
+                  className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setGapReferencedOnly(false)}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      !gapReferencedOnly
+                        ? 'bg-[#0F766E] text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {isBn
+                      ? `সব গ্যাপ (${toBanglaDigits(gapReport.missingCount + gapReport.otherMissingReferencedIds.length)})`
+                      : `All Missing (${gapReport.missingCount + gapReport.otherMissingReferencedIds.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGapReferencedOnly(true)}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      gapReferencedOnly
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {isBn
+                      ? `শুধু রেফারেন্সড (${toBanglaDigits(gapReport.missingWithReferencesCount + gapReport.otherMissingReferencedIds.length)})`
+                      : `Referenced Only (${gapReport.missingWithReferencesCount + gapReport.otherMissingReferencedIds.length})`}
+                  </button>
+                </div>
+                <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                  {isBn
+                    ? `${toBanglaDigits(gapRanges.length)}টি রেঞ্জ`
+                    : `${gapRanges.length} range(s)`}
+                </span>
+              </div>
+
+              {gapRanges.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-800 p-4 text-center text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                  {gapReferencedOnly
+                    ? isBn
+                      ? 'কোনো রেফারেন্সড অনুপস্থিত অর্ডার আইডি পাওয়া যায়নি।'
+                      : 'No referenced missing Order IDs found.'
+                    : isBn
                     ? 'কোনো অর্ডার আইডি গ্যাপ বা অনুপস্থিত রেফারেন্স পাওয়া যায়নি।'
                     : 'No missing Order ID gaps or broken references found.'}
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-                  {[...gapReport.missingEntries, ...gapReport.otherMissingReferencedIds].map(
-                    (entry) => (
+                  {gapRanges.map((range) => {
+                    const isSingle = range.count === 1;
+                    const isExpanded = Boolean(expandedGapRangeIds[range.id]) || (isSingle && range.hasReferences);
+                    return (
                       <div
-                        key={entry.orderId}
-                        className="p-3 sm:p-3.5 bg-white dark:bg-slate-900 space-y-1.5"
+                        key={range.id}
+                        className="p-3 sm:p-3.5 bg-white dark:bg-slate-900 space-y-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-xs font-extrabold text-slate-900 dark:text-white">
-                            {entry.orderId}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${
-                              entry.hasReferences
-                                ? 'bg-amber-50 border-amber-300 text-amber-900'
-                                : 'bg-slate-100 border-slate-200 text-slate-600'
-                            }`}
-                          >
-                            {isBn ? entry.summaryBn : entry.summaryEn}
-                          </span>
-                        </div>
-                        {entry.references.length > 0 && (
-                          <ul className="space-y-1 pl-3 border-l-2 border-amber-200 text-[11px] text-slate-600 dark:text-slate-300">
-                            {entry.references.slice(0, 5).map((ref, idx) => (
-                              <li key={`${entry.orderId}-ref-${idx}`}>
-                                {isBn ? ref.detailBn : ref.detailEn}
-                              </li>
-                            ))}
-                            {entry.references.length > 5 && (
-                              <li className="text-slate-400">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="font-mono text-xs font-extrabold text-slate-900 dark:text-white">
+                              {isSingle
+                                ? range.startOrderId
+                                : `${range.startOrderId} – ${range.endOrderId}`}
+                            </span>
+                            {!isSingle && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10.5px] font-bold text-slate-700 dark:text-slate-200 tabular-nums">
                                 {isBn
-                                  ? `আরও ${toBanglaDigits(entry.references.length - 5)}টি রেফারেন্স`
-                                  : `+${entry.references.length - 5} more references`}
-                              </li>
+                                  ? `${toBanglaDigits(range.count)}টি আইডি`
+                                  : `${range.count} IDs`}
+                              </span>
                             )}
-                          </ul>
+                            {range.hasReferences ? (
+                              <span className="px-2 py-0.5 rounded-md text-[10.5px] font-bold border bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 tabular-nums">
+                                {isBn
+                                  ? `রেফারেন্সড (${toBanglaDigits(range.referencedCount)})`
+                                  : `Referenced (${range.referencedCount})`}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-slate-50 dark:bg-slate-800/70 text-slate-500 border border-slate-200 dark:border-slate-700">
+                                {isBn ? 'কোনো রেফারেন্স নেই' : 'Unreferenced'}
+                              </span>
+                            )}
+                          </div>
+
+                          {(!isSingle || range.entries[0]?.references.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedGapRangeIds((prev) => ({
+                                  ...prev,
+                                  [range.id]: !prev[range.id],
+                                }))
+                              }
+                              className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              {isExpanded
+                                ? isBn
+                                  ? 'লুকান'
+                                  : 'Hide details'
+                                : isBn
+                                ? 'বিস্তারিত দেখুন'
+                                : 'View details'}
+                            </button>
+                          )}
+                        </div>
+
+                        {isExpanded && (
+                          <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                            {range.entries.map((entry) => (
+                              <div key={entry.orderId} className="space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                                    {entry.orderId}
+                                  </span>
+                                  <span className="text-slate-500">
+                                    {isBn ? entry.summaryBn : entry.summaryEn}
+                                  </span>
+                                </div>
+                                {entry.references.length > 0 && (
+                                  <ul className="space-y-1 pl-3 border-l-2 border-amber-200 text-[11px] text-slate-600 dark:text-slate-300">
+                                    {entry.references.slice(0, 5).map((ref, idx) => (
+                                      <li key={`${entry.orderId}-ref-${idx}`}>
+                                        {isBn ? ref.detailBn : ref.detailEn}
+                                      </li>
+                                    ))}
+                                    {entry.references.length > 5 && (
+                                      <li className="text-slate-400">
+                                        {isBn
+                                          ? `আরও ${toBanglaDigits(entry.references.length - 5)}টি রেফারেন্স`
+                                          : `+${entry.references.length - 5} more references`}
+                                      </li>
+                                    )}
+                                  </ul>
+                                )}
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
-                    )
-                  )}
+                    );
+                  })}
                 </div>
               )}
             </div>

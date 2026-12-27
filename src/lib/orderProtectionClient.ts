@@ -31,12 +31,16 @@ function buildPublicHeaders(): Record<string, string> {
   return getEnvApiHeaders();
 }
 
+const ORDER_PROTECTION_PUBLIC_TIMEOUT_MS = 1500;
+
 export async function evaluateOrderProtectionOnServer(params: {
   phone: string;
   customerName?: string;
   fullAddress?: string;
   isTestOrder?: boolean;
 }): Promise<OrderProtectionEvaluation | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ORDER_PROTECTION_PUBLIC_TIMEOUT_MS);
   try {
     const deviceId = getOrCreateOrderProtectionDeviceId();
     const res = await fetch('/api/order-protection/evaluate', {
@@ -49,15 +53,22 @@ export async function evaluateOrderProtectionOnServer(params: {
         fullAddress: params.fullAddress || '',
         isTestOrder: params.isTestOrder === true,
       }),
+      signal: controller.signal,
     });
     if (!res.ok) return null;
-    const data = await res.json();
+    const contentType = res.headers?.get?.('content-type') || '';
+    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+      return null;
+    }
+    const data = await res.json().catch(() => null);
     if (data?.success && data?.evaluation) {
       return data.evaluation as OrderProtectionEvaluation;
     }
     return null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -66,6 +77,8 @@ export async function recordInvalidCheckoutAttemptOnServer(params: {
   rawPhone?: string;
   reason: 'invalid_phone' | 'invalid_address' | 'both';
 }): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ORDER_PROTECTION_PUBLIC_TIMEOUT_MS);
   try {
     const deviceId = getOrCreateOrderProtectionDeviceId();
     await fetch('/api/order-protection/record-invalid-attempt', {
@@ -77,9 +90,12 @@ export async function recordInvalidCheckoutAttemptOnServer(params: {
         deviceId,
         reason: params.reason,
       }),
+      signal: controller.signal,
     });
   } catch {
     // non-blocking
+  } finally {
+    clearTimeout(timer);
   }
 }
 

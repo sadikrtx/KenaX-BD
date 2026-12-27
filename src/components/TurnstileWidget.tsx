@@ -68,11 +68,14 @@ function loadTurnstileScript(): Promise<void> {
 export async function verifyTurnstileToken(
   token: string
 ): Promise<{ ok: boolean; bypassed?: boolean; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
   try {
     const resp = await fetch('/api/security/turnstile/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
+      signal: controller.signal,
     });
     const json = await resp.json().catch(() => ({}));
     if (resp.ok && json?.ok) {
@@ -87,6 +90,8 @@ export async function verifyTurnstileToken(
       ok: false,
       error: 'নিরাপত্তা যাচাই সার্ভারে সংযোগ ব্যর্থ হয়েছে।',
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

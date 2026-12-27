@@ -274,6 +274,7 @@ import {
   trackPixelViewContent,
   trackPixelAddToCart,
   trackPixelPurchase,
+  trackOrderConfirmPurchaseCapi,
 } from './utils/pixelTracker';
 import { getAttributionForOrder } from './utils/attribution';
 import { setActiveLandingPageContext } from './utils/trackingAnalytics';
@@ -1476,10 +1477,28 @@ export default function App() {
     }
     return [];
   });
-  const [checkoutItems, setCheckoutItems] = useState<OrderItem[]>([]);
+  const [checkoutItems, setCheckoutItems] = useState<OrderItem[]>(() => {
+    try {
+      const view = (window.location.pathname || '').toLowerCase();
+      if (view.includes('checkout')) {
+        const saved = sessionStorage.getItem('kenax_pending_checkout_items');
+        if (saved) {
+          return sanitizeCart(JSON.parse(saved));
+        }
+      }
+    } catch {}
+    return [];
+  });
   const checkoutItemsRef = useRef<OrderItem[]>([]);
   useEffect(() => {
     checkoutItemsRef.current = checkoutItems;
+    try {
+      if (checkoutItems.length > 0) {
+        sessionStorage.setItem('kenax_pending_checkout_items', JSON.stringify(checkoutItems));
+      } else {
+        sessionStorage.removeItem('kenax_pending_checkout_items');
+      }
+    } catch {}
   }, [checkoutItems]);
   const [wishlist, setWishlist] = useState<Product[]>(() => {
     const saved = localStorage.getItem('kenax_wishlist');
@@ -3841,6 +3860,9 @@ export default function App() {
     // 1. CRITICAL: Atomically increment system/orderCounter & write orders/{KB-######} FIRST.
     //    If this fails, re-throw the real Firestore error — NEVER show order success or clear cart!
     const newOrder = await createOrderTransactionallyInDB(preparedOrder, 'KB');
+    if (!newOrder || !newOrder.id || newOrder.id === 'KB-PENDING') {
+      throw new Error('অর্ডার নম্বর তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+    }
 
     // 1B. Immediately deduct ordered quantity from the exact variant's stock (single source of truth)
     if (previewDeduction && previewDeduction.updatedProducts.length > 0) {
@@ -3856,6 +3878,9 @@ export default function App() {
     // 2. Order is now durably saved in (default) Firestore — close checkout & navigate to /order-success (except Landing Page funnels which show their dedicated Thank-You screen)
     checkoutItemsRef.current = [];
     setCheckoutItems([]);
+    try {
+      sessionStorage.removeItem('kenax_pending_checkout_items');
+    } catch {}
     setIsCheckoutOpen(false);
     setJustPlacedOrder(newOrder);
     safeSetLocalStorage('kenax_last_placed_order', JSON.stringify(newOrder));
@@ -3879,20 +3904,18 @@ export default function App() {
       details: `New storefront order ${newOrder.id} by ${newOrder.customerName || newOrder.deliveryName || 'Customer'} (৳${Number(newOrder.totalAmount || 0).toLocaleString()})`,
     }).catch(() => {});
 
-    // Clean up ordered items from cart by product+variant key (preserving other variants of the same product)
+    // Clean up ordered items from cart ONLY AFTER confirmed order creation succeeds (outside setCart updater)
     const orderedKeys = new Set(
       (newOrder.items || []).map((i) => `${i.productId}_${i.variant || ''}`)
     );
-
-    setCart((prev) => {
-      const remaining = prev.filter(
-        (i) => !orderedKeys.has(`${i.productId}_${i.variant || ''}`)
-      );
-      safeSetLocalStorage('kenax_cart', JSON.stringify(remaining));
-      safeSetLocalStorage(getEnvStorageKey('kenax_cart'), JSON.stringify(remaining));
-      syncCartActivity(remaining);
-      return remaining;
-    });
+    const remainingCart = cartRef.current.filter(
+      (i) => !orderedKeys.has(`${i.productId}_${i.variant || ''}`)
+    );
+    cartRef.current = remainingCart;
+    setCart(remainingCart);
+    safeSetLocalStorage('kenax_cart', JSON.stringify(remainingCart));
+    safeSetLocalStorage(getEnvStorageKey('kenax_cart'), JSON.stringify(remainingCart));
+    syncCartActivity(remainingCart);
     setAppliedCoupon(null);
     setDiscountAmount(0);
 
@@ -3972,7 +3995,7 @@ export default function App() {
       saveCustomerToDB(updatedCust).catch((err) => console.warn('Sync customer order record:', err));
     }
 
-    // 3. Fire non-blocking post-order notifications AFTER confirmed Firestore write (dynamically imported)
+    // 3. Fire non-blocking post-order notifications & Purchase tracking AFTER confirmed Firestore write
     import('./lib/emailService')
       .then(({ triggerOrderPlacedWorkflow }) => triggerOrderPlacedWorkflow(newOrder))
       .catch((emailErr) => {
@@ -4009,18 +4032,16 @@ export default function App() {
       trackPixelPurchase(newOrder, siteSettings);
     }
 
-    // 4. Convert active cart activity to converted AFTER order write succeeds
-    try {
-      const cartActivityId = currentCustomer ? `cart-user-${currentCustomer.id}` : `cart-${visitorSessionId}`;
-      await updateCartActivityStatusInDB(cartActivityId, 'converted');
-      setCartActivities((prev) =>
-        prev.map((c) =>
-          c.id === cartActivityId ? { ...c, status: 'converted', updatedAt: new Date().toISOString() } : c
-        )
-      );
-    } catch (err) {
+    // 4. Convert active cart activity cleanly in the background (never block checkout confirmation)
+    const cartActivityId = currentCustomer ? `cart-user-${currentCustomer.id}` : `cart-${visitorSessionId}`;
+    setCartActivities((prev) =>
+      prev.map((c) =>
+        c.id === cartActivityId ? { ...c, status: 'converted', updatedAt: new Date().toISOString() } : c
+      )
+    );
+    updateCartActivityStatusInDB(cartActivityId, 'converted').catch((err) => {
       console.warn('[KenaX BD] Error updating cart activity status:', err);
-    }
+    });
 
     return newOrder;
   };
@@ -4480,6 +4501,13 @@ export default function App() {
           console.warn('[Accounting Ledger Sync Warning]:', accErr);
         });
 
+      // Dispatch Server CAPI Purchase on Order Confirm (deduplicated with exact event_id = order.id)
+      if (status === 'Confirmed' && !updatedOrder.isIncompleteOrder) {
+        trackOrderConfirmPurchaseCapi(updatedOrder, siteSettings, products).catch((capiErr) => {
+          console.warn('[Meta CAPI] Order Confirm Purchase dispatch warning:', capiErr);
+        });
+      }
+
       // If marked as Fake Order: Dispatch high-priority alert across WhatsApp, Telegram, and Email
       if (status === 'Fake Order') {
         import('./lib/fakeOrderAlertService')
@@ -4705,6 +4733,12 @@ export default function App() {
         .catch((accErr) => {
           console.warn('[Accounting New Order Sync Warning]:', accErr);
         });
+    }
+
+    if (!savedOrder.isIncompleteOrder && normalizedStatus === 'Confirmed') {
+      trackOrderConfirmPurchaseCapi(savedOrder, siteSettings, products).catch((capiErr) => {
+        console.warn('[Meta CAPI] Manual Confirmed Order Purchase dispatch warning:', capiErr);
+      });
     }
 
     import('./lib/telegramBotService')

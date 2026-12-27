@@ -111,11 +111,18 @@ export function isLoopbackOrLocalIp(ip: string): boolean {
 let cachedPublicIp: { value: string; fetchedAt: number } | null = null;
 const IP_CACHE_TTL_MS = 5 * 60 * 1000;
 
+export function getCachedCustomerPublicIp(): string {
+  if (cachedPublicIp && Date.now() - cachedPublicIp.fetchedAt < IP_CACHE_TTL_MS) {
+    return cachedPublicIp.value;
+  }
+  return '';
+}
+
 /**
  * Lightweight public IP detection (Part B1 & B4).
- * 1. Tries Express `/api/ip-management/client-ip` first (fast local/proxy headers).
+ * 1. Tries Express `/api/ip-management/client-ip` first (fast local/proxy headers, 900ms cap).
  * 2. If server returns a private/loopback IP (common in dev/proxied previews) or fails,
- *    attempts a fast public lookup via api64.ipify.org (2.2s timeout).
+ *    attempts a fast public lookup via api64.ipify.org (1000ms cap).
  * 3. NEVER throws — returns '' on any error so storefront checkout always completes smoothly.
  */
 export async function detectCustomerPublicIp(forceRefresh = false): Promise<string> {
@@ -126,48 +133,54 @@ export async function detectCustomerPublicIp(forceRefresh = false): Promise<stri
   let serverDetectedIp = '';
 
   // Step 1: Try our own server header detection first
-  try {
+  {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2000);
-    const res = await fetch('/api/ip-management/client-ip', {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      const norm = normalizeClientIp(data?.clientIp);
-      if (norm) {
-        serverDetectedIp = norm;
-        if (!isLoopbackOrLocalIp(norm)) {
+    const timer = setTimeout(() => controller.abort(), 900);
+    try {
+      const res = await fetch('/api/ip-management/client-ip', {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const norm = normalizeClientIp(data?.clientIp);
+        if (norm) {
+          serverDetectedIp = norm;
+          if (!isLoopbackOrLocalIp(norm)) {
+            cachedPublicIp = { value: norm, fetchedAt: Date.now() };
+            return norm;
+          }
+        }
+      }
+    } catch {
+      // Silent fallback
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Step 2: Lightweight public IP lookup (e.g., if running behind local proxy / localhost)
+  {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1000);
+    try {
+      const res = await fetch('https://api64.ipify.org?format=json', {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const norm = normalizeClientIp(data?.ip);
+        if (norm) {
           cachedPublicIp = { value: norm, fetchedAt: Date.now() };
           return norm;
         }
       }
+    } catch {
+      // Silent fallback — never break checkout
+    } finally {
+      clearTimeout(timer);
     }
-  } catch {
-    // Silent fallback
-  }
-
-  // Step 2: Lightweight public IP lookup (e.g., if running behind local proxy / localhost)
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2200);
-    const res = await fetch('https://api64.ipify.org?format=json', {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      const norm = normalizeClientIp(data?.ip);
-      if (norm) {
-        cachedPublicIp = { value: norm, fetchedAt: Date.now() };
-        return norm;
-      }
-    }
-  } catch {
-    // Silent fallback — never break checkout
   }
 
   // Fallback to server-detected IP if it was valid (even private in local dev), else empty string

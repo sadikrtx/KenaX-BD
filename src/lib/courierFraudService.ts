@@ -98,6 +98,11 @@ export function getCachedCourierFraud(phone: string): CourierFraudReport | null 
   return fraudCache.get(normalizedPhone)?.report || null;
 }
 
+function toNonNegativeCount(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+}
+
 /**
  * Normalizes per-courier breakdown from server payload or raw courier response objects.
  */
@@ -107,26 +112,36 @@ export function extractCourierBreakdown(data: any): CourierBreakdownItem[] {
   if (Array.isArray(data.courierBreakdown) && data.courierBreakdown.length > 0) {
     return data.courierBreakdown
       .map((item: any) => {
-        const total = Number(item.totalOrders ?? item.total_parcel ?? item.total ?? 0);
-        const delivered = Number(item.deliveredOrders ?? item.success_parcel ?? item.delivered ?? 0);
-        const cancelled = Number(item.cancelledOrders ?? item.cancelled_parcel ?? item.cancelled ?? 0);
-        const denom = total || delivered + cancelled;
+        const delivered = toNonNegativeCount(
+          item.deliveredOrders ?? item.success_parcel ?? item.delivered ?? 0
+        );
+        const returned = toNonNegativeCount(
+          item.returnedOrders ?? item.return_parcel ?? item.total_returned ?? item.returned ?? 0
+        );
+        const cancelled = toNonNegativeCount(
+          item.cancelledOrders ?? item.cancelled_parcel ?? item.total_cancelled ?? item.cancelled ?? 0
+        );
+        const reportedTotal = toNonNegativeCount(
+          item.totalOrders ?? item.total_parcel ?? item.total ?? 0
+        );
+        const denom = reportedTotal > 0 ? reportedTotal : delivered + returned + cancelled;
         const successRate =
-          typeof item.successRate === 'number'
-            ? Math.round(item.successRate)
+          typeof item.successRate === 'number' && Number.isFinite(item.successRate)
+            ? Math.max(0, Math.min(100, Math.round(item.successRate)))
             : denom > 0
               ? Math.round((delivered / denom) * 100)
               : 0;
         const cancelledRate =
-          typeof item.cancelledRate === 'number'
-            ? Math.round(item.cancelledRate)
+          typeof item.cancelledRate === 'number' && Number.isFinite(item.cancelledRate)
+            ? Math.max(0, Math.min(100, Math.round(item.cancelledRate)))
             : denom > 0
-              ? Math.round((cancelled / denom) * 100)
+              ? Math.round(((cancelled + returned) / denom) * 100)
               : 0;
         return {
           courier: String(item.courier || item.name || 'Courier'),
           totalOrders: denom,
           deliveredOrders: delivered,
+          returnedOrders: returned,
           cancelledOrders: cancelled,
           successRate,
           cancelledRate,
@@ -156,23 +171,27 @@ export function extractCourierBreakdown(data: any): CourierBreakdownItem[] {
     for (const [key, label] of knownCouriers) {
       const entry = nestedMap[key] || nestedMap[label];
       if (!entry || typeof entry !== 'object') continue;
-      const delivered = Number(
+      const delivered = toNonNegativeCount(
         entry.success_parcel ?? entry.total_delivered ?? entry.delivered ?? entry.deliveredOrders ?? 0
       );
-      const cancelled = Number(
-        entry.cancelled_parcel ?? entry.total_cancelled ?? entry.cancelled ?? entry.returned ?? entry.cancelledOrders ?? 0
+      const returned = toNonNegativeCount(
+        entry.return_parcel ?? entry.total_returned ?? entry.returned ?? entry.returnedOrders ?? 0
       );
-      const total = Number(
-        entry.total_parcel ?? entry.total_parcels ?? entry.total ?? entry.totalOrders ?? delivered + cancelled
+      const cancelled = toNonNegativeCount(
+        entry.cancelled_parcel ?? entry.total_cancelled ?? entry.cancelled ?? entry.cancelledOrders ?? 0
+      );
+      const total = toNonNegativeCount(
+        entry.total_parcel ?? entry.total_parcels ?? entry.total ?? entry.totalOrders ?? delivered + returned + cancelled
       );
       if (total <= 0) continue;
       items.push({
         courier: label,
         totalOrders: total,
         deliveredOrders: delivered,
+        returnedOrders: returned,
         cancelledOrders: cancelled,
         successRate: Math.round((delivered / total) * 100),
-        cancelledRate: Math.round((cancelled / total) * 100),
+        cancelledRate: Math.round(((cancelled + returned) / total) * 100),
       });
     }
   }
@@ -183,15 +202,17 @@ export function extractCourierBreakdown(data: any): CourierBreakdownItem[] {
 export async function checkCourierFraud(
   phone: string,
   options?: {
-    apiKey?: string;
-    secretKey?: string;
     courier?: 'steadfast' | 'pathao' | 'auto';
     forceFresh?: boolean;
     throwOnError?: boolean;
   }
 ): Promise<CourierFraudReport> {
   const normalizedPhone = normalizePhoneForCourier(phone);
-  if (!normalizedPhone || normalizedPhone.length < 10) {
+  if (!normalizedPhone || !/^01[3-9]\d{8}$/.test(normalizedPhone)) {
+    const errMsg = 'Valid 11-digit BD mobile number is required (01XXXXXXXXX).';
+    if (options?.throwOnError) {
+      throw new Error(errMsg);
+    }
     return {
       phone: normalizedPhone || phone,
       totalOrders: 0,
@@ -199,14 +220,16 @@ export async function checkCourierFraud(
       cancelledOrders: 0,
       returnedOrders: 0,
       successRate: 0,
+      returnedRate: 0,
       cancelledRate: 0,
       riskLevel: 'unknown',
-      riskReason: 'সঠিক ১১-ডিজিটের মোবাইল নম্বর প্রয়োজন',
-      checkedAt: new Date().toISOString(),
+      riskReason: errMsg,
+      checkedAt: '',
+      checkFailed: true,
     };
   }
 
-  // Return session-cached performance immediately unless forceFresh is requested
+  // Return session-cached result immediately unless forceFresh is requested
   if (!options?.forceFresh) {
     const cached = fraudCache.get(normalizedPhone);
     if (cached) {
@@ -219,58 +242,141 @@ export async function checkCourierFraud(
   }
 
   const fetchPromise = (async (): Promise<CourierFraudReport> => {
+    let lastHttpStatus: number | undefined;
     try {
+      const requestBody: Record<string, string> = { phone: normalizedPhone };
+      if (options?.courier && options.courier !== 'auto') {
+        requestBody.courier = options.courier;
+      }
+
       const res = await fetch(buildBackendApiUrl('/api/admin/courier/fraud-check'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: normalizedPhone,
-          courier: options?.courier || 'auto',
-        }),
-        signal: AbortSignal.timeout(8000),
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(15000),
       });
+      lastHttpStatus = res.status;
 
       const ct = String(res.headers.get('content-type') || '').toLowerCase();
       if (!ct.includes('application/json')) {
-        throw new Error(`API রাউটটি JSON পাঠায়নি (HTTP ${res.status})`);
+        throw new Error(`Worker did not return JSON (HTTP ${res.status})`);
       }
 
       const data = await res.json();
       if (!res.ok || !data || typeof data !== 'object' || data.success === false || data.ok === false) {
-        throw new Error(data?.message || data?.error || `Steadfast যাচাই ব্যর্থ (HTTP ${res.status})`);
+        const rawErr = String(data?.message || data?.error || 'Steadfast fraud check failed').trim();
+        const errWithStatus = rawErr.includes('HTTP ')
+          ? rawErr
+          : `${rawErr} (HTTP ${res.status})`;
+        const err = new Error(errWithStatus) as Error & { httpStatus?: number };
+        err.httpStatus = res.status;
+        throw err;
       }
-      const totalOrders = Number(data.totalOrders ?? 0);
-      const deliveredOrders = Number(data.deliveredOrders ?? 0);
-      const cancelledOrders = Number(data.cancelledOrders ?? data.returnedOrders ?? 0);
+
+      const raw = data.rawDetails && typeof data.rawDetails === 'object' ? data.rawDetails : {};
+      const deliveredOrders = toNonNegativeCount(
+        data.deliveredOrders ??
+          data.delivered ??
+          data.total_delivered ??
+          raw.total_delivered ??
+          raw.Total_delivered ??
+          raw.delivered ??
+          0
+      );
+      const returnedOrders = toNonNegativeCount(
+        data.returnedOrders ??
+          data.returned ??
+          data.total_returned ??
+          raw.total_returned ??
+          raw.Total_returned ??
+          raw.returned ??
+          0
+      );
+      const cancelledOrders = toNonNegativeCount(
+        data.cancelledOrders ??
+          data.cancelled ??
+          data.total_cancelled ??
+          raw.total_cancelled ??
+          raw.Total_cancelled ??
+          raw.cancelled ??
+          0
+      );
+      const reportedTotal = toNonNegativeCount(
+        data.totalOrders ??
+          data.total ??
+          data.total_parcels ??
+          data.Total_parcels ??
+          raw.Total_parcels ??
+          raw.total_parcels ??
+          0
+      );
+      const totalOrders =
+        reportedTotal > 0 ? Math.max(reportedTotal, deliveredOrders + returnedOrders + cancelledOrders) : deliveredOrders + returnedOrders + cancelledOrders;
+
+      const rawRate =
+        typeof data.successRate === 'number' && Number.isFinite(data.successRate)
+          ? data.successRate
+          : typeof data.success_rate === 'number' && Number.isFinite(data.success_rate)
+            ? data.success_rate
+            : typeof data.delivery_rate === 'number' && Number.isFinite(data.delivery_rate)
+              ? data.delivery_rate
+              : null;
       const successRate =
-        typeof data.successRate === 'number'
-          ? Math.max(0, Math.min(100, Math.round(data.successRate)))
+        rawRate !== null
+          ? Math.max(0, Math.min(100, Math.round(rawRate)))
           : totalOrders > 0
             ? Math.round((deliveredOrders / totalOrders) * 100)
             : 0;
+      const returnedRate =
+        typeof data.returnedRate === 'number' && Number.isFinite(data.returnedRate)
+          ? Math.max(0, Math.min(100, Math.round(data.returnedRate)))
+          : totalOrders > 0
+            ? Math.round((returnedOrders / totalOrders) * 100)
+            : 0;
       const cancelledRate =
-        typeof data.cancelledRate === 'number'
+        typeof data.cancelledRate === 'number' && Number.isFinite(data.cancelledRate)
           ? Math.max(0, Math.min(100, Math.round(data.cancelledRate)))
           : totalOrders > 0
             ? Math.round((cancelledOrders / totalOrders) * 100)
             : 0;
 
       const breakdown = extractCourierBreakdown(data);
+      const courierSource =
+        typeof data.courierSource === 'string' && data.courierSource.trim()
+          ? data.courierSource.trim()
+          : 'Steadfast API';
 
       const report: CourierFraudReport = {
         phone: normalizedPhone,
         totalOrders,
         deliveredOrders,
+        returnedOrders,
         cancelledOrders,
-        returnedOrders: Number(data.returnedOrders ?? cancelledOrders),
         successRate,
+        returnedRate,
         cancelledRate,
-        riskLevel: data.riskLevel || 'unknown',
+        riskLevel:
+          data.riskLevel === 'safe' ||
+          data.riskLevel === 'moderate' ||
+          data.riskLevel === 'high_risk' ||
+          data.riskLevel === 'unknown'
+            ? data.riskLevel
+            : totalOrders === 0
+              ? 'unknown'
+              : successRate >= 80
+                ? 'safe'
+                : successRate >= 60
+                  ? 'moderate'
+                  : 'high_risk',
         riskReason: data.riskReason || data.message,
-        courierSource: data.courierSource || 'Steadfast BD Network',
+        courierSource,
         courierBreakdown: breakdown.length > 0 ? breakdown : undefined,
-        checkedAt: new Date().toISOString(),
+        checkedAt:
+          typeof data.checkedAt === 'string' && data.checkedAt.trim()
+            ? data.checkedAt
+            : new Date().toISOString(),
         checkFailed: false,
+        httpStatus: res.status,
         rawDetails: data.rawDetails,
       };
 
@@ -284,8 +390,8 @@ export async function checkCourierFraud(
       if (options?.throwOnError) {
         throw err;
       }
-      const errMsg = String(err?.message || '').trim();
-      // Do NOT fabricate a checkedAt timestamp or cache a failed check as completed.
+      const errMsg = String(err?.message || '').trim() || 'Failed to reach Steadfast fraud-check Worker.';
+      // Never cache failures or fabricate checkedAt/delivery counts.
       const fallbackReport: CourierFraudReport = {
         phone: normalizedPhone,
         totalOrders: 0,
@@ -293,11 +399,13 @@ export async function checkCourierFraud(
         cancelledOrders: 0,
         returnedOrders: 0,
         successRate: 0,
+        returnedRate: 0,
         cancelledRate: 0,
         riskLevel: 'unknown',
-        riskReason: errMsg || 'কুরিয়ার সার্ভার থেকে এই মুহূর্তে যাচাই করা যায়নি।',
+        riskReason: errMsg,
         checkedAt: '',
         checkFailed: true,
+        httpStatus: typeof err?.httpStatus === 'number' ? err.httpStatus : lastHttpStatus,
       };
       return fallbackReport;
     } finally {

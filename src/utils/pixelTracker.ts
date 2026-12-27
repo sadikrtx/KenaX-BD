@@ -373,45 +373,95 @@ function addEventLog(log: TrackedEventLog) {
   notifyListeners(entry);
 }
 
+export interface ServerCapiDispatchResult {
+  success: boolean;
+  skipped?: boolean;
+  deduped?: boolean;
+  httpStatus?: number;
+  message?: string;
+}
+
 function updateEventLogCapiStatus(
   logId: string,
   eventId: string,
-  capiResult: { success: boolean; skipped?: boolean; message?: string }
+  capiResult: ServerCapiDispatchResult,
+  fallbackLog?: Omit<TrackedEventLog, 'capiStatus'>
 ): void {
   syncEventLogsFromStorage();
   const nextCapiStatus: TrackedEventLog['capiStatus'] = capiResult.success
     ? 'sent'
-    : capiResult.skipped
+    : capiResult.skipped && (!capiResult.httpStatus || capiResult.httpStatus < 400)
       ? 'skipped'
       : 'failed';
   let updatedEntry: TrackedEventLog | undefined;
   eventLogs = eventLogs.map((entry) => {
     const matches =
-      entry.id === logId ||
+      (Boolean(logId) && entry.id === logId) ||
       (Boolean(eventId) && entry.eventId === eventId && entry.platform === 'meta');
     if (!matches) return entry;
     const nextChannel = capiResult.success
       ? entry.channel.includes('TEST')
-        ? 'Meta Pixel + CAPI (TEST)'
+        ? entry.channel.includes('CAPI')
+          ? entry.channel
+          : 'Meta Pixel + CAPI (TEST)'
         : entry.channel.includes('CAPI')
           ? entry.channel
           : `${entry.channel} + CAPI`
       : entry.channel;
+    const nextPayload: Record<string, any> = {
+      ...(entry.payload || {}),
+      ...(capiResult.message ? { capiMessage: capiResult.message } : {}),
+      ...(capiResult.httpStatus ? { capiHttpStatus: capiResult.httpStatus } : {}),
+    };
+    if (capiResult.success) {
+      delete nextPayload.capiError;
+    } else if (capiResult.message) {
+      nextPayload.capiError = capiResult.message;
+    }
+    const nextStatus: TrackedEventLog['status'] =
+      capiResult.success && entry.payload?.capiOnly ? 'sent' : entry.status;
+    const nextErrorMessage = capiResult.success
+      ? entry.payload?.capiOnly
+        ? undefined
+        : entry.errorMessage
+      : capiResult.message || entry.errorMessage;
     updatedEntry = {
       ...entry,
       channel: nextChannel,
+      status: nextStatus,
       capiStatus: nextCapiStatus,
-      ...(capiResult.message
-        ? {
-            payload: {
-              ...(entry.payload || {}),
-              capiMessage: capiResult.message,
-            },
-          }
-        : {}),
+      payload: nextPayload,
+      ...(nextErrorMessage ? { errorMessage: nextErrorMessage } : { errorMessage: undefined }),
     };
     return updatedEntry;
   });
+
+  if (!updatedEntry && fallbackLog) {
+    const { isTest } = resolveMetaEnvironment();
+    const created: TrackedEventLog = {
+      ...fallbackLog,
+      channel:
+        fallbackLog.channel ||
+        (isTest ? 'Meta Server CAPI (TEST)' : 'Meta Server CAPI'),
+      timestamp: fallbackLog.timestamp || new Date().toISOString(),
+      status: capiResult.success ? 'sent' : 'failed',
+      capiStatus: nextCapiStatus,
+      deduplicated: true,
+      payload: {
+        ...(fallbackLog.payload || {}),
+        capiOnly: true,
+        ...(capiResult.message ? { capiMessage: capiResult.message } : {}),
+        ...(!capiResult.success && capiResult.message ? { capiError: capiResult.message } : {}),
+        ...(capiResult.httpStatus ? { capiHttpStatus: capiResult.httpStatus } : {}),
+      },
+      ...(!capiResult.success && capiResult.message
+        ? { errorMessage: capiResult.message }
+        : {}),
+    };
+    eventLogs = [created, ...eventLogs.slice(0, 119)];
+    updatedEntry = created;
+  }
+
   if (updatedEntry) {
     notifyListeners(updatedEntry);
   }
@@ -1168,9 +1218,13 @@ async function dispatchServerCAPI(
     city?: string;
     externalId?: string;
   } = {},
-  settings?: SiteSettings | null
-): Promise<{ success: boolean; skipped?: boolean; message?: string }> {
-  if (shouldSuppressAdminStaffMetaTraffic(settings?.advertiserSettings)) {
+  settings?: SiteSettings | null,
+  options?: {
+    forcePurchaseSend?: boolean;
+    bypassAdminSuppression?: boolean;
+  }
+): Promise<ServerCapiDispatchResult> {
+  if (!options?.bypassAdminSuppression && shouldSuppressAdminStaffMetaTraffic(settings?.advertiserSettings)) {
     return {
       success: false,
       skipped: true,
@@ -1178,8 +1232,8 @@ async function dispatchServerCAPI(
     };
   }
 
-  // Respect explicit Server CAPI toggle (OFF blocks server-side send)
-  if (settings?.advertiserSettings?.meta?.capiEnabled === false) {
+  // Respect explicit Server CAPI toggle for funnel events (Purchase order create/confirm still dispatches to Worker)
+  if (!options?.forcePurchaseSend && settings?.advertiserSettings?.meta?.capiEnabled === false) {
     return {
       success: false,
       skipped: true,
@@ -1190,8 +1244,8 @@ async function dispatchServerCAPI(
   const { isTest, env } = resolveMetaEnvironment();
   const testEventCode = resolveEffectiveMetaTestCode(settings?.advertiserSettings);
 
-  // Protect production dataset quality: on TEST hostnames, only send CAPI when test_event_code is explicitly set
-  if (isTest && !testEventCode) {
+  // Protect production dataset quality for browsing events; Purchase always dispatches to Worker
+  if (!options?.forcePurchaseSend && isTest && !testEventCode) {
     return {
       success: false,
       skipped: true,
@@ -1260,7 +1314,8 @@ async function dispatchServerCAPI(
       isTestEnv: isTest,
     };
 
-    const response = await fetch(buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-event', env), {
+    const endpointUrl = buildBackendApiUrl('/api/admin/integrations/meta_ads/capi-event', env);
+    const response = await fetch(endpointUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1269,18 +1324,58 @@ async function dispatchServerCAPI(
     });
 
     const resJson = await parseTrackingJsonSafe(response);
+    let fallbackText = '';
+    if (!resJson && typeof (response as any).text === 'function') {
+      fallbackText = await (response as any)
+        .text()
+        .then((t: string) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 140))
+        .catch(() => '');
+    }
+
     const ok = Boolean(response.ok && resJson && resJson.ok === true);
+    const message =
+      resJson?.message ||
+      resJson?.error ||
+      (ok
+        ? 'CAPI delivered'
+        : fallbackText
+          ? `HTTP ${response.status} — ${fallbackText}`
+          : `HTTP ${response.status || 0} — CAPI endpoint unavailable`);
+
+    if (ok) {
+      console.info('[Meta CAPI] Delivered:', {
+        eventName,
+        eventId,
+        env,
+        httpStatus: response.status,
+        deduped: Boolean(resJson?.deduped),
+        message,
+      });
+    } else {
+      console.warn('[Meta CAPI] Failed/Skipped:', {
+        eventName,
+        eventId,
+        env,
+        httpStatus: response.status,
+        skipped: Boolean(resJson?.skipped),
+        error: resJson?.error,
+        message,
+      });
+    }
+
     return {
       success: ok,
       skipped: !ok && Boolean(resJson?.skipped),
-      message:
-        resJson?.message ||
-        (ok ? 'CAPI delivered' : 'CAPI endpoint unavailable'),
+      deduped: Boolean(resJson?.deduped),
+      httpStatus: response.status,
+      message,
     };
   } catch (err: any) {
+    const msg = err?.message || 'CAPI server connection error';
+    console.error('[Meta CAPI] Request error:', { eventName, eventId, env, error: msg });
     return {
       success: false,
-      message: err?.message || 'CAPI server connection error',
+      message: msg,
     };
   }
 }
@@ -1521,6 +1616,100 @@ export async function trackPixelPageView(
   if (pendingMetaCapiPromise) {
     await pendingMetaCapiPromise;
   }
+}
+
+/**
+ * Dispatch Server CAPI Purchase on Order Confirm (or confirmed manual order)
+ * Never fires Browser fbq from Admin; shares exact event_id = order.id for Worker & Meta deduplication.
+ */
+export async function trackOrderConfirmPurchaseCapi(
+  order: Order,
+  settings?: SiteSettings | null,
+  productsCatalog?: Product[]
+): Promise<ServerCapiDispatchResult> {
+  if (!order || !order.id) {
+    return { success: false, skipped: true, message: 'Order ID missing' };
+  }
+  const orderId = String(order.id).trim();
+  if (!orderId || order.isIncompleteOrder) {
+    return { success: false, skipped: true, message: 'Invalid or incomplete order' };
+  }
+
+  const normalizedStatus = String(order.orderStatus || order.status || '').trim().toLowerCase();
+  if (order.isFakeOrder === true || CANCELLED_OR_FAKE_STATUSES.has(normalizedStatus)) {
+    return { success: false, skipped: true, message: 'Fake or cancelled order excluded' };
+  }
+
+  const totalAmount = Number(order.totalAmount ?? order.subtotal ?? 0);
+  if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    return { success: false, skipped: true, message: 'Order amount must be > 0' };
+  }
+
+  const adv = settings?.advertiserSettings;
+  if (adv?.meta?.enabled === false || adv?.meta?.pixelId === '' || adv?.meta?.events?.purchase === false) {
+    return { success: false, skipped: true, message: 'Meta Purchase tracking disabled in settings' };
+  }
+
+  if (Array.isArray(productsCatalog) && productsCatalog.length > 0) {
+    registerCatalogProductSkus(productsCatalog);
+  }
+
+  const contentIds = (order.items || []).map((i) => resolveCatalogContentId(i));
+  const contents = (order.items || []).map((i) => ({
+    id: resolveCatalogContentId(i),
+    quantity: Math.max(1, Number(i.quantity) || 1),
+    item_price: Number(i.price) || 0,
+  }));
+  const numItems = (order.items || []).reduce((acc, curr) => acc + (curr.quantity || 1), 0);
+  const contentNames = (order.items || []).map((i) => i.productName || i.name).join(', ');
+  const nowIso = new Date().toISOString();
+
+  const metaPayload = {
+    content_name: contentNames || 'Order Items',
+    content_ids: contentIds,
+    contents,
+    content_type: 'product',
+    value: totalAmount,
+    currency: 'BDT',
+    num_items: numItems,
+    order_id: orderId,
+  };
+
+  const userData = {
+    phone: order.customerMobile || order.deliveryMobile || order.phone,
+    email: order.customerEmail,
+    name: order.customerName || order.deliveryName,
+    city: order.district || order.division,
+  };
+
+  const { isTest } = resolveMetaEnvironment();
+  const testEventCode = resolveEffectiveMetaTestCode(adv);
+  const fallbackLog: Omit<TrackedEventLog, 'capiStatus'> = {
+    id: `ev-meta-capi-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    eventName: 'Purchase',
+    platform: 'meta',
+    channel: isTest ? 'Meta Server CAPI (TEST)' : 'Meta Server CAPI',
+    timestamp: nowIso,
+    payload: {
+      ...metaPayload,
+      customerPhone: userData.phone ? `${userData.phone.slice(0, 5)}***` : 'N/A',
+      customerName: userData.name,
+      orderId,
+      env: isTest ? 'test' : 'production',
+      capiOnly: true,
+      ...(testEventCode ? { test_event_code: testEventCode } : {}),
+    },
+    status: 'sent',
+    eventId: orderId,
+    deduplicated: true,
+  };
+
+  const capiRes = await dispatchServerCAPI('Purchase', orderId, metaPayload, userData, settings, {
+    forcePurchaseSend: true,
+    bypassAdminSuppression: true,
+  });
+  updateEventLogCapiStatus('', orderId, capiRes, fallbackLog);
+  return capiRes;
 }
 
 /**
@@ -2188,9 +2377,16 @@ export async function trackPixelPurchase(
       ...(fbqRes.errorMessage ? { errorMessage: fbqRes.errorMessage } : {}),
     });
 
-    pendingMetaCapiPromise = dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings)
+    pendingMetaCapiPromise = dispatchServerCAPI('Purchase', eventId, metaPayload, userData, settings, {
+      forcePurchaseSend: true,
+    })
       .then((res) => updateEventLogCapiStatus(logId, eventId, res))
-      .catch(() => updateEventLogCapiStatus(logId, eventId, { success: false }));
+      .catch((err) =>
+        updateEventLogCapiStatus(logId, eventId, {
+          success: false,
+          message: err?.message || 'CAPI request failed',
+        })
+      );
 
     recordAnalyticsEvent({
       eventId,

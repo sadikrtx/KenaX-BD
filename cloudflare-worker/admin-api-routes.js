@@ -1126,35 +1126,84 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
   ) {
     const parsed = await safeReadJson(request);
     if (!parsed.ok) {
-      return jsonResponse({ success: false, ok: false, error: 'invalid_json' }, 400, request);
-    }
-    const cleanPhone = normalizeBdPhone(parsed.data && parsed.data.phone);
-    if (!cleanPhone || cleanPhone.length < 10) {
       return jsonResponse(
-        { success: false, ok: false, error: 'invalid_phone', message: 'সঠিক মোবাইল নম্বর দিন (কমপক্ষে ১০ ডিজিট)।' },
+        { success: false, ok: false, error: 'invalid_json', message: 'Invalid JSON request body.' },
         400,
         request
       );
     }
-    const apiKey = String((parsed.data && parsed.data.apiKey) || (env && env.STEADFAST_API_KEY) || '').trim();
-    const secretKey = String((parsed.data && parsed.data.secretKey) || (env && env.STEADFAST_SECRET_KEY) || '').trim();
-    if (!apiKey || !secretKey) {
+    const cleanPhone = normalizeBdPhone(parsed.data && parsed.data.phone);
+    if (!cleanPhone || !/^01[3-9]\d{8}$/.test(cleanPhone)) {
+      return jsonResponse(
+        {
+          success: false,
+          ok: false,
+          error: 'invalid_phone',
+          message: 'Valid 11-digit BD mobile number is required (01XXXXXXXXX).',
+        },
+        400,
+        request
+      );
+    }
+
+    // Strictly server-side keys only — NEVER accept apiKey/secretKey from client request body.
+    let apiKey = String((env && env.STEADFAST_API_KEY) || '').trim();
+    let secretKey = String((env && env.STEADFAST_SECRET_KEY) || '').trim();
+
+    if ((!apiKey || !secretKey) && env && env.INTEGRATIONS_KV && env.INTEGRATIONS_ENCRYPTION_KEY) {
+      try {
+        const encBlob =
+          (await env.INTEGRATIONS_KV.get(`${kvPrefix}steadfast_secret`).catch(() => null)) ||
+          (targetEnv === 'test'
+            ? await env.INTEGRATIONS_KV.get('steadfast_secret').catch(() => null)
+            : null);
+        if (encBlob) {
+          const decrypted = await decryptSecret(encBlob, env.INTEGRATIONS_ENCRYPTION_KEY);
+          const kvCreds = decrypted ? JSON.parse(decrypted) : null;
+          if (!apiKey && kvCreds && kvCreds.apiKey) apiKey = String(kvCreds.apiKey).trim();
+          if (!secretKey && kvCreds && kvCreds.secretKey) secretKey = String(kvCreds.secretKey).trim();
+        }
+      } catch {
+        // Leave missing so we respond with honest 503 below
+      }
+    }
+
+    const isPlaceholderKey = (val) => {
+      const clean = String(val || '').trim().toLowerCase();
+      return (
+        clean.length < 5 ||
+        clean === 'your_api_key' ||
+        clean === 'your_secret_key' ||
+        clean.includes('placeholder')
+      );
+    };
+
+    if (isPlaceholderKey(apiKey) || isPlaceholderKey(secretKey)) {
       return jsonResponse(
         {
           success: false,
           ok: false,
           error: 'steadfast_keys_not_configured',
-          message: 'Steadfast API Key / Secret Key কনফিগার করা নেই।',
+          message: 'Steadfast credentials are not configured on the Worker server.',
         },
         503,
         request
       );
     }
 
+    const toNonNegInt = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    };
+
     const endpoints = [
       `https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
       `https://portal.steadfast.com.bd/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
     ];
+
+    let lastStatus = 502;
+    let lastError = 'Steadfast upstream request failed.';
+
     for (const endpoint of endpoints) {
       try {
         const sfRes = await fetchImpl(endpoint, {
@@ -1162,62 +1211,227 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
           headers: { 'Api-Key': apiKey, 'Secret-Key': secretKey, Accept: 'application/json' },
         });
         if (sfRes.ok) {
-          const rawJson = await sfRes.json().catch(() => ({}));
-          const sfData = rawJson && rawJson.data ? { ...rawJson, ...rawJson.data } : rawJson || {};
-          const delivered = Number(sfData.total_delivered ?? sfData.delivered ?? 0);
-          const cancelled = Number(sfData.total_cancelled ?? sfData.total_returned ?? sfData.cancelled ?? 0);
-          const total = Number(sfData.Total_parcels ?? sfData.total_parcels ?? delivered + cancelled);
-          const rate = total > 0 ? Math.round((delivered / total) * 100) : 0;
+          const rawJson = await sfRes.json().catch(() => null);
+          if (!rawJson || typeof rawJson !== 'object') {
+            lastStatus = 502;
+            lastError = 'Steadfast returned an invalid JSON payload.';
+            continue;
+          }
+          const sfData =
+            rawJson.data && typeof rawJson.data === 'object'
+              ? { ...rawJson, ...rawJson.data }
+              : rawJson;
+
+          const delivered = toNonNegInt(
+            sfData.total_delivered ??
+              sfData.Total_delivered ??
+              sfData.delivered ??
+              sfData.delivered_orders ??
+              sfData.success_parcel ??
+              0
+          );
+          const hasReturnedField =
+            sfData.total_returned !== undefined ||
+            sfData.Total_returned !== undefined ||
+            sfData.returned !== undefined ||
+            sfData.returned_orders !== undefined ||
+            sfData.return_parcel !== undefined;
+          const hasCancelledField =
+            sfData.total_cancelled !== undefined ||
+            sfData.Total_cancelled !== undefined ||
+            sfData.cancelled !== undefined ||
+            sfData.cancelled_orders !== undefined ||
+            sfData.cancelled_parcel !== undefined;
+
+          const returned = hasReturnedField
+            ? toNonNegInt(
+                sfData.total_returned ??
+                  sfData.Total_returned ??
+                  sfData.returned ??
+                  sfData.returned_orders ??
+                  sfData.return_parcel ??
+                  0
+              )
+            : 0;
+          const cancelled = hasCancelledField
+            ? toNonNegInt(
+                sfData.total_cancelled ??
+                  sfData.Total_cancelled ??
+                  sfData.cancelled ??
+                  sfData.cancelled_orders ??
+                  sfData.cancelled_parcel ??
+                  0
+              )
+            : 0;
+
+          const reportedTotal = toNonNegInt(
+            sfData.Total_parcels ??
+              sfData.total_parcels ??
+              sfData.total_orders ??
+              sfData.totalOrders ??
+              sfData.total ??
+              0
+          );
+          const sumParts = delivered + returned + cancelled;
+          const total = reportedTotal > 0 ? Math.max(reportedTotal, sumParts) : sumParts;
+
+          const rawRate =
+            typeof sfData.delivery_rate === 'number'
+              ? sfData.delivery_rate
+              : typeof sfData.delivery_ratio === 'number'
+                ? sfData.delivery_ratio
+                : typeof sfData.success_rate === 'number'
+                  ? sfData.success_rate
+                  : null;
+          const successRate =
+            rawRate !== null && Number.isFinite(rawRate)
+              ? Math.max(0, Math.min(100, Math.round(rawRate)))
+              : total > 0
+                ? Math.max(0, Math.min(100, Math.round((delivered / total) * 100)))
+                : 0;
+          const returnedRate =
+            total > 0 ? Math.max(0, Math.min(100, Math.round((returned / total) * 100))) : 0;
+          const cancelledRate =
+            total > 0 ? Math.max(0, Math.min(100, Math.round((cancelled / total) * 100))) : 0;
+
+          const nestedCouriers = sfData.courierData || sfData.couriers || sfData.breakdown || sfData;
+          const knownCourierPairs = [
+            ['steadfast', 'Steadfast'],
+            ['pathao', 'Pathao'],
+            ['redx', 'RedX'],
+            ['paperfly', 'Paperfly'],
+            ['parceldex', 'Parceldex'],
+            ['ecourier', 'eCourier'],
+            ['carrybee', 'Carrybee'],
+          ];
+          const courierBreakdown = [];
+          if (nestedCouriers && typeof nestedCouriers === 'object') {
+            for (const [k, label] of knownCourierPairs) {
+              const entry = nestedCouriers[k] || nestedCouriers[label];
+              if (!entry || typeof entry !== 'object') continue;
+              const del = toNonNegInt(
+                entry.success_parcel ?? entry.total_delivered ?? entry.delivered ?? 0
+              );
+              const ret = toNonNegInt(
+                entry.return_parcel ?? entry.total_returned ?? entry.returned ?? 0
+              );
+              const can = toNonNegInt(
+                entry.cancelled_parcel ?? entry.total_cancelled ?? entry.cancelled ?? 0
+              );
+              const entryTot = toNonNegInt(
+                entry.total_parcel ?? entry.total_parcels ?? entry.total ?? del + ret + can
+              );
+              if (entryTot <= 0) continue;
+              courierBreakdown.push({
+                courier: label,
+                totalOrders: entryTot,
+                deliveredOrders: del,
+                returnedOrders: ret,
+                cancelledOrders: can,
+                successRate: Math.round((del / entryTot) * 100),
+                cancelledRate: Math.round(((can + ret) / entryTot) * 100),
+              });
+            }
+          }
+
           return jsonResponse(
             {
               success: true,
+              ok: true,
               phone: cleanPhone,
               totalOrders: total,
               deliveredOrders: delivered,
+              returnedOrders: returned,
               cancelledOrders: cancelled,
-              returnedOrders: cancelled,
-              successRate: rate,
-              cancelledRate: total > 0 ? Math.round((cancelled / total) * 100) : 0,
-              riskLevel: total === 0 ? 'unknown' : rate >= 80 ? 'safe' : rate >= 60 ? 'moderate' : 'high_risk',
+              successRate,
+              returnedRate,
+              cancelledRate,
+              riskLevel:
+                total === 0
+                  ? 'unknown'
+                  : successRate >= 80
+                    ? 'safe'
+                    : successRate >= 60
+                      ? 'moderate'
+                      : 'high_risk',
               courierSource: 'Steadfast Live Courier API',
+              courierBreakdown,
+              checkedAt: new Date().toISOString(),
+              rawDetails: sfData,
             },
             200,
             request
           );
         }
+
         if (sfRes.status === 401 || sfRes.status === 403) {
           return jsonResponse(
-            { success: false, ok: false, error: 'steadfast_auth_failed', message: 'Steadfast API Key বা Secret Key সঠিক নয়।' },
+            {
+              success: false,
+              ok: false,
+              error: 'steadfast_auth_failed',
+              message: `Steadfast authentication rejected (HTTP ${sfRes.status}). Check Worker API credentials.`,
+            },
             sfRes.status,
             request
           );
         }
+
         if (sfRes.status === 404) {
           return jsonResponse(
             {
               success: true,
+              ok: true,
               phone: cleanPhone,
               totalOrders: 0,
               deliveredOrders: 0,
-              cancelledOrders: 0,
               returnedOrders: 0,
+              cancelledOrders: 0,
               successRate: 0,
+              returnedRate: 0,
               cancelledRate: 0,
               riskLevel: 'unknown',
               courierSource: 'Steadfast Live Courier API',
+              courierBreakdown: [],
+              checkedAt: new Date().toISOString(),
             },
             200,
             request
           );
         }
-      } catch {
-        // try fallback gateway
+
+        const errText = await sfRes.text().catch(() => '');
+        let upstreamMsg = `HTTP ${sfRes.status}`;
+        if (errText) {
+          try {
+            const errJson = JSON.parse(errText);
+            upstreamMsg = String(errJson.message || errJson.error || upstreamMsg);
+          } catch {
+            upstreamMsg = errText.slice(0, 160);
+          }
+        }
+        lastStatus = sfRes.status === 429 ? 429 : 502;
+        lastError = redactSecret(
+          redactSecret(upstreamMsg, apiKey),
+          secretKey
+        );
+      } catch (err) {
+        lastStatus = 502;
+        lastError = redactSecret(
+          redactSecret((err && err.message) || 'Network error reaching Steadfast API.', apiKey),
+          secretKey
+        );
       }
     }
 
     return jsonResponse(
-      { success: false, ok: false, error: 'steadfast_api_failed', message: 'Steadfast ফ্রড চেক সার্ভারে সংযোগ করা যায়নি।' },
-      502,
+      {
+        success: false,
+        ok: false,
+        error: lastStatus === 429 ? 'steadfast_rate_limited' : 'steadfast_api_failed',
+        message: lastError,
+      },
+      lastStatus,
       request
     );
   }

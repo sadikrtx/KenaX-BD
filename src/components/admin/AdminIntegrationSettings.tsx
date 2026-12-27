@@ -1175,6 +1175,36 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           onClose={() => setSetupTargetId(null)}
           onConnected={loadHub}
           onOpenOwnerTab={(tabId) => onNavigateToTab?.(tabId)}
+          onMetaSettingsSync={async (metaUpdate) => {
+            try {
+              const prevMeta = settings?.advertiserSettings?.meta || ({} as any);
+              const updatedMeta: any = {
+                ...prevMeta,
+                enabled: prevMeta.enabled ?? true,
+                ...(metaUpdate.pixelId !== undefined ? { pixelId: metaUpdate.pixelId } : {}),
+                ...(metaUpdate.testEventCode !== undefined
+                  ? { testEventCode: metaUpdate.testEventCode }
+                  : {}),
+                ...(metaUpdate.capiEnabled !== undefined
+                  ? { capiEnabled: metaUpdate.capiEnabled }
+                  : {}),
+                ...(metaUpdate.hasCapiToken !== undefined
+                  ? { hasCapiToken: metaUpdate.hasCapiToken }
+                  : {}),
+                ...(metaUpdate.capiTokenLast4 !== undefined
+                  ? { capiTokenLast4: metaUpdate.capiTokenLast4 }
+                  : {}),
+                ...(metaUpdate.status !== undefined ? { status: metaUpdate.status } : {}),
+              };
+              delete updatedMeta.capiToken;
+              await onUpdateSettings({
+                advertiserSettings: {
+                  ...(settings?.advertiserSettings || {}),
+                  meta: updatedMeta,
+                },
+              });
+            } catch {}
+          }}
         />
       )}
 

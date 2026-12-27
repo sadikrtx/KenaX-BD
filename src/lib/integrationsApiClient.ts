@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { buildStaffAuthHeaders } from './firebase.ts';
-import { APP_ENV, buildBackendApiUrl, getEnvStorageKey } from './appEnv.ts';
+import { APP_ENV, buildBackendApiUrl, getEnvStorageKey, resolveCurrentAppEnv } from './appEnv.ts';
 import {
   runClientAlertChannelTest,
   runClientIntegrationTest,
@@ -173,7 +173,7 @@ async function buildWorkerSafeHeaders(extra: HeadersInit = {}): Promise<Record<s
 
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = await buildWorkerSafeHeaders(init.headers || {});
-  const targetUrl = buildBackendApiUrl(path);
+  const targetUrl = buildBackendApiUrl(path, resolveCurrentAppEnv());
   const res = await fetch(targetUrl, {
     ...init,
     headers,
@@ -210,6 +210,30 @@ export async function connectIntegration(
   publicConfig: Record<string, any>,
   secrets: Record<string, string>
 ): Promise<ConnectorActionResponse> {
+  const cleanId = String(id || '').replace(/_(test|production)$/i, '');
+  if (cleanId === 'meta_ads' && String(secrets?.capiToken || '').trim()) {
+    const tokenRes = await saveMetaCapiToken(
+      String(secrets.capiToken).trim(),
+      String(publicConfig?.pixelId || '').trim() || undefined
+    );
+    return {
+      ok: Boolean(tokenRes.ok),
+      tested: true,
+      error: tokenRes.error,
+      result: {
+        ok: Boolean(tokenRes.ok),
+        status: tokenRes.status || (tokenRes.verified ? 'connected' : 'partial'),
+        messageBn:
+          tokenRes.messageBn ||
+          (tokenRes.ok ? 'CAPI টোকেন সংরক্ষিত হয়েছে।' : 'CAPI টোকেন সেভ করা যায়নি।'),
+        extraMetrics: {
+          configured: Boolean(tokenRes.configured),
+          last4: tokenRes.last4 || '',
+          verified: Boolean(tokenRes.verified),
+        },
+      },
+    };
+  }
   const res = await apiRequest<ConnectorActionResponse>(
     `/api/admin/integrations/${encodeURIComponent(id)}/connect`,
     {
@@ -272,6 +296,22 @@ export async function replaceIntegrationKey(
   id: string,
   secrets: Record<string, string>
 ): Promise<ConnectorActionResponse> {
+  const cleanId = String(id || '').replace(/_(test|production)$/i, '');
+  if (cleanId === 'meta_ads' && String(secrets?.capiToken || '').trim()) {
+    const tokenRes = await saveMetaCapiToken(String(secrets.capiToken).trim());
+    return {
+      ok: Boolean(tokenRes.ok),
+      tested: true,
+      error: tokenRes.error,
+      result: {
+        ok: Boolean(tokenRes.ok),
+        status: tokenRes.status || (tokenRes.verified ? 'connected' : 'partial'),
+        messageBn:
+          tokenRes.messageBn ||
+          (tokenRes.ok ? 'CAPI টোকেন সংরক্ষিত হয়েছে।' : 'CAPI টোকেন সেভ করা যায়নি।'),
+      },
+    };
+  }
   const res = await apiRequest<ConnectorActionResponse>(
     `/api/admin/integrations/${encodeURIComponent(id)}/replace-key`,
     {

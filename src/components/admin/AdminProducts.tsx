@@ -16,6 +16,8 @@ import {
   Star,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   FileText,
   ArrowUp,
   ArrowDown,
@@ -30,6 +32,8 @@ import {
   ImageOff,
   RotateCcw,
   CheckCircle,
+  AlertTriangle,
+  FlaskConical,
 } from 'lucide-react';
 import { AdminProductPriorityManager } from './AdminProductPriorityManager';
 import {
@@ -96,8 +100,15 @@ import {
   saveRouteStateFallback,
   useHistoryModal,
 } from '../../utils/navigationHistory';
+import {
+  buildBadgeFilterOptionsWithCounts,
+  detectTestProductFlag,
+  doesProductMatchBadgeFilter,
+  formatDhakaDateTimeParts,
+  matchesProductSearchQuery,
+  safeLocaleCompare,
+} from '../../utils/adminProductsHelpers';
 
-const DHAKA_TZ = 'Asia/Dhaka';
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 
 function toBnDigits(input: string | number): string {
@@ -113,27 +124,13 @@ function formatTaka(n: number, isBn: boolean): string {
   return `৳${formatNum(n, isBn)}`;
 }
 
-function formatShortDate(iso: string | undefined, isBn: boolean): string {
-  if (!iso) return '—';
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return '—';
-  try {
-    return new Intl.DateTimeFormat(isBn ? 'bn-BD' : 'en-GB', {
-      timeZone: DHAKA_TZ,
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    }).format(dt);
-  } catch {
-    return isBn ? toBnDigits(dt.toISOString().slice(0, 10)) : dt.toISOString().slice(0, 10);
-  }
-}
-
 function getEffectiveDiscountPercent(p: Product): number {
-  if (p.originalPrice > p.price && p.originalPrice > 0) {
-    return Math.max(0, Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100));
+  const price = Number(p?.price ?? 0);
+  const orig = Number(p?.originalPrice ?? 0);
+  if (Number.isFinite(orig) && Number.isFinite(price) && orig > price && orig > 0) {
+    return Math.max(0, Math.round(((orig - price) / orig) * 100));
   }
-  if (typeof p.discountPercent === 'number' && p.discountPercent > 0) {
+  if (typeof p?.discountPercent === 'number' && p.discountPercent > 0) {
     return Math.round(p.discountPercent);
   }
   return 0;
@@ -296,7 +293,13 @@ const ProductDiscountBandChart: React.FC<{
   onSelectBand: (bandId: string) => void;
   isBn: boolean;
 }> = ({ bands, activeBandId, onSelectBand, isBn }) => {
+  const [expanded, setExpanded] = useState(false);
   const maxCount = Math.max(...bands.map((b) => b.count), 0);
+  const discountedTotal = useMemo(
+    () => bands.filter((b) => b.min > 0).reduce((s, b) => s + b.count, 0),
+    [bands]
+  );
+  const activeBand = bands.find((b) => b.id === activeBandId);
   const highestNonEmptyId = useMemo(() => {
     for (let i = bands.length - 1; i >= 0; i--) {
       if (bands[i].count > 0) return bands[i].id;
@@ -305,74 +308,103 @@ const ProductDiscountBandChart: React.FC<{
   }, [bands]);
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EAE0C8] dark:border-slate-800 p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <div className="flex items-center gap-2">
-          <BarChart3 className="w-4 h-4 text-[#0F766E] shrink-0" />
-          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-            {isBn ? 'ডিসকাউন্ট স্তর অনুযায়ী পণ্য' : 'Products by Discount Band'}
-          </h2>
-        </div>
+    <div
+      data-testid="discount-band-collapsible"
+      className="bg-white dark:bg-slate-900 rounded-xl border border-[#EAE0C8] dark:border-slate-800 overflow-hidden"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:text-[#0F766E] dark:hover:text-teal-400 cursor-pointer transition-colors"
+        >
+          <BarChart3 className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+          <span>{isBn ? 'ডিসকাউন্ট বিশ্লেষণ' : 'Discount Bands'}</span>
+          <span className="px-1.5 py-0.5 rounded bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8] dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+            {isBn
+              ? `${formatNum(discountedTotal, true)}টি ডিসকাউন্টেড`
+              : `${discountedTotal} discounted`}
+          </span>
+          {activeBand && (
+            <span className="px-1.5 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-300 text-[10px] font-bold">
+              {activeBand.label}
+            </span>
+          )}
+          {expanded ? (
+            <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          )}
+        </button>
 
         {activeBandId !== 'all' && (
           <button
             type="button"
             onClick={() => onSelectBand('all')}
-            className="text-xs font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer inline-flex items-center gap-1"
+            className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer inline-flex items-center gap-1"
           >
             <RotateCcw className="w-3 h-3" />
-            <span>{isBn ? 'ডিসকাউন্ট ফিল্টার মুছুন' : 'Clear band filter'}</span>
+            <span>{isBn ? 'ফিল্টার মুছুন' : 'Clear'}</span>
           </button>
         )}
       </div>
 
-      {maxCount === 0 ? (
-        <div className="rounded-xl bg-[#FFF9EC] dark:bg-slate-800/70 border border-[#EAE0C8] dark:border-slate-700 py-6 px-4 text-center text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300">
-          {isBn ? 'ডিসকাউন্ট স্তর দেখানোর মতো কোনো পণ্য নেই।' : 'No products available to display discount bands.'}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {bands.map((band) => {
-            const pct = band.count > 0 ? Math.max(6, (band.count / maxCount) * 100) : 0;
-            const isHighest = highestNonEmptyId === band.id;
-            const isSelected = activeBandId === band.id;
+      {expanded && (
+        <div className="px-3.5 pb-3 pt-2 border-t border-[#EAE0C8]/70 dark:border-slate-800">
+          {maxCount === 0 ? (
+            <p className="py-2 text-center text-xs text-slate-500 dark:text-slate-400">
+              {isBn
+                ? 'ডিসকাউন্ট স্তর দেখানোর মতো কোনো পণ্য নেই।'
+                : 'No products available to display discount bands.'}
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              {bands.map((band) => {
+                const pct = band.count > 0 ? Math.max(6, (band.count / maxCount) * 100) : 0;
+                const isHighest = highestNonEmptyId === band.id;
+                const isSelected = activeBandId === band.id;
 
-            return (
-              <button
-                key={band.id}
-                type="button"
-                disabled={band.count === 0}
-                onClick={() => onSelectBand(isSelected ? 'all' : band.id)}
-                className={`w-full text-left rounded-xl px-2.5 py-2 transition-colors border ${
-                  isSelected
-                    ? 'bg-[#FFF9EC] dark:bg-slate-800 border-[#0F766E]'
-                    : 'border-transparent hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/50'
-                } ${band.count > 0 ? 'cursor-pointer' : 'cursor-default opacity-60'}`}
-              >
-                <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
-                  <span className="font-bold text-slate-800 dark:text-slate-100">{band.label}</span>
-                  <span
-                    className={`font-bold tabular-nums ${
-                      isHighest
-                        ? 'text-[#B45309] dark:text-[#F2A007]'
-                        : 'text-slate-800 dark:text-slate-100'
-                    }`}
+                return (
+                  <button
+                    key={band.id}
+                    type="button"
+                    disabled={band.count === 0}
+                    onClick={() => onSelectBand(isSelected ? 'all' : band.id)}
+                    className={`w-full text-left rounded-lg px-2.5 py-2 transition-colors border ${
+                      isSelected
+                        ? 'bg-[#FFF9EC] dark:bg-slate-800 border-[#0F766E]'
+                        : 'border-[#EAE0C8]/70 dark:border-slate-800 hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/50'
+                    } ${band.count > 0 ? 'cursor-pointer' : 'cursor-default opacity-55'}`}
                   >
-                    {isBn ? `${formatNum(band.count, true)}টি পণ্য` : `${band.count} products`}
-                  </span>
-                </div>
-                <div className="w-full h-3 rounded-full bg-[#FFF9EC] dark:bg-slate-800 border border-[#EAE0C8]/80 dark:border-slate-700 overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${pct}%`,
-                      backgroundColor: isHighest ? '#F2A007' : '#0F766E',
-                    }}
-                  />
-                </div>
-              </button>
-            );
-          })}
+                    <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        {band.label}
+                      </span>
+                      <span
+                        className={`font-bold tabular-nums shrink-0 ${
+                          isHighest
+                            ? 'text-[#B45309] dark:text-[#F2A007]'
+                            : 'text-slate-800 dark:text-slate-100'
+                        }`}
+                      >
+                        {formatNum(band.count, isBn)}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-[#FFF9EC] dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${pct}%`,
+                          backgroundColor: isHighest ? '#F2A007' : '#0F766E',
+                        }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -479,7 +511,16 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
   const [discountBandFilter, setDiscountBandFilter] = useState<string>(initialProductsSnap?.discountBandFilter || 'all');
   const [sortByPopularity, setSortByPopularity] = useState<boolean>(Boolean(initialProductsSnap?.sortByPopularity));
   const [productSort, setProductSort] = useState<{
-    key: 'default' | 'popularity' | 'returns' | 'returnRate';
+    key:
+      | 'default'
+      | 'popularity'
+      | 'returns'
+      | 'returnRate'
+      | 'updated_desc'
+      | 'price_asc'
+      | 'price_desc'
+      | 'stock_asc'
+      | 'name_asc';
     dir: 'asc' | 'desc';
   }>(() => {
     const saved = initialProductsSnap?.productSort;
@@ -707,43 +748,11 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
     [products]
   );
 
-  // Fix 4: Data-driven badge options (hide badge options with 0 matching products; reappear automatically)
-  const availableBadgeOptions = useMemo(() => {
-    const defs = [
-      {
-        value: 'trending',
-        label: isBn ? 'ট্রেন্ডিং' : 'Trending',
-        matches: (p: Product) => !!p.isTrending || p.saleBadge === 'Trending',
-      },
-      {
-        value: 'new',
-        label: isBn ? 'নতুন পণ্য' : 'New Arrival',
-        matches: (p: Product) => !!p.isNew || p.saleBadge === 'New',
-      },
-      {
-        value: 'bestseller',
-        label: isBn ? 'বেস্ট সেলার' : 'Best Seller',
-        matches: (p: Product) => !!p.isBestSeller || p.saleBadge === 'Best Seller',
-      },
-      {
-        value: 'hot',
-        label: isBn ? 'হট ডিল' : 'Hot Deal',
-        matches: (p: Product) => !!p.isHot || p.saleBadge === 'Hot',
-      },
-      {
-        value: 'featured',
-        label: isBn ? 'ফিচার্ড' : 'Featured',
-        matches: (p: Product) => !!p.isFeatured || p.saleBadge === 'Featured',
-      },
-      {
-        value: 'discounted',
-        label: isBn ? 'ডিসকাউন্টযুক্ত' : 'Has Discount',
-        matches: (p: Product) => p.originalPrice > p.price || (p.discountPercent || 0) > 0,
-      },
-    ];
-
-    return defs.filter((d) => products.some((p) => d.matches(p)));
-  }, [products, isBn]);
+  // Data-driven badge options WITH accurate matching product counts
+  const availableBadgeOptions = useMemo(
+    () => buildBadgeFilterOptionsWithCounts(products, isBn),
+    [products, isBn]
+  );
 
   const filteredProducts = useMemo(() => {
     const sourceList =
@@ -766,20 +775,13 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
         : undefined;
 
     let list = sourceList.filter((p) => {
-      const q = searchQuery.toLowerCase();
-      const matchesSearch =
-        p.name.toLowerCase().includes(q) ||
-        (p.banglaName || '').toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.brand || '').toLowerCase().includes(q) ||
-        (p.category || '').toLowerCase().includes(q) ||
-        (p.subcategory || '').toLowerCase().includes(q) ||
-        (p.subSubcategory || p.childSubcategory || '').toLowerCase().includes(q);
+      if (!p) return false;
+      const matchesSearch = matchesProductSearchQuery(p, searchQuery);
 
       const matchesCategory = subcategoryPathFilter
         ? doesProductMatchNodePath(p, subcategoryPathFilter)
         : categoryFilter === 'all' ||
-          (p.category || '').trim().toLowerCase() === categoryFilter.trim().toLowerCase();
+          String(p.category || '').trim().toLowerCase() === categoryFilter.trim().toLowerCase();
 
       let matchesStock = true;
       const pStatus = getProductStockStatus(p);
@@ -789,13 +791,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
       else if (stockFilter === 'out_of_stock') matchesStock = pStatus === 'out_of_stock';
       else if (stockFilter === 'upcoming') matchesStock = pStatus === 'upcoming';
 
-      let matchesBaseTag = true;
-      if (baseTagFilter === 'trending') matchesBaseTag = !!p.isTrending || p.saleBadge === 'Trending';
-      else if (baseTagFilter === 'new') matchesBaseTag = !!p.isNew || p.saleBadge === 'New';
-      else if (baseTagFilter === 'bestseller') matchesBaseTag = !!p.isBestSeller || p.saleBadge === 'Best Seller';
-      else if (baseTagFilter === 'hot') matchesBaseTag = !!p.isHot || p.saleBadge === 'Hot';
-      else if (baseTagFilter === 'featured') matchesBaseTag = !!p.isFeatured || p.saleBadge === 'Featured';
-      else if (baseTagFilter === 'discounted') matchesBaseTag = (p.originalPrice > p.price) || ((p.discountPercent || 0) > 0);
+      const matchesBaseTag = doesProductMatchBadgeFilter(p, baseTagFilter);
 
       let matchesDiscountBand = true;
       if (activeBand) {
@@ -805,12 +801,12 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
 
       let matchesBrand = true;
       if (brandFilter === '__unbranded__') {
-        matchesBrand = !(p.brand || '').trim();
+        matchesBrand = !String(p.brand || '').trim();
       } else if (brandFilter !== 'all') {
         const selectedBrand = mergedBrands.find((b) => b.id === brandFilter);
         matchesBrand = selectedBrand
           ? doesProductBelongToBrand(p, selectedBrand)
-          : (p.brand || '').trim().toLowerCase() === brandFilter.trim().toLowerCase();
+          : String(p.brand || '').trim().toLowerCase() === brandFilter.trim().toLowerCase();
       }
 
       const matchesSupplier = canViewSupplier
@@ -841,7 +837,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
         const rateA = productReturnSummaries.byProductId[a.id]?.returnRatePct || 0;
         const rateB = productReturnSummaries.byProductId[b.id]?.returnRatePct || 0;
         if (rateA !== rateB) return productSort.dir === 'asc' ? rateA - rateB : rateB - rateA;
-        return a.name.localeCompare(b.name);
+        return safeLocaleCompare(a.name, b.name);
       });
     } else if (productSort.key === 'returnRate') {
       list = [...list].sort((a, b) => {
@@ -851,8 +847,26 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
         const retA = productReturnSummaries.byProductId[a.id]?.returnedUnits || 0;
         const retB = productReturnSummaries.byProductId[b.id]?.returnedUnits || 0;
         if (retA !== retB) return productSort.dir === 'asc' ? retA - retB : retB - retA;
-        return a.name.localeCompare(b.name);
+        return safeLocaleCompare(a.name, b.name);
       });
+    } else if (productSort.key === 'updated_desc') {
+      list = [...list].sort((a, b) => {
+        const ta = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
+        const tb = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
+        return tb - ta;
+      });
+    } else if (productSort.key === 'price_asc') {
+      list = [...list].sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+    } else if (productSort.key === 'price_desc') {
+      list = [...list].sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
+    } else if (productSort.key === 'stock_asc') {
+      list = [...list].sort((a, b) => {
+        const sa = isProductStockUntracked(a) ? Number.MAX_SAFE_INTEGER : getAuthoritativeProductStock(a);
+        const sb = isProductStockUntracked(b) ? Number.MAX_SAFE_INTEGER : getAuthoritativeProductStock(b);
+        return sa - sb;
+      });
+    } else if (productSort.key === 'name_asc') {
+      list = [...list].sort((a, b) => safeLocaleCompare(a.name, b.name));
     } else if (sortByPopularity || productSort.key === 'popularity') {
       list = [...list].sort((a, b) => {
         const statA = productActivityCounters[a.id];
@@ -1233,8 +1247,11 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
         )}
       </div>
 
-      {/* Quick Inventory Status Pills */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Single Stock Status Tab Row Only (no duplicate stock dropdown below) */}
+      <div
+        data-testid="products-stock-tabs-row"
+        className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
+      >
         <button
           type="button"
           onClick={() => setStockFilter('all')}
@@ -1354,134 +1371,192 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
         isBn={isBn}
       />
 
-      {/* Filters & Action Bar — Clean stacked rows on mobile (zero overlap, zero horizontal scroll) */}
+      {/* Single Clean Labelled Filter Bar: Search · Category · Brand · Supplier · Badge · Sort */}
       <div
         data-testid="products-filter-toolbar"
-        className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 space-y-3"
+        className="p-3 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 space-y-3"
       >
-        {/* Row 1: Search Bar on its OWN full-width row on mobile */}
-        <div className="w-full">
-          <div className="relative w-full lg:max-w-lg">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                isBn
-                  ? 'পণ্যের নাম, SKU (#KB-...), ব্র্যান্ড বা ক্যাটাগরি খুঁজুন'
-                  : 'Search by product title, SKU (#KB-...), brand or category'
-              }
-              className="w-full min-h-[42px] lg:min-h-[38px] pl-9 pr-9 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white bg-[#FFF9EC]/50 dark:bg-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label={isBn ? 'অনুসন্ধান মুছুন' : 'Clear search'}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Row 2: Filter Selects cleanly stacked in responsive grid on phones, wrapping row on desktop */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-stretch lg:items-center gap-2.5">
-          {/* Unified Taxonomy Source Category filter (synced with Categories tab) */}
-          <select
-            value={categoryFilter}
-            onChange={(e) => {
-              setCategoryFilter(e.target.value);
-              setSubcategoryPathFilter(null);
-            }}
-            aria-label={isBn ? 'ক্যাটাগরি ফিল্টার' : 'Category filter'}
-            className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
-          >
-            <option value="all">
-              {isBn
-                ? `সকল ক্যাটাগরি (${formatNum(availableCategories.length, true)})`
-                : `All Categories (${availableCategories.length})`}
-            </option>
-            {availableCategories.map((c) => (
-              <option key={c.id} value={c.name}>
-                {c.name} ({formatNum(c.count, isBn)})
-              </option>
-            ))}
-          </select>
-
-          {/* Brand filter */}
-          <select
-            value={brandFilter}
-            onChange={(e) => setBrandFilter(e.target.value)}
-            aria-label={isBn ? 'ব্র্যান্ড ফিল্টার' : 'Brand filter'}
-            className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
-          >
-            <option value="all">{isBn ? 'সব ব্র্যান্ড' : 'All Brands'}</option>
-            {activeBrandFilterOptions.map(({ brand, count }) => (
-              <option key={brand.id} value={brand.id}>
-                {brand.name} ({formatNum(count, isBn)})
-              </option>
-            ))}
-            <option value="__unbranded__">
-              {isBn
-                ? `ব্র্যান্ড নেই (${formatNum(unbrandedProductsCount, true)})`
-                : `No Brand (${unbrandedProductsCount})`}
-            </option>
-          </select>
-
-          {/* Supplier filter (strictly RBAC-gated) */}
-          {canViewSupplier && (
-            <select
-              value={supplierFilter}
-              onChange={(e) => setSupplierFilter(e.target.value)}
-              aria-label={isBn ? 'সাপ্লায়ার ফিল্টার' : 'Supplier filter'}
-              className="w-full lg:w-auto lg:max-w-[220px] min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 ${
+            canViewSupplier ? 'xl:grid-cols-6' : 'xl:grid-cols-5'
+          } gap-2.5 items-end`}
+        >
+          {/* Search */}
+          <div className="min-w-0 sm:col-span-2 lg:col-span-1">
+            <label
+              htmlFor="admin-products-search"
+              className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1"
             >
-              <option value="all">{isBn ? 'সব সাপ্লায়ার' : 'All Suppliers'}</option>
-              {supplierFilterOptions.options.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.name} ({formatNum(opt.count, isBn)})
+              {isBn ? 'অনুসন্ধান' : 'Search'}
+            </label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <input
+                id="admin-products-search"
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  isBn ? 'নাম, SKU বা ব্র্যান্ড...' : 'Title, SKU, brand...'
+                }
+                className="w-full h-9 pl-8 pr-8 rounded-lg border border-[#EAE0C8] dark:border-slate-700 text-xs text-slate-900 dark:text-white bg-[#FFF9EC]/40 dark:bg-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label={isBn ? 'অনুসন্ধান মুছুন' : 'Clear search'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Category */}
+          <div className="min-w-0">
+            <label
+              htmlFor="admin-products-category"
+              className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isBn ? 'ক্যাটাগরি' : 'Category'}
+            </label>
+            <select
+              id="admin-products-category"
+              value={categoryFilter}
+              onChange={(e) => {
+                setCategoryFilter(e.target.value);
+                setSubcategoryPathFilter(null);
+              }}
+              className="w-full h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/40 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+            >
+              <option value="all">
+                {isBn
+                  ? `সকল (${formatNum(availableCategories.length, true)})`
+                  : `All (${availableCategories.length})`}
+              </option>
+              {availableCategories.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name} ({formatNum(c.count, isBn)})
                 </option>
               ))}
-              <option value="__unsourced__">
+            </select>
+          </div>
+
+          {/* Brand */}
+          <div className="min-w-0">
+            <label
+              htmlFor="admin-products-brand"
+              className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isBn ? 'ব্র্যান্ড' : 'Brand'}
+            </label>
+            <select
+              id="admin-products-brand"
+              value={brandFilter}
+              onChange={(e) => setBrandFilter(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/40 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+            >
+              <option value="all">{isBn ? 'সব ব্র্যান্ড' : 'All Brands'}</option>
+              {activeBrandFilterOptions.map(({ brand, count }) => (
+                <option key={brand.id} value={brand.id}>
+                  {brand.name} ({formatNum(count, isBn)})
+                </option>
+              ))}
+              <option value="__unbranded__">
                 {isBn
-                  ? `সাপ্লায়ার ছাড়া (${formatNum(supplierFilterOptions.unsourcedCount, true)})`
-                  : `No Supplier (${supplierFilterOptions.unsourcedCount})`}
+                  ? `ব্র্যান্ড নেই (${formatNum(unbrandedProductsCount, true)})`
+                  : `No Brand (${unbrandedProductsCount})`}
               </option>
             </select>
+          </div>
+
+          {/* Supplier (strictly RBAC-gated) */}
+          {canViewSupplier && (
+            <div className="min-w-0">
+              <label
+                htmlFor="admin-products-supplier"
+                className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1"
+              >
+                {isBn ? 'সাপ্লায়ার' : 'Supplier'}
+              </label>
+              <select
+                id="admin-products-supplier"
+                value={supplierFilter}
+                onChange={(e) => setSupplierFilter(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/40 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+              >
+                <option value="all">{isBn ? 'সব সাপ্লায়ার' : 'All Suppliers'}</option>
+                {supplierFilterOptions.options.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.name} ({formatNum(opt.count, isBn)})
+                  </option>
+                ))}
+                <option value="__unsourced__">
+                  {isBn
+                    ? `সাপ্লায়ার ছাড়া (${formatNum(supplierFilterOptions.unsourcedCount, true)})`
+                    : `No Supplier (${supplierFilterOptions.unsourcedCount})`}
+                </option>
+              </select>
+            </div>
           )}
 
-          {/* Stock Status Filter */}
-          <select
-            value={stockFilter}
-            onChange={(e) => setStockFilter(e.target.value)}
-            aria-label={isBn ? 'স্টক অবস্থা ফিল্টার' : 'Stock status filter'}
-            className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
-          >
-            <option value="all">{isBn ? 'সকল স্টক অবস্থা' : 'All Statuses'}</option>
-            <option value="in_stock">{isBn ? 'ইন স্টক' : 'In Stock'}</option>
-            <option value="out_of_stock">{isBn ? 'আউট অফ স্টক' : 'Out of Stock'}</option>
-            <option value="upcoming">{isBn ? 'আপকামিং' : 'Upcoming'}</option>
-          </select>
-
-          {/* Data-driven Badge filter */}
-          {availableBadgeOptions.length > 0 && (
+          {/* Badge (with accurate counts) */}
+          <div className="min-w-0">
+            <label
+              htmlFor="admin-products-badge"
+              className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isBn ? 'ব্যাজ' : 'Badge'}
+            </label>
             <select
+              id="admin-products-badge"
               value={baseTagFilter}
               onChange={(e) => setBaseTagFilter(e.target.value)}
-              aria-label={isBn ? 'ব্যাজ ফিল্টার' : 'Badge filter'}
-              className="w-full lg:w-auto min-w-0 min-h-[40px] lg:min-h-[36px] px-3 py-2 rounded-xl border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/50 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+              className="w-full h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/40 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
             >
               <option value="all">{isBn ? 'সকল ব্যাজ' : 'All Badges'}</option>
               {availableBadgeOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {opt.label} ({formatNum(opt.count, isBn)})
                 </option>
               ))}
             </select>
-          )}
+          </div>
+
+          {/* Sort */}
+          <div className="min-w-0">
+            <label
+              htmlFor="admin-products-sort"
+              className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isBn ? 'সাজান' : 'Sort'}
+            </label>
+            <select
+              id="admin-products-sort"
+              value={productSort.key}
+              onChange={(e) => {
+                const nextKey = e.target.value as typeof productSort.key;
+                setSortByPopularity(nextKey === 'popularity');
+                setProductSort({
+                  key: nextKey,
+                  dir: nextKey === 'price_asc' || nextKey === 'stock_asc' || nextKey === 'name_asc' ? 'asc' : 'desc',
+                });
+              }}
+              className="w-full h-9 px-2.5 rounded-lg border border-[#EAE0C8] dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-[#FFF9EC]/40 dark:bg-slate-800 cursor-pointer focus:outline-none focus:border-[#0F766E]"
+            >
+              <option value="default">{isBn ? 'ডিফল্ট ক্রম' : 'Default Order'}</option>
+              <option value="popularity">{isBn ? 'জনপ্রিয়তা' : 'Popularity'}</option>
+              <option value="updated_desc">{isBn ? 'সর্বশেষ আপডেট' : 'Recently Updated'}</option>
+              <option value="price_asc">{isBn ? 'দাম: কম → বেশি' : 'Price: Low → High'}</option>
+              <option value="price_desc">{isBn ? 'দাম: বেশি → কম' : 'Price: High → Low'}</option>
+              <option value="stock_asc">{isBn ? 'স্টক: কম → বেশি' : 'Stock: Low → High'}</option>
+              <option value="returns">{isBn ? 'বেশি রিটার্ন' : 'Most Returned'}</option>
+              <option value="returnRate">{isBn ? 'রিটার্ন রেট (%)' : 'Return Rate (%)'}</option>
+              <option value="name_asc">{isBn ? 'নাম (A → Z)' : 'Name (A → Z)'}</option>
+            </select>
+          </div>
         </div>
 
         {/* Active Subcategory / Variant Chips (when applied) */}
@@ -1494,7 +1569,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                   setSubcategoryPathFilter(null);
                   setCategoryFilter('all');
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0F766E]/10 border border-[#0F766E]/30 text-xs font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F766E]/10 border border-[#0F766E]/30 text-xs font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer"
               >
                 <span>{subcategoryPathFilter.join(' › ')}</span>
                 <X className="w-3.5 h-3.5" />
@@ -1504,7 +1579,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
               <button
                 type="button"
                 onClick={() => setVariantTypeFilter(null)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0F766E]/10 border border-[#0F766E]/30 text-xs font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F766E]/10 border border-[#0F766E]/30 text-xs font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer"
               >
                 <span>
                   {isBn
@@ -1519,7 +1594,8 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
 
         {/* Non-destructive placeholder stock (999/1000) summary banner */}
         {placeholderStockReport.totalProductsWithPlaceholder > 0 && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FEF7E6] dark:bg-amber-950/30 border border-[#F2A007]/45 text-xs text-amber-950 dark:text-amber-200">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#FEF7E6] dark:bg-amber-950/30 border border-[#F2A007]/45 text-xs text-amber-950 dark:text-amber-200">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span className="font-semibold">
               {isBn
                 ? `${formatNum(placeholderStockReport.totalProductsWithPlaceholder, true)}টি পণ্যে ৯৯৯/১০০০ প্লেসহোল্ডার স্টক রয়েছে${
@@ -1639,16 +1715,16 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
         </div>
       )}
 
-      {/* Products Table - Desktop / Stacked Mobile Cards */}
+      {/* Products Table - Desktop (sticky header, compact rows) / Stacked Mobile Cards */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-800 overflow-hidden">
         {/* Desktop View */}
-        <div className="hidden md:block overflow-x-auto">
+        <div className="hidden md:block overflow-auto max-h-[70vh]">
           <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="bg-[#FFF9EC] dark:bg-slate-800/90 border-b border-[#EAE0C8] dark:border-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
-                <th className="py-3 px-3.5 min-w-[230px]">{isBn ? 'পণ্য ও SKU' : 'Product & SKU'}</th>
-                <th className="py-3 px-3 min-w-[165px]">{isBn ? 'ক্যাটাগরি' : 'Category'}</th>
-                <th className="py-3 px-2.5 min-w-[85px]">{isBn ? 'ব্র্যান্ড' : 'Brand'}</th>
+            <thead className="sticky top-0 z-20 bg-[#FFF9EC] dark:bg-slate-800 shadow-[0_1px_0_0_rgba(234,224,200,1)] dark:shadow-[0_1px_0_0_rgba(30,41,59,1)]">
+              <tr className="text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+                <th className="py-2.5 px-3 min-w-[230px]">{isBn ? 'পণ্য ও SKU' : 'Product & SKU'}</th>
+                <th className="py-2.5 px-2.5 min-w-[155px]">{isBn ? 'ক্যাটাগরি' : 'Category'}</th>
+                <th className="py-2.5 px-2 min-w-[80px]">{isBn ? 'ব্র্যান্ড' : 'Brand'}</th>
                 <th
                   className="py-3 px-2.5 min-w-[130px]"
                   title={
@@ -1708,8 +1784,8 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                 {canViewSupplier && (
                   <th className="py-3 px-3 min-w-[145px]">{isBn ? 'সোর্স' : 'Source'}</th>
                 )}
-                <th className="py-3 px-2.5 min-w-[110px]">{isBn ? 'তারিখ' : 'Dates'}</th>
-                <th className="py-3 px-3.5 text-right min-w-[115px]">{isBn ? 'অ্যাকশন' : 'Actions'}</th>
+                <th className="py-2.5 px-2.5 min-w-[140px]">{isBn ? 'তৈরি ও আপডেট (সময়সহ)' : 'Created & Updated'}</th>
+                <th className="py-2.5 px-3 text-right min-w-[240px]">{isBn ? 'অ্যাকশন' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EAE0C8]/70 dark:divide-slate-800">
@@ -1782,39 +1858,85 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                   const orderUnits = stat?.orderUnits || 0;
                   const orderCount = stat?.orderCount || 0;
                   const missingImg = isProductMissingImage(product);
-                  const thirdLevel = (product.subSubcategory || product.childSubcategory || '').trim();
-                  const secondLevel = (product.subcategory || '').trim();
+                  const thirdLevel = String(product.subSubcategory || product.childSubcategory || '').trim();
+                  const secondLevel = String(product.subcategory || '').trim();
                   const isExpanded = expandedDescriptionId === product.id;
-                  const descPreviewText = (product.description || product.shortDescription || '').trim();
-                  const createdStr = formatShortDate(product.createdAt, isBn);
-                  const updatedStr = formatShortDate(product.updatedAt, isBn);
+                  const descPreviewText = String(product.description || product.shortDescription || '').trim();
+                  const createdDt = formatDhakaDateTimeParts(product.createdAt, isBn);
+                  const updatedDt = formatDhakaDateTimeParts(product.updatedAt, isBn);
+                  const rowStockQty = getAuthoritativeProductStock(product);
+                  const rowStockStatus = getProductStockStatus(product);
+                  const rowIsUntracked = isProductStockUntracked(product);
+                  const rowIsPlaceholder = !rowIsUntracked && isPlaceholderStock999(product);
+                  const rowIsLow =
+                    rowStockStatus === 'in_stock' &&
+                    !rowIsUntracked &&
+                    !rowIsPlaceholder &&
+                    rowStockQty > 0 &&
+                    rowStockQty <= lowStockThreshold;
+                  const rowTestFlag = detectTestProductFlag(product);
+                  const rowHighlightClass = rowTestFlag.isTest
+                    ? 'bg-violet-50/45 dark:bg-violet-950/15 border-l-2 border-l-violet-500'
+                    : rowIsPlaceholder
+                    ? 'bg-amber-50/35 dark:bg-amber-950/10 border-l-2 border-l-[#F2A007]'
+                    : rowIsLow
+                    ? 'bg-amber-50/25 dark:bg-amber-950/10 border-l-2 border-l-amber-400'
+                    : '';
 
                   return (
                     <React.Fragment key={product.id}>
                       <tr
                         onClick={() => onOpenProductPerformance(product)}
-                        className="hover:bg-[#FFF9EC]/60 dark:hover:bg-slate-800/50 transition-colors cursor-pointer group"
+                        className={`hover:bg-[#FFF9EC]/70 dark:hover:bg-slate-800/50 transition-colors cursor-pointer group ${rowHighlightClass}`}
                       >
-                        {/* 1. Product & SKU (Fix 1 missing-image warning, Fix 8 no KenaX Verified chip) */}
-                        <td className="py-3 px-3.5 align-top max-w-[270px]">
+                        {/* 1. Product & SKU */}
+                        <td className="py-2.5 px-3 align-top max-w-[265px]">
                           <div className="flex items-start gap-2.5 min-w-0">
                             <ProductListThumb
                               product={product}
                               isBn={isBn}
-                              sizeClassName="w-11 h-11 rounded-lg"
+                              sizeClassName="w-10 h-10 rounded-lg"
                               onMissingChange={(missing) => handleProductThumbMissing(product.id, missing)}
                             />
                             <div className="min-w-0 flex-1">
                               <p
                                 className="font-bold text-slate-900 dark:text-white group-hover:text-[#0F766E] dark:group-hover:text-teal-400 transition-colors line-clamp-2 text-xs leading-snug break-words"
-                                title={product.name}
+                                title={product.name || ''}
                               >
-                                {product.name}
+                                {product.name || (isBn ? 'নামহীন পণ্য' : 'Untitled Product')}
                               </p>
-                              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                              <div className="flex items-center gap-1 mt-1 flex-wrap">
                                 <span className="font-mono text-[10px] font-bold text-slate-700 dark:text-slate-300 bg-[#FFF9EC] dark:bg-slate-800 px-1.5 py-0.5 rounded border border-[#EAE0C8] dark:border-slate-700">
-                                  #{product.sku}
+                                  #{product.sku || '—'}
                                 </span>
+                                {rowTestFlag.isTest && (
+                                  <span
+                                    data-testid="admin-product-test-flag"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-100 dark:bg-violet-950/60 text-violet-800 dark:text-violet-300 border border-violet-300 dark:border-violet-700"
+                                    title={isBn ? rowTestFlag.reasonBn : rowTestFlag.reasonEn}
+                                  >
+                                    <FlaskConical className="w-2.5 h-2.5 shrink-0" />
+                                    <span>{isBn ? 'টেস্ট' : 'Test'}</span>
+                                  </span>
+                                )}
+                                {rowIsPlaceholder && (
+                                  <span
+                                    data-testid="admin-product-placeholder-flag"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#FEF7E6] dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 border border-[#F2A007]/60"
+                                    title={isBn ? 'প্লেসহোল্ডার স্টক (৯৯৯) — যাচাই প্রয়োজন' : 'Placeholder stock (999) — verify count'}
+                                  >
+                                    <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                    <span>{isBn ? '৯৯৯?' : 'Placeholder'}</span>
+                                  </span>
+                                )}
+                                {rowIsLow && (
+                                  <span
+                                    data-testid="admin-product-low-flag"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
+                                  >
+                                    <span>{isBn ? 'কম স্টক' : 'Low'}</span>
+                                  </span>
+                                )}
                                 {product.isPreOrder && (
                                   <span
                                     data-testid="admin-product-preorder-label"
@@ -1897,10 +2019,15 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                           </span>
                         </td>
 
-                        {/* 4. Badge & Activity — Computed directly from real cartActivities & orders */}
-                        <td className="py-3 px-2.5 align-top whitespace-nowrap">
-                          <div className="flex flex-col items-start gap-1.5">
-                            {renderBadgePill(product)}
+                        {/* 4. Badge & Activity — Explicit labels */}
+                        <td className="py-2.5 px-2.5 align-top whitespace-nowrap">
+                          <div className="flex flex-col items-start gap-1">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[9.5px] font-semibold text-slate-400">
+                                {isBn ? 'ব্যাজ:' : 'Badge:'}
+                              </span>
+                              {renderBadgePill(product)}
+                            </div>
                             <span
                               className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-semibold border tabular-nums ${
                                 cartQty + orderUnits > 0
@@ -1920,7 +2047,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                               <span className="opacity-40">·</span>
                               <span className="inline-flex items-center gap-0.5">
                                 <ShoppingBag className="w-2.5 h-2.5 shrink-0" />
-                                {isBn ? `অর্ডার: ${formatNum(orderUnits, true)}` : `Ord: ${orderUnits}`}
+                                {isBn ? `অর্ডার: ${formatNum(orderUnits, true)}` : `Orders: ${orderUnits}`}
                               </span>
                             </span>
                           </div>
@@ -2061,59 +2188,89 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                           );
                         })()}
 
-                        {/* 9. Dates (Created / Updated) */}
-                        <td className="py-3 px-2.5 align-top whitespace-nowrap text-[11px] text-slate-600 dark:text-slate-400">
-                          <div>{createdStr}</div>
-                          {updatedStr !== '—' && updatedStr !== createdStr && (
-                            <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
-                              {isBn ? `হালনাগাদ: ${updatedStr}` : `Upd: ${updatedStr}`}
+                        {/* 9. Dates (Created + Updated with BOTH Date AND Time) */}
+                        <td className="py-2.5 px-2.5 align-top whitespace-nowrap text-[10.5px] tabular-nums">
+                          <div className="space-y-1">
+                            <div>
+                              <span className="text-[9.5px] font-semibold text-slate-400 mr-1">
+                                {isBn ? 'তৈরি:' : 'Created:'}
+                              </span>
+                              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                {createdDt.hasValue ? createdDt.date : '—'}
+                              </span>
+                              {createdDt.time && (
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400 pl-0">
+                                  {createdDt.time}
+                                </div>
+                              )}
                             </div>
-                          )}
+                            <div className="pt-0.5 border-t border-slate-100 dark:border-slate-800">
+                              <span className="text-[9.5px] font-semibold text-slate-400 mr-1">
+                                {isBn ? 'আপডেট:' : 'Updated:'}
+                              </span>
+                              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                {updatedDt.hasValue ? updatedDt.date : '—'}
+                              </span>
+                              {updatedDt.time && (
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  {updatedDt.time}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         </td>
 
-                        {/* 10. Actions */}
+                        {/* 10. Actions — Labelled Edit/Duplicate/Copy + separate red Delete */}
                         <td
-                          className="py-3 px-3.5 align-top text-right whitespace-nowrap"
+                          className="py-2.5 px-3 align-top text-right whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleCopyAdLink(product)}
-                              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#0F766E] hover:bg-[#FFF9EC] dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                              title={isBn ? 'অ্যাড লিংক কপি করুন' : 'Copy Product Ad Link'}
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            {canCreate && (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex items-center gap-1">
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditProduct(product)}
+                                  className="px-2 py-1 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-[10.5px] font-bold text-[#0F766E] dark:text-teal-400 hover:bg-[#FFF9EC] dark:hover:bg-slate-700 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title={isBn ? 'পণ্য এডিট করুন' : 'Edit Product'}
+                                >
+                                  <Edit2 className="w-3 h-3 shrink-0" />
+                                  <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                                </button>
+                              )}
+                              {canCreate && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDuplicateProduct(product)}
+                                  className="px-2 py-1 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0F766E] hover:text-[#0F766E] transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title={isBn ? 'কপি করে নতুন পণ্য' : 'Duplicate Product'}
+                                >
+                                  <CopyPlus className="w-3 h-3 shrink-0" />
+                                  <span>{isBn ? 'ডুপ্লিকেট' : 'Duplicate'}</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => onDuplicateProduct(product)}
-                                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#0F766E] hover:bg-[#FFF9EC] dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                                title={isBn ? 'কপি করে নতুন পণ্য' : 'Duplicate Product'}
+                                onClick={() => handleCopyAdLink(product)}
+                                className="px-2 py-1 rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-slate-800 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0F766E] hover:text-[#0F766E] transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                title={isBn ? 'অ্যাড লিংক কপি করুন' : 'Copy Product Ad Link'}
                               >
-                                <CopyPlus className="w-3.5 h-3.5" />
+                                <Copy className="w-3 h-3 shrink-0" />
+                                <span>{isBn ? 'কপি' : 'Copy'}</span>
                               </button>
-                            )}
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenEditProduct(product)}
-                                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#0F766E] hover:bg-[#FFF9EC] dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                                title={isBn ? 'পণ্য এডিট করুন' : 'Edit Product'}
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                            </div>
                             {canDelete && (
-                              <button
-                                type="button"
-                                onClick={() => setProductToDelete(product)}
-                                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#BE123C] hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                                title={isBn ? 'পণ্য মুছুন' : 'Delete Product'}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <span className="pl-1.5 ml-0.5 border-l border-[#EAE0C8] dark:border-slate-700">
+                                <button
+                                  type="button"
+                                  onClick={() => setProductToDelete(product)}
+                                  className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-[10.5px] font-bold text-[#BE123C] dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title={isBn ? 'পণ্য মুছুন' : 'Delete Product'}
+                                >
+                                  <Trash2 className="w-3 h-3 shrink-0" />
+                                  <span>{isBn ? 'ডিলিট' : 'Delete'}</span>
+                                </button>
+                              </span>
                             )}
                           </div>
                         </td>
@@ -2291,12 +2448,32 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
               const isExpanded = expandedDescriptionId === product.id;
               const descPreviewText = (product.description || product.shortDescription || '').trim();
               const displayBrand = renderDisplayBrand(product);
+              const mobileCreated = formatDhakaDateTimeParts(product.createdAt, isBn);
+              const mobileUpdated = formatDhakaDateTimeParts(product.updatedAt, isBn);
+              const mStockQty = getAuthoritativeProductStock(product);
+              const mStockStatus = getProductStockStatus(product);
+              const mIsUntracked = isProductStockUntracked(product);
+              const mIsPlaceholder = !mIsUntracked && isPlaceholderStock999(product);
+              const mIsLow =
+                mStockStatus === 'in_stock' &&
+                !mIsUntracked &&
+                !mIsPlaceholder &&
+                mStockQty > 0 &&
+                mStockQty <= lowStockThreshold;
+              const mTestFlag = detectTestProductFlag(product);
+              const mHighlightClass = mTestFlag.isTest
+                ? 'bg-violet-50/40 dark:bg-violet-950/15 border-l-2 border-l-violet-500'
+                : mIsPlaceholder
+                ? 'bg-amber-50/35 dark:bg-amber-950/10 border-l-2 border-l-[#F2A007]'
+                : mIsLow
+                ? 'bg-amber-50/25 dark:bg-amber-950/10 border-l-2 border-l-amber-400'
+                : '';
 
               return (
                 <div
                   key={product.id}
                   onClick={() => onOpenProductPerformance(product)}
-                  className="p-3.5 space-y-2.5 hover:bg-[#FFF9EC]/50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+                  className={`p-3.5 space-y-2.5 hover:bg-[#FFF9EC]/50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer ${mHighlightClass}`}
                 >
                   {/* Top: Image + Name + SKU + Category Path */}
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -2308,12 +2485,29 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                     />
                     <div className="min-w-0 flex-1">
                       <p className="font-bold text-slate-900 dark:text-white text-xs leading-snug line-clamp-2 break-words">
-                        {product.name}
+                        {product.name || (isBn ? 'নামহীন পণ্য' : 'Untitled Product')}
                       </p>
                       <div className="flex items-center gap-1.5 mt-1 flex-wrap text-[10px]">
                         <span className="font-mono font-bold text-slate-700 dark:text-slate-300 bg-[#FFF9EC] dark:bg-slate-800 px-1.5 py-0.5 rounded border border-[#EAE0C8] dark:border-slate-700">
-                          #{product.sku}
+                          #{product.sku || '—'}
                         </span>
+                        {mTestFlag.isTest && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-bold bg-violet-100 text-violet-800 border border-violet-300">
+                            <FlaskConical className="w-2.5 h-2.5 shrink-0" />
+                            <span>{isBn ? 'টেস্ট' : 'Test'}</span>
+                          </span>
+                        )}
+                        {mIsPlaceholder && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-bold bg-[#FEF7E6] text-amber-900 border border-[#F2A007]/60">
+                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                            <span>{isBn ? '৯৯৯?' : 'Placeholder'}</span>
+                          </span>
+                        )}
+                        {mIsLow && (
+                          <span className="px-1.5 py-0.5 rounded font-bold bg-amber-50 text-amber-800 border border-amber-300">
+                            {isBn ? 'কম স্টক' : 'Low'}
+                          </span>
+                        )}
                         {product.isPreOrder && (
                           <span
                             data-testid="admin-product-preorder-label-mobile"
@@ -2430,9 +2624,16 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                         </div>
                       );
                     })() : <span />}
-                    <span className="text-[10px] text-slate-500 shrink-0">
-                      {formatShortDate(product.createdAt, isBn)}
-                    </span>
+                    <div className="text-[10px] text-slate-500 shrink-0 tabular-nums space-y-0.5 text-right">
+                      <div>
+                        <span className="font-semibold text-slate-400">{isBn ? 'তৈরি: ' : 'Created: '}</span>
+                        <span>{mobileCreated.full}</span>
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-400">{isBn ? 'আপডেট: ' : 'Updated: '}</span>
+                        <span>{mobileUpdated.full}</span>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Description Preview Expandable */}
@@ -2493,46 +2694,45 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({
                     </div>
 
                     <div
-                      className="flex items-center gap-1.5"
+                      className="flex flex-wrap items-center gap-1.5"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <button
-                        type="button"
-                        onClick={() => handleCopyAdLink(product)}
-                        className="px-2 py-1.5 rounded-lg text-[#0F766E] dark:text-teal-400 bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3 h-3" />
-                        <span>{isBn ? 'লিংক' : 'Link'}</span>
-                      </button>
-                      {canCreate && (
-                        <button
-                          type="button"
-                          onClick={() => onDuplicateProduct(product)}
-                          className="p-1.5 rounded-lg text-[#0F766E] bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 cursor-pointer"
-                          aria-label={isBn ? 'কপি করে নতুন পণ্য' : 'Duplicate Product'}
-                          title={isBn ? 'কপি করে নতুন পণ্য' : 'Duplicate Product'}
-                        >
-                          <CopyPlus className="w-3.5 h-3.5" />
-                        </button>
-                      )}
                       {canEdit && (
                         <button
                           type="button"
                           onClick={() => onOpenEditProduct(product)}
-                          className="p-1.5 rounded-lg text-[#0F766E] bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 cursor-pointer"
-                          aria-label={isBn ? 'পণ্য এডিট করুন' : 'Edit Product'}
+                          className="px-2.5 py-1.5 rounded-lg text-[#0F766E] dark:text-teal-400 bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
+                          <Edit2 className="w-3 h-3" />
+                          <span>{isBn ? 'এডিট' : 'Edit'}</span>
                         </button>
                       )}
+                      {canCreate && (
+                        <button
+                          type="button"
+                          onClick={() => onDuplicateProduct(product)}
+                          className="px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <CopyPlus className="w-3 h-3" />
+                          <span>{isBn ? 'ডুপ্লিকেট' : 'Duplicate'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleCopyAdLink(product)}
+                        className="px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-[#EAE0C8] dark:border-slate-700 text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{isBn ? 'কপি' : 'Copy'}</span>
+                      </button>
                       {canDelete && (
                         <button
                           type="button"
                           onClick={() => setProductToDelete(product)}
-                          className="p-1.5 rounded-lg text-[#BE123C] bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 cursor-pointer"
-                          aria-label={isBn ? 'পণ্য মুছুন' : 'Delete Product'}
+                          className="ml-auto px-2.5 py-1.5 rounded-lg text-[#BE123C] bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
+                          <span>{isBn ? 'ডিলিট' : 'Delete'}</span>
                         </button>
                       )}
                     </div>

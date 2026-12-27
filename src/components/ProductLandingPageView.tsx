@@ -63,7 +63,7 @@ import {
   incrementLandingPageVisitInDB,
   upsertIncompleteOrderInDB,
 } from '../lib/firebase.ts';
-import { CHECKOUT_IP_BLOCKED_MESSAGE_BN, detectCustomerPublicIp } from '../utils/ipBlockSystem.ts';
+import { CHECKOUT_IP_BLOCKED_MESSAGE_BN, detectCustomerPublicIp, getCachedCustomerPublicIp } from '../utils/ipBlockSystem.ts';
 import {
   OrderProtectionModal,
   type AdvanceConfirmationPayload,
@@ -691,11 +691,13 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     sessionKey: string;
     createdAt: string;
     completed: boolean;
+    hasCaptured: boolean;
   }>({
     id: `inc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     sessionKey: `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
     createdAt: new Date().toISOString(),
     completed: false,
+    hasCaptured: false,
   });
 
   const cachedIpRef = useRef<string>('');
@@ -718,15 +720,10 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     if (!cleanN && !cleanP && !cleanA) return;
     if (cleanN.length < 2 && cleanP.length < 4 && cleanA.length < 4) return;
 
-    const timer = window.setTimeout(async () => {
+    const timer = window.setTimeout(() => {
       if (incompleteSessionRef.current.completed) return;
-      let ip = cachedIpRef.current;
-      if (!ip) {
-        try {
-          ip = await detectCustomerPublicIp();
-          cachedIpRef.current = ip;
-        } catch {}
-      }
+      const ip = cachedIpRef.current || getCachedCustomerPublicIp();
+      if (ip && !cachedIpRef.current) cachedIpRef.current = ip;
 
       const variantSummary = variantSchema.axes
         .map((ax) => selectedAxes[ax.typeName])
@@ -771,8 +768,9 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
+      incompleteSessionRef.current.hasCaptured = true;
       upsertIncompleteOrderInDB(leadPayload).catch(() => {});
-    }, 1100);
+    }, 650);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -1000,11 +998,33 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       setIsSubmitting(true);
     }
 
-    let capturedIp = cachedIpRef.current;
+    let capturedIp = cachedIpRef.current || getCachedCustomerPublicIp();
     try {
-      capturedIp = await detectCustomerPublicIp();
-      const blockCheck = await checkIpBlockedForCheckout(capturedIp);
-      if (blockCheck.ip) capturedIp = blockCheck.ip;
+      let ipTimer: ReturnType<typeof setTimeout> | null = null;
+      const blockCheck = await Promise.race([
+        (async () => {
+          if (!capturedIp) {
+            const detected = await detectCustomerPublicIp().catch(() => '');
+            if (detected) {
+              capturedIp = detected;
+              cachedIpRef.current = detected;
+            }
+          }
+          return await checkIpBlockedForCheckout(capturedIp);
+        })(),
+        new Promise<{ isBlocked: boolean; ip: string; message: string }>((resolve) => {
+          ipTimer = setTimeout(
+            () => resolve({ isBlocked: false, ip: capturedIp, message: '' }),
+            1500
+          );
+        }),
+      ]).finally(() => {
+        if (ipTimer !== null) clearTimeout(ipTimer);
+      });
+      if (blockCheck.ip) {
+        capturedIp = blockCheck.ip;
+        cachedIpRef.current = blockCheck.ip;
+      }
       if (blockCheck.isBlocked) {
         setIsSubmitting(false);
         setRestrictionModal({
@@ -1016,7 +1036,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       }
     } catch {}
 
-    // Server-backed Order Protection check
+    // Server-backed Order Protection check (bounded 1600ms fail-open cap)
     const effectiveOptionType: PaymentOptionType = forcedAdvance
       ? forcedAdvance.paymentOptionType
       : resolvedLpPaymentOption;
@@ -1024,11 +1044,19 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
     const effectiveTrx = forcedAdvance ? forcedAdvance.transactionId : transactionId.trim();
 
     try {
-      const opEval = await evaluateOrderProtectionOnServer({
-        phone: cleanPhone,
-        customerName: cleanName,
-        fullAddress: cleanAddress,
-        isTestOrder: false,
+      let opTimer: ReturnType<typeof setTimeout> | null = null;
+      const opEval = await Promise.race([
+        evaluateOrderProtectionOnServer({
+          phone: cleanPhone,
+          customerName: cleanName,
+          fullAddress: cleanAddress,
+          isTestOrder: false,
+        }),
+        new Promise<null>((resolve) => {
+          opTimer = setTimeout(() => resolve(null), 1600);
+        }),
+      ]).finally(() => {
+        if (opTimer !== null) clearTimeout(opTimer);
       });
       if (opEval && opEval.restricted && opEval.action) {
         if (opEval.action === 'block_order') {
@@ -1231,32 +1259,36 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
       const saved = onOrderPlaced ? await Promise.resolve(onOrderPlaced(orderPayload)) : orderPayload;
       const confirmed = (saved && typeof saved === 'object' ? saved : orderPayload) as Order;
 
-      // Mark active incomplete session completed so it won't stick around as abandoned
+      // Mark active incomplete session completed only if a lead doc was previously captured
       incompleteSessionRef.current.completed = true;
-      upsertIncompleteOrderInDB({
-        id: incompleteSessionRef.current.id,
-        sessionKey: incompleteSessionRef.current.sessionKey,
-        customerName: cleanName,
-        customerMobile: cleanPhone,
-        normalizedPhone: normalizeBDPhoneNumber(cleanPhone),
-        fullAddress: cleanAddress,
-        zoneId: activeZone.id,
-        sourceType: 'landing_page',
-        landingPageId: page.id,
-        landingPageSlug: page.slug,
-        landingPageName: page.name,
-        productId: product.id,
-        productName: product.banglaName || product.name,
-        quantity,
-        estimatedTotal: finalTotal,
-        ...(capturedIp ? { customerIp: capturedIp } : {}),
-        progressStage: 'address_reached',
-        status: 'converted_later',
-        convertedOrderId: confirmed.id,
-        convertedAt: new Date().toISOString(),
-        createdAt: incompleteSessionRef.current.createdAt,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {});
+      if (incompleteSessionRef.current.hasCaptured) {
+        upsertIncompleteOrderInDB({
+          id: incompleteSessionRef.current.id,
+          sessionKey: incompleteSessionRef.current.sessionKey,
+          customerName: cleanName,
+          customerMobile: cleanPhone,
+          normalizedPhone: normalizeBDPhoneNumber(cleanPhone),
+          fullAddress: cleanAddress,
+          zoneId: activeZone.id,
+          sourceType: 'landing_page',
+          landingPageId: page.id,
+          landingPageSlug: page.slug,
+          landingPageName: page.name,
+          productId: product.id,
+          productName: product.banglaName || product.name,
+          variantSummary: selectedVariantLabel || undefined,
+          quantity,
+          estimatedTotal: finalTotal,
+          items: [orderItem],
+          ...(capturedIp ? { customerIp: capturedIp } : {}),
+          progressStage: 'address_reached',
+          status: 'converted_later',
+          convertedOrderId: confirmed.id,
+          convertedAt: new Date().toISOString(),
+          createdAt: incompleteSessionRef.current.createdAt,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
 
       try {
         localStorage.setItem(`kenax_last_order_time_${cleanPhone}`, String(Date.now()));
@@ -1275,6 +1307,35 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
         const parsed = JSON.parse(msg);
         if (parsed?.error) msg = parsed.error;
       } catch {}
+
+      if (!incompleteSessionRef.current.hasCaptured) {
+        incompleteSessionRef.current.hasCaptured = true;
+        upsertIncompleteOrderInDB({
+          id: incompleteSessionRef.current.id,
+          sessionKey: incompleteSessionRef.current.sessionKey,
+          customerName: cleanName,
+          customerMobile: cleanPhone,
+          normalizedPhone: normalizeBDPhoneNumber(cleanPhone),
+          fullAddress: cleanAddress,
+          zoneId: activeZone.id,
+          sourceType: 'landing_page',
+          landingPageId: page.id,
+          landingPageSlug: page.slug,
+          landingPageName: page.name,
+          productId: product.id,
+          productName: product.banglaName || product.name,
+          variantSummary: selectedVariantLabel || undefined,
+          quantity,
+          estimatedTotal: finalTotal,
+          items: [orderItem],
+          ...(capturedIp ? { customerIp: capturedIp } : {}),
+          progressStage: 'address_reached',
+          status: 'abandoned',
+          createdAt: incompleteSessionRef.current.createdAt,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
+
       setFormError(msg);
     } finally {
       setIsSubmitting(false);
