@@ -1149,7 +1149,7 @@ const inMemorySteadfast = { secret: null, meta: null }; function pickSteadfastVa
   }
 
   // --- POST /api/admin/integrations/pathao/connect ---
-  if ((pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') || (pathname === '/api/admin/integrations/steadfast' && (request.method === 'PUT' || request.method === 'POST' || request.method === 'PATCH'))) { return handleSteadfastSave(request, env, targetEnv, fetchImpl); } if (pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') {
+  if ((pathname === '/api/admin/integrations/steadfast/connect' && request.method === 'POST') || (pathname === '/api/admin/integrations/steadfast' && (request.method === 'PUT' || request.method === 'POST' || request.method === 'PATCH'))) { return handleSteadfastSave(request, env, targetEnv, fetchImpl); } if (pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') {
     const authResult = await authorizeAdminRequest(request, env, fetchImpl);
     if (!authResult.ok) {
       return jsonResponse(
