@@ -94,6 +94,10 @@ export interface OrderIdGapReport {
   existingKbOrderCount: number;
   missingCount: number;
   missingWithReferencesCount: number;
+  /** Unified total missing IDs across in-range gaps and referenced out-of-range/non-KB IDs */
+  totalMissingCount: number;
+  /** Unified total missing IDs that have at least one non-test reference elsewhere */
+  totalReferencedCount: number;
   missingEntries: MissingOrderGapEntry[];
   /** Missing non-KB or out-of-range order IDs still referenced elsewhere */
   otherMissingReferencedIds: MissingOrderGapEntry[];
@@ -228,14 +232,25 @@ export function buildOrderIdGapReport(params: {
   } = params;
 
   const existingIds = new Set<string>();
+  const testOrderIds = new Set<string>();
   const existingKbNumbers: number[] = [];
 
   for (const o of orders) {
     if (!o) continue;
+    const isTest = isUnifiedTestOrder(o);
     const idKey = normalizeOrderIdKey(o.id);
+    const siteKey = o.siteOrderNumber ? normalizeOrderIdKey(o.siteOrderNumber) : '';
+    const numKey = (o as any).orderNumber ? normalizeOrderIdKey((o as any).orderNumber) : '';
     if (idKey) existingIds.add(idKey);
-    if (o.siteOrderNumber) existingIds.add(normalizeOrderIdKey(o.siteOrderNumber));
-    if ((o as any).orderNumber) existingIds.add(normalizeOrderIdKey((o as any).orderNumber));
+    if (siteKey) existingIds.add(siteKey);
+    if (numKey) existingIds.add(numKey);
+
+    if (isTest) {
+      if (idKey) testOrderIds.add(idKey);
+      if (siteKey) testOrderIds.add(siteKey);
+      if (numKey) testOrderIds.add(numKey);
+      continue;
+    }
 
     const seq =
       parseKbSequenceNumber(o.id) ??
@@ -244,12 +259,25 @@ export function buildOrderIdGapReport(params: {
     if (seq !== null) existingKbNumbers.push(seq);
   }
 
-  // Collect all references to any order ID not in `orders`
+  const isTestRecord = (rec: any): boolean => {
+    if (!rec || typeof rec !== 'object') return false;
+    if (rec.isTest === true || rec.isTestOrder === true) return true;
+    if (String(rec.dataMode || '').toLowerCase() === 'test') return true;
+    if (String(rec.environment || '').toLowerCase() === 'test') return true;
+    const text = [rec.reason, rec.details, rec.notes, rec.action, rec.customerName]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (/\btest[\s_-]*order\b/.test(text) || text.includes('টেস্ট অর্ডার')) return true;
+    return false;
+  };
+
+  // Collect all references to any real (non-test) order ID not in `orders`
   const refsByOrderId = new Map<string, OrderGapReference[]>();
   const addRef = (rawOrderId: string | undefined | null, ref: OrderGapReference) => {
     const norm = normalizeOrderIdKey(rawOrderId);
     if (!norm) return;
-    if (existingIds.has(norm)) return;
+    if (existingIds.has(norm) || testOrderIds.has(norm)) return;
     const list = refsByOrderId.get(norm) || [];
     // Deduplicate identical source + recordId
     if (
@@ -262,9 +290,9 @@ export function buildOrderIdGapReport(params: {
     refsByOrderId.set(norm, list);
   };
 
-  // 1. Stock History references
+  // 1. Stock History references (skip test-marked records)
   for (const log of stockLogs) {
-    if (!log) continue;
+    if (!log || isTestRecord(log)) continue;
     const candidateIds = new Set<string>();
     if (log.orderId) candidateIds.add(normalizeOrderIdKey(log.orderId));
     for (const id of extractKbOrderIdsFromText(log.reason)) candidateIds.add(id);
@@ -290,9 +318,9 @@ export function buildOrderIdGapReport(params: {
     }
   }
 
-  // 2. Incomplete Orders references
+  // 2. Incomplete Orders references (skip test-marked leads)
   for (const lead of incompleteOrders) {
-    if (!lead || !lead.convertedOrderId) continue;
+    if (!lead || !lead.convertedOrderId || isTestRecord(lead)) continue;
     const norm = normalizeOrderIdKey(lead.convertedOrderId);
     if (!norm) continue;
     const isLater = lead.status === 'converted_later';
@@ -312,9 +340,9 @@ export function buildOrderIdGapReport(params: {
     });
   }
 
-  // 3. Cart Activities references
+  // 3. Cart Activities references (skip test-marked records)
   for (const cart of cartActivities) {
-    if (!cart) continue;
+    if (!cart || isTestRecord(cart)) continue;
     const rawDirect =
       (cart as Record<string, any>).convertedOrderId ||
       (cart as Record<string, any>).orderId ||
@@ -338,9 +366,9 @@ export function buildOrderIdGapReport(params: {
     }
   }
 
-  // 4. Activity Logs references
+  // 4. Activity Logs references (skip test-marked records)
   for (const log of activityLogs) {
-    if (!log) continue;
+    if (!log || isTestRecord(log)) continue;
     const ids = new Set<string>();
     if (log.orderId) ids.add(normalizeOrderIdKey(log.orderId));
     if (log.targetId && /^KB-\d+$/i.test(log.targetId.trim())) {
@@ -362,12 +390,9 @@ export function buildOrderIdGapReport(params: {
     }
   }
 
-  // Determine observed KB sequence range across BOTH orders and referenced KB IDs
+  // Anchor observed KB sequence range STRICTLY to real (non-test) existing orders.
+  // Never let stray/unverified log text inflate min/max sequence numbers.
   const allKbNumbers = [...existingKbNumbers];
-  for (const refId of refsByOrderId.keys()) {
-    const seq = parseKbSequenceNumber(refId);
-    if (seq !== null) allKbNumbers.push(seq);
-  }
 
   if (allKbNumbers.length === 0) {
     return {
@@ -375,9 +400,11 @@ export function buildOrderIdGapReport(params: {
       maxOrderId: null,
       minSequence: null,
       maxSequence: null,
-      existingKbOrderCount: existingKbNumbers.length,
+      existingKbOrderCount: 0,
       missingCount: 0,
       missingWithReferencesCount: 0,
+      totalMissingCount: 0,
+      totalReferencedCount: 0,
       missingEntries: [],
       otherMissingReferencedIds: [],
     };
@@ -436,6 +463,10 @@ export function buildOrderIdGapReport(params: {
     });
   }
 
+  const missingWithReferencesCount = missingEntries.filter((e) => e.hasReferences).length;
+  const totalMissingCount = missingEntries.length + otherMissingReferencedIds.length;
+  const totalReferencedCount = missingWithReferencesCount + otherMissingReferencedIds.length;
+
   return {
     minOrderId: `KB-${String(minSeq).padStart(padWidth, '0')}`,
     maxOrderId: `KB-${String(maxSeq).padStart(padWidth, '0')}`,
@@ -443,7 +474,9 @@ export function buildOrderIdGapReport(params: {
     maxSequence: maxSeq,
     existingKbOrderCount: new Set(existingKbNumbers).size,
     missingCount: missingEntries.length,
-    missingWithReferencesCount: missingEntries.filter((e) => e.hasReferences).length,
+    missingWithReferencesCount,
+    totalMissingCount,
+    totalReferencedCount,
     missingEntries,
     otherMissingReferencedIds,
   };

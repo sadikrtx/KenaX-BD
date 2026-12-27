@@ -56,6 +56,29 @@ const ALLOWED_STEADFAST_HOSTS = new Set([
 const inMemoryDedup = new Map();
 const inMemoryMetaLogs = { test: [], production: [] };
 const inMemoryAnalyticsEvents = { test: [], production: [] };
+const META_SECRET_CACHE_TTL_MS = 120 * 1000;
+const inMemoryMetaSecret = { test: null, production: null };
+const inMemoryMetaMeta = { test: null, production: null };
+
+function readCachedMetaMeta(targetEnv) {
+  const entry = inMemoryMetaMeta[targetEnv];
+  if (!entry || !entry.meta) return null;
+  if (Date.now() - entry.savedAt > META_SECRET_CACHE_TTL_MS) {
+    inMemoryMetaMeta[targetEnv] = null;
+    return null;
+  }
+  return entry.meta;
+}
+
+function readCachedMetaSecret(targetEnv) {
+  const entry = inMemoryMetaSecret[targetEnv];
+  if (!entry || !entry.encrypted) return null;
+  if (Date.now() - entry.savedAt > META_SECRET_CACHE_TTL_MS) {
+    inMemoryMetaSecret[targetEnv] = null;
+    return null;
+  }
+  return entry.encrypted;
+}
 
 function buildCorsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
@@ -605,7 +628,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       const raw =
         (await env.INTEGRATIONS_KV.get(`${kvPrefix}meta_ads_meta`, { type: 'json' }).catch(() => null)) ||
         (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null) : null);
-      capiMeta = raw || null;
+      capiMeta = raw || readCachedMetaMeta(targetEnv) || null;
     }
     const configured = Boolean((capiMeta && capiMeta.configured) || (env && env.META_CAPI_ACCESS_TOKEN));
     return jsonResponse(
@@ -619,6 +642,8 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
         tokenLast4: (capiMeta && capiMeta.last4) || '',
         pixelId: safePixelId((capiMeta && capiMeta.pixelId) || (env && env.META_PIXEL_ID)),
         status: configured ? (capiMeta && capiMeta.status) || 'partial' : 'not_connected',
+        verified: Boolean(capiMeta && capiMeta.verified),
+        updatedAt: (capiMeta && capiMeta.updatedAt) || null,
       },
       200,
       request
@@ -697,25 +722,91 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       messageBn = `টোকেন সংরক্ষিত হয়েছে, কিন্তু যাচাই করা যায়নি: ${redactSecret(err.message, rawToken)}`;
     }
 
+    const savedAtMs = Date.now();
+    const metaPayload = {
+      configured: true,
+      env: targetEnv,
+      last4: maskLast4(rawToken),
+      pixelId,
+      status,
+      verified,
+      updatedAt: new Date(savedAtMs).toISOString(),
+    };
     await env.INTEGRATIONS_KV.put(`${kvPrefix}meta_ads_secret`, encrypted);
-    await env.INTEGRATIONS_KV.put(
-      `${kvPrefix}meta_ads_meta`,
-      JSON.stringify({
+    await env.INTEGRATIONS_KV.put(`${kvPrefix}meta_ads_meta`, JSON.stringify(metaPayload));
+    // Cache encrypted ciphertext + metadata in-isolate to survive KV eventual-consistency lag (~60s)
+    inMemoryMetaSecret[targetEnv] = { encrypted, savedAt: savedAtMs };
+    inMemoryMetaMeta[targetEnv] = { meta: metaPayload, savedAt: savedAtMs };
+
+    return jsonResponse(
+      {
+        ok: true,
+        set: true,
         configured: true,
         env: targetEnv,
         last4: maskLast4(rawToken),
         pixelId,
-        status,
         verified,
-        updatedAt: new Date().toISOString(),
-      })
-    );
-
-    return jsonResponse(
-      { ok: true, set: true, configured: true, env: targetEnv, last4: maskLast4(rawToken), verified, status, httpStatus, messageBn },
+        status,
+        httpStatus,
+        updatedAt: metaPayload.updatedAt,
+        messageBn,
+      },
       200,
       request
     );
+  }
+
+  // --- DELETE /api/admin/integrations/:id/revoke-key ---
+  const revokeMatch = pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/revoke-key$/);
+  if (revokeMatch && request.method === 'DELETE') {
+    if (!isAuthorizedAdmin(request, env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'unauthorized',
+          messageBn: 'অননুমোদিত অনুরোধ: বৈধ অ্যাডমিন টোকেন প্রয়োজন।',
+        },
+        401,
+        request
+      );
+    }
+    const rawId = decodeURIComponent(revokeMatch[1] || '').trim().toLowerCase();
+    const cleanId = rawId.replace(/_(test|production)$/i, '');
+    if (cleanId === 'meta_ads') {
+      inMemoryMetaSecret[targetEnv] = null;
+      inMemoryMetaMeta[targetEnv] = null;
+      if (env && env.INTEGRATIONS_KV && typeof env.INTEGRATIONS_KV.delete === 'function') {
+        await env.INTEGRATIONS_KV.delete(`${kvPrefix}meta_ads_secret`).catch(() => {});
+        await env.INTEGRATIONS_KV.delete(`${kvPrefix}meta_ads_meta`).catch(() => {});
+        if (targetEnv === 'test') {
+          await env.INTEGRATIONS_KV.delete('meta_ads_secret').catch(() => {});
+          await env.INTEGRATIONS_KV.delete('meta_ads_meta').catch(() => {});
+        }
+      }
+      return jsonResponse(
+        {
+          ok: true,
+          revoked: true,
+          configured: false,
+          hasCapiToken: false,
+          env: targetEnv,
+          messageBn: 'CAPI টোকেন মুছে ফেলা হয়েছে।',
+        },
+        200,
+        request
+      );
+    }
+    if (cleanId === 'steadfast' && env && env.INTEGRATIONS_KV && typeof env.INTEGRATIONS_KV.delete === 'function') {
+      await env.INTEGRATIONS_KV.delete(`${kvPrefix}steadfast_secret`).catch(() => {});
+      await env.INTEGRATIONS_KV.delete(`${kvPrefix}steadfast_meta`).catch(() => {});
+      if (targetEnv === 'test') {
+        await env.INTEGRATIONS_KV.delete('steadfast_secret').catch(() => {});
+        await env.INTEGRATIONS_KV.delete('steadfast_meta').catch(() => {});
+      }
+      return jsonResponse({ ok: true, revoked: true, env: targetEnv }, 200, request);
+    }
+    return jsonResponse({ ok: false, error: 'unsupported_integration', env: targetEnv }, 404, request);
   }
 
   // --- POST /api/admin/integrations/pathao/connect ---
@@ -881,13 +972,15 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     if (!capiToken && env && env.INTEGRATIONS_KV) {
       const enc =
         (await env.INTEGRATIONS_KV.get(`${kvPrefix}meta_ads_secret`).catch(() => null)) ||
-        (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_secret').catch(() => null) : null);
+        (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_secret').catch(() => null) : null) ||
+        readCachedMetaSecret(targetEnv);
       if (enc) {
         capiToken = await decryptSecret(enc, env.INTEGRATIONS_ENCRYPTION_KEY).catch(() => '');
       }
       const meta =
         (await env.INTEGRATIONS_KV.get(`${kvPrefix}meta_ads_meta`, { type: 'json' }).catch(() => null)) ||
-        (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null) : null);
+        (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('meta_ads_meta', { type: 'json' }).catch(() => null) : null) ||
+        readCachedMetaMeta(targetEnv);
       if (meta && meta.pixelId) pixelId = safePixelId(meta.pixelId);
     }
 

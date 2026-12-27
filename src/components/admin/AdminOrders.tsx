@@ -2693,9 +2693,9 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                 >
                   <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                   <span>{isBn ? 'আইডি গ্যাপ রিপোর্ট' : 'ID Gap Report'}</span>
-                  {gapReport.missingCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 text-[10px] font-bold tabular-nums">
-                      {isBn ? toBanglaDigits(gapReport.missingCount) : gapReport.missingCount}
+                  {gapReport.totalMissingCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-800 border border-slate-200 dark:bg-slate-700 dark:text-slate-200 dark:border-slate-600 text-[10px] font-mono font-semibold tabular-nums">
+                      {isBn ? toBanglaDigits(gapReport.totalMissingCount) : gapReport.totalMissingCount}
                     </span>
                   )}
                 </button>
@@ -2788,10 +2788,10 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                     label: isBn ? 'অর্ডার আইডি গ্যাপ রিপোর্ট' : 'Order ID Gap Report',
                     icon: <AlertCircle className="w-4 h-4 text-amber-600" />,
                     badge:
-                      gapReport.missingCount > 0
+                      gapReport.totalMissingCount > 0
                         ? isBn
-                          ? toBanglaDigits(gapReport.missingCount)
-                          : gapReport.missingCount
+                          ? toBanglaDigits(gapReport.totalMissingCount)
+                          : gapReport.totalMissingCount
                         : undefined,
                     tone: 'amber',
                     onClick: () => setIsGapReportOpen(true),
@@ -4198,48 +4198,52 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
             </div>
 
             <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-              {/* Summary Strip */}
-              <div className="grid grid-cols-3 gap-2.5 text-center">
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-2.5">
-                  <div className="text-[10.5px] font-semibold text-slate-500">
-                    {isBn ? 'আইডি রেঞ্জ' : 'ID Range'}
+              {/* Summary Strip — unified counts anchored to real (non-test) orders */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+                  <div className="text-[11px] font-medium text-slate-500">
+                    {isBn ? 'আইডি রেঞ্জ (রিয়েল)' : 'ID Range (real)'}
                   </div>
-                  <div className="text-xs font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
+                  <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">
                     {gapReport.minOrderId && gapReport.maxOrderId
                       ? `${gapReport.minOrderId} – ${gapReport.maxOrderId}`
                       : '—'}
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-2.5">
-                  <div className="text-[10.5px] font-semibold text-slate-500">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+                  <div className="text-[11px] font-medium text-slate-500">
                     {isBn ? 'অনুপস্থিত আইডি' : 'Missing IDs'}
                   </div>
-                  <div className="text-sm font-black text-amber-700 dark:text-amber-300 mt-0.5 tabular-nums">
-                    {isBn ? toBanglaDigits(gapReport.missingCount) : gapReport.missingCount}
+                  <div className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">
+                    {isBn ? toBanglaDigits(gapReport.totalMissingCount) : gapReport.totalMissingCount}
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-2.5">
-                  <div className="text-[10.5px] font-semibold text-slate-500">
-                    {isBn ? 'অন্যত্র রেফারেন্সড' : 'Referenced Elsewhere'}
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+                  <div className="text-[11px] font-medium text-slate-500">
+                    {isBn ? 'অন্যত্র রেফারেন্সড' : 'Referenced'}
                   </div>
-                  <div className="text-sm font-black text-rose-700 dark:text-rose-300 mt-0.5 tabular-nums">
+                  <div
+                    className={`text-sm font-mono font-semibold mt-1 tabular-nums ${
+                      gapReport.totalReferencedCount > 0
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
                     {isBn
-                      ? toBanglaDigits(gapReport.missingWithReferencesCount)
-                      : gapReport.missingWithReferencesCount}
+                      ? toBanglaDigits(gapReport.totalReferencedCount)
+                      : gapReport.totalReferencedCount}
                   </div>
                 </div>
               </div>
 
-              {/* Plain-language Explanation */}
-              <div className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 p-3 text-[11.5px] text-teal-950 dark:text-teal-100 leading-relaxed">
-                <p className="font-bold mb-0.5">
-                  {isBn ? 'কেন আইডি গ্যাপ তৈরি হয়?' : 'Why do Order ID gaps occur?'}
-                </p>
-                <p>
-                  {isBn
-                    ? 'অর্ডার নম্বর অ্যাটমিক কাউন্টার থেকে তৈরি হয়। কোনো চেকআউট ব্যর্থ হলে, একাধিক অর্ডার একসাথে তৈরি হলে বা টেস্ট অর্ডার মুছে ফেললে মাঝে কিছু নম্বর ফাঁকা থাকতে পারে। শুধুমাত্র "অন্যত্র রেফারেন্সড" চিহ্নিত আইডিগুলো যাচাই করুন।'
-                    : 'Order IDs come from an atomic sequence counter. Aborted checkouts, failed transactions, concurrent writes, or deleted test orders naturally leave gaps. You only need to review IDs flagged as "Referenced Elsewhere".'}
-                </p>
+              {/* Concise technical note */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 px-3 py-2.5 text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {isBn ? 'আইডি গ্যাপ নোট: ' : 'Scope: '}
+                </span>
+                {isBn
+                  ? 'রেঞ্জ শুধু রিয়েল (নন-টেস্ট) অর্ডার থেকে গণনা করা হয়েছে। চেকআউট বাতিল বা ডিলিটেড টেস্ট অর্ডারের কারণে ফাঁকা নম্বর থাকতে পারে — শুধু "রেফারেন্সড" আইডিগুলো যাচাই করুন।'
+                  : 'Sequence range is anchored strictly to real (non-test) orders. Aborted checkouts or deleted test records can leave gaps; review only IDs marked Referenced.'}
               </div>
 
               {/* Filter Toggle: All Missing vs Referenced Only */}
@@ -4251,39 +4255,44 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
                   <button
                     type="button"
                     onClick={() => setGapReferencedOnly(false)}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
                       !gapReferencedOnly
-                        ? 'bg-[#0F766E] text-white'
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     {isBn
-                      ? `সব গ্যাপ (${toBanglaDigits(gapReport.missingCount + gapReport.otherMissingReferencedIds.length)})`
-                      : `All Missing (${gapReport.missingCount + gapReport.otherMissingReferencedIds.length})`}
+                      ? `সব গ্যাপ (${toBanglaDigits(gapReport.totalMissingCount)})`
+                      : `All Missing (${gapReport.totalMissingCount})`}
                   </button>
                   <button
                     type="button"
                     onClick={() => setGapReferencedOnly(true)}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
                       gapReferencedOnly
                         ? 'bg-rose-600 text-white'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     {isBn
-                      ? `শুধু রেফারেন্সড (${toBanglaDigits(gapReport.missingWithReferencesCount + gapReport.otherMissingReferencedIds.length)})`
-                      : `Referenced Only (${gapReport.missingWithReferencesCount + gapReport.otherMissingReferencedIds.length})`}
+                      ? `শুধু রেফারেন্সড (${toBanglaDigits(gapReport.totalReferencedCount)})`
+                      : `Referenced Only (${gapReport.totalReferencedCount})`}
                   </button>
                 </div>
-                <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-                  {isBn
-                    ? `${toBanglaDigits(gapRanges.length)}টি রেঞ্জ`
-                    : `${gapRanges.length} range(s)`}
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {(() => {
+                    const shownIds = gapReferencedOnly
+                      ? gapReport.totalReferencedCount
+                      : gapReport.totalMissingCount;
+                    return isBn
+                      ? `${toBanglaDigits(shownIds)}টি আইডি · ${toBanglaDigits(gapRanges.length)}টি রেঞ্জ`
+                      : `${shownIds} IDs · ${gapRanges.length} ranges`;
+                  })()}
                 </span>
               </div>
 
               {gapRanges.length === 0 ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-800 p-4 text-center text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30 p-4 text-center text-xs font-medium text-slate-600 dark:text-slate-300">
                   {gapReferencedOnly
                     ? isBn
                       ? 'কোনো রেফারেন্সড অনুপস্থিত অর্ডার আইডি পাওয়া যায়নি।'

@@ -38,7 +38,6 @@ import {
 } from '../../utils/pixelTracker.ts';
 import { useLanguage } from '../../context/LanguageContext.tsx';
 import {
-  fetchIntegrationsSummary,
   getCachedMetaCapiBadge,
   INTEGRATIONS_UPDATED_EVENT,
   revokeIntegrationKey,
@@ -381,21 +380,14 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       }
       return false;
     };
+    const RECENT_SAVE_GRACE_MS = 90 * 1000;
+    const isRecentCachedBadge = (badge: ReturnType<typeof getCachedMetaCapiBadge>): boolean => {
+      if (!badge?.configured) return false;
+      const ts = badge.updatedAt ? Date.parse(badge.updatedAt) : NaN;
+      return Number.isFinite(ts) && Date.now() - ts < RECENT_SAVE_GRACE_MS;
+    };
     const loadVaultMeta = async () => {
       applyFallbackFromMeta();
-      try {
-        const res = await fetchIntegrationsSummary();
-        const metaItem = res.integrations?.find((i) => i.id === 'meta_ads');
-        if (active && metaItem && metaItem.secretMeta?.capiToken?.configured) {
-          const cm = metaItem.secretMeta.capiToken;
-          setVaultCapiMeta({
-            configured: true,
-            last4: cm.last4 || '',
-            status: metaItem.disconnected ? 'disconnected' : metaItem.status,
-          });
-          return;
-        }
-      } catch {}
       try {
         const sr = await fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' });
         const ct = String(sr.headers.get('content-type') || '').toLowerCase();
@@ -404,21 +396,42 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
           if (active && st && typeof st === 'object') {
             const hasTok = Boolean(st.hasToken ?? st.hasCapiToken ?? st.configured ?? st.set);
             const last4 = String(st.tokenLast4 || st.last4 || '');
-            const status = hasTok ? (st.status || 'partial') : 'not_connected';
-            setVaultCapiMeta({
-              configured: hasTok,
-              last4,
-              status,
-            });
             if (hasTok) {
+              const status = st.status || 'partial';
+              setVaultCapiMeta({
+                configured: true,
+                last4,
+                status,
+              });
               setCachedMetaCapiBadge({
                 configured: true,
                 last4,
                 status,
                 verified: Boolean(st.verified ?? status === 'connected'),
-                updatedAt: st.updatedAt,
+                updatedAt: st.updatedAt || new Date().toISOString(),
               });
+              return;
             }
+            // Guard against Cloudflare KV eventual-consistency lag right after a verified save
+            const cached = getCachedMetaCapiBadge();
+            if (isRecentCachedBadge(cached)) {
+              setVaultCapiMeta({
+                configured: true,
+                last4: cached!.last4 || savedMeta.capiTokenLast4 || '',
+                status: cached!.status || 'partial',
+              });
+              return;
+            }
+            if (savedMeta.hasCapiToken) {
+              setVaultCapiMeta({
+                configured: true,
+                last4: savedMeta.capiTokenLast4 || '',
+                status: savedMeta.status === 'connected' ? 'connected' : 'partial',
+              });
+              return;
+            }
+            setCachedMetaCapiBadge(null);
+            setVaultCapiMeta({ configured: false, last4: '', status: 'not_connected' });
             return;
           }
         }
@@ -543,7 +556,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       const key = b.eventId || `b-${b.id}`;
       const rawVal = b.payload?.value !== undefined ? Number(b.payload.value) : undefined;
       const amount = rawVal !== undefined && Number.isFinite(rawVal) ? rawVal : undefined;
-      const hasServerPair = savedHasToken && b.capiStatus === 'sent';
+      const hasServerPair = b.capiStatus === 'sent';
       const isCapiOnly = Boolean(b.payload?.capiOnly);
       const capiErr =
         b.capiStatus !== 'sent'
@@ -577,7 +590,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         s.payloadSummary?.value !== undefined ? Number(s.payloadSummary.value) : undefined;
       const amount = rawVal !== undefined && Number.isFinite(rawVal) ? rawVal : undefined;
       const ts = s.sentAt || s.timestamp || new Date().toISOString();
-      const isVerifiedServerSent = savedHasToken && s.status === 'sent';
+      const isVerifiedServerSent = s.status === 'sent';
 
       if (existing) {
         if (isVerifiedServerSent) {
@@ -593,7 +606,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
           existing.capiStatus = s.status === 'failed' ? 'failed' : 'skipped';
         }
       } else {
-        if (!isVerifiedServerSent && !savedHasToken && s.status !== 'failed' && !s.errorMessage) {
+        if (!isVerifiedServerSent && s.status !== 'failed' && !s.errorMessage) {
           continue;
         }
         map.set(key, {
@@ -623,9 +636,9 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     return Array.from(map.values()).sort(
       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
     );
-  }, [browserLogs, serverLogs, savedPixelValid, savedHasToken]);
+  }, [browserLogs, serverLogs, savedPixelValid]);
 
-  // Honest per-event delivery counters (strictly 0 serverCount when CAPI off)
+  // Honest per-event delivery counters: serverCount increments strictly on confirmed ok:true deliveries
   const perEventStats = useMemo(() => {
     const stats: Record<
       string,
@@ -658,20 +671,19 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         valueTotal: 0,
       };
       bucket.total += 1;
+      const confirmedServerDelivery =
+        log.serverVerified === true || log.capiStatus === 'sent' || (log.source === 'server' && log.status === 'sent');
       if (log.source === 'browser') {
         bucket.browserCount += 1;
       } else if (log.source === 'server') {
-        if (savedHasToken && (log.status === 'sent' || log.serverVerified)) {
+        if (confirmedServerDelivery) {
           bucket.serverCount += 1;
         }
       } else {
         bucket.browserCount += 1;
-        if (savedHasToken && (log.status === 'sent' || log.serverVerified)) {
+        if (confirmedServerDelivery) {
           bucket.serverCount += 1;
         }
-      }
-      if (!savedHasToken) {
-        bucket.serverCount = 0;
       }
       if (log.status === 'sent') {
         bucket.sentCount += 1;
@@ -686,7 +698,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
     }
 
     return stats;
-  }, [unifiedLogs, savedHasToken]);
+  }, [unifiedLogs]);
 
   const scopedDrawerLogs = useMemo(
     () => unifiedLogs.slice(0, EVENT_LOG_SCOPE_LIMIT),
@@ -1079,7 +1091,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         hasCapiToken: isSavedSet,
         capiTokenLast4: last4,
         pixelId: draftPixelTrimmed || savedPixelTrimmed,
-        status: isSavedSet && res.verified !== false ? 'connected' : 'not_configured',
+        status: isSavedSet ? (res.verified !== false ? 'connected' : 'partial') : 'not_configured',
       };
       delete (nextMeta as any).capiToken;
       setDraftMeta(nextMeta);
@@ -1122,6 +1134,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       setIsReplacingCapiToken(false);
       setCapiTokenInput('');
       setShowCapiTokenInput(false);
+      setCachedMetaCapiBadge(null);
       setVaultCapiMeta({ configured: false, last4: '', status: 'not_connected' });
 
       const nextMeta: MetaPixelSettings = {
@@ -1165,7 +1178,11 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         ...draftMeta,
         capiEnabled: next,
         pixelId: draftPixelTrimmed || savedPixelTrimmed,
-        status: draftPixelIsValid && savedHasToken ? 'connected' : 'not_configured',
+        status: savedHasToken
+          ? vaultCapiMeta.status === 'connected' && draftPixelIsValid
+            ? 'connected'
+            : 'partial'
+          : 'not_configured',
       };
       delete (cleanedMeta as any).capiToken;
       await onUpdateSettings({
@@ -1201,7 +1218,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
       hasCapiToken: next.configured,
       capiTokenLast4: next.configured ? next.last4 : '',
       pixelId: draftPixelTrimmed || savedPixelTrimmed,
-      status: next.configured && next.verified !== false ? 'connected' : 'not_configured',
+      status: next.configured ? (next.verified !== false ? 'connected' : 'partial') : 'not_configured',
     };
     delete (nextMeta as any).capiToken;
     setDraftMeta(nextMeta);
@@ -1261,7 +1278,11 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
         capiEnabled: savedHasToken ? Boolean(draftMeta.capiEnabled) : false,
         pixelId: draftPixelTrimmed,
         testEventCode: (draftMeta.testEventCode || '').trim(),
-        status: draftPixelIsValid && savedHasToken ? 'connected' : 'not_configured',
+        status: savedHasToken
+          ? vaultCapiMeta.status === 'connected' && draftPixelIsValid
+            ? 'connected'
+            : 'partial'
+          : 'not_configured',
       };
       delete (cleanedMeta as any).capiToken;
 
@@ -2235,7 +2256,7 @@ export const AdminFacebookAds: React.FC<AdminFacebookAdsProps> = ({
                             {formatAdsCount(stat.browserCount, isBn)}
                           </td>
                           <td className="py-3 px-3 text-right font-semibold text-slate-900 tabular-nums">
-                            {formatAdsCount(savedHasToken ? stat.serverCount : 0, isBn)}
+                            {formatAdsCount(stat.serverCount, isBn)}
                           </td>
                           <td className="py-3 px-3 text-right font-semibold text-[#0F766E] tabular-nums">
                             {formatAdsCount(stat.sentCount, isBn)}

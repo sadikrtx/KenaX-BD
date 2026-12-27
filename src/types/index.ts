@@ -1264,7 +1264,7 @@ export interface MetaPixelSettings {
   catalogUpdateFrequency?: 'hourly' | 'daily' | 'realtime';
   catalogBrandFallback?: string;
   apiVersion?: string;
-  status?: 'connected' | 'not_configured' | 'error';
+  status?: 'connected' | 'partial' | 'not_configured' | 'error';
   lastCapiEventAt?: string;
   lastCatalogSyncAt?: string;
 }

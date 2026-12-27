@@ -256,7 +256,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
             capiEnabled: isSet,
             hasCapiToken: isSet,
             capiTokenLast4: tokenRes.last4 || cleanToken.slice(-4),
-            status: isSet && tokenRes.verified !== false ? 'connected' : 'not_configured',
+            status: isSet ? (tokenRes.verified !== false ? 'connected' : 'partial') : 'not_configured',
           });
         } else {
           await onMetaSettingsSync?.({
