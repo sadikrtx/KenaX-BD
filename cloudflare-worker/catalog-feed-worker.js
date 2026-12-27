@@ -22,7 +22,7 @@
  *   if (catalogResp) return catalogResp;
  */
 
-import { handleAdminApiRequest } from './admin-api-routes.js';
+import { buildCorsHeaders, handleAdminApiRequest } from './admin-api-routes.js';
 
 const DEFAULT_PROJECT_ID = 'gen-lang-client-0077501500';
 const DEFAULT_DATABASE_ID = '(default)';
@@ -446,13 +446,40 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
 
 export default {
   async fetch(request, env) {
-    const apiRes = await handleAdminApiRequest(request, env);
-    if (apiRes) return apiRes;
-    const res = await handleCatalogFeedRequest(request, env);
-    if (res) return res;
-    return new Response(JSON.stringify({ ok: false, error: 'not found' }), {
-      status: 404,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
-    });
+    try {
+      if (request.method === 'OPTIONS') {
+        const url = new URL(request.url);
+        if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/production/api/') || url.pathname.startsWith('/test/api/')) {
+          return new Response(null, { status: 204, headers: buildCorsHeaders(request, env) });
+        }
+      }
+      const apiRes = await handleAdminApiRequest(request, env);
+      if (apiRes) return apiRes;
+      const res = await handleCatalogFeedRequest(request, env);
+      if (res) return res;
+      const url = new URL(request.url);
+      const isApiPath =
+        url.pathname.startsWith('/api/') ||
+        url.pathname.startsWith('/production/api/') ||
+        url.pathname.startsWith('/test/api/');
+      return new Response(JSON.stringify({ ok: false, error: 'not found' }), {
+        status: 404,
+        headers: {
+          ...(isApiPath ? buildCorsHeaders(request, env) : CORS_HEADERS),
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      });
+    } catch (err) {
+      return new Response(
+        JSON.stringify({ ok: false, error: 'internal_worker_error', message: (err && err.message) || 'Worker error' }),
+        {
+          status: 500,
+          headers: {
+            ...buildCorsHeaders(request, env),
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+        }
+      );
+    }
   },
 };

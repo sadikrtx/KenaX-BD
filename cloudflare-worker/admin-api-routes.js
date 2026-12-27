@@ -83,15 +83,24 @@ function readCachedMetaSecret(targetEnv) {
   return entry.encrypted;
 }
 
-function buildCorsHeaders(request) {
-  const origin = request.headers.get('Origin') || '';
+export function buildCorsHeaders(request, env = {}) {
+  const origin = (request && request.headers && request.headers.get('Origin')) || '';
+  const extraAllowed = new Set(
+    String((env && env.ALLOWED_ORIGINS) || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
   const isAllowed =
     origin &&
     (ALLOWED_ORIGINS.has(origin) ||
+      extraAllowed.has(origin) ||
       /^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/i.test(origin));
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-App-Env',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Authorization, X-App-Env, X-Requested-With, Accept, Cache-Control, Pragma',
+    'Access-Control-Max-Age': '86400',
     'Cache-Control': 'no-store',
     Vary: 'Origin',
   };
@@ -101,11 +110,11 @@ function buildCorsHeaders(request) {
   return headers;
 }
 
-function jsonResponse(payload, status, request) {
+function jsonResponse(payload, status, request, env = {}) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
-      ...buildCorsHeaders(request),
+      ...buildCorsHeaders(request, env),
       'Content-Type': 'application/json; charset=utf-8',
     },
   });
@@ -929,6 +938,11 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
   const pathname = rawPath;
   const kvPrefix = `${targetEnv}:`;
 
+  // Let catalog-feed-worker.js handle the Meta XML catalog feed route
+  if (pathname === '/api/meta/catalog.xml') {
+    return null;
+  }
+
   if (
     !pathname.startsWith('/api/admin/') &&
     !pathname.startsWith('/api/meta/') &&
@@ -939,7 +953,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
   }
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request, env) });
   }
 
   // --- GET /api/meta/status ---
@@ -1371,31 +1385,62 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
             : {};
     const userData = await buildWorkerMetaUserData(rawUserInput, request);
 
-    const resp = await fetchImpl(
-      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${capiToken}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+    let resp;
+    try {
+      resp = await fetchImpl(
+        `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${capiToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            data: [
+              {
+                event_name: eventName,
+                event_time: eventTime,
+                event_id: eventId,
+                action_source: 'website',
+                ...(safeSourceUrl ? { event_source_url: safeSourceUrl } : {}),
+                user_data: userData,
+                custom_data: normalizedCustomData,
+              },
+            ],
+            ...(cleanTestCode ? { test_event_code: cleanTestCode } : {}),
+          }),
+        }
+      );
+    } catch (err) {
+      const errMsg = redactSecret((err && err.message) || 'Meta Graph API unreachable', capiToken);
+      await appendWorkerMetaLog(env, targetEnv, {
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        eventName,
+        eventId,
+        ...(orderId ? { orderId } : {}),
+        status: 'failed',
+        responseCode: 502,
+        errorMessage: errMsg,
+        payloadSummary: {
+          eventName,
+          value: normalizedCustomData.value,
+          currency: normalizedCustomData.currency,
+          ...(Array.isArray(normalizedCustomData.content_ids) ? { content_ids: normalizedCustomData.content_ids } : {}),
+          ...(cleanTestCode ? { testCode: cleanTestCode } : {}),
         },
-        body: JSON.stringify({
-          data: [
-            {
-              event_name: eventName,
-              event_time: eventTime,
-              event_id: eventId,
-              action_source: 'website',
-              ...(safeSourceUrl ? { event_source_url: safeSourceUrl } : {}),
-              user_data: userData,
-              custom_data: normalizedCustomData,
-            },
-          ],
-          ...(cleanTestCode ? { test_event_code: cleanTestCode } : {}),
-        }),
-      }
-    );
+        sentAt: nowIso,
+        timestamp: nowIso,
+        ...(cleanTestCode ? { testEventCode: cleanTestCode } : {}),
+        isTest: targetEnv === 'test' || Boolean(cleanTestCode),
+      });
+      return jsonResponse(
+        { success: false, ok: false, eventId, message: errMsg, error: errMsg },
+        502,
+        request,
+        env
+      );
+    }
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok || json.error) {
       const errMsg = redactSecret((json.error && json.error.message) || `HTTP ${resp.status}`, capiToken);

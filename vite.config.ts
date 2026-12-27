@@ -54,9 +54,87 @@ function createLucideDirectImportsPlugin(): Plugin {
   };
 }
 
+function createReactIconsDirectImportsPlugin(): Plugin {
+  const siEntry = path.resolve(__dirname, 'node_modules/react-icons/si/index.mjs');
+  const libEntry = path.resolve(__dirname, 'node_modules/react-icons/lib/index.mjs');
+  const importPrefix = 'virtual:react-icons-si-direct:';
+  const resolvedPrefix = '\0react-icons-si-direct:';
+  let siSource: string | null = null;
+  const iconDefs = new Map<string, string>();
+
+  function getIconDef(name: string): string | null {
+    if (iconDefs.has(name)) return iconDefs.get(name)!;
+    if (siSource === null) {
+      if (!fs.existsSync(siEntry)) return null;
+      siSource = fs.readFileSync(siEntry, 'utf8');
+    }
+    const marker = `export function ${name} (`;
+    const start = siSource.indexOf(marker);
+    if (start === -1) return null;
+    const end = siSource.indexOf('};\n', start);
+    const blockEnd = end !== -1 ? end + 2 : siSource.indexOf('};', start) + 2;
+    if (blockEnd <= start + marker.length) return null;
+    const snippet = siSource.slice(start, blockEnd);
+    iconDefs.set(name, snippet);
+    return snippet;
+  }
+
+  return {
+    name: 'react-icons-si-direct-imports',
+    enforce: 'pre',
+    apply: 'build',
+    resolveId(id) {
+      if (id.startsWith(importPrefix)) {
+        return resolvedPrefix + id.slice(importPrefix.length);
+      }
+      return null;
+    },
+    load(id) {
+      if (!id.startsWith(resolvedPrefix)) return null;
+      const names = id.slice(resolvedPrefix.length).split(',').filter(Boolean);
+      const chunks: string[] = [];
+      for (const name of names) {
+        const def = getIconDef(name);
+        if (!def) return null;
+        chunks.push(def);
+      }
+      return `import { GenIcon } from ${JSON.stringify(libEntry)};\n${chunks.join('\n')}\n`;
+    },
+    transform(code, id) {
+      if (id.includes('node_modules') || !/\.(tsx?|jsx?)$/.test(id)) return null;
+      if (!code.includes('react-icons/si')) return null;
+      let changed = false;
+      const next = code.replace(
+        /import\s*\{([^}]*)\}\s*from\s*['"]react-icons\/si['"]\s*;?/g,
+        (full, spec: string) => {
+          const imported: string[] = [];
+          const exports: string[] = [];
+          for (const raw of spec.split(',')) {
+            const s = raw.trim();
+            if (!s) continue;
+            const m = s.match(/^(Si\w+)(?:\s+as\s+(\w+))?$/);
+            if (!m || !getIconDef(m[1])) return full;
+            imported.push(m[1]);
+            exports.push(m[2] ? `${m[1]} as ${m[2]}` : m[1]);
+          }
+          if (imported.length === 0) return full;
+          changed = true;
+          return `import { ${exports.join(', ')} } from ${JSON.stringify(importPrefix + imported.join(','))};`;
+        }
+      );
+      return changed ? { code: next, map: null } : null;
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [createLucideDirectImportsPlugin(), react(), tailwindcss()],
+    plugins: [
+      createLucideDirectImportsPlugin(),
+      createReactIconsDirectImportsPlugin(),
+      react(),
+      tailwindcss(),
+    ],
     esbuild: {
       legalComments: 'none',
       target: 'es2022',
