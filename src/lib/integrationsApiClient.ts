@@ -235,10 +235,10 @@ export async function connectIntegration(
     };
   }
   const res = await apiRequest<ConnectorActionResponse>(
-    `/api/admin/integrations/${encodeURIComponent(id)}/connect`,
+    `/api/admin/integrations/${encodeURIComponent(cleanId)}/connect`,
     {
       method: 'POST',
-      body: JSON.stringify({ publicConfig, secrets }),
+      body: JSON.stringify({ publicConfig, secrets, appEnv: resolveCurrentAppEnv(), isTestEnv: resolveCurrentAppEnv() === 'test' }),
     }
   );
   if (res.ok) dispatchIntegrationsUpdated();

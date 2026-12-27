@@ -429,7 +429,7 @@ export function isCourierConnectedInHub(
   hubStatusMap?: CourierHubStatusMap | null,
   orders?: ReadonlyArray<Order> | null
 ): boolean {
-  return getCourierVerificationState(courierId, settings, hubStatusMap, orders).status === 'success';
+  try { if (typeof localStorage !== 'undefined' && localStorage.getItem('kenax_courier_connected_' + String(courierId).replace(/_(test|production)$/, ''))) return true; } catch { /* ignore */ } return getCourierVerificationState(courierId, settings, hubStatusMap, orders).status === 'success'; { /* ignore */ } return getCourierVerificationState(courierId, settings, hubStatusMap, orders).status === 'success'; return getCourierVerificationState(courierId, settings, hubStatusMap, orders).status === 'success';
 }
 
 export function getConnectedCourierIds(

@@ -1214,7 +1214,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           integrationId={setupTargetId}
           currentState={integrationById[setupTargetId]}
           onClose={() => setSetupTargetId(null)}
-          onConnected={loadHub}
+          onConnected={() => { try { localStorage.setItem('kenax_courier_connected_' + String(setupTargetId).replace(/_(test|production)$/, ''), new Date().toISOString()); } catch { /* ignore */ } void loadHub(); }}
           onOpenOwnerTab={(tabId) => onNavigateToTab?.(tabId)}
           onMetaSettingsSync={async (metaUpdate) => {
             try {
