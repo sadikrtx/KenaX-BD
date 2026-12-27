@@ -1,10 +1,7 @@
 name: Deploy KenaX BD Cloudflare Worker (kenax-bd)
 
-# Auto-deploy on worker changes; manual dispatch also available — requires CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID GitHub Secrets.
+# Manual only — requires CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID GitHub Secrets.
 on:
-  push:
-    branches: [main]
-    paths: [cloudflare-worker/**, .github/workflows/cloudflare-worker.yml]
   workflow_dispatch:
 
 jobs:

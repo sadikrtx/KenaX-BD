@@ -1610,6 +1610,8 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
     }
 
     // Strictly server-side keys only — NEVER accept apiKey/secretKey from client request body.
+        const cacheKey = kvPrefix + ":fraud_cache:" + cleanPhone;
+        try { const cached = await env.INTEGRATIONS_KV?.get(cacheKey); if (cached) return jsonResponse(JSON.parse(cached), 200, request); } catch {}
     const storedSteadfast = await loadStoredSteadfastCredentials(env, targetEnv); let apiKey = String(storedSteadfast?.apiKey || (env && env.STEADFAST_API_KEY) || '').trim();
     let secretKey = String(storedSteadfast?.secretKey || (env && env.STEADFAST_SECRET_KEY) || '').trim();
 
@@ -1660,12 +1662,11 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
     };
 
     const endpoints = [`https://portal.packzy.com/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`];
-        const legacyEndpoints = [`https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`];
 
     let lastStatus = 502;
     let lastError = 'Steadfast upstream request failed.';
 
-    for (const endpoint of [...endpoints, ...legacyEndpoints]) {
+    for (const endpoint of endpoints) {
       try {
         const sfRes = await fetchImpl(endpoint, {
           method: 'GET',
@@ -1795,8 +1796,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
             }
           }
 
-          return jsonResponse(
-            {
+        const fraudResult = {
               success: true,
               ok: true,
               phone: cleanPhone,
@@ -1819,12 +1819,10 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
               courierBreakdown,
               checkedAt: new Date().toISOString(),
               rawDetails: sfData,
-            },
-            200,
-            request
-          );
+            };
+        try { await env.INTEGRATIONS_KV?.put(cacheKey, JSON.stringify(fraudResult), { expirationTtl: 86400 }); } catch {}
+        return jsonResponse(fraudResult, 200, request);
         }
-
         if (sfRes.status === 401 || sfRes.status === 403) {
           return jsonResponse(
             {

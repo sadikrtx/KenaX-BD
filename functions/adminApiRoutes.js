@@ -1584,7 +1584,6 @@ function mountAdminApiRoutes(app, deps = {}) {
 
       const endpoints = [
           `https://portal.packzy.com/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`,
-        `https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
       ];
 
       let lastStatus = 0;
