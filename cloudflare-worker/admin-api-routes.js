@@ -924,7 +924,7 @@ async function safeReadJson(request) {
   }
 }
 
-export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch) {
+const inMemorySteadfast = { secret: null, meta: null }; function pickSteadfastValue(body, keys) { const sources = [body?.secrets, body?.publicConfig, body?.config, body?.credentials, body]; for (const source of sources) { if (!source || typeof source !== 'object') continue; for (const key of keys) { const value = typeof source[key] === 'string' ? source[key].trim() : ''; if (value) return value; } } return ''; } function parseSteadfastCredentials(body) { const apiKey = pickSteadfastValue(body, ['apiKey', 'steadfastApiKey', 'api_key', 'Api-Key', 'x-api-key']); const secretKey = pickSteadfastValue(body, ['secretKey', 'steadfastSecretKey', 'secret_key', 'Secret-Key', 'x-secret-key']); const rawBaseUrl = pickSteadfastValue(body, ['baseUrl', 'steadfastBaseUrl', 'base_url']); const baseCheck = validateAllowedBaseUrl(rawBaseUrl, 'https://portal.packzy.com', ALLOWED_STEADFAST_HOSTS, 'Steadfast'); if (!baseCheck.ok) return { apiKey, secretKey, baseUrl: '', error: 'invalid_steadfast_base_url' }; return { apiKey, secretKey, baseUrl: baseCheck.url, error: '' }; } async function loadStoredSteadfastCredentials(env, targetEnv) { if (inMemorySteadfast.secret && inMemorySteadfast.meta?.targetEnv === targetEnv && inMemorySteadfast.meta?.enabled !== false) return { ...inMemorySteadfast.secret, baseUrl: inMemorySteadfast.meta.baseUrl || 'https://portal.packzy.com', source: 'stored' }; if (!env || !env.INTEGRATIONS_KV || !env.INTEGRATIONS_ENCRYPTION_KEY) return null; try { const prefix = `${targetEnv}:`; const encrypted = (await env.INTEGRATIONS_KV.get(`${prefix}steadfast_secret`).catch(() => null)) || (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('steadfast_secret').catch(() => null) : null); if (!encrypted) return null; const metaRaw = (await env.INTEGRATIONS_KV.get(`${prefix}steadfast_meta`).catch(() => null)) || (targetEnv === 'test' ? await env.INTEGRATIONS_KV.get('steadfast_meta').catch(() => null) : null); const meta = metaRaw ? JSON.parse(metaRaw) : {}; if (meta.enabled === false) return null; const parsed = JSON.parse(await decryptSecret(encrypted, env.INTEGRATIONS_ENCRYPTION_KEY)); const apiKey = typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : ''; const secretKey = typeof parsed?.secretKey === 'string' ? parsed.secretKey.trim() : ''; if (!apiKey || !secretKey) return null; const storedMeta = { ...meta, targetEnv, baseUrl: meta.baseUrl || 'https://portal.packzy.com' }; inMemorySteadfast.secret = { apiKey, secretKey }; inMemorySteadfast.meta = storedMeta; return { apiKey, secretKey, baseUrl: storedMeta.baseUrl, source: 'stored' }; } catch { return null; } } async function handleSteadfastSave(request, env, targetEnv, fetchImpl) { const authResult = await authorizeAdminRequest(request, env, fetchImpl); if (!authResult.ok) return jsonResponse({ ok: false, success: false, error: 'unauthorized', reason: authResult.reason }, 401, request); const parsed = await safeReadJson(request); if (!parsed.ok) return jsonResponse({ ok: false, success: false, error: 'invalid_json' }, 400, request); const body = parsed.data || {}; const credentials = parseSteadfastCredentials(body); if (credentials.error) return jsonResponse({ ok: false, success: false, error: credentials.error, message: 'Steadfast base URL must be an allowed https Steadfast/Packzy host.' }, 400, request); if (!credentials.apiKey || !credentials.secretKey) return jsonResponse({ ok: false, success: false, error: 'steadfast_credentials_required', message: 'Steadfast API key and secret key are required.' }, 400, request); if (!env || !env.INTEGRATIONS_KV || !env.INTEGRATIONS_ENCRYPTION_KEY) return jsonResponse({ ok: false, success: false, error: 'integrations_storage_not_configured', message: 'INTEGRATIONS_KV binding and INTEGRATIONS_ENCRYPTION_KEY secret are required to store Steadfast credentials.' }, 503, request); const now = new Date().toISOString(); const meta = { provider: 'steadfast', targetEnv, env: targetEnv, baseUrl: credentials.baseUrl, connected: true, configured: true, enabled: body.enabled !== false, apiKeyLast4: maskLast4(credentials.apiKey), secretLast4: maskLast4(credentials.secretKey), last4: maskLast4(credentials.secretKey), connectedAt: now, updatedAt: now }; let encrypted; try { encrypted = await encryptSecret(JSON.stringify({ apiKey: credentials.apiKey, secretKey: credentials.secretKey }), env.INTEGRATIONS_ENCRYPTION_KEY); } catch (err) { return jsonResponse({ ok: false, success: false, error: 'encryption_key_missing', message: err.message }, 503, request); } const prefix = `${targetEnv}:`; await env.INTEGRATIONS_KV.put(`${prefix}steadfast_secret`, encrypted); await env.INTEGRATIONS_KV.put(`${prefix}steadfast_meta`, JSON.stringify(meta)); inMemorySteadfast.secret = { apiKey: credentials.apiKey, secretKey: credentials.secretKey }; inMemorySteadfast.meta = meta; return jsonResponse({ ok: true, success: true, provider: 'steadfast', targetEnv, env: targetEnv, connected: true, configured: true, enabled: meta.enabled, baseUrl: meta.baseUrl, apiKeyLast4: meta.apiKeyLast4, secretLast4: meta.secretLast4, last4: meta.last4, connectedAt: now, updatedAt: now }, 200, request); } export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch) {
   const url = new URL(request.url);
   let rawPath = url.pathname.replace(/\/+$/, '') || '/';
   let targetEnv = 'test';
@@ -1143,13 +1143,13 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
         await env.INTEGRATIONS_KV.delete('steadfast_secret').catch(() => {});
         await env.INTEGRATIONS_KV.delete('steadfast_meta').catch(() => {});
       }
-      return jsonResponse({ ok: true, revoked: true, env: targetEnv }, 200, request);
+      if (inMemorySteadfast.meta?.targetEnv === targetEnv) { inMemorySteadfast.secret = null; inMemorySteadfast.meta = null; } return jsonResponse({ ok: true, revoked: true, env: targetEnv }, 200, request);
     }
     return jsonResponse({ ok: false, error: 'unsupported_integration', env: targetEnv }, 404, request);
   }
 
   // --- POST /api/admin/integrations/pathao/connect ---
-  if (pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') {
+  if ((pathname === '/api/admin/integrations/steadfast/connect' && request.method === 'POST') || (pathname === '/api/admin/integrations/steadfast' && (request.method === 'PUT' || request.method === 'POST' || request.method === 'PATCH'))) { return handleSteadfastSave(request, env, targetEnv, fetchImpl); } if (pathname === '/api/admin/integrations/pathao/connect' && request.method === 'POST') {
     const authResult = await authorizeAdminRequest(request, env, fetchImpl);
     if (!authResult.ok) {
       return jsonResponse(
@@ -1611,8 +1611,8 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     }
 
     // Strictly server-side keys only — NEVER accept apiKey/secretKey from client request body.
-    let apiKey = String((env && env.STEADFAST_API_KEY) || '').trim();
-    let secretKey = String((env && env.STEADFAST_SECRET_KEY) || '').trim();
+    const storedSteadfast = await loadStoredSteadfastCredentials(env, targetEnv); let apiKey = String(storedSteadfast?.apiKey || (env && env.STEADFAST_API_KEY) || '').trim();
+    let secretKey = String(storedSteadfast?.secretKey || (env && env.STEADFAST_SECRET_KEY) || '').trim();
 
     if ((!apiKey || !secretKey) && env && env.INTEGRATIONS_KV && env.INTEGRATIONS_ENCRYPTION_KEY) {
       try {
@@ -1660,7 +1660,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
     };
 
-    const endpoints = [
+    const endpoints = [...new Set([storedSteadfast?.baseUrl, 'https://portal.packzy.com', 'https://portal.steadfast.com.bd'].filter(Boolean).map((base) => `${String(base).replace(/\/+$/, '')}/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`))]; const legacyEndpoints = [
       `https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
       `https://portal.steadfast.com.bd/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
     ];
