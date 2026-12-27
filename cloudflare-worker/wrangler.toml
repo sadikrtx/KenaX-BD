@@ -24,3 +24,4 @@ ADMIN_EMAILS = "sadikrtx3060@gmail.com"
 #      npx wrangler secret put STEADFAST_SECRET_KEY
 #      npx wrangler secret put META_CAPI_ACCESS_TOKEN     # optional fallback token
 #   4. npx wrangler deploy
+# Deploy: Cloudflare Workers Builds, root directory /cloudflare-worker, branch main.
