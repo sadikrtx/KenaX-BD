@@ -71,7 +71,7 @@ async function run() {
       { STEADFAST_API_KEY: 'real_server_api_key', STEADFAST_SECRET_KEY: 'real_server_secret' },
       async (url: string, init?: RequestInit) => {
         receivedHeaders = (init?.headers || {}) as Record<string, string>;
-        assert.ok(url.includes('/api/v1/fraud_check/01711223344'));
+        assert.ok(url.includes('/api/v1/fraud_check/score/01711223344'));
         return new Response(
           JSON.stringify({
             total_parcels: 20,
