@@ -37,7 +37,7 @@ import {
   deleteCustomIntegration,
   deleteManualCourier,
   getCachedMetaCapiBadge,
-  reconnectIntegration,
+  reconnectIntegration,  testIntegration,
   setCachedMetaCapiBadge,
 } from '../../lib/integrationsApiClient.ts';
 import {
@@ -574,7 +574,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     setTestOutcome(null);
     setCopiedWorkerUrl(false);
     try {
-      const outcome = await runClientIntegrationTest(item, settings);
+      const outcome = item.id === 'pathao' ? await (async () => { const res: any = await testIntegration('pathao'); return { integrationId: 'pathao', integrationName: item.name, ok: Boolean(res?.ok), status: res?.ok ? 'pass' : 'error', messageBn: String(res?.result?.messageBn || res?.error || 'Pathao server test failed'), envBadgeLabel: 'TEST', detailBn: String(res?.result?.extraMetrics?.detailBn || '') } as unknown as IntegrationTestOutcome; })() : await runClientIntegrationTest(item, settings);
       setTestOutcome(outcome);
     } catch (err: any) {
       setActionBanner({
