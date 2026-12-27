@@ -53,7 +53,6 @@ const ALLOWED_PATHAO_HOSTS = new Set([
 
 const ALLOWED_STEADFAST_HOSTS = new Set([
   'portal.packzy.com',
-  'portal.steadfast.com.bd',
 ]);
 
 const inMemoryDedup = new Map();
@@ -1660,10 +1659,8 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
       return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
     };
 
-    const endpoints = [...new Set([storedSteadfast?.baseUrl, 'https://portal.packzy.com', 'https://portal.steadfast.com.bd'].filter(Boolean).map((base) => `${String(base).replace(/\/+$/, '')}/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`))]; const legacyEndpoints = [
-      `https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
-      `https://portal.steadfast.com.bd/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
-    ];
+    const endpoints = [`https://portal.packzy.com/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`];
+        const legacyEndpoints = [`https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`];
 
     let lastStatus = 502;
     let lastError = 'Steadfast upstream request failed.';

@@ -50,7 +50,6 @@ const ALLOWED_PATHAO_HOSTS = new Set([
 
 const ALLOWED_STEADFAST_HOSTS = new Set([
   "portal.packzy.com",
-  "portal.steadfast.com.bd",
 ]);
 
 const ALLOWED_REDX_HOSTS = new Set([
@@ -1584,8 +1583,8 @@ function mountAdminApiRoutes(app, deps = {}) {
       }
 
       const endpoints = [
+          `https://portal.packzy.com/api/v1/fraud_check/score/${encodeURIComponent(cleanPhone)}`,
         `https://portal.packzy.com/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
-        `https://portal.steadfast.com.bd/api/v1/fraud_check/${encodeURIComponent(cleanPhone)}`,
       ];
 
       let lastStatus = 0;

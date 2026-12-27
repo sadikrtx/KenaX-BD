@@ -221,3 +221,5 @@ run().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+assert.equal(fs.readFileSync('cloudflare-worker/admin-api-routes.js','utf8').includes('portal.steadfast.com.bd'), false);
+assert.match(fs.readFileSync('cloudflare-worker/admin-api-routes.js','utf8'), /portal.packzy.com.api.v1.fraud_check.score/);
