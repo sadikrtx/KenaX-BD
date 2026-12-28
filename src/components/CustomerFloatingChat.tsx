@@ -43,7 +43,11 @@ import {
 } from '../lib/chatBotUnifiedSync';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
-import { usePayVerifyPublicNumbers } from '../lib/integrationsApiClient';
+import {
+  INTEGRATIONS_UPDATED_EVENT,
+  fetchStorefrontXadikWidgetConfig,
+  usePayVerifyPublicNumbers,
+} from '../lib/integrationsApiClient';
 import {
   getCheckoutEligibleGateways,
   matchPayVerifyMethodKey,
@@ -416,13 +420,40 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const widgetBubbleColor = /^#[0-9a-fA-F]{3,8}$/.test(widgetAppearance?.bubbleColor || '')
     ? String(widgetAppearance?.bubbleColor)
     : '#B23A55';
-  const widgetHeaderTitle =
-    widgetAppearance?.headerTitle?.trim() || siteSettings.siteName || 'KenaX BD';
-  const widgetHeaderSubtitle =
-    widgetAppearance?.headerSubtitle?.trim() || undefined;
+  const [xadikWidgetState, setXadikWidgetState] = useState<{ enabled: boolean; widgetId: string }>({
+    enabled: false,
+    widgetId: '',
+  });
+  useEffect(() => {
+    let mounted = true;
+    const syncXadik = async () => {
+      try {
+        const res = await fetchStorefrontXadikWidgetConfig();
+        if (!mounted) return;
+        setXadikWidgetState({
+          enabled: Boolean(res?.enabled && res?.widgetId),
+          widgetId: String(res?.widgetId || ''),
+        });
+      } catch {}
+    };
+    syncXadik();
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, syncXadik);
+    return () => {
+      mounted = false;
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, syncXadik);
+    };
+  }, []);
+  const isXadikActive = Boolean(xadikWidgetState.enabled && xadikWidgetState.widgetId);
+  const configuredBotName = aiSetup?.assistantName?.trim() || siteSettings.aiBotName?.trim() || 'KenaX AI Bot';
+  const botName = isXadikActive ? 'XADIK AI' : configuredBotName;
+  const widgetHeaderTitle = isXadikActive
+    ? 'XADIK AI'
+    : widgetAppearance?.headerTitle?.trim() || configuredBotName || siteSettings.siteName || 'KenaX BD';
+  const widgetHeaderSubtitle = isXadikActive
+    ? undefined
+    : widgetAppearance?.headerSubtitle?.trim() || undefined;
   const widgetSoundEnabled = widgetAppearance?.soundEnabled !== false;
   const widgetUnreadEnabled = widgetAppearance?.unreadBadge !== false;
-  const botName = aiSetup?.assistantName?.trim() || siteSettings.aiBotName || 'KenaX AI Bot';
 
   const [serverConversationId, setServerConversationId] = useState<string | undefined>(undefined);
   const [activeServerBot, setActiveServerBot] = useState<{ id: string; name: string }>({
@@ -2484,9 +2515,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     <ArrowLeft className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                   </button>
 
-                  {/* Clean KenaX BD Logo */}
+                  {/* Brand Avatar: XADIK AI badge when enabled, otherwise store logo */}
                   <div className="relative shrink-0 flex items-center">
-                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName="KenaX BD" />
+                    {isXadikActive ? (
+                      <div className="w-8 h-8 rounded-full bg-[#0F766E] text-white flex items-center justify-center text-sm font-black shadow-xs">
+                        X
+                      </div>
+                    ) : (
+                      <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName={siteSettings?.siteName || 'KenaX BD'} />
+                    )}
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 absolute -bottom-0.5 -right-0.5 animate-pulse" />
                   </div>
 
@@ -2496,12 +2533,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     </h3>
                     <p
                       className="text-[11px] font-semibold truncate leading-tight mt-0.5"
-                      style={{ color: widgetBubbleColor }}
+                      style={{ color: isXadikActive ? '#0F766E' : widgetBubbleColor }}
                     >
-                      {widgetHeaderSubtitle ||
-                        (selectedLanguage === 'en'
-                          ? 'Online • 24/7 Live Support'
-                          : 'অনলাইন • ২৪/৭ লাইভ সাপোর্ট')}
+                      {isXadikActive
+                        ? selectedLanguage === 'en'
+                          ? 'XADIK AI • Online Support'
+                          : 'XADIK AI • অনলাইন সাপোর্ট'
+                        : widgetHeaderSubtitle ||
+                          (selectedLanguage === 'en'
+                            ? 'Online • 24/7 Live Support'
+                            : 'অনলাইন • ২৪/৭ লাইভ সাপোর্ট')}
                     </p>
                   </div>
                 </div>
@@ -4126,7 +4167,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   onKeyDown={(e) => e.key === 'Enter' && handleSendAiMessage()}
                   placeholder={
                     selectedLanguage === 'en'
-                      ? 'Ask KenaX AI or type product/order ID...'
+                      ? `Ask ${botName} or type product/order ID...`
                       : 'কেনাকাটা চালিয়ে যান বা প্রোডাক্টের নাম বলুন...'
                   }
                   className="flex-1 px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 font-normal"
@@ -4198,11 +4239,11 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               boxShadow: 'none',
               filter: 'none',
             }}
-            aria-label="KenaX AI Chatbot"
+            aria-label={botName}
             title={
               isDragging
                 ? selectedLanguage === 'en' ? 'Release to dock' : 'ছেড়ে দিন'
-                : 'KenaX AI Chatbot - কথা বলুন বা ড্র্যাগ করে স্ক্রিনের যেকোনো সাইডে রাখুন'
+                : `${botName} - কথা বলুন বা ড্র্যাগ করে স্ক্রিনের যেকোনো সাইডে রাখুন`
             }
           >
             {activeChatModal !== 'none' ? (
@@ -4234,15 +4275,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   </defs>
                 </svg>
 
-                {/* Inner Logo Disc: Pure crisp white in light mode, dark:bg-slate-900 in night mode, no shadow */}
+                {/* Inner Logo Disc: XADIK AI badge when enabled, otherwise store logo */}
                 <div
-                  className="relative z-10 w-[calc(100%-5px)] h-[calc(100%-5px)] rounded-full bg-white dark:bg-slate-900 flex items-center justify-center p-1 overflow-hidden pointer-events-none"
+                  className={`relative z-10 w-[calc(100%-5px)] h-[calc(100%-5px)] rounded-full flex items-center justify-center p-1 overflow-hidden pointer-events-none ${
+                    isXadikActive ? 'bg-[#0F766E] text-white' : 'bg-white dark:bg-slate-900'
+                  }`}
                   style={{ filter: 'none', boxShadow: 'none' }}
                 >
-                  {siteSettings?.customLogo ? (
+                  {isXadikActive ? (
+                    <span className="text-lg font-black tracking-tight select-none">X</span>
+                  ) : siteSettings?.customLogo ? (
                     <img
                       src={siteSettings.customLogo}
-                      alt={siteSettings.siteName || 'KenaX BD'}
+                      alt={botName}
                       className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-full pointer-events-none"
                       style={{ filter: 'none', boxShadow: 'none' }}
                       onError={(e) => {
@@ -4250,7 +4295,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       }}
                     />
                   ) : (
-                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName="KenaX BD" />
+                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName={siteSettings?.siteName || 'KenaX BD'} />
                   )}
                 </div>
               </>

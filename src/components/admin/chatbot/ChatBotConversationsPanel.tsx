@@ -45,6 +45,7 @@ import {
   type ChatInboxFilterCounts,
 } from '../../../lib/chatBotUnifiedSync';
 import { toBanglaDigits } from '../../../utils/formatters';
+import { isPreviewEnvironment } from '../../../utils/envHelper';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -193,6 +194,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         limit: 100,
         search,
         filter: activeFilter,
+        includeTest: isPreviewEnvironment(),
       });
       const list = res.items || [];
       setItems(list);

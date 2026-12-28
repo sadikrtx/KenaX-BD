@@ -1,6 +1,10 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { MessageCircle, MessageSquare, Bot, Sparkles, Headphones } from 'lucide-react';
 import type { CustomerRecord, Order, Product, SiteSettings } from '../types';
+import {
+  INTEGRATIONS_UPDATED_EVENT,
+  fetchStorefrontXadikWidgetConfig,
+} from '../lib/integrationsApiClient.ts';
 
 const LazyCustomerFloatingChat = React.lazy(() =>
   import('./CustomerFloatingChat').then((m) => ({ default: m.CustomerFloatingChat }))
@@ -40,7 +44,25 @@ function getLauncherIcon(icon?: string) {
 export const StorefrontChatLauncher: React.FC<StorefrontChatLauncherProps> = (props) => {
   const [activated, setActivated] = useState(false);
   const [autoOpened, setAutoOpened] = useState(false);
+  const [xadikActive, setXadikActive] = useState(false);
   const appearance = props.siteSettings?.chatWidgetAppearance;
+
+  useEffect(() => {
+    let mounted = true;
+    const syncXadik = async () => {
+      try {
+        const res = await fetchStorefrontXadikWidgetConfig();
+        if (!mounted) return;
+        setXadikActive(Boolean(res?.enabled && res?.widgetId));
+      } catch {}
+    };
+    syncXadik();
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, syncXadik);
+    return () => {
+      mounted = false;
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, syncXadik);
+    };
+  }, []);
 
   const handleActivate = useCallback(() => {
     setActivated(true);
@@ -76,10 +98,11 @@ export const StorefrontChatLauncher: React.FC<StorefrontChatLauncherProps> = (pr
   const showOnMobile = appearance?.showOnMobile !== false;
   const showUnreadDot = appearance?.unreadBadge !== false;
   const Icon = getLauncherIcon(appearance?.bubbleIcon);
-  const label =
-    props.siteSettings?.aiAssistantSettings?.assistantName ||
-    props.siteSettings?.aiBotName ||
+  const configuredLabel =
+    props.siteSettings?.aiAssistantSettings?.assistantName?.trim() ||
+    props.siteSettings?.aiBotName?.trim() ||
     'KenaX AI Bot';
+  const label = xadikActive ? 'XADIK AI' : configuredLabel;
 
   return (
     <div
@@ -92,10 +115,15 @@ export const StorefrontChatLauncher: React.FC<StorefrontChatLauncherProps> = (pr
         onClick={handleActivate}
         onPointerEnter={handleActivate}
         aria-label={label}
-        style={{ backgroundColor: bubbleColor }}
+        title={label}
+        style={{ backgroundColor: xadikActive ? '#0F766E' : bubbleColor }}
         className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-full text-white shadow-lg flex items-center justify-center cursor-pointer transition-transform hover:scale-105 active:scale-95"
       >
-        <Icon className="w-6 h-6" />
+        {xadikActive ? (
+          <span className="text-lg font-black tracking-tight select-none">X</span>
+        ) : (
+          <Icon className="w-6 h-6" />
+        )}
         {showUnreadDot && (
           <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-white" />
         )}

@@ -33,6 +33,7 @@ import {
 } from '../../lib/chatBotBrainEngine';
 import {
   AI_BRAINS_UPDATED_EVENT,
+  fetchAiAssistantKeyStatus,
   fetchChatBotOverview,
   purgeAllChatBotTestDataApi,
   testAdminAiBrain,
@@ -254,31 +255,78 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           window.setTimeout(() => reject(new Error('chatbot_overview_timeout')), 3500)
         ),
       ]);
-      setOverview(data);
-      writeChatBotOverviewSnapshot(data);
+      let resolvedData = data;
+      if (!data.connectedCount || data.connectedCount === 0) {
+        const keyMap = await fetchAiAssistantKeyStatus().catch(() => ({}));
+        const extraBrains: AiBrainConfig[] = [];
+        const providerEntries: Array<{ key: string; id: string; name: string; provider: 'gemini_builtin' | 'gemini_api' | 'openai' | 'openai_compatible'; defaultModel: string }> = [
+          { key: 'gemini', id: 'brain-gemini', name: 'Google Gemini', provider: 'gemini_api', defaultModel: 'gemini-4-hydrogen' },
+          { key: 'openai', id: 'brain-openai', name: 'OpenAI', provider: 'openai', defaultModel: 'gpt-5-mini' },
+          { key: 'grok', id: 'brain-grok', name: 'xAI Grok', provider: 'openai_compatible', defaultModel: 'grok-4.7' },
+          { key: 'claude', id: 'brain-claude', name: 'Anthropic Claude', provider: 'openai_compatible', defaultModel: 'claude-sonnet-5-6' },
+          { key: 'custom', id: 'brain-custom', name: 'Custom AI', provider: 'openai_compatible', defaultModel: 'gpt-5-mini' },
+          { key: 'kenax', id: 'brain-kenax-default', name: 'KenaX Built-in AI', provider: 'gemini_builtin', defaultModel: 'gemini-4-hydrogen' },
+        ];
+        for (const pe of providerEntries) {
+          const st: any = (keyMap as Record<string, any>)[pe.key];
+          if (st && st.configured) {
+            const stamp = typeof st.updatedAt === 'string' && st.updatedAt ? st.updatedAt : new Date().toISOString();
+            extraBrains.push({
+              id: pe.id,
+              name: pe.name,
+              provider: pe.provider,
+              connectionMethod: 'api_key',
+              model: String(st.model || pe.defaultModel),
+              baseUrl: String(st.baseUrl || ''),
+              isConnected: true,
+              hasKey: true,
+              maskedKey: String(st.maskedKey || ''),
+              lastTestedAt: stamp,
+              lastTestOk: true,
+              lastTestMessage: `${pe.name} সংযুক্ত (${st.model || pe.defaultModel})`,
+              createdAt: stamp,
+              updatedAt: stamp,
+            });
+          }
+        }
+        if (extraBrains.length > 0) {
+          const mergedBrains = [...(data.brains || []), ...extraBrains];
+          resolvedData = {
+            ...data,
+            brains: mergedBrains,
+            connectedCount: mergedBrains.filter((b) => b.isConnected).length,
+          };
+        }
+      }
+      setOverview(resolvedData);
+      writeChatBotOverviewSnapshot(resolvedData);
       const chosen =
-        data.brains.find((b) => b.id === siteSettings.aiBotActiveBrainId) ||
-        data.brains.find((b) => b.isConnected) ||
-        data.brains[0];
+        resolvedData.brains.find((b) => b.id === siteSettings.aiBotActiveBrainId) ||
+        resolvedData.brains.find((b) => b.isConnected) ||
+        resolvedData.brains[0];
       saveChatBotRuntimeSnapshot({
-        brains: data.brains,
-        connectedCount: data.connectedCount,
+        brains: resolvedData.brains,
+        connectedCount: resolvedData.connectedCount,
         activeBrainId: chosen?.id,
         lastTestedAt: chosen?.lastTestedAt,
         lastTestOk: chosen?.lastTestOk,
         lastTestMessage: chosen?.lastTestMessage,
       }).catch(() => {});
     } catch {
-      const [runtimeSnapshot, intSummary] = await Promise.all([
+      const [runtimeSnapshot, intSummary, keyMap] = await Promise.all([
         loadChatBotRuntimeSnapshot().catch(() => null),
         fetchIntegrationsSummary().catch(() => null),
+        fetchAiAssistantKeyStatus().catch(() => ({})),
       ]);
       const geminiItem = intSummary?.integrations?.find((i) => i.id === 'gemini');
-      const geminiConnectedFromHub = Boolean(
-        geminiItem &&
-          !geminiItem.disconnected &&
-          (geminiItem.status === 'connected' || geminiItem.secretMeta?.apiKey?.configured)
-      );
+      const geminiKeySaved = Boolean((keyMap as Record<string, any>)?.gemini?.configured);
+      const geminiConnectedFromHub =
+        geminiKeySaved ||
+        Boolean(
+          geminiItem &&
+            !geminiItem.disconnected &&
+            (geminiItem.status === 'connected' || geminiItem.secretMeta?.apiKey?.configured)
+        );
       const fallback = buildUnifiedBotOverviewFallback({
         siteSettings,
         orders,

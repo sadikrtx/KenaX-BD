@@ -38,6 +38,7 @@ import {
   INTEGRATIONS_UPDATED_EVENT,
   deleteCustomIntegration,
   deleteManualCourier,
+  fetchStorefrontXadikWidgetConfig,
   getCachedMetaCapiBadge,
   reconnectIntegration,  testIntegration,
   setCachedMetaCapiBadge,
@@ -172,6 +173,11 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [manualCouriers, setManualCouriers] = useState<ManualCourierEntry[]>([]);
   const [museWorkerSnippet, setMuseWorkerSnippet] = useState<string>('');
   const [musePermissionsActive, setMusePermissionsActive] = useState<boolean>(false);
+  const [xadikWidgetState, setXadikWidgetState] = useState<{
+    checked: boolean;
+    enabled: boolean;
+    widgetId: string;
+  }>({ checked: false, enabled: false, widgetId: '' });
   const [workerMetaStatus, setWorkerMetaStatus] = useState<{
     checked: boolean;
     configured: boolean;
@@ -223,12 +229,18 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const loadHub = useCallback(async () => {
     try {
       setLoadError(null);
-      const [data, musePermSnap, museMetaSnap, metaStatusRes] = await Promise.all([
+      const [data, musePermSnap, museMetaSnap, metaStatusRes, xadikPub] = await Promise.all([
         resolveCanonicalIntegrationsHub(),
         getDoc(doc(db, 'settings', 'musePermissions')).catch(() => null),
         getDoc(doc(db, 'settings', 'musePermissionMeta')).catch(() => null),
         fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' }).catch(() => null),
+        fetchStorefrontXadikWidgetConfig().catch(() => ({ ok: false, enabled: false, widgetId: '' })),
       ]);
+      setXadikWidgetState({
+        checked: true,
+        enabled: Boolean(xadikPub?.enabled && xadikPub?.widgetId),
+        widgetId: String(xadikPub?.widgetId || '').trim(),
+      });
       setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);
       setMuseWorkerSnippet(data.museWorkerSnippet || '');
@@ -480,8 +492,70 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
+    // Reconcile XADIK AI from saved widget config OR existing merchant Store Connect permissions
+    const xadikCat = CATALOGUE_BY_ID['xadik_ai'];
+    const xadikExisting = byId.get('xadik_ai');
+    const savedWidgetId = String(
+      xadikWidgetState.widgetId ||
+        xadikExisting?.extraMetrics?.widgetId ||
+        xadikExisting?.publicConfig?.widgetId ||
+        ''
+    ).trim();
+    const savedWidgetEnabled = Boolean(
+      (xadikWidgetState.enabled ||
+        xadikExisting?.extraMetrics?.widgetEnabled ||
+        xadikExisting?.publicConfig?.widgetEnabled) &&
+        savedWidgetId
+    );
+    const xadikConnected = savedWidgetEnabled || musePermissionsActive;
+    if (xadikCat && xadikConnected) {
+      const msg = savedWidgetEnabled
+        ? `XADIK AI Widget চালু (${savedWidgetId})`
+        : 'XADIK AI Store Connect সংযুক্ত (পারমিশন সক্রিয়)';
+      const mergedPublicConfig = {
+        ...(xadikExisting?.publicConfig || {}),
+        ...(savedWidgetId ? { widgetId: savedWidgetId } : {}),
+        widgetEnabled: savedWidgetEnabled,
+      };
+      const mergedExtraMetrics = {
+        ...(xadikExisting?.extraMetrics || {}),
+        ...(savedWidgetId ? { widgetId: savedWidgetId } : {}),
+        widgetEnabled: savedWidgetEnabled,
+      };
+      if (xadikExisting) {
+        byId.set('xadik_ai', {
+          ...xadikExisting,
+          status: 'connected',
+          disconnected: false,
+          lastTestOk: true,
+          lastTestMessageBn: xadikExisting.lastTestMessageBn || msg,
+          publicConfig: mergedPublicConfig,
+          extraMetrics: mergedExtraMetrics,
+        });
+      } else {
+        byId.set('xadik_ai', {
+          id: xadikCat.id,
+          name: xadikCat.name,
+          kind: xadikCat.kind,
+          kindLabelBn: xadikCat.kindLabelBn,
+          status: 'connected',
+          disconnected: false,
+          lastTestedAt: null,
+          lastTestOk: true,
+          lastTestMessageBn: msg,
+          lastActivityAt: null,
+          lastActivitySummary: null,
+          publicConfig: mergedPublicConfig,
+          secretMeta: {},
+          extraMetrics: mergedExtraMetrics,
+          permissionsSectionKey: xadikCat.permissionsSectionKey,
+          gatedSidebarTab: xadikCat.gatedSidebarTab,
+        });
+      }
+    }
+
     return Array.from(byId.values());
-  }, [integrations, settings, orders, musePermissionsActive, workerMetaStatus]);
+  }, [integrations, settings, orders, musePermissionsActive, workerMetaStatus, xadikWidgetState]);
 
   const integrationById = useMemo(() => {
     const map: Record<string, IntegrationPublicState> = {};

@@ -1215,6 +1215,61 @@ async function appendChatExchange(env, targetEnv, payload, request, fetchImpl = 
 // MAIN ROUTE HANDLER (DELEGATED FROM `admin-api-routes.js`)
 // ============================================================================
 
+export async function buildConnectedAiBrains(env, targetEnv, decryptSecret, fetchImpl = fetch) {
+  const bucket = resolveEnvBucket(targetEnv);
+  const brains = [];
+  const providerOrder = ['gemini', 'openai', 'grok', 'claude', 'custom', 'kenax'];
+
+  for (const p of providerOrder) {
+    const c = await readAiProviderConfig(env, bucket, p, decryptSecret, fetchImpl);
+    if (!c.hasKey) continue;
+    const isBuiltIn = p === 'kenax';
+    brains.push({
+      id: isBuiltIn ? 'brain-kenax-default' : `brain-${p}`,
+      name: AI_PROVIDER_LABELS[p] || p,
+      provider: p === 'kenax' ? 'gemini' : p,
+      connectionMethod: 'api_key',
+      model: c.model || AI_PROVIDER_DEFAULTS[p] || 'gemini-4-hydrogen',
+      baseUrl: c.baseUrl || '',
+      isConnected: true,
+      hasKey: true,
+      configured: true,
+      maskedKey: c.maskedKey || '',
+      source: c.source,
+      storageBackend: c.storageBackend,
+      lastTestedAt: c.updatedAt || null,
+      lastTestOk: true,
+      lastTestMessage: `${AI_PROVIDER_LABELS[p]} সংযুক্ত (${c.model || AI_PROVIDER_DEFAULTS[p]})`,
+      updatedAt: c.updatedAt || null,
+    });
+  }
+
+  const xadik = await readXadikWidgetConfig(env, bucket, fetchImpl);
+  if (xadik.enabled && xadik.widgetId) {
+    brains.push({
+      id: 'brain-xadik-ai',
+      name: 'XADIK AI',
+      provider: 'xadik_ai',
+      connectionMethod: 'widget',
+      model: 'xadik-widget',
+      baseUrl: '',
+      isConnected: true,
+      hasKey: false,
+      configured: true,
+      maskedKey: '',
+      source: 'xadik_widget',
+      storageBackend: 'kv+firestore',
+      widgetId: xadik.widgetId,
+      lastTestedAt: xadik.updatedAt || null,
+      lastTestOk: true,
+      lastTestMessage: `XADIK AI Widget সক্রিয় (${xadik.widgetId})`,
+      updatedAt: xadik.updatedAt || null,
+    });
+  }
+
+  return brains;
+}
+
 export async function handleAiAndChatRoutes({
   request,
   env,
@@ -1326,12 +1381,13 @@ export async function handleAiAndChatRoutes({
       const orders = live.filter((c) => c.outcome === 'ordered').length;
       const handoffs = live.filter((c) => c.humanRequested || c.outcome === 'agent_handoff').length;
       const conversionRate = live.length > 0 ? Math.round((orders / live.length) * 100) : 0;
+      const brains = await buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl);
       return jsonResponse(
         {
           ok: true,
           env: bucket,
-          brains: [],
-          connectedCount: 0,
+          brains,
+          connectedCount: brains.filter((b) => b.isConnected).length,
           retention: { autoDeleteEnabled: false, autoDeletePeriod: '7d', memoryRetentionDays: 90 },
           cleanupJustRan: false,
           cleanupJustRemoved: 0,
@@ -1588,7 +1644,7 @@ export async function handleAiAndChatRoutes({
   // ── 5. AI Assistant Setup, Simulator, Storefront Respond & AI Brains ─────
   const isAiAssistantRoute = pathname.startsWith('/api/admin/ai-assistant/');
   const isChatRespond = pathname === '/api/chatbot/respond';
-  const isAiBrains = pathname.startsWith('/api/ai-brains/');
+  const isAiBrains = pathname.startsWith('/api/ai-brains/') || pathname === '/api/admin/ai-brains';
 
   if (!isAiAssistantRoute && !isChatRespond && !isAiBrains) {
     return null;
@@ -1931,6 +1987,21 @@ export async function handleAiAndChatRoutes({
   }
 
   if (isAiBrains) {
+    const brains = await buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl);
+    const connected = brains.filter((b) => b.isConnected);
+    const active = connected[0] || brains[0] || null;
+    if (pathname === '/api/admin/ai-brains' && request.method === 'GET') {
+      const auth = await authorizeAdminRequest(request, env, fetchImpl);
+      if (!auth.ok) {
+        return jsonResponse(
+          { ok: false, error: 'unauthorized', message: auth.reason || 'Admin authorization failed.' },
+          auth.status || 401,
+          request,
+          env
+        );
+      }
+      return jsonResponse({ ok: true, env: bucket, brains }, 200, request, env);
+    }
     const providers = {};
     for (const p of Object.keys(AI_PROVIDER_LABELS)) {
       const c = await readAiProviderConfig(env, bucket, p, decryptSecret, fetchImpl);
@@ -1942,7 +2013,23 @@ export async function handleAiAndChatRoutes({
         model: c.model,
       };
     }
-    return jsonResponse({ ok: true, env: bucket, providers }, 200, request, env);
+    return jsonResponse(
+      {
+        ok: true,
+        env: bucket,
+        hasConnectedBrain: connected.length > 0,
+        connectedCount: connected.length,
+        totalCount: brains.length,
+        activeBrainId: active?.id || null,
+        activeBrainName: active?.name || null,
+        activeModel: active?.model || null,
+        brains,
+        providers,
+      },
+      200,
+      request,
+      env
+    );
   }
 
   return null;

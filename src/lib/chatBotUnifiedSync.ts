@@ -8,6 +8,7 @@ import {
   evaluateChatBotRules,
   searchCatalogHierarchicalMatrix,
 } from './chatBotRuleMatcher';
+import { isPreviewEnvironment } from '../utils/envHelper';
 import type { ChatBotOverviewResponse } from './chatBotApiClient';
 import type {
   AiBrainConfig,
@@ -349,9 +350,10 @@ export function mergeConversationsWithUnified(
 
   let baseMerged = Array.from(map.values());
 
+  const includeTest = params.includeTest ?? isPreviewEnvironment();
   if (params.onlyTest) {
     baseMerged = baseMerged.filter((c) => Boolean(c.isTest));
-  } else if (!params.includeTest) {
+  } else if (!includeTest) {
     baseMerged = baseMerged.filter((c) => !c.isTest);
   }
 
