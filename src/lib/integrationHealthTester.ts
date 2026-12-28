@@ -909,7 +909,7 @@ export async function runClientIntegrationTest(
     );
     const configured = Boolean(
       isCourierConfiguredInSettings(id, siteSettings) ||
-        hasConfiguredSecrets ||
+        hasConfiguredSecrets || item?.status === 'connected' ||
         ver?.status === 'success'
     );
 
