@@ -73,8 +73,7 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
     setTimeout(() => setCopiedUrl(false), 1600);
   };
 
-  const handleSaveWidgetId = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveWidgetConfig = async (enableWidget: boolean) => {
     if (savingWidget) return;
     const cleanId = widgetIdInput.trim();
     if (cleanId && !/^[a-zA-Z0-9_-]{3,80}$/.test(cleanId)) {
@@ -87,19 +86,31 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
       });
       return;
     }
+    if (enableWidget && !cleanId) {
+      onFeedback({
+        ok: false,
+        text: t(
+          'সংযোগ ও চালু করতে আগে সঠিক XADIK Widget / Store ID দিন।',
+          'Enter a valid XADIK Widget / Store ID to connect and enable.'
+        ),
+      });
+      return;
+    }
     setSavingWidget(true);
     try {
       const res = await updateXadikWidgetConfig({
         widgetId: cleanId,
-        widgetEnabled: Boolean(cleanId && savedWidgetEnabled),
+        widgetEnabled: Boolean(cleanId && enableWidget),
       });
       if (res.ok) {
         await onRefreshHub();
         onFeedback({
           ok: true,
-          text: cleanId
-            ? t('XADIK Widget ID সংরক্ষিত হয়েছে।', 'XADIK Widget ID saved.')
-            : t('XADIK Widget ID মুছে ফেলা হয়েছে।', 'XADIK Widget ID cleared.'),
+          text: !cleanId
+            ? t('XADIK Widget ID মুছে ফেলা হয়েছে।', 'XADIK Widget ID cleared.')
+            : enableWidget
+              ? t('XADIK AI সংযুক্ত ও স্টোরফ্রন্টে চালু করা হয়েছে।', 'XADIK AI connected and enabled on storefront.')
+              : t('XADIK Widget ID সংরক্ষিত হয়েছে।', 'XADIK Widget ID saved.'),
         });
       } else {
         onFeedback({
@@ -115,6 +126,11 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
     } finally {
       setSavingWidget(false);
     }
+  };
+
+  const handleSaveWidgetId = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveWidgetConfig(Boolean(widgetIdInput.trim()));
   };
 
   const handleToggleWidget = async () => {
@@ -267,9 +283,13 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
                 <button
                   type="submit"
                   disabled={savingWidget}
-                  className="h-10 px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                  className="h-10 px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
-                  {savingWidget ? t('সেভ হচ্ছে...', 'Saving...') : t('সেভ', 'Save')}
+                  {savingWidget
+                    ? t('সেভ হচ্ছে...', 'Saving...')
+                    : savedWidgetEnabled
+                      ? t('সেভ', 'Save')
+                      : t('সেভ ও চালু', 'Save & Enable')}
                 </button>
               </div>
             </div>

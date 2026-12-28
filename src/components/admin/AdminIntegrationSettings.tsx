@@ -48,6 +48,11 @@ import {
   type IntegrationTestOutcome,
 } from '../../lib/integrationHealthTester.ts';
 import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
+import {
+  AI_BRAINS_UPDATED_EVENT,
+  fetchAiAssistantKeyStatus,
+  type AiProviderKeyStatus,
+} from '../../lib/chatBotApiClient.ts';
 import { IntegrationSetupModal } from './integrations/IntegrationSetupModal.tsx';
 import { CustomCourierModal } from './integrations/CustomCourierModal.tsx';
 import { CustomIntegrationWizardModal } from './integrations/CustomIntegrationWizardModal.tsx';
@@ -178,6 +183,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     enabled: boolean;
     widgetId: string;
   }>({ checked: false, enabled: false, widgetId: '' });
+  const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>({});
   const [workerMetaStatus, setWorkerMetaStatus] = useState<{
     checked: boolean;
     configured: boolean;
@@ -229,13 +235,15 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const loadHub = useCallback(async () => {
     try {
       setLoadError(null);
-      const [data, musePermSnap, museMetaSnap, metaStatusRes, xadikPub] = await Promise.all([
+      const [data, musePermSnap, museMetaSnap, metaStatusRes, xadikPub, aiKeys] = await Promise.all([
         resolveCanonicalIntegrationsHub(),
         getDoc(doc(db, 'settings', 'musePermissions')).catch(() => null),
         getDoc(doc(db, 'settings', 'musePermissionMeta')).catch(() => null),
         fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' }).catch(() => null),
         fetchStorefrontXadikWidgetConfig().catch(() => ({ ok: false, enabled: false, widgetId: '' })),
+        fetchAiAssistantKeyStatus().catch(() => ({})),
       ]);
+      setAiKeyStatuses(aiKeys || {});
       setXadikWidgetState({
         checked: true,
         enabled: Boolean(xadikPub?.enabled && xadikPub?.widgetId),
@@ -306,7 +314,11 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     loadHub();
     const handleSync = () => loadHub();
     window.addEventListener(INTEGRATIONS_UPDATED_EVENT, handleSync);
-    return () => window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, handleSync);
+    window.addEventListener(AI_BRAINS_UPDATED_EVENT, handleSync);
+    return () => {
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, handleSync);
+      window.removeEventListener(AI_BRAINS_UPDATED_EVENT, handleSync);
+    };
   }, [loadHub]);
 
   useEffect(() => {
@@ -554,8 +566,62 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
+    // Reconcile AI Assistant saved provider keys (Gemini, OpenAI, etc.) so Hub matches AI Assistant Setup
+    const aiHubMap: Array<{ key: string; hubId: string; defaultModel: string }> = [
+      { key: 'gemini', hubId: 'gemini', defaultModel: 'gemini-4-hydrogen' },
+      { key: 'openai', hubId: 'openai', defaultModel: 'gpt-5-mini' },
+    ];
+    for (const mapping of aiHubMap) {
+      const ks: any = aiKeyStatuses?.[mapping.key];
+      const cat = CATALOGUE_BY_ID[mapping.hubId];
+      if (!ks?.configured || !cat) continue;
+      const existing = byId.get(mapping.hubId);
+      if (existing?.disconnected && !ks.configured) continue;
+      const model = String(ks.model || existing?.publicConfig?.model || mapping.defaultModel);
+      const last4 = String(ks.maskedKey || '').replace(/[^A-Za-z0-9]/g, '').slice(-4);
+      const msg = `${cat.name} সংযুক্ত (${model})`;
+      const secretMeta = {
+        ...(existing?.secretMeta || {}),
+        apiKey: {
+          configured: true,
+          last4: last4 || '****',
+          updatedAt: ks.updatedAt || existing?.secretMeta?.apiKey?.updatedAt,
+        },
+      };
+      if (existing) {
+        byId.set(mapping.hubId, {
+          ...existing,
+          status: 'connected',
+          disconnected: false,
+          lastTestOk: true,
+          lastTestedAt: ks.updatedAt || existing.lastTestedAt,
+          lastTestMessageBn: existing.lastTestMessageBn || msg,
+          publicConfig: { ...existing.publicConfig, model },
+          secretMeta,
+        });
+      } else {
+        byId.set(mapping.hubId, {
+          id: cat.id,
+          name: cat.name,
+          kind: cat.kind,
+          kindLabelBn: cat.kindLabelBn,
+          status: 'connected',
+          disconnected: false,
+          lastTestedAt: ks.updatedAt || null,
+          lastTestOk: true,
+          lastTestMessageBn: msg,
+          lastActivityAt: null,
+          lastActivitySummary: null,
+          publicConfig: { model },
+          secretMeta,
+          permissionsSectionKey: cat.permissionsSectionKey,
+          gatedSidebarTab: cat.gatedSidebarTab,
+        });
+      }
+    }
+
     return Array.from(byId.values());
-  }, [integrations, settings, orders, musePermissionsActive, workerMetaStatus, xadikWidgetState]);
+  }, [integrations, settings, orders, musePermissionsActive, workerMetaStatus, xadikWidgetState, aiKeyStatuses]);
 
   const integrationById = useMemo(() => {
     const map: Record<string, IntegrationPublicState> = {};

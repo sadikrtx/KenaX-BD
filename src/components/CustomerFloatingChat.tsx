@@ -455,7 +455,26 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const widgetSoundEnabled = widgetAppearance?.soundEnabled !== false;
   const widgetUnreadEnabled = widgetAppearance?.unreadBadge !== false;
 
-  const [serverConversationId, setServerConversationId] = useState<string | undefined>(undefined);
+  const [serverConversationId, setServerConversationIdState] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    try {
+      const saved = window.localStorage.getItem('kenax_chat_server_conv_id_v1');
+      return saved && saved.trim() ? saved.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const setServerConversationId = (nextId: string | undefined) => {
+    setServerConversationIdState(nextId);
+    if (typeof window === 'undefined') return;
+    try {
+      if (nextId && nextId.trim()) {
+        window.localStorage.setItem('kenax_chat_server_conv_id_v1', nextId.trim());
+      } else {
+        window.localStorage.removeItem('kenax_chat_server_conv_id_v1');
+      }
+    } catch {}
+  };
   const [activeServerBot, setActiveServerBot] = useState<{ id: string; name: string }>({
     id: siteSettings.aiBotActiveBrainId || 'brain-gemini-default',
     name: botName,
@@ -536,27 +555,32 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     window.addEventListener('storage', onStorage);
 
     let pollTimer: number | undefined;
-    if (activeChatModal === 'ai_bot') {
-      const pollServer = async () => {
-        try {
-          const res = await fetch(
-            buildBackendApiUrl(`/api/chatbot/conversation/${encodeURIComponent(serverConversationId)}/poll`),
-            { cache: 'no-store' }
-          );
-          if (!res.ok || !isJsonContentResponse(res)) return;
-          const payload = await res.json();
-          if (payload?.found && Array.isArray(payload.messages)) {
-            appendNewStaffMessages(payload.messages);
-          }
-        } catch {}
-      };
+    const pollServer = async () => {
+      try {
+        const res = await fetch(
+          buildBackendApiUrl(`/api/chatbot/conversation/${encodeURIComponent(serverConversationId)}/poll`),
+          { cache: 'no-store', headers: { Accept: 'application/json', ...getEnvApiHeaders() } }
+        );
+        if (!res.ok || !isJsonContentResponse(res)) return;
+        const payload = await res.json();
+        if (payload?.found && Array.isArray(payload.messages)) {
+          appendNewStaffMessages(payload.messages);
+        }
+      } catch {}
+    };
+    const onFocusPoll = () => {
       void pollServer();
-      pollTimer = window.setInterval(pollServer, 6000);
+    };
+    if (activeChatModal === 'ai_bot') {
+      void pollServer();
+      pollTimer = window.setInterval(pollServer, 5000);
+      window.addEventListener('focus', onFocusPoll);
     }
 
     return () => {
       window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncFromUnified);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocusPoll);
       if (pollTimer) window.clearInterval(pollTimer);
     };
   }, [serverConversationId, activeChatModal, widgetUnreadEnabled, widgetSoundEnabled]);
@@ -2062,7 +2086,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         setServerConversationId(savedConvId);
       }
       if (!persistedByWorker) {
-        void logStorefrontChatExchangeToBackend({
+        logStorefrontChatExchangeToBackend({
           conversationId: data?.conversationId || savedConvId || serverConversationId,
           customerText: textToSend,
           botReplyText: botReply,
@@ -2086,7 +2110,11 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               : 'inquiry',
           orderId: finalOrderData?.orderId,
           isTest: isPreviewEnvironment(),
-        });
+        }).then((backendConvId) => {
+          if (backendConvId && backendConvId !== serverConversationId) {
+            setServerConversationId(backendConvId);
+          }
+        }).catch(() => {});
       }
 
       setAiMessages((prev) => [...prev, botMsg]);

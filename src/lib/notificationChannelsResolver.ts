@@ -25,6 +25,7 @@ import {
   fetchAlertChannels,
   fetchGatedTabs,
   fetchIntegrationsHub,
+  fetchIntegrationsSummary,
   getCachedMetaCapiBadge,
   type GatedTabsSnapshot,
   type IntegrationsHubSnapshot,
@@ -434,7 +435,7 @@ async function buildIntegrationsFromFirestoreAndSnapshot(
       const snapBrain = Array.isArray(chatBotSnap?.brains)
         ? chatBotSnap.brains.find((b: any) => b?.id === 'gemini' || b?.provider === 'gemini')
         : null;
-      if (!disconnected && (snapBrain?.connected || siteSettings?.aiBotActiveBrainId === 'gemini')) {
+      if (!disconnected && (snapBrain?.connected || snapBrain?.isConnected || siteSettings?.aiBotActiveBrainId === 'gemini')) {
         status = 'connected';
         lastTestOk = snapBrain?.lastTestOk ?? lastTestOk;
         lastTestedAt = snapBrain?.lastTestedAt || lastTestedAt;
@@ -535,7 +536,41 @@ export async function resolveCanonicalIntegrationsHub(): Promise<IntegrationsHub
   }
 
   const snapshot = await readPublicSnapshotFromStore();
-  return buildIntegrationsFromFirestoreAndSnapshot(snapshot);
+  const hub = await buildIntegrationsFromFirestoreAndSnapshot(snapshot);
+  try {
+    const summary = await fetchIntegrationsSummary();
+    if (summary?.ok && Array.isArray(summary.integrations) && summary.integrations.length > 0) {
+      const byId = new Map(hub.integrations.map((it) => [it.id, it]));
+      for (const s of summary.integrations) {
+        if (!s?.id) continue;
+        const raw: Record<string, any> = s as Record<string, any>;
+        const existing = byId.get(s.id);
+        const mergedStatus: IntegrationConnectionStatus =
+          s.status === 'connected'
+            ? 'connected'
+            : s.status === 'partial'
+              ? 'partial'
+              : existing?.status || 'not_connected';
+        if (existing) {
+          byId.set(s.id, {
+            ...existing,
+            status: mergedStatus,
+            disconnected: s.status === 'connected' ? false : existing.disconnected,
+            lastTestedAt: (typeof raw.lastTestedAt === 'string' && raw.lastTestedAt) || existing.lastTestedAt,
+            lastTestOk: s.status === 'connected' ? true : existing.lastTestOk,
+            lastTestMessageBn: (typeof raw.lastTestMessageBn === 'string' && raw.lastTestMessageBn) || existing.lastTestMessageBn,
+            publicConfig: { ...existing.publicConfig, ...(s.publicConfig || {}) },
+            secretMeta: { ...existing.secretMeta, ...(s.secretMeta || {}) },
+            extraMetrics: { ...(existing.extraMetrics || {}), ...(s.extraMetrics || {}) },
+          });
+        }
+      }
+      hub.integrations = Array.from(byId.values());
+    }
+  } catch {
+    // Worker summary unavailable — keep Firestore baseline
+  }
+  return hub;
 }
 
 export async function resolveCanonicalAlertChannels(): Promise<{
