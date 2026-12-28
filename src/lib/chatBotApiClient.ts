@@ -32,7 +32,7 @@ import type {
   SiteSettings,
 } from '../types';
 
-export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated';
+export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated'; const backendFetch = (input: string, init?: RequestInit) => fetch(input.startsWith('/api/') ? buildBackendApiUrl(input) : input, init);
 
 export function notifyAiBrainsUpdated() {
   if (typeof window !== 'undefined') {
@@ -118,7 +118,7 @@ export async function toggleAdminAiBrain(
   isConnected: boolean
 ): Promise<AiBrainConfig> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(`/api/admin/ai-brains/${encodeURIComponent(brainId)}/toggle`, {
+  const res = await backendFetch(`/api/admin/ai-brains/${encodeURIComponent(brainId)}/toggle`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ isConnected }),
@@ -130,7 +130,7 @@ export async function toggleAdminAiBrain(
 
 export async function deleteAdminAiBrain(brainId: string): Promise<boolean> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(`/api/admin/ai-brains/${encodeURIComponent(brainId)}`, {
+  const res = await backendFetch(`/api/admin/ai-brains/${encodeURIComponent(brainId)}`, {
     method: 'DELETE',
     headers,
   });
@@ -187,7 +187,7 @@ export async function fetchChatBotOverview(params?: {
   const qs = new URLSearchParams();
   if (params?.from) qs.set('from', params.from);
   if (params?.to) qs.set('to', params.to);
-  const res = await fetch(`/api/admin/chatbot/overview${qs.toString() ? `?${qs}` : ''}`, { headers });
+  const res = await backendFetch(`/api/admin/chatbot/overview${qs.toString() ? `?${qs}` : ''}`, { headers });
   return parseJsonResponseSafe<ChatBotOverviewResponse>(res, 'চ্যাটবট ওভারভিউ লোড ব্যর্থ');
 }
 
@@ -257,7 +257,7 @@ export async function fetchChatBotConversations(params: {
   if (params.includeTest) qs.set('includeTest', 'true');
   if (params.onlyTest) qs.set('onlyTest', 'true');
   try {
-    const res = await fetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
+    const res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
       return mergeConversationsWithUnified(serverData.items || [], params);
@@ -646,7 +646,7 @@ export async function fetchChatBotMemories(
 
 export async function forgetCustomerMemoryApi(phone: string): Promise<boolean> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(`/api/admin/chatbot/memory/${encodeURIComponent(phone)}`, {
+  const res = await backendFetch(`/api/admin/chatbot/memory/${encodeURIComponent(phone)}`, {
     method: 'DELETE',
     headers,
   });
@@ -704,7 +704,7 @@ export async function saveChatBotQAPair(payload: {
 
 export async function deleteChatBotQAPair(id: string): Promise<boolean> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(`/api/admin/chatbot/qa/${encodeURIComponent(id)}`, {
+  const res = await backendFetch(`/api/admin/chatbot/qa/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers,
   });
