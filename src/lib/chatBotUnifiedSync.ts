@@ -93,6 +93,7 @@ export function recordStorefrontChatExchange(params: {
   outcome?: ChatBotConversation['outcome'];
   orderId?: string;
   matchedRuleId?: string;
+  humanRequested?: boolean;
   isTest?: boolean;
 }): string {
   const nowIso = new Date().toISOString();
@@ -110,13 +111,24 @@ export function recordStorefrontChatExchange(params: {
     text: params.customerText,
     timestamp: nowIso,
   };
-  const botItem: ChatBotMessage = {
-    id: `msg-b-${Date.now() + 1}-${Math.random().toString(36).slice(2, 5)}`,
-    sender: 'bot',
-    text: params.botReplyText,
-    ruleMatchedId: params.matchedRuleId,
-    timestamp: nowIso,
-  };
+  const nextMessages: ChatBotMessage[] = [...(existing?.messages || []), userItem];
+  if (params.botReplyText && params.botReplyText.trim()) {
+    const botItem: ChatBotMessage = {
+      id: `msg-b-${Date.now() + 1}-${Math.random().toString(36).slice(2, 5)}`,
+      sender: 'bot',
+      text: params.botReplyText,
+      ruleMatchedId: params.matchedRuleId,
+      readStatus: 'read',
+      timestamp: nowIso,
+    };
+    nextMessages.push(botItem);
+  }
+
+  const humanRequested = Boolean(
+    params.humanRequested ||
+      params.outcome === 'agent_handoff' ||
+      (existing?.humanRequested && !existing?.humanTakeover)
+  );
 
   const nextConv: ChatBotConversation = {
     id: convId,
@@ -127,14 +139,20 @@ export function recordStorefrontChatExchange(params: {
     visitorIp: existing?.visitorIp || 'browser',
     botId: params.botId || existing?.botId || 'brain-gemini-default',
     botName: params.botName || existing?.botName || 'KenaX AI Assistant',
-    messages: [...(existing?.messages || []), userItem, botItem].slice(-60),
+    messages: nextMessages.slice(-60),
     sessionMemory: existing?.sessionMemory || {},
     outcome:
       params.outcome ||
-      (params.orderId ? 'ordered' : existing?.outcome || 'inquiry'),
+      (params.orderId ? 'ordered' : humanRequested ? 'agent_handoff' : existing?.outcome || 'inquiry'),
     orderId: params.orderId || existing?.orderId,
     isTest: Boolean(params.isTest || existing?.isTest),
     humanTakeover: existing?.humanTakeover || false,
+    takenOverBy: existing?.takenOverBy,
+    takenOverAt: existing?.takenOverAt,
+    humanRequested,
+    humanRequestedAt: humanRequested ? existing?.humanRequestedAt || nowIso : undefined,
+    unreadCount: (existing?.unreadCount || 0) + 1,
+    customerBlocked: existing?.customerBlocked || false,
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso,
   };
@@ -146,6 +164,115 @@ export function recordStorefrontChatExchange(params: {
 
   saveUnifiedBotConversations(nextList);
   return convId;
+}
+
+export function addUnifiedStaffReply(
+  convId: string,
+  text: string,
+  staffName = 'Staff',
+  imageUrl?: string
+): ChatBotConversation | null {
+  const list = loadUnifiedBotConversations();
+  const idx = list.findIndex((c) => c.id === convId);
+  if (idx < 0) return null;
+  const nowIso = new Date().toISOString();
+  const prev = list[idx];
+  const updated: ChatBotConversation = {
+    ...prev,
+    humanTakeover: true,
+    humanRequested: false,
+    unreadCount: 0,
+    takenOverBy: staffName,
+    takenOverAt: prev.takenOverAt || nowIso,
+    messages: [
+      ...(prev.messages || []),
+      {
+        id: `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        sender: 'staff' as const,
+        text: text.trim(),
+        staffName,
+        imageUrl: imageUrl || undefined,
+        readStatus: 'read' as const,
+        timestamp: nowIso,
+      },
+    ].slice(-80),
+    updatedAt: nowIso,
+  };
+  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
+  return updated;
+}
+
+export function setUnifiedHumanTakeover(
+  convId: string,
+  takeover: boolean,
+  staffName = 'Staff'
+): ChatBotConversation | null {
+  const list = loadUnifiedBotConversations();
+  const idx = list.findIndex((c) => c.id === convId);
+  if (idx < 0) return null;
+  const nowIso = new Date().toISOString();
+  const prev = list[idx];
+  const updated: ChatBotConversation = {
+    ...prev,
+    humanTakeover: takeover,
+    humanRequested: false,
+    unreadCount: takeover ? 0 : prev.unreadCount,
+    takenOverBy: takeover ? staffName : undefined,
+    takenOverAt: takeover ? nowIso : undefined,
+    updatedAt: nowIso,
+  };
+  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
+  return updated;
+}
+
+export function markUnifiedConversationRead(convId: string): ChatBotConversation | null {
+  const list = loadUnifiedBotConversations();
+  const idx = list.findIndex((c) => c.id === convId);
+  if (idx < 0) return null;
+  const prev = list[idx];
+  if (!prev.unreadCount) return prev;
+  const updated: ChatBotConversation = { ...prev, unreadCount: 0 };
+  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
+  return updated;
+}
+
+export function flagUnifiedHumanRequest(convId: string): ChatBotConversation | null {
+  const list = loadUnifiedBotConversations();
+  const idx = list.findIndex((c) => c.id === convId);
+  if (idx < 0) return null;
+  const nowIso = new Date().toISOString();
+  const prev = list[idx];
+  const updated: ChatBotConversation = {
+    ...prev,
+    humanRequested: true,
+    humanRequestedAt: nowIso,
+    outcome: prev.outcome === 'ordered' ? 'ordered' : 'agent_handoff',
+    unreadCount: (prev.unreadCount || 0) + 1,
+    updatedAt: nowIso,
+  };
+  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
+  return updated;
+}
+
+export function setUnifiedCustomerBlocked(
+  convId: string,
+  blocked: boolean
+): ChatBotConversation | null {
+  const list = loadUnifiedBotConversations();
+  const idx = list.findIndex((c) => c.id === convId);
+  if (idx < 0) return null;
+  const updated: ChatBotConversation = {
+    ...list[idx],
+    customerBlocked: blocked,
+    isBlockedIp: blocked,
+    updatedAt: new Date().toISOString(),
+  };
+  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
+  return updated;
+}
+
+export function getUnifiedConversationById(convId: string): ChatBotConversation | null {
+  return loadUnifiedBotConversations().find((c) => c.id === convId) || null;
 }
 
 export function deleteUnifiedBotConversation(convId: string) {
@@ -172,6 +299,13 @@ export function purgeUnifiedBotTestConversations(): number {
   return all.length - kept.length;
 }
 
+export interface ChatInboxFilterCounts {
+  all: number;
+  unread: number;
+  human_needed: number;
+  ai_active: number;
+}
+
 export function mergeConversationsWithUnified(
   serverItems: ChatBotConversation[] | null,
   params: {
@@ -179,6 +313,7 @@ export function mergeConversationsWithUnified(
     limit?: number;
     search?: string;
     outcome?: string;
+    filter?: string;
     botId?: string;
     includeTest?: boolean;
     onlyTest?: boolean;
@@ -189,6 +324,7 @@ export function mergeConversationsWithUnified(
   page: number;
   limit: number;
   totalPages: number;
+  filterCounts: ChatInboxFilterCounts;
   storageStartedAt: string;
 } {
   const unified = loadUnifiedBotConversations();
@@ -201,16 +337,41 @@ export function mergeConversationsWithUnified(
     if (!item?.id) continue;
     const prev = map.get(item.id);
     if (!prev || (item.messages?.length || 0) >= (prev.messages?.length || 0)) {
-      map.set(item.id, item);
+      map.set(item.id, {
+        ...prev,
+        ...item,
+        unreadCount: item.unreadCount ?? prev?.unreadCount ?? 0,
+        humanRequested: item.humanRequested ?? prev?.humanRequested ?? false,
+        customerBlocked: item.customerBlocked ?? prev?.customerBlocked ?? false,
+      });
     }
   }
 
-  let merged = Array.from(map.values());
+  let baseMerged = Array.from(map.values());
 
   if (params.onlyTest) {
-    merged = merged.filter((c) => Boolean(c.isTest));
+    baseMerged = baseMerged.filter((c) => Boolean(c.isTest));
   } else if (!params.includeTest) {
-    merged = merged.filter((c) => !c.isTest);
+    baseMerged = baseMerged.filter((c) => !c.isTest);
+  }
+
+  const isHumanNeeded = (c: ChatBotConversation) =>
+    !c.humanTakeover && (c.humanRequested === true || (c.outcome === 'agent_handoff' && c.humanRequested !== false));
+
+  const filterCounts: ChatInboxFilterCounts = {
+    all: baseMerged.length,
+    unread: baseMerged.filter((c) => (c.unreadCount || 0) > 0).length,
+    human_needed: baseMerged.filter(isHumanNeeded).length,
+    ai_active: baseMerged.filter((c) => !c.humanTakeover).length,
+  };
+
+  let merged = baseMerged;
+  if (params.filter === 'unread') {
+    merged = merged.filter((c) => (c.unreadCount || 0) > 0);
+  } else if (params.filter === 'human_needed') {
+    merged = merged.filter(isHumanNeeded);
+  } else if (params.filter === 'ai_active') {
+    merged = merged.filter((c) => !c.humanTakeover);
   }
 
   if (params.outcome && params.outcome !== 'all') {
@@ -227,6 +388,7 @@ export function mergeConversationsWithUnified(
       (c) =>
         String(c.customerName || '').toLowerCase().includes(q) ||
         String(c.customerPhone || '').toLowerCase().includes(q) ||
+        String(c.visitorIp || '').toLowerCase().includes(q) ||
         String(c.botName || '').toLowerCase().includes(q) ||
         (c.messages || []).some((m) => String(m.text || '').toLowerCase().includes(q))
     );
@@ -239,7 +401,7 @@ export function mergeConversationsWithUnified(
   );
 
   const page = Math.max(1, params.page || 1);
-  const limit = Math.max(1, params.limit || 15);
+  const limit = Math.max(1, params.limit || 50);
   const total = merged.length;
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const start = (page - 1) * limit;
@@ -253,6 +415,7 @@ export function mergeConversationsWithUnified(
     page,
     limit,
     totalPages,
+    filterCounts,
     storageStartedAt: oldest || '',
   };
 }

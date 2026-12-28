@@ -28,7 +28,6 @@ import {
   CustomerRecord,
   CourierFraudReport,
 } from '../../types';
-import { ThemeToggle } from '../ThemeToggle';
 import { useTheme } from '../../context/ThemeContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { toBanglaDigits } from '../../utils/formatters';
@@ -116,9 +115,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   const fraudQuickRef = useRef<HTMLDivElement>(null);
   const notifHoverTimer = useRef<NodeJS.Timeout | null>(null);
 
-  // Equal 40x40 utility icon button styling
+  // Equal 38x38 light airy utility icon button styling
   const UTIL_ICON_BTN =
-    'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]';
+    'w-9 h-9 sm:w-10 sm:h-10 rounded-[10px] flex items-center justify-center shrink-0 border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800/90 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-200 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/40';
 
   const handleQuickReportChange = useCallback(
     (report: CourierFraudReport) => {
@@ -282,7 +281,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   return (
     <header
       data-testid="admin-top-header"
-      className={`sticky ${IS_TEST_ENV ? 'top-9 md:top-8' : 'top-0'} z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800`}
+      className={`sticky ${IS_TEST_ENV ? 'top-9 md:top-8' : 'top-0'} z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#E5EAF1] dark:border-slate-800`}
     >
       {/* Row 1 (Desktop: Single 56px bar | Mobile: Menu + Title + Bell + Avatar) */}
       <div className="h-14 px-3 md:px-5 lg:px-6 flex items-center gap-2 md:gap-4">
@@ -349,18 +348,8 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
           </kbd>
         </button>
 
-        {/* Right Side: Clear breathing gap + Actions + Utility Group + Profile Avatar */}
-        <div className="ml-auto flex items-center gap-2 md:gap-3 shrink-0">
-          {/* Desktop "স্টোর দেখুন" Outlined Button with Store Icon */}
-          <button
-            type="button"
-            data-testid="admin-header-view-store"
-            onClick={onNavigateToStore}
-            className="hidden md:inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Store className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" strokeWidth={1.9} />
-            <span>{isBn ? 'স্টোর দেখুন' : 'View Store'}</span>
-          </button>
+        {/* Right Side: Actions + Utility Group + Profile Avatar (View Store, Dark Mode & Language live cleanly in Profile menu / Sidebar footer) */}
+        <div className="ml-auto flex items-center gap-2 md:gap-2.5 shrink-0">
 
           {/* Desktop Fraud Checker Pill Button with ShieldCheck Icon + Label */}
           <div ref={fraudQuickRef} className="hidden md:block relative shrink-0">
@@ -490,27 +479,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
               />
             </div>
 
-            {/* Desktop Dark Mode Toggle (40x40) */}
-            <div className="hidden md:block shrink-0">
-              <ThemeToggle variant="compact" className={UTIL_ICON_BTN} />
-            </div>
-
-            {/* Desktop Language Switcher (40x40) */}
-            <button
-              type="button"
-              data-testid="admin-header-language-desktop"
-              onClick={toggleLanguage}
-              className={`hidden md:flex ${UTIL_ICON_BTN} relative`}
-              title={isBn ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-              aria-label={isBn ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-            >
-              <Globe className="w-[18px] h-[18px] text-[#0F766E] dark:text-teal-400" strokeWidth={1.9} />
-              <span className="absolute -bottom-0.5 -right-0.5 px-1 rounded bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-[8.5px] font-black leading-[13px] tracking-tight">
-                {isBn ? 'BN' : 'EN'}
-              </span>
-            </button>
-
-            {/* Notifications Bell (40x40, visible on both Mobile Row 1 and Desktop; badge on Bell ONLY) */}
+            {/* Notifications Bell (visible on both Mobile Row 1 and Desktop; badge on Bell ONLY) */}
             <div
               ref={notifRef}
               onMouseEnter={handleNotifMouseEnter}
@@ -532,7 +501,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                 {unreadCount > 0 && (
                   <span
                     data-testid="header-notif-badge"
-                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums ring-2 ring-white dark:ring-slate-900"
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#B23A55] text-white text-[10px] font-bold flex items-center justify-center tabular-nums ring-2 ring-white dark:ring-slate-900"
                   >
                     {isBn ? toBanglaDigits(unreadCount) : unreadCount}
                   </span>

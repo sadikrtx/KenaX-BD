@@ -2,7 +2,6 @@ import type { LucideIcon } from 'lucide-react';
 import {
   Award,
   Bell,
-  Bot,
   Boxes,
   Building2,
   Calculator,
@@ -20,6 +19,7 @@ import {
   LayoutTemplate,
   Mail,
   MessageCircle,
+  MessageSquare,
   Package,
   Plug,
   QrCode,
@@ -84,6 +84,7 @@ export interface SidebarRuntimeCounts {
   unseenOrdersCount: number;
   confirmedOrdersCount: number;
   incompleteOrdersCount: number;
+  chatUnreadCount?: number;
   lowStockCount: number;
   liveCartsCount: number;
   liveWishlistsCount: number;
@@ -118,6 +119,15 @@ export const ADMIN_NAV_SECTION_DEFS: CanonicalSectionDef[] = [
         searchKeywords: 'ড্যাশবোর্ড dashboard overview home হোম মূল ওভারভিউ',
         icon: LayoutDashboard,
         requiredPermission: 'reports.view',
+      },
+      {
+        id: 'chat-bot',
+        labelBn: 'চ্যাট',
+        labelEn: 'Chat',
+        searchKeywords: 'চ্যাট ইনবক্স চ্যাটবট chat inbox chatbot muse ai assistant',
+        icon: MessageSquare,
+        requiredPermission: 'chatbot.ai',
+        gatedKey: 'chatBot',
       },
       {
         id: 'reports',
@@ -410,15 +420,6 @@ export const ADMIN_NAV_SECTION_DEFS: CanonicalSectionDef[] = [
     icon: Zap,
     items: [
       {
-        id: 'chat-bot',
-        labelBn: 'চ্যাট বট',
-        labelEn: 'Chat Bot',
-        searchKeywords: 'চ্যাট বট চ্যাটবট chat bot chatbot muse ai',
-        icon: Bot,
-        requiredPermission: 'chatbot.ai',
-        gatedKey: 'chatBot',
-      },
-      {
         id: 'whatsapp-automation',
         labelBn: 'WhatsApp অটোমেশন',
         labelEn: 'WhatsApp Automation',
@@ -557,7 +558,7 @@ function getBadgeForItem(
   isBn: boolean,
   counts: SidebarRuntimeCounts
 ): { badge?: number | string; badgeColor?: string } {
-  // ONLY the live unseen/new-order count on অর্ডারসমূহ stays — 0 means hidden, never Pending count.
+  // Solid rose pill badges for live Orders count (and Chat unread count when provided)
   if (tabId === 'orders') {
     return {
       badge:
@@ -566,7 +567,14 @@ function getBadgeForItem(
             ? toBanglaDigits(counts.unseenOrdersCount)
             : counts.unseenOrdersCount
           : undefined,
-      badgeColor: 'bg-amber-500 text-white',
+      badgeColor: 'bg-[#B23A55] text-white',
+    };
+  }
+  if (tabId === 'chat-bot' && (counts.chatUnreadCount ?? 0) > 0) {
+    const n = counts.chatUnreadCount!;
+    return {
+      badge: isBn ? toBanglaDigits(n) : n,
+      badgeColor: 'bg-[#B23A55] text-white',
     };
   }
   return {};

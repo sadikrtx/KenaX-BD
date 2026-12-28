@@ -546,6 +546,7 @@ export class ChatBotServerStore {
     if (params.botMessage) {
       conv.messages.push(params.botMessage);
     }
+    conv.unreadCount = (conv.unreadCount || 0) + 1;
     if (params.sessionMemory) {
       conv.sessionMemory = { ...conv.sessionMemory, ...params.sessionMemory };
     }
@@ -562,8 +563,12 @@ export class ChatBotServerStore {
     if (params.outcome && conv.outcome !== 'ordered') {
       const prevOutcome = conv.outcome;
       conv.outcome = params.outcome;
-      if (params.outcome === 'agent_handoff' && prevOutcome !== 'agent_handoff') {
-        this.bumpDailyAggregate(state, conv.botId, conv.botName, 'agentHandoffs', conv.isTest);
+      if (params.outcome === 'agent_handoff') {
+        conv.humanRequested = true;
+        conv.humanRequestedAt = conv.humanRequestedAt || now;
+        if (prevOutcome !== 'agent_handoff') {
+          this.bumpDailyAggregate(state, conv.botId, conv.botName, 'agentHandoffs', conv.isTest);
+        }
       }
       if (params.outcome === 'unanswered' && prevOutcome !== 'unanswered') {
         this.bumpDailyAggregate(state, conv.botId, conv.botName, 'unanswered', conv.isTest);
@@ -603,7 +608,8 @@ export class ChatBotServerStore {
   public addStaffReply(
     conversationId: string,
     text: string,
-    staffName: string
+    staffName: string,
+    imageUrl?: string
   ): ChatBotConversation | null {
     const state = this.readState();
     const conv = state.conversations.find((c) => c.id === conversationId);
@@ -611,6 +617,8 @@ export class ChatBotServerStore {
 
     const now = new Date().toISOString();
     conv.humanTakeover = true;
+    conv.humanRequested = false;
+    conv.unreadCount = 0;
     conv.takenOverBy = staffName || 'Staff';
     conv.takenOverAt = conv.takenOverAt || now;
     conv.messages.push({
@@ -619,8 +627,73 @@ export class ChatBotServerStore {
       text: text.trim(),
       timestamp: now,
       staffName: staffName || 'Staff',
+      imageUrl: imageUrl || undefined,
+      readStatus: 'read',
     });
     conv.updatedAt = now;
+    this.writeState(state);
+    return conv;
+  }
+
+  public takeoverConversation(
+    conversationId: string,
+    staffName: string
+  ): ChatBotConversation | null {
+    const state = this.readState();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (!conv) return null;
+
+    const now = new Date().toISOString();
+    conv.humanTakeover = true;
+    conv.humanRequested = false;
+    conv.unreadCount = 0;
+    conv.takenOverBy = staffName || 'Staff';
+    conv.takenOverAt = now;
+    conv.updatedAt = now;
+    this.writeState(state);
+    return conv;
+  }
+
+  public markConversationRead(conversationId: string): ChatBotConversation | null {
+    const state = this.readState();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (!conv) return null;
+    conv.unreadCount = 0;
+    this.writeState(state);
+    return conv;
+  }
+
+  public flagHumanRequest(
+    conversationId: string,
+    customerName?: string,
+    customerPhone?: string
+  ): ChatBotConversation | null {
+    const state = this.readState();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (!conv) return null;
+    const now = new Date().toISOString();
+    conv.humanRequested = true;
+    conv.humanRequestedAt = now;
+    conv.unreadCount = (conv.unreadCount || 0) + 1;
+    if (conv.outcome !== 'ordered') {
+      conv.outcome = 'agent_handoff';
+    }
+    if (customerName) conv.customerName = customerName;
+    if (customerPhone) conv.customerPhone = normalizeBdPhone(customerPhone) || customerPhone;
+    conv.updatedAt = now;
+    this.writeState(state);
+    return conv;
+  }
+
+  public setCustomerBlocked(
+    conversationId: string,
+    blocked: boolean
+  ): ChatBotConversation | null {
+    const state = this.readState();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (!conv) return null;
+    conv.customerBlocked = blocked;
+    conv.updatedAt = new Date().toISOString();
     this.writeState(state);
     return conv;
   }
@@ -631,6 +704,7 @@ export class ChatBotServerStore {
     if (!conv) return null;
 
     conv.humanTakeover = false;
+    conv.humanRequested = false;
     conv.takenOverBy = undefined;
     conv.updatedAt = new Date().toISOString();
     this.writeState(state);
@@ -689,6 +763,7 @@ export class ChatBotServerStore {
     limit?: number;
     search?: string;
     outcome?: string;
+    filter?: string;
     botId?: string;
     includeTest?: boolean;
     onlyTest?: boolean;
@@ -706,11 +781,32 @@ export class ChatBotServerStore {
       }
     }
 
-    let items = state.conversations.filter((c) => {
+    const baseItems = state.conversations.filter((c) => {
       if (params.onlyTest) return Boolean(c.isTest);
       if (!params.includeTest && c.isTest) return false;
       return true;
     });
+
+    const isHumanNeeded = (c: ChatBotConversation) =>
+      !c.humanTakeover &&
+      (c.humanRequested === true ||
+        (c.outcome === 'agent_handoff' && c.humanRequested !== false));
+
+    const filterCounts = {
+      all: baseItems.length,
+      unread: baseItems.filter((c) => (c.unreadCount || 0) > 0).length,
+      human_needed: baseItems.filter(isHumanNeeded).length,
+      ai_active: baseItems.filter((c) => !c.humanTakeover).length,
+    };
+
+    let items = baseItems;
+    if (params.filter === 'unread') {
+      items = items.filter((c) => (c.unreadCount || 0) > 0);
+    } else if (params.filter === 'human_needed') {
+      items = items.filter(isHumanNeeded);
+    } else if (params.filter === 'ai_active') {
+      items = items.filter((c) => !c.humanTakeover);
+    }
 
     if (params.outcome && params.outcome !== 'all') {
       items = items.filter((c) => c.outcome === params.outcome);
@@ -739,7 +835,9 @@ export class ChatBotServerStore {
     const paginated = items.slice(start, start + limit).map((c) => ({
       ...c,
       isRepeatIp: Boolean(c.visitorIp && c.visitorIp !== 'unknown' && (ipCounts.get(c.visitorIp) || 0) > 1),
-      isBlockedIp: Boolean(params.blockedIpsSet && c.visitorIp && params.blockedIpsSet.has(c.visitorIp)),
+      isBlockedIp: Boolean(
+        c.customerBlocked || (params.blockedIpsSet && c.visitorIp && params.blockedIpsSet.has(c.visitorIp))
+      ),
     }));
 
     return {
@@ -748,6 +846,7 @@ export class ChatBotServerStore {
       page: safePage,
       limit,
       totalPages,
+      filterCounts,
       storageStartedAt: state.storageStartedAt,
     };
   }

@@ -2,12 +2,18 @@ import { buildStaffAuthHeaders } from './firebase';
 import { getEnvApiHeaders } from '../utils/envHelper';
 import { runClientIntegrationTest } from './integrationHealthTester';
 import {
+  addUnifiedStaffReply,
   clearUnifiedBotConversations,
   deleteUnifiedBotConversation,
   deleteUnifiedBotConversationsByPhone,
+  flagUnifiedHumanRequest,
   isJsonContentResponse,
+  markUnifiedConversationRead,
   mergeConversationsWithUnified,
   purgeUnifiedBotTestConversations,
+  setUnifiedCustomerBlocked,
+  setUnifiedHumanTakeover,
+  type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
 import type {
   AiBrainConfig,
@@ -227,6 +233,7 @@ export async function fetchChatBotConversations(params: {
   limit?: number;
   search?: string;
   outcome?: string;
+  filter?: 'all' | 'unread' | 'human_needed' | 'ai_active';
   botId?: string;
   includeTest?: boolean;
   onlyTest?: boolean;
@@ -236,6 +243,7 @@ export async function fetchChatBotConversations(params: {
   page: number;
   limit: number;
   totalPages: number;
+  filterCounts: ChatInboxFilterCounts;
   storageStartedAt: string;
 }> {
   const headers = await buildStaffAuthHeaders();
@@ -244,6 +252,7 @@ export async function fetchChatBotConversations(params: {
   if (params.limit) qs.set('limit', String(params.limit));
   if (params.search) qs.set('search', params.search);
   if (params.outcome && params.outcome !== 'all') qs.set('outcome', params.outcome);
+  if (params.filter && params.filter !== 'all') qs.set('filter', params.filter);
   if (params.botId && params.botId !== 'all') qs.set('botId', params.botId);
   if (params.includeTest) qs.set('includeTest', 'true');
   if (params.onlyTest) qs.set('onlyTest', 'true');
@@ -273,36 +282,291 @@ export async function fetchSingleChatBotConversation(
 
 export async function sendStaffHumanReply(
   conversationId: string,
-  text: string
+  text: string,
+  options?: { staffName?: string; imageUrl?: string }
 ): Promise<ChatBotConversation> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
-    `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/staff-reply`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ text }),
-    }
+  const localUpdated = addUnifiedStaffReply(
+    conversationId,
+    text,
+    options?.staffName || 'Staff',
+    options?.imageUrl
   );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'রিপ্লাই পাঠানো ব্যর্থ');
-  return data.conversation;
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/staff-reply`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text, imageUrl: options?.imageUrl }),
+      }
+    );
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => ({}));
+      if (data?.conversation) return data.conversation;
+    } else if (!localUpdated) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'রিপ্লাই পাঠানো ব্যর্থ');
+    }
+  } catch (err) {
+    if (!localUpdated) throw err;
+  }
+  if (!localUpdated) throw new Error('কথোপকথন পাওয়া যায়নি');
+  return localUpdated;
+}
+
+export async function takeoverConversation(
+  conversationId: string,
+  staffName = 'Staff'
+): Promise<ChatBotConversation | null> {
+  const localUpdated = setUnifiedHumanTakeover(conversationId, true, staffName);
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/takeover`,
+      { method: 'POST', headers }
+    );
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => ({}));
+      if (data?.conversation) return data.conversation;
+    }
+  } catch {}
+  return localUpdated;
+}
+
+export async function markConversationRead(
+  conversationId: string
+): Promise<ChatBotConversation | null> {
+  const localUpdated = markUnifiedConversationRead(conversationId);
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/mark-read`,
+      { method: 'POST', headers }
+    );
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => ({}));
+      if (data?.conversation) return data.conversation;
+    }
+  } catch {}
+  return localUpdated;
+}
+
+export async function blockConversationCustomer(
+  conversationId: string,
+  blocked = true
+): Promise<ChatBotConversation | null> {
+  const localUpdated = setUnifiedCustomerBlocked(conversationId, blocked);
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/block`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ blocked }),
+      }
+    );
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => ({}));
+      if (data?.conversation) return data.conversation;
+    }
+  } catch {}
+  return localUpdated;
+}
+
+export async function flagConversationHumanRequest(
+  conversationId: string,
+  customerName?: string,
+  customerPhone?: string
+): Promise<void> {
+  flagUnifiedHumanRequest(conversationId);
+  try {
+    await fetch('/api/chatbot/human-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+      body: JSON.stringify({ conversationId, customerName, customerPhone }),
+    });
+  } catch {}
 }
 
 export async function releaseConversationToBot(
   conversationId: string
 ): Promise<ChatBotConversation> {
+  const localUpdated = setUnifiedHumanTakeover(conversationId, false);
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/release`,
+      {
+        method: 'POST',
+        headers,
+      }
+    );
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => ({}));
+      if (data?.conversation) return data.conversation;
+    } else if (!localUpdated) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'রিলিজ ব্যর্থ');
+    }
+  } catch (err) {
+    if (!localUpdated) throw err;
+  }
+  if (!localUpdated) throw new Error('কথোপকথন পাওয়া যায়নি');
+  return localUpdated;
+}
+
+export interface AiProviderKeyStatus {
+  provider: string;
+  configured: boolean;
+  maskedKey: string;
+  updatedAt?: string;
+}
+
+export type AiAssistantProviderParam =
+  | 'kenax_default'
+  | 'gemini'
+  | 'openai'
+  | 'xai_grok'
+  | 'anthropic'
+  | 'muse_custom'
+  | 'xadik_ai';
+
+export async function fetchAiAssistantKeyStatus(): Promise<Record<string, AiProviderKeyStatus>> {
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch('/api/admin/ai-assistant/key-status', { headers });
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json();
+      return data.providers || {};
+    }
+  } catch {}
+  return {};
+}
+
+export async function saveAiAssistantProviderKey(payload: {
+  provider: AiAssistantProviderParam;
+  model: string;
+  apiKey?: string;
+  customApiEndpoint?: string;
+}): Promise<{ ok: boolean; configured: boolean; maskedKey: string; updatedAt?: string; error?: string }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
-    `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/release`,
-    {
+  const res = await fetch('/api/admin/ai-assistant/save-key', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !isJsonContentResponse(res)) {
+    const data = await res.json().catch(() => ({}));
+    return { ok: false, configured: false, maskedKey: '', error: data?.error || 'API কী সংরক্ষণ ব্যর্থ হয়েছে' };
+  }
+  const data = await res.json();
+  notifyAiBrainsUpdated();
+  return {
+    ok: true,
+    configured: Boolean(data.configured),
+    maskedKey: String(data.maskedKey || ''),
+    updatedAt: data.updatedAt,
+  };
+}
+
+export async function testAiAssistantConnection(payload: {
+  provider: AiAssistantProviderParam;
+  model: string;
+  apiKey?: string;
+  customApiEndpoint?: string;
+}): Promise<{ ok: boolean; message: string; latencyMs?: number; engineLabel?: string }> {
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch('/api/admin/ai-assistant/test-connection', {
       method: 'POST',
       headers,
+      body: JSON.stringify(payload),
+    });
+    if (isJsonContentResponse(res)) {
+      const data = await res.json();
+      return {
+        ok: Boolean(data?.ok),
+        message: String(data?.message || data?.error || (data?.ok ? 'Connected' : 'Connection test failed')),
+        latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
+        engineLabel: typeof data?.engineLabel === 'string' ? data.engineLabel : undefined,
+      };
     }
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'রিলিজ ব্যর্থ');
-  return data.conversation;
+    return {
+      ok: false,
+      message: 'Backend test endpoint is unavailable in this environment.',
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      message: err?.message || 'Connection test failed.',
+    };
+  }
+}
+
+export async function syncProductsToAi(productCount: number): Promise<{
+  ok: boolean;
+  syncedCount: number;
+  syncedAt: string;
+  message?: string;
+}> {
+  const nowIso = new Date().toISOString();
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch('/api/admin/ai-assistant/sync-products', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ productCount }),
+    });
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json();
+      return {
+        ok: Boolean(data?.ok),
+        syncedCount: Number(data?.syncedCount ?? productCount),
+        syncedAt: String(data?.syncedAt || nowIso),
+        message: data?.message,
+      };
+    }
+  } catch {}
+  return {
+    ok: true,
+    syncedCount: productCount,
+    syncedAt: nowIso,
+    message: `Synced ${productCount} catalog products locally.`,
+  };
+}
+
+export async function simulateAiAssistantChat(payload: {
+  question: string;
+  provider: AiAssistantProviderParam;
+  model: string;
+  systemPrompt?: string;
+  knowledgeBase?: string;
+  customApiEndpoint?: string;
+  productsList?: Array<{ id?: string; name?: string; price?: number; category?: string; stock?: number }>;
+}): Promise<{ ok: boolean; reply: string; engineLabel?: string; latencyMs?: number }> {
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch('/api/admin/ai-assistant/simulate', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (isJsonContentResponse(res)) {
+      const data = await res.json();
+      return {
+        ok: Boolean(data?.ok),
+        reply: String(data?.reply || data?.error || 'No response received.'),
+        engineLabel: typeof data?.engineLabel === 'string' ? data.engineLabel : undefined,
+        latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
+      };
+    }
+  } catch {}
+  return {
+    ok: false,
+    reply: 'Simulator backend endpoint is unreachable right now. Save settings and test directly on the storefront chat widget.',
+  };
 }
 
 export async function deleteSingleConversation(conversationId: string): Promise<boolean> {

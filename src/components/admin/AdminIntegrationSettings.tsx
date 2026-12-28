@@ -15,11 +15,13 @@ import {
   X,
   Copy,
   Check,
+  Bot,
+  Bell,
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
 import { buildBackendApiUrl, IS_TEST_ENV } from '../../lib/appEnv.ts';
-import type { Order, SiteSettings, UserRole, StaffUser } from '../../types/index.ts';
+import type { Order, Product, SiteSettings, UserRole, StaffUser } from '../../types/index.ts';
 import {
   getCourierVerificationState,
   isCourierConnectedInHub,
@@ -54,12 +56,17 @@ import {
 } from './integrations/IntegrationKeyModals.tsx';
 import { IntegrationLogo } from './integrations/IntegrationLogo.tsx';
 import { XadikManageModal } from './integrations/XadikAiCard.tsx';
+import {
+  AiAssistantSetupPanel,
+  TelegramStaffAlertsCard,
+} from './integrations/AiAssistantSetupPanel.tsx';
 import { useHistoryModal } from '../../utils/navigationHistory.ts';
 import { useLanguage } from '../../context/LanguageContext.tsx';
 
 export interface AdminIntegrationSettingsProps {
   settings: SiteSettings;
   orders?: Order[];
+  products?: Product[];
   onUpdateSettings: (newSettings: Partial<SiteSettings>) => Promise<void> | void;
   currentUserRole?: UserRole;
   currentStaff?: StaffUser | null;
@@ -150,6 +157,7 @@ function formatConsistentDateTime(iso?: string | null, isBn = false): string | n
 export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> = ({
   settings,
   orders,
+  products = [],
   onUpdateSettings,
   currentUserRole,
   onNavigateToPermissions,
@@ -174,6 +182,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [loading, setLoading] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [activeSectionTab, setActiveSectionTab] = useState<'hub' | 'ai-assistant' | 'telegram-alerts'>('hub');
   const [activeCategory, setActiveCategory] = useState<'all' | CategoryGroupId>('all');
   const [testingId, setTestingId] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{ ok: boolean; text: string } | null>(null);
@@ -879,30 +888,133 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
             </h1>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                aria-label={t('ইন্টিগ্রেশন খুঁজুন', 'Search integrations')}
-                placeholder={t('ইন্টিগ্রেশন খুঁজুন...', 'Search integrations...')}
-                className="w-full h-10 pl-9 pr-3 text-sm rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F766E]"
-              />
-            </div>
+          {activeSectionTab === 'hub' && (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  aria-label={t('ইন্টিগ্রেশন খুঁজুন', 'Search integrations')}
+                  placeholder={t('ইন্টিগ্রেশন খুঁজুন...', 'Search integrations...')}
+                  className="w-full h-10 pl-9 pr-3 text-sm rounded-lg border border-[#EAE0C8] dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setShowCustomWizardModal(true)}
-              className="h-10 px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{t('নিজস্ব ইন্টিগ্রেশন', 'Custom Integration')}</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setShowCustomWizardModal(true)}
+                className="h-10 px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('নিজস্ব ইন্টিগ্রেশন', 'Custom Integration')}</span>
+              </button>
+            </div>
+          )}
         </div>
 
+        {/* Top-level Section Tabs (Integrations Hub | AI Assistant Setup | Telegram Staff Alerts) */}
+        <div
+          role="tablist"
+          aria-label={t('ইন্টিগ্রেশন সেকশন', 'Integration sections')}
+          className="flex items-center gap-2 border-b border-[#E5EAF1] dark:border-slate-800 overflow-x-auto scrollbar-none"
+        >
+          {(
+            [
+              {
+                id: 'hub' as const,
+                label: t('ইন্টিগ্রেশন হাব', 'Integrations Hub'),
+                Icon: Plug,
+              },
+              {
+                id: 'ai-assistant' as const,
+                label: 'AI Assistant Setup',
+                Icon: Bot,
+              },
+              {
+                id: 'telegram-alerts' as const,
+                label: t('Telegram স্টাফ অ্যালার্ট', 'Telegram Staff Alerts'),
+                Icon: Bell,
+              },
+            ]
+          ).map((tab) => {
+            const active = activeSectionTab === tab.id;
+            const TabIcon = tab.Icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                data-testid={`integration-section-tab-${tab.id}`}
+                aria-selected={active}
+                onClick={() => setActiveSectionTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-[13px] font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'border-[#B23A55] text-[#B23A55] dark:text-rose-300'
+                    : 'border-transparent text-[#64748B] dark:text-slate-400 hover:text-[#1E293B] dark:hover:text-slate-200'
+                }`}
+              >
+                <TabIcon className="w-4 h-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {actionBanner && (
+          <div
+            role="status"
+            data-testid="integration-action-banner"
+            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-[13px] font-semibold ${
+              actionBanner.ok
+                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {actionBanner.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+              )}
+              <span className="truncate">{actionBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionBanner(null)}
+              aria-label={t('বন্ধ করুন', 'Dismiss')}
+              className="p-1 rounded-lg hover:bg-black/5 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {activeSectionTab === 'ai-assistant' && (
+          <AiAssistantSetupPanel
+            settings={settings}
+            products={products}
+            onUpdateSettings={onUpdateSettings}
+            onFeedback={setActionBanner}
+          />
+        )}
+
+        {activeSectionTab === 'telegram-alerts' && (
+          <TelegramStaffAlertsCard
+            settings={settings}
+            telegramIntegration={integrations.find((i) => i.id === 'telegram')}
+            onUpdateSettings={onUpdateSettings}
+            onFeedback={setActionBanner}
+            onRefreshHub={loadHub}
+            onOpenFullTelegramTab={
+              onNavigateToTab ? () => onNavigateToTab('telegram-bot') : undefined
+            }
+          />
+        )}
+
+        {activeSectionTab === 'hub' && (
+          <>
         {/* Category Filter Tabs */}
         <div
           role="tablist"
@@ -1205,6 +1317,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
               );
             })}
           </div>
+        )}
+          </>
         )}
       </div>
 

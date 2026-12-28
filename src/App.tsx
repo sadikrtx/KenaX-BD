@@ -127,12 +127,44 @@ const CustomerAuthModal = lazyWithRetry(() =>
 const AdminLoginModal = lazyWithRetry(() =>
   import('./components/admin/AdminLoginModal').then((m) => ({ default: m.AdminLoginModal }))
 );
+const SoftvallyHeader = lazyWithRetry(() =>
+  import('./components/templates/softvally/SoftvallyHeader').then((m) => ({
+    default: m.SoftvallyHeader,
+  }))
+);
+const SoftvallyHome = lazyWithRetry(() =>
+  import('./components/templates/softvally/SoftvallyHome').then((m) => ({
+    default: m.SoftvallyHome,
+  }))
+);
+const SoftvallyFooter = lazyWithRetry(() =>
+  import('./components/templates/softvally/SoftvallyFooter').then((m) => ({
+    default: m.SoftvallyFooter,
+  }))
+);
+const SoftvallyBottomNav = lazyWithRetry(() =>
+  import('./components/templates/softvally/SoftvallyBottomNav').then((m) => ({
+    default: m.SoftvallyBottomNav,
+  }))
+);
+const StorefrontTemplatePreviewOverlay = lazyWithRetry(() =>
+  import('./components/templates/StorefrontTemplatePreviewOverlay').then((m) => ({
+    default: m.StorefrontTemplatePreviewOverlay,
+  }))
+);
 import { safeSetLocalStorage } from './lib/storage';
 import { getEnvStorageKey } from './utils/envHelper';
 import { sanitizeCart } from './utils/cartUtils';
 import { applySEOMetaTags, applyCategorySEOMetaTags } from './utils/seo';
 import { recordProductAction } from './utils/productPopularity';
 import { sanitizeSiteSettings } from './utils/sanitizeSiteSettings';
+import {
+  applyTemplateConfigToSettings,
+  buildTemplateScopedCss,
+  resolveActiveTemplateId,
+  resolveSingleTemplateConfig,
+} from './utils/storefrontTemplates';
+import type { StorefrontTemplateConfig, StorefrontTemplateId } from './types';
 import {
   evaluateMaintenanceRuntime,
   migrateMaintenanceSettings,
@@ -1001,7 +1033,13 @@ export default function App() {
       .catch(() => {})
       .then(() => saveSettingsToDB(fullMerged));
     settingsSaveQueueRef.current = nextSave;
-    await nextSave;
+    try {
+      await nextSave;
+    } catch (err) {
+      siteSettingsRef.current = prev;
+      setSiteSettings(prev);
+      throw err;
+    }
   };
 
   // AA4: Session-dismissible Pre-Announcement state for scheduled maintenance windows
@@ -1171,6 +1209,10 @@ export default function App() {
   }, []);
 
   const [storefrontToastMsg, setStorefrontToastMsg] = useState<string | null>(null);
+  const [templatePreviewState, setTemplatePreviewState] = useState<{
+    templateId: StorefrontTemplateId;
+    draftConfig: StorefrontTemplateConfig;
+  } | null>(null);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -4946,6 +4988,9 @@ export default function App() {
           currentRole={currentStaff?.role || currentRole}
           currentStaff={currentStaff}
           onNavigateToStore={handleNavigateToStoreFromAdmin}
+          onPreviewTemplate={(templateId, draftConfig) =>
+            setTemplatePreviewState({ templateId, draftConfig })
+          }
           onLogout={handleStaffLogout}
           initialTab={adminInitialTab}
           initialSettingsSubTab={adminInitialSettingsSubTab}
@@ -4971,6 +5016,17 @@ export default function App() {
           ordersLoaded={ordersLoaded}
           productsLoaded={productsLoaded}
         />
+        {templatePreviewState && (
+          <StorefrontTemplatePreviewOverlay
+            templateId={templatePreviewState.templateId}
+            draftConfig={templatePreviewState.draftConfig}
+            siteSettings={siteSettings}
+            products={publishedProducts}
+            categories={categories}
+            reviews={storeReviews}
+            onClose={() => setTemplatePreviewState(null)}
+          />
+        )}
       </React.Suspense>
     );
   }
@@ -5027,12 +5083,40 @@ export default function App() {
     );
   }
 
+  const activeStorefrontTemplateId = resolveActiveTemplateId(siteSettings);
+  const isSoftvallyTemplate = activeStorefrontTemplateId === 'softvally';
+  const activeTemplateConfig = resolveSingleTemplateConfig(
+    siteSettings,
+    activeStorefrontTemplateId
+  );
+  const effectiveStorefrontSettings = applyTemplateConfigToSettings(
+    siteSettings,
+    activeStorefrontTemplateId,
+    activeTemplateConfig
+  );
+  const templateScopedCss = buildTemplateScopedCss(
+    activeStorefrontTemplateId,
+    activeTemplateConfig
+  );
+  const showTemplateBottomNav = activeTemplateConfig.widgets?.showMobileBottomNav ?? true;
+  const showTemplateChatButton = activeTemplateConfig.widgets?.showChatButton ?? true;
+
   return (
     <ProductReviewStatsContext.Provider value={reviewStatsByProductId}>
       <ProductCardDesignContext.Provider value={productCardDesignConfig}>
-      <div className="storefront-root kx-storefront-root min-h-screen bg-[#FAF6F0] text-[#1B1B1B] flex flex-col sf-sans selection:bg-[#0E6B5C] selection:text-white">
-      {storefrontBrandCss && (
+      <div
+        data-storefront-template={activeStorefrontTemplateId}
+        className={`storefront-root kx-storefront-root min-h-screen flex flex-col sf-sans ${
+          isSoftvallyTemplate
+            ? 'bg-[#FFF7F9] text-[#2E1E26] selection:bg-[var(--sv-accent,#BE3E6D)] selection:text-white'
+            : 'bg-[#FAF6F0] text-[#1B1B1B] selection:bg-[#0E6B5C] selection:text-white'
+        }`}
+      >
+      {!isSoftvallyTemplate && storefrontBrandCss && (
         <style data-testid="storefront-brand-colors">{storefrontBrandCss}</style>
+      )}
+      {templateScopedCss && (
+        <style data-testid="template-edit-theme-vars">{templateScopedCss}</style>
       )}
       {/* Active Maintenance Mode Banner for Logged-in Staff */}
       {isMaintenanceActive && isStaffUser && (
@@ -5114,6 +5198,33 @@ export default function App() {
 
       {/* 1. Main Header (hidden on distraction-free Dedicated Landing Pages) */}
       {currentView !== 'landing-page' && currentView !== 'lp' && (
+        isSoftvallyTemplate ? (
+          <React.Suspense fallback={<div className="h-24 bg-[#FFFBFD] border-b border-[#F1E2E7]" />}>
+            <SoftvallyHeader
+              cartCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
+              wishlistCount={wishlist.length}
+              currentView={currentView}
+              currentCustomer={currentCustomer}
+              currentStaff={currentStaff}
+              customLogoUrl={siteSettings.customLogo}
+              siteName={effectiveStorefrontSettings.siteName}
+              siteSettings={effectiveStorefrontSettings}
+              templateConfig={activeTemplateConfig}
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              products={publishedProducts}
+              categories={categories}
+              onNavigate={handleNavigate}
+              onOpenCart={() => setIsCartOpen(true)}
+              onOpenWishlist={() => handleNavigate('customer-dashboard', 'wishlist')}
+              onOpenCustomerAuth={handleOpenCustomerAuth}
+              onCustomerLogout={handleCustomerLogout}
+              onStaffLogout={handleStaffLogout}
+              onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
+              onSelectCategory={handleSelectCategory}
+            />
+          </React.Suspense>
+        ) : (
         <Header
           cartCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
           wishlistCount={wishlist.length}
@@ -5140,18 +5251,38 @@ export default function App() {
           onOpenProductDetail={(prod) => handleOpenProductDetail(prod)}
           onAddToCart={(prod, qty) => handleAddToCart(prod, qty)}
           onBuyNow={(prod, qty) => handleBuyNow(prod, qty)}
-          customLogoUrl={siteSettings.customLogo}
-          siteName={siteSettings.siteName}
-          siteSettings={siteSettings}
+          customLogoUrl={effectiveStorefrontSettings.customLogo}
+          siteName={effectiveStorefrontSettings.siteName}
+          siteSettings={effectiveStorefrontSettings}
         />
+        )
       )}
 
       {/* 2. Main Body Content Based on Active View */}
       <main className="flex-1">
         <div key={currentView} className="w-full kenax-view-fade">
             <React.Suspense fallback={<StorefrontRouteSkeleton view={currentView} />}>
-            {/* VIEW: Home — strictly driven by Store Design → হোমপেজ */}
-        {currentView === 'home' && (() => {
+            {/* VIEW: Home — strictly driven by active storefront template */}
+        {currentView === 'home' && isSoftvallyTemplate && (
+          <SoftvallyHome
+            siteSettings={effectiveStorefrontSettings}
+            templateConfig={activeTemplateConfig}
+            products={publishedProducts}
+            categories={categories}
+            reviews={storeReviews}
+            wishlist={wishlist}
+            isLoading={!productsLoaded}
+            onNavigate={(view) => handleNavigate(view as any)}
+            onSelectCategory={(cat) => {
+              handleSelectCategory(cat, 'All', 'All');
+            }}
+            onOpenProductDetail={handleOpenProductDetail}
+            onAddToCart={handleAddToCart}
+            onBuyNow={handleBuyNow}
+            onToggleWishlist={handleToggleWishlist}
+          />
+        )}
+        {currentView === 'home' && !isSoftvallyTemplate && (() => {
           const homeBlocks = resolvePageBlocks('home', siteSettings).filter(
             (b) => b.enabled !== false
           );
@@ -5164,7 +5295,7 @@ export default function App() {
                 <StorefrontContentBlock
                   key={block.id}
                   block={block}
-                  siteSettings={siteSettings}
+                  siteSettings={effectiveStorefrontSettings}
                   products={publishedProducts}
                   categories={categories}
                   orders={orders}
@@ -6061,6 +6192,19 @@ export default function App() {
 
       {/* 4. Footer (hidden on Order Tracking, Checkout, Order Success, and Landing Pages) */}
       {currentView !== 'track' && currentView !== 'track-order' && currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'checkout' && currentView !== 'order-success' && !isCheckoutOpen && (
+        isSoftvallyTemplate ? (
+          <React.Suspense fallback={null}>
+            <SoftvallyFooter
+              onNavigate={handleNavigate}
+              onSelectCategory={(cat) => handleSelectCategory(cat, 'All', 'All')}
+              customLogoUrl={siteSettings.customLogo}
+              onOpenPolicy={handleOpenPolicy}
+              siteSettings={siteSettings}
+              products={publishedProducts}
+              categories={categories}
+            />
+          </React.Suspense>
+        ) : (
         <Footer
           onNavigate={handleNavigate}
           onSelectCategory={(cat) => handleSelectCategory(cat, 'All', 'All')}
@@ -6070,6 +6214,7 @@ export default function App() {
           products={publishedProducts}
           categories={categories}
         />
+        )
       )}
 
       {/* 5. Customer Policy & FAQ Help Center Modal & Maintenance Mode Modal */}
@@ -6097,8 +6242,28 @@ export default function App() {
         )}
       </React.Suspense>
 
-      {/* 7. Mobile Bottom Navigation Bar (Visible exclusively on mobile storefront; hidden on Landing Pages) */}
-      {currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
+      {/* 7. Mobile Bottom Navigation Bar (Visible exclusively on mobile storefront; respects template edit toggle; hidden on Landing Pages & Checkout) */}
+      {showTemplateBottomNav && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
+        isSoftvallyTemplate ? (
+          currentView !== 'checkout' && currentView !== 'order-success' && !isCheckoutOpen && (
+            <React.Suspense fallback={null}>
+              <SoftvallyBottomNav
+                currentView={currentView}
+                cartCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
+                isCartOpen={isCartOpen}
+                currentCustomer={currentCustomer}
+                categories={categories}
+                products={publishedProducts}
+                onNavigate={handleNavigate}
+                onOpenCart={() => setIsCartOpen(true)}
+                onOpenCustomerAuth={() => handleOpenCustomerAuth('login')}
+                onSelectCategory={(cat, sub, subSub) => {
+                  handleSelectCategory(cat, sub, subSub);
+                }}
+              />
+            </React.Suspense>
+          )
+        ) : (
         <MobileBottomNav
           currentView={currentView}
           cartCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
@@ -6122,6 +6287,7 @@ export default function App() {
           onAddToCart={handleAddToCart}
           onBuyNow={(prod, qty) => handleBuyNow(prod, qty)}
         />
+        )
       )}
 
       {/* Storefront Special Offer Popup & Floating Offer Button (P0–P7; lazy-loaded; suppressed on Landing Pages) */}
@@ -6175,7 +6341,7 @@ export default function App() {
       )}
 
       {/* Deferred Storefront Floating Widgets (Lazy-loaded on first interaction; hidden on Landing Pages) */}
-      {deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
+      {showTemplateChatButton && deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
         <React.Suspense fallback={null}>
           <StorefrontChatLauncher
             currentCustomer={currentCustomer}

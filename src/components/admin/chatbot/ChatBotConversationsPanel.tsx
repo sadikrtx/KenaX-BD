@@ -1,704 +1,1086 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
-  MessageCircle,
+  MessageSquare,
   Send,
-  Trash2,
-  ShieldBan,
-  UserCheck,
-  Bot,
-  Clock,
   RefreshCw,
-  ChevronLeft,
-  ChevronRight,
+  Phone,
+  Copy,
+  Check,
+  CheckCheck,
+  MoreVertical,
+  Paperclip,
+  Smile,
+  Bot,
+  UserCheck,
+  ShieldBan,
+  Trash2,
+  ArrowLeft,
+  User,
   X,
-  Loader2,
   AlertTriangle,
-  ExternalLink,
+  Loader2,
+  Image as ImageIcon,
+  ShoppingBag,
+  MessageCircle,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
   ChatBotConversation,
+  ChatBotMessage,
   ChatBotRetentionConfig,
-  ChatBotRetentionPeriod,
 } from '../../../types';
 import {
+  blockConversationCustomer,
   blockVisitorIpViaIpTab,
-  clearAllChatBotConversations,
-  deleteCustomerConversations,
   deleteSingleConversation,
   fetchChatBotConversations,
+  markConversationRead,
   releaseConversationToBot,
   sendStaffHumanReply,
-  updateChatBotRetention,
+  takeoverConversation,
 } from '../../../lib/chatBotApiClient';
-import { CHATBOT_UNIFIED_UPDATED_EVENT } from '../../../lib/chatBotUnifiedSync';
+import {
+  CHATBOT_UNIFIED_UPDATED_EVENT,
+  type ChatInboxFilterCounts,
+} from '../../../lib/chatBotUnifiedSync';
+import { toBanglaDigits } from '../../../utils/formatters';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
   retention: ChatBotRetentionConfig;
   initialOpenConversationId?: string | null;
+  currentStaffName?: string;
   onRetentionUpdated: (next: ChatBotRetentionConfig) => void;
   onBlockIp?: (ip: string, reason: string) => Promise<void>;
   onNavigateToCustomers?: () => void;
   onRefreshOverview?: () => Promise<void>;
+  onCreateOrderFromChat?: (customer: { name?: string; phone?: string; conversationId: string }) => void;
 }
 
-const OUTCOME_LABELS: Record<string, { label: string; cls: string }> = {
-  ordered: { label: 'অর্ডার হয়েছে', cls: 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25' },
-  inquiry: { label: 'শুধু জিজ্ঞেস', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
-  agent_handoff: {
-    label: 'agent-এর কাছে গেছে',
-    cls: 'bg-[#FFF9EC] text-amber-900 border-[#F2A007]/40',
-  },
-  unanswered: { label: 'উত্তর হয়নি', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
-};
+type InboxFilterKey = 'all' | 'unread' | 'human_needed' | 'ai_active';
 
-const PERIOD_OPTIONS: Array<{ value: ChatBotRetentionPeriod; label: string }> = [
-  { value: '1h', label: '১ ঘণ্টা' },
-  { value: '6h', label: '৬ ঘণ্টা' },
-  { value: '1d', label: '১ দিন' },
-  { value: '7d', label: '৭ দিন' },
-  { value: '30d', label: '৩০ দিন' },
-];
+const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 
-function formatBnDateTime(iso?: string): string {
-  if (!iso) return '—';
+function formatShortTime(iso?: string): string {
+  if (!iso) return '';
   try {
-    return new Date(iso).toLocaleString('bn-BD', {
-      day: '2-digit',
-      month: 'short',
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleTimeString('en-US', {
       hour: '2-digit',
       minute: '2-digit',
+      hour12: true,
     });
   } catch {
     return iso;
   }
 }
 
+function getInitial(name?: string, phone?: string): string {
+  const source = (name || phone || 'V').trim();
+  if (!source) return 'V';
+  return source.charAt(0).toUpperCase();
+}
+
+function getAvatarTone(key: string): string {
+  const palettes = [
+    'bg-[#FDECEF] text-[#B23A55]',
+    'bg-sky-50 text-sky-700',
+    'bg-emerald-50 text-emerald-700',
+    'bg-amber-50 text-amber-800',
+    'bg-violet-50 text-violet-700',
+    'bg-slate-100 text-slate-700',
+  ];
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) % palettes.length;
+  }
+  return palettes[Math.abs(hash) % palettes.length];
+}
+
+function isSafeHref(url: string): boolean {
+  if (url.startsWith('/')) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function renderRichMessageText(text: string): React.ReactNode {
+  if (!text) return null;
+  const parts = text.split(/(https?:\/\/[^\s)]+|\/product\/[^\s)]+|\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900 dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if ((part.startsWith('http://') || part.startsWith('https://') || part.startsWith('/product/')) && isSafeHref(part)) {
+      return (
+        <a
+          key={idx}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[#B23A55] hover:underline font-medium break-all"
+        >
+          {part}
+        </a>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function getPreviewLine(conv: ChatBotConversation): { prefix: string; text: string } {
+  const last: ChatBotMessage | undefined = conv.messages?.[conv.messages.length - 1];
+  if (!last) return { prefix: '', text: 'কোনো মেসেজ নেই' };
+  const cleanText = (last.text || (last.imageUrl ? 'ছবি পাঠিয়েছেন' : '')).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+  if (last.sender === 'bot') return { prefix: 'AI: ', text: cleanText };
+  if (last.sender === 'staff') return { prefix: 'স্টাফ: ', text: cleanText };
+  return { prefix: '', text: cleanText };
+}
+
 export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps> = ({
-  brains,
-  retention,
   initialOpenConversationId,
-  onRetentionUpdated,
+  currentStaffName = 'Admin',
   onBlockIp,
-  onNavigateToCustomers,
-  onRefreshOverview,
+  onCreateOrderFromChat,
 }) => {
   const [items, setItems] = useState<ChatBotConversation[]>([]);
+  const [filterCounts, setFilterCounts] = useState<ChatInboxFilterCounts>({
+    all: 0,
+    unread: 0,
+    human_needed: 0,
+    ai_active: 0,
+  });
   const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [storageStartedAt, setStorageStartedAt] = useState('');
-
   const [search, setSearch] = useState('');
-  const [outcome, setOutcome] = useState('all');
-  const [botFilter, setBotFilter] = useState('all');
-  const [showTestOnly, setShowTestOnly] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<InboxFilterKey>('all');
+  const [activeConvId, setActiveConvId] = useState<string | null>(initialOpenConversationId || null);
+  const [mobileShowThread, setMobileShowThread] = useState<boolean>(Boolean(initialOpenConversationId));
 
-  const [activeConv, setActiveConv] = useState<ChatBotConversation | null>(null);
   const [staffReplyText, setStaffReplyText] = useState('');
+  const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [sendingReply, setSendingReply] = useState(false);
-  const [savingRetention, setSavingRetention] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showActionMenu, setShowActionMenu] = useState(false);
+  const [copiedIp, setCopiedIp] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmDeleteConv, setConfirmDeleteConv] = useState<ChatBotConversation | null>(null);
 
-  const [confirmModal, setConfirmModal] = useState<{
-    title: string;
-    body: string;
-    actionLabel: string;
-    onConfirm: () => Promise<void>;
-  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const emojiRef = useRef<HTMLDivElement>(null);
 
-  const showToast = (msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => setNotice((c) => (c === msg ? null : c)), 4000);
-  };
+  const showToast = useCallback((type: 'ok' | 'err', text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => setNotice((curr) => (curr?.text === text ? null : curr)), 3500);
+  }, []);
 
   const loadList = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetchChatBotConversations({
-        page,
-        limit: 15,
+        page: 1,
+        limit: 100,
         search,
-        outcome,
-        botId: botFilter,
-        onlyTest: showTestOnly,
-        includeTest: showTestOnly,
+        filter: activeFilter,
       });
-      setItems(res.items || []);
-      setTotal(res.total || 0);
-      setTotalPages(res.totalPages || 1);
-      setStorageStartedAt(res.storageStartedAt || '');
-      if (initialOpenConversationId) {
-        const match = (res.items || []).find((c) => c.id === initialOpenConversationId);
-        if (match) setActiveConv(match);
+      const list = res.items || [];
+      setItems(list);
+      if (res.filterCounts) {
+        setFilterCounts(res.filterCounts);
       }
+      setActiveConvId((prev) => {
+        if (initialOpenConversationId && list.some((c) => c.id === initialOpenConversationId)) {
+          return initialOpenConversationId;
+        }
+        if (prev && list.some((c) => c.id === prev)) return prev;
+        if (typeof window !== 'undefined' && window.innerWidth >= 1024 && list.length > 0) {
+          return list[0].id;
+        }
+        return prev && list.length > 0 ? list[0].id : null;
+      });
     } catch {
       setItems([]);
     } finally {
       setLoading(false);
     }
-  }, [page, search, outcome, botFilter, showTestOnly, initialOpenConversationId]);
+  }, [search, activeFilter, initialOpenConversationId]);
 
   useEffect(() => {
     loadList();
   }, [loadList]);
 
   useEffect(() => {
-    const onUnifiedUpdated = () => {
+    const onUpdated = () => {
       loadList();
     };
-    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUnifiedUpdated);
-    return () => window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUnifiedUpdated);
+    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+    window.addEventListener('storage', onUpdated);
+    return () => {
+      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+      window.removeEventListener('storage', onUpdated);
+    };
   }, [loadList]);
 
-  const handleStaffSend = async (e: React.FormEvent) => {
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setShowActionMenu(false);
+      }
+      if (emojiRef.current && !emojiRef.current.contains(e.target as Node)) {
+        setShowEmojiPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const activeConv = useMemo(
+    () => items.find((c) => c.id === activeConvId) || null,
+    [items, activeConvId]
+  );
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeConv?.id, activeConv?.messages?.length]);
+
+  const handleSelectConversation = async (conv: ChatBotConversation) => {
+    setActiveConvId(conv.id);
+    setMobileShowThread(true);
+    setShowActionMenu(false);
+    setShowEmojiPicker(false);
+    if ((conv.unreadCount || 0) > 0) {
+      await markConversationRead(conv.id);
+      setItems((prev) =>
+        prev.map((c) => (c.id === conv.id ? { ...c, unreadCount: 0 } : c))
+      );
+      setFilterCounts((prev) => ({ ...prev, unread: Math.max(0, prev.unread - 1) }));
+    }
+  };
+
+  const handleCopyIp = (ip: string) => {
+    if (!ip) return;
+    navigator.clipboard?.writeText(ip).catch(() => {});
+    setCopiedIp(true);
+    window.setTimeout(() => setCopiedIp(false), 1600);
+  };
+
+  const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('err', 'শুধুমাত্র ছবি ফাইল (PNG, JPG, WebP) যুক্ত করা যাবে');
+      return;
+    }
+    if (file.size > 900 * 1024) {
+      showToast('err', 'ছবির আকার ৯০০KB এর মধ্যে হতে হবে');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setAttachedImage(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeConv || !staffReplyText.trim() || sendingReply) return;
+    if (!activeConv || sendingReply) return;
+    const text = staffReplyText.trim();
+    if (!text && !attachedImage) return;
     setSendingReply(true);
     try {
-      const updated = await sendStaffHumanReply(activeConv.id, staffReplyText.trim());
-      setActiveConv(updated);
+      const updated = await sendStaffHumanReply(activeConv.id, text, {
+        staffName: currentStaffName,
+        imageUrl: attachedImage || undefined,
+      });
+      setItems((prev) =>
+        prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
+      );
       setStaffReplyText('');
-      setItems((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
-      showToast('মানব রিপ্লাই পাঠানো হয়েছে — এই চ্যাটে বট সাময়িকভাবে বন্ধ আছে');
+      setAttachedImage(null);
+      setShowEmojiPicker(false);
+      showToast('ok', 'রিপ্লাই পাঠানো হয়েছে — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ করা হয়েছে');
     } catch (err: any) {
-      showToast(err?.message || 'রিপ্লাই পাঠানো ব্যর্থ');
+      showToast('err', err?.message || 'রিপ্লাই পাঠানো ব্যর্থ হয়েছে');
     } finally {
       setSendingReply(false);
     }
   };
 
+  const handleTakeOver = async () => {
+    if (!activeConv) return;
+    setShowActionMenu(false);
+    const updated = await takeoverConversation(activeConv.id, currentStaffName);
+    if (updated) {
+      setItems((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+      showToast('ok', 'চ্যাটটি আপনার অধীনে নেওয়া হয়েছে — AI অটো-রিপ্লাই বন্ধ');
+    }
+  };
+
   const handleReleaseToBot = async () => {
     if (!activeConv) return;
+    setShowActionMenu(false);
     try {
       const updated = await releaseConversationToBot(activeConv.id);
-      setActiveConv(updated);
       setItems((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
-      showToast('চ্যাটটি আবার বটের দায়িত্বে ফিরিয়ে দেওয়া হয়েছে');
+      showToast('ok', 'AI অটো-রিপ্লাই পুনরায় চালু করা হয়েছে');
     } catch (err: any) {
-      showToast(err?.message || 'রিলিজ ব্যর্থ');
+      showToast('err', err?.message || 'AI চালু করা যায়নি');
     }
   };
 
-  const handleBlockVisitorIp = async (ip: string) => {
-    if (!ip || ip === 'unknown') return;
-    try {
-      await blockVisitorIpViaIpTab(ip, 'চ্যাট বট ইনবক্স থেকে ব্লক করা হয়েছে');
+  const handleToggleBlockCustomer = async () => {
+    if (!activeConv) return;
+    setShowActionMenu(false);
+    const nextBlocked = !(activeConv.customerBlocked || activeConv.isBlockedIp);
+    await blockConversationCustomer(activeConv.id, nextBlocked);
+    if (nextBlocked && activeConv.visitorIp && activeConv.visitorIp !== 'unknown' && activeConv.visitorIp !== 'browser') {
+      await blockVisitorIpViaIpTab(activeConv.visitorIp, 'চ্যাট ইনবক্স থেকে ব্লক করা হয়েছে').catch(() => {});
       if (onBlockIp) {
-        await onBlockIp(ip, 'চ্যাট বট ইনবক্স থেকে ব্লক করা হয়েছে');
+        await onBlockIp(activeConv.visitorIp, 'চ্যাট ইনবক্স থেকে ব্লক করা হয়েছে').catch(() => {});
       }
-      showToast(`IP ${ip} বিদ্যমান আইপি ব্লকলিস্টে যুক্ত হয়েছে`);
-      await loadList();
-    } catch {
-      showToast('IP ব্লক করতে ব্যর্থ হয়েছে');
     }
+    setItems((prev) =>
+      prev.map((c) =>
+        c.id === activeConv.id
+          ? { ...c, customerBlocked: nextBlocked, isBlockedIp: nextBlocked }
+          : c
+      )
+    );
+    showToast('ok', nextBlocked ? 'কাস্টমার ব্লক করা হয়েছে' : 'কাস্টমার আনব্লক করা হয়েছে');
   };
 
-  const handleUpdateRetention = async (patch: Partial<ChatBotRetentionConfig>) => {
-    setSavingRetention(true);
-    try {
-      const res = await updateChatBotRetention(patch);
-      onRetentionUpdated(res.retention);
-      if (res.removedCount > 0) {
-        showToast(`অটো ক্লিনআপ সম্পন্ন: ${res.removedCount}টি পুরোনো চ্যাট মুছে ফেলা হয়েছে`);
-        await loadList();
-      } else {
-        showToast('রিটেনশন সেটিংস সংরক্ষিত হয়েছে');
-      }
-    } catch (err: any) {
-      showToast(err?.message || 'সেটিংস সংরক্ষণ ব্যর্থ');
-    } finally {
-      setSavingRetention(false);
+  const handleDeleteActive = async () => {
+    if (!confirmDeleteConv) return;
+    await deleteSingleConversation(confirmDeleteConv.id);
+    setItems((prev) => prev.filter((c) => c.id !== confirmDeleteConv.id));
+    if (activeConvId === confirmDeleteConv.id) {
+      setActiveConvId(null);
+      setMobileShowThread(false);
     }
+    setConfirmDeleteConv(null);
+    showToast('ok', 'কথোপকথন মুছে ফেলা হয়েছে');
   };
+
+  const filterTabs: Array<{ key: InboxFilterKey; label: string; count: number }> = [
+    { key: 'all', label: 'All', count: filterCounts.all },
+    { key: 'unread', label: 'Unread', count: filterCounts.unread },
+    { key: 'human_needed', label: 'Human', count: filterCounts.human_needed },
+    { key: 'ai_active', label: 'AI Active', count: filterCounts.ai_active },
+  ];
+
+  const isCustomerBlocked = Boolean(activeConv?.customerBlocked || activeConv?.isBlockedIp);
+  const canSend = Boolean(staffReplyText.trim() || attachedImage) && !sendingReply;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {notice && (
-        <div className="p-3 rounded-xl bg-[#0F766E]/10 border border-[#0F766E]/25 text-xs font-semibold text-[#0F766E]">
-          {notice}
+        <div
+          role="status"
+          className={`px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+            aria-label="বন্ধ করুন"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* §5A Chat-History Retention Bar (Honest Mechanism — Auto + Manual Delete) */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-[#0F766E]" />
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              চ্যাট হিস্ট্রি রিটেনশন
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
-              <input
-                type="checkbox"
-                disabled={savingRetention}
-                checked={retention.autoDeleteEnabled}
-                onChange={(e) => handleUpdateRetention({ autoDeleteEnabled: e.target.checked })}
-                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
-              />
-              <span>অটো ডিলিট</span>
-            </label>
-
-            <select
-              disabled={!retention.autoDeleteEnabled || savingRetention}
-              value={retention.autoDeletePeriod}
-              onChange={(e) =>
-                handleUpdateRetention({
-                  autoDeletePeriod: e.target.value as ChatBotRetentionPeriod,
-                })
-              }
-              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50"
-            >
-              {PERIOD_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+      {/* Two-Pane Full-Height Inbox (no third pane!) */}
+      <div className="flex gap-4 h-[calc(100dvh-165px)] min-h-[540px] max-h-[820px]">
+        {/* LEFT PANE: Conversation List (~360px on desktop) */}
+        <section
+          aria-label="চ্যাট তালিকা"
+          className={`${
+            mobileShowThread ? 'hidden lg:flex' : 'flex'
+          } flex-col w-full lg:w-[360px] shrink-0 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden`}
+        >
+          {/* Inbox Header */}
+          <div className="px-4 pt-4 pb-3 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#F4F6FA] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 flex items-center justify-center shrink-0 text-[#475569] dark:text-slate-300">
+                <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.7} />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight">
+                  ইনবক্স
+                </h2>
+                <p className="text-[12px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  <span>{toBanglaDigits(filterCounts.all)}টি কথোপকথন</span>
+                </p>
+              </div>
+            </div>
 
             <button
               type="button"
-              disabled={total === 0}
-              onClick={() =>
-                setConfirmModal({
-                  title: 'সব চ্যাট হিস্ট্রি মুছবেন?',
-                  body: `মোট ${total}টি কথোপকথন স্থায়ীভাবে মুছে ফেলা হবে। অর্ডার এবং কাস্টমার মেমরি অক্ষত থাকবে। এই কাজটি Activity Log-এ সংরক্ষিত হবে।`,
-                  actionLabel: `${total}টি চ্যাট মুছুন`,
-                  onConfirm: async () => {
-                    const removed = await clearAllChatBotConversations();
-                    setActiveConv(null);
-                    await loadList();
-                    if (onRefreshOverview) await onRefreshOverview();
-                    showToast(`${removed}টি চ্যাট মুছে ফেলা হয়েছে (অর্ডার ও মেমরি অক্ষত)`);
-                  },
-                })
-              }
-              className="h-8 px-3 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+              onClick={loadList}
+              title="রিফ্রেশ"
+              aria-label="রিফ্রেশ করুন"
+              className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>সব চ্যাট মুছুন</span>
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
             </button>
           </div>
-        </div>
 
-        <div className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span>
-            পদ্ধতি: চ্যাট বট ট্যাব খুললে এবং তালিকা পড়ার সময় মেয়াদোত্তীর্ণ চ্যাট স্বয়ংক্রিয়ভাবে পরিষ্কার হয় (ব্যাকগ্রাউন্ড ক্রন জব নেই)।
-          </span>
-          <span>
-            শেষ ক্লিনআপ: <strong>{formatBnDateTime(retention.lastCleanupAt)}</strong>
-            {typeof retention.lastCleanupRemovedCount === 'number'
-              ? ` (${retention.lastCleanupRemovedCount}টি মুছেছে)`
-              : ''}
-          </span>
-          <span>চ্যাট মুছলে অর্ডার বা কাস্টমার মেমরি মুছে না।</span>
-        </div>
-      </div>
-
-      {/* Filters Toolbar */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-            placeholder="ফোন, নাম, IP বা শব্দ দিয়ে খুঁজুন..."
-            className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white"
-          />
-        </div>
-
-        <select
-          value={outcome}
-          onChange={(e) => {
-            setOutcome(e.target.value);
-            setPage(1);
-          }}
-          className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-700 dark:text-slate-200"
-        >
-          <option value="all">সব ফলাফল</option>
-          <option value="ordered">অর্ডার হয়েছে</option>
-          <option value="inquiry">শুধু জিজ্ঞেস</option>
-          <option value="agent_handoff">agent-এর কাছে গেছে</option>
-          <option value="unanswered">উত্তর হয়নি</option>
-        </select>
-
-        <select
-          value={botFilter}
-          onChange={(e) => {
-            setBotFilter(e.target.value);
-            setPage(1);
-          }}
-          className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-700 dark:text-slate-200"
-        >
-          <option value="all">সব বট</option>
-          {brains.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          onClick={() => {
-            setShowTestOnly((p) => !p);
-            setPage(1);
-          }}
-          className={`h-9 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
-            showTestOnly
-              ? 'bg-[#F2A007] border-[#D98B00] text-slate-950'
-              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-          }`}
-        >
-          টেস্ট
-        </button>
-
-        <button
-          type="button"
-          onClick={loadList}
-          className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>রিফ্রেশ</span>
-        </button>
-      </div>
-
-      {/* Main Inbox Split View */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Conversation List */}
-        <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-200">
-            <span>কথোপকথন ({total})</span>
-            <span>
-              পৃষ্ঠা {page} / {totalPages}
-            </span>
+          {/* Search Input */}
+          <div className="px-4 pb-2.5 shrink-0">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="কাস্টমার, ফোন বা মেসেজ খুঁজুন..."
+                className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#B23A55]/50 focus:ring-2 focus:ring-[#B23A55]/10 transition-colors"
+              />
+            </div>
           </div>
 
-          {loading ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>লোড হচ্ছে...</span>
-            </div>
-          ) : items.length === 0 ? (
-            <div className="p-8 text-center space-y-2 text-xs text-slate-500">
-              <MessageCircle className="w-7 h-7 mx-auto text-slate-300" />
-              <div className="font-semibold text-slate-700 dark:text-slate-300">
-                কোনো কথোপকথন পাওয়া যায়নি
-              </div>
-              <div>
-                আগে চ্যাট হিস্ট্রি সংরক্ষিত ছিল না — এই রিবিল্ড থেকে প্রতিটি কথোপকথন সংরক্ষণ শুরু হয়েছে
-                {storageStartedAt ? ` (${formatBnDateTime(storageStartedAt)})` : ''}।
-              </div>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[540px] overflow-y-auto">
-              {items.map((conv) => {
-                const outcomeMeta = OUTCOME_LABELS[conv.outcome] || OUTCOME_LABELS.inquiry;
-                const isSelected = activeConv?.id === conv.id;
-                const lastMsg = conv.messages[conv.messages.length - 1];
-
+          {/* Filter Pills with live counts */}
+          <div className="px-4 pb-3 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0 overflow-x-auto scrollbar-none">
+            <div className="flex items-center gap-1.5 min-w-max">
+              {filterTabs.map((tab) => {
+                const isActive = activeFilter === tab.key;
                 return (
-                  <div
-                    key={conv.id}
-                    onClick={() => setActiveConv(conv)}
-                    className={`p-3.5 cursor-pointer transition-colors space-y-1.5 ${
-                      isSelected
-                        ? 'bg-[#0F766E]/8 border-l-3 border-l-[#0F766E]'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                  <button
+                    key={tab.key}
+                    type="button"
+                    data-testid={`chat-filter-${tab.key}`}
+                    onClick={() => setActiveFilter(tab.key)}
+                    className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+                      isActive
+                        ? 'bg-[#F1F5F9] dark:bg-slate-800 text-[#0F172A] dark:text-white font-semibold'
+                        : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {conv.customerName || conv.customerPhone || conv.visitorIp}
-                        </span>
-                        {conv.isTest && (
-                          <span className="px-1.5 py-0.2 rounded bg-[#F2A007]/25 text-amber-950 text-[10px] font-bold">
-                            টেস্ট
-                          </span>
-                        )}
-                        {conv.humanTakeover && (
-                          <span className="px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
-                            মানব সক্রিয়
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-slate-500 shrink-0">
-                        {formatBnDateTime(conv.updatedAt)}
-                      </span>
-                    </div>
-
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                      {lastMsg ? lastMsg.text : 'মেসেজ নেই'}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <span className={`px-2 py-0.5 rounded border font-semibold ${outcomeMeta.cls}`}>
-                        {outcomeMeta.label}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">
-                        IP: {conv.visitorIp}
-                      </span>
-                      {conv.isRepeatIp && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
-                          রিপিট IP
-                        </span>
-                      )}
-                      {conv.isBlockedIp && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-semibold">
-                          ব্লকড
-                        </span>
-                      )}
-                      <span className="text-slate-500 truncate">{conv.botName}</span>
-                    </div>
-                  </div>
+                    {tab.label} ({tab.count})
+                  </button>
                 );
               })}
             </div>
-          )}
+          </div>
 
-          {totalPages > 1 && (
-            <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="h-7 px-2.5 rounded border border-slate-200 flex items-center gap-1 cursor-pointer disabled:opacity-40"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>আগে</span>
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="h-7 px-2.5 rounded border border-slate-200 flex items-center gap-1 cursor-pointer disabled:opacity-40"
-              >
-                <span>পরে</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
+          {/* Independently Scrollable Conversation Rows */}
+          <div className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll p-2.5 space-y-1.5 bg-[#FAFBFD] dark:bg-slate-950/30">
+            {loading && items.length === 0 ? (
+              <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#64748B]">
+                <Loader2 className="w-5 h-5 animate-spin text-[#B23A55]" />
+                <span>কথোপকথন লোড হচ্ছে...</span>
+              </div>
+            ) : items.length === 0 ? (
+              <div className="py-16 px-6 text-center space-y-2">
+                <MessageSquare className="w-8 h-8 mx-auto text-[#CBD5E1]" strokeWidth={1.5} />
+                <p className="text-[13px] font-semibold text-[#334155] dark:text-slate-300">
+                  কোনো কথোপকথন নেই
+                </p>
+                <p className="text-[12px] text-[#64748B] dark:text-slate-500">
+                  স্টোরফ্রন্ট থেকে কাস্টমার মেসেজ পাঠালে এখানে লাইভ দেখা যাবে।
+                </p>
+              </div>
+            ) : (
+              items.map((conv) => {
+                const isSelected = activeConv?.id === conv.id;
+                const isUnread = (conv.unreadCount || 0) > 0;
+                const isHumanReq =
+                  Boolean(conv.humanRequested || conv.outcome === 'agent_handoff') &&
+                  !conv.humanTakeover;
+                const preview = getPreviewLine(conv);
+                const displayName = conv.customerName || conv.customerPhone || 'ভিজিটর';
 
-        {/* Full Transcript + Human Takeover */}
-        <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col min-h-[420px]">
+                return (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    data-testid={`chat-conv-row-${conv.id}`}
+                    onClick={() => handleSelectConversation(conv)}
+                    className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-start gap-3 ${
+                      isSelected
+                        ? 'bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 border-l-[3px] border-l-[#B23A55] shadow-[0_2px_10px_rgba(15,23,42,0.05)]'
+                        : 'bg-white/70 dark:bg-slate-900/60 border border-transparent hover:bg-white dark:hover:bg-slate-900 hover:border-[#E5EAF1] dark:hover:border-slate-800'
+                    }`}
+                  >
+                    {/* Circular Initial Avatar */}
+                    <div className="relative shrink-0 mt-0.5">
+                      <div
+                        className={`w-10 h-10 rounded-full flex items-center justify-center text-[14px] font-semibold ${getAvatarTone(
+                          displayName + conv.id
+                        )}`}
+                      >
+                        {getInitial(conv.customerName, conv.customerPhone)}
+                      </div>
+                      {isUnread && (
+                        <span
+                          aria-label="অপঠিত"
+                          className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-[13.5px] truncate ${
+                            isUnread
+                              ? 'font-bold text-[#0F172A] dark:text-white'
+                              : 'font-semibold text-[#1E293B] dark:text-slate-100'
+                          }`}
+                        >
+                          {displayName}
+                        </span>
+                        <span className="text-[11px] text-[#94A3B8] shrink-0 tabular-nums">
+                          {formatShortTime(conv.updatedAt)}
+                        </span>
+                      </div>
+
+                      <div className="text-[11.5px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                        {conv.customerPhone || conv.visitorIp}
+                      </div>
+
+                      <div className="text-[12px] text-[#475569] dark:text-slate-300 truncate mt-0.5">
+                        {preview.prefix && (
+                          <span className="font-semibold text-[#334155] dark:text-slate-200">
+                            {preview.prefix}
+                          </span>
+                        )}
+                        <span>{preview.text}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                        {isHumanReq ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            মানব সহায়তা চাওয়া হয়েছে
+                          </span>
+                        ) : conv.humanTakeover ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+                            মানব সক্রিয়
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#F1F5F9] dark:bg-slate-800 text-[#475569] dark:text-slate-300">
+                            AI সক্রিয়
+                          </span>
+                        )}
+
+                        {(conv.customerBlocked || conv.isBlockedIp) && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                            ব্লকড
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT PANE: Active Conversation Thread */}
+        <section
+          aria-label="মেসেজ থ্রেড"
+          className={`${
+            mobileShowThread ? 'flex' : 'hidden lg:flex'
+          } flex-col flex-1 min-w-0 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden`}
+        >
           {!activeConv ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-xs text-slate-500">
-              <MessageCircle className="w-8 h-8 text-slate-300 mb-2" />
-              <span>বাম তালিকা থেকে যেকোনো কথোপকথন খুলুন</span>
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-[#F4F6FA] dark:bg-slate-800 flex items-center justify-center text-[#94A3B8] mb-3">
+                <MessageSquare className="w-6 h-6" strokeWidth={1.6} />
+              </div>
+              <p className="text-[14px] font-semibold text-[#334155] dark:text-slate-200">
+                একটি কথোপকথন নির্বাচন করুন
+              </p>
+              <p className="text-[12.5px] text-[#64748B] dark:text-slate-400 mt-1">
+                বাম পাশের তালিকা থেকে যেকোনো কাস্টমার চ্যাট খুলে রিপ্লাই দিন।
+              </p>
             </div>
           ) : (
             <>
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-bold text-slate-900 dark:text-white">
-                      {activeConv.customerName || 'অজ্ঞাত ভিজিটর'}
-                    </span>
-                    {activeConv.customerPhone && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigateToCustomers && onNavigateToCustomers()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] text-xs font-semibold cursor-pointer hover:underline"
-                      >
-                        <span>{activeConv.customerPhone}</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    )}
-                    <span className="text-[11px] font-mono text-slate-500">
-                      IP: {activeConv.visitorIp}
-                    </span>
+              {/* Message Header */}
+              <div className="px-4 sm:px-5 py-3.5 border-b border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileShowThread(false)}
+                    className="lg:hidden w-8 h-8 rounded-lg bg-[#F4F6FA] dark:bg-slate-800 flex items-center justify-center text-[#334155] dark:text-slate-200 shrink-0 cursor-pointer"
+                    aria-label="তালিকায় ফিরুন"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+
+                  <div
+                    className={`w-10 h-10 rounded-full flex items-center justify-center text-[14px] font-semibold shrink-0 ${getAvatarTone(
+                      (activeConv.customerName || activeConv.customerPhone || 'V') + activeConv.id
+                    )}`}
+                  >
+                    {getInitial(activeConv.customerName, activeConv.customerPhone)}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {activeConv.humanTakeover && (
-                      <button
-                        type="button"
-                        onClick={handleReleaseToBot}
-                        className="h-7 px-2.5 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                      >
-                        <Bot className="w-3.5 h-3.5" />
-                        <span>বট চালু করুন</span>
-                      </button>
-                    )}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-[14.5px] font-bold text-[#0F172A] dark:text-white truncate">
+                        {activeConv.customerName || 'অজ্ঞাত ভিজিটর'}
+                      </h3>
+                      {activeConv.customerPhone && (
+                        <a
+                          href={`tel:${activeConv.customerPhone.replace(/[^0-9+]/g, '')}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F4F6FA] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 text-[11.5px] font-medium text-[#334155] dark:text-slate-200 hover:border-[#B23A55]/40 transition-colors"
+                        >
+                          <Phone className="w-3 h-3 text-[#64748B]" />
+                          <span className="tabular-nums">{activeConv.customerPhone}</span>
+                        </a>
+                      )}
+                    </div>
 
-                    {activeConv.visitorIp && activeConv.visitorIp !== 'unknown' && !activeConv.isBlockedIp && (
-                      <button
-                        type="button"
-                        onClick={() => handleBlockVisitorIp(activeConv.visitorIp)}
-                        className="h-7 px-2.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                      >
-                        <ShieldBan className="w-3.5 h-3.5" />
-                        <span>IP ব্লক</span>
-                      </button>
-                    )}
-
-                    {activeConv.customerPhone && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmModal({
-                            title: 'এই গ্রাহকের সব চ্যাট মুছবেন?',
-                            body: `${activeConv.customerPhone} নম্বরের সব কথোপকথন মুছে যাবে। অর্ডার ও কাস্টমার মেমরি অক্ষত থাকবে।`,
-                            actionLabel: 'গ্রাহকের সব চ্যাট মুছুন',
-                            onConfirm: async () => {
-                              const n = await deleteCustomerConversations(activeConv.customerPhone!);
-                              setActiveConv(null);
-                              await loadList();
-                              showToast(`${n}টি চ্যাট মুছে ফেলা হয়েছে`);
-                            },
-                          })
-                        }
-                        className="h-7 px-2.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 text-[11px] font-semibold cursor-pointer"
-                      >
-                        গ্রাহকের সব চ্যাট মুছুন
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmModal({
-                          title: 'এই কথোপকথন মুছবেন?',
-                          body: '১টি কথোপকথন মুছে যাবে। এর থেকে তৈরি কোনো অর্ডার বা কাস্টমার মেমরি মুছবে না।',
-                          actionLabel: 'মুছুন',
-                          onConfirm: async () => {
-                            await deleteSingleConversation(activeConv.id);
-                            setActiveConv(null);
-                            await loadList();
-                            showToast('কথোপকথন মুছে ফেলা হয়েছে');
-                          },
-                        })
-                      }
-                      aria-label="এই চ্যাট মুছুন"
-                      className="h-7 px-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5 font-mono">
+                      <span>IP: {activeConv.visitorIp || 'unknown'}</span>
+                      {activeConv.visitorIp && activeConv.visitorIp !== 'unknown' && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyIp(activeConv.visitorIp)}
+                          aria-label="IP কপি করুন"
+                          title="IP কপি করুন"
+                          className="p-0.5 rounded hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#94A3B8] hover:text-[#334155] cursor-pointer"
+                        >
+                          {copiedIp ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
-                {activeConv.humanTakeover && (
-                  <div className="px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-[11px] font-semibold text-sky-800 flex items-center gap-1.5">
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>
-                      মানব সাপোর্ট চালু ({activeConv.takenOverBy || 'স্টাফ'}) — রিলিজ না করা পর্যন্ত এই চ্যাটে বট উত্তর দেবে না।
-                    </span>
-                  </div>
-                )}
+                {/* Single 3-Dot "Chat options" Menu (exact 8 items in exact order) */}
+                <div className="relative shrink-0" ref={menuRef}>
+                  <button
+                    type="button"
+                    data-testid="chat-thread-menu-btn"
+                    onClick={() => setShowActionMenu((prev) => !prev)}
+                    aria-label="Chat options"
+                    title="Chat options"
+                    className="w-9 h-9 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <MoreVertical className="w-4 h-4" />
+                  </button>
+
+                  {showActionMenu && (() => {
+                    const cleanDigits = String(activeConv.customerPhone || '').replace(/[^0-9]/g, '');
+                    const hasPhone = cleanDigits.length >= 7;
+                    const waDigits = cleanDigits.startsWith('88') ? cleanDigits : `88${cleanDigits.replace(/^0+/, '0')}`;
+                    const aiEnabledForChat = !activeConv.humanTakeover;
+                    const hasIp = Boolean(activeConv.visitorIp && activeConv.visitorIp !== 'unknown');
+
+                    return (
+                      <div
+                        role="menu"
+                        aria-label="Chat options"
+                        className="absolute right-0 top-11 z-40 w-64 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-lg py-1.5 overflow-hidden"
+                      >
+                        {/* 1. Create Order */}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="chat-menu-create-order"
+                          onClick={() => {
+                            setShowActionMenu(false);
+                            onCreateOrderFromChat?.({
+                              name: activeConv.customerName,
+                              phone: activeConv.customerPhone,
+                              conversationId: activeConv.id,
+                            });
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#0F172A] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <ShoppingBag className="w-4 h-4 text-[#475569] shrink-0" />
+                          <span>Create Order</span>
+                        </button>
+
+                        {/* 2. AI Agent — with per-conversation on/off switch */}
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={aiEnabledForChat}
+                          data-testid="chat-menu-ai-toggle"
+                          onClick={() => {
+                            if (aiEnabledForChat) {
+                              void handleTakeOver();
+                            } else {
+                              void handleReleaseToBot();
+                            }
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#0F172A] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 flex items-center justify-between gap-2.5 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Bot className={`w-4 h-4 shrink-0 ${aiEnabledForChat ? 'text-[#B23A55]' : 'text-[#64748B]'}`} />
+                            <span>AI Agent</span>
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                              aiEnabledForChat
+                                ? 'bg-[#B23A55] border-[#B23A55]'
+                                : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                aiEnabledForChat ? 'translate-x-4' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </span>
+                        </button>
+
+                        {/* 3. Call (<customer number>) */}
+                        {hasPhone ? (
+                          <a
+                            href={`tel:${String(activeConv.customerPhone || '').replace(/[^0-9+]/g, '')}`}
+                            role="menuitem"
+                            data-testid="chat-menu-call"
+                            onClick={() => setShowActionMenu(false)}
+                            className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#0F172A] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                          >
+                            <Phone className="w-4 h-4 text-[#475569] shrink-0" />
+                            <span className="truncate">Call ({activeConv.customerPhone})</span>
+                          </a>
+                        ) : (
+                          <div
+                            role="menuitem"
+                            aria-disabled="true"
+                            data-testid="chat-menu-call"
+                            className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#94A3B8] flex items-center gap-2.5 cursor-not-allowed"
+                          >
+                            <Phone className="w-4 h-4 shrink-0" />
+                            <span className="truncate">Call (No number)</span>
+                          </div>
+                        )}
+
+                        {/* 4. WhatsApp */}
+                        {hasPhone ? (
+                          <a
+                            href={`https://wa.me/${waDigits}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            role="menuitem"
+                            data-testid="chat-menu-whatsapp"
+                            onClick={() => setShowActionMenu(false)}
+                            className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#0F172A] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                          >
+                            <MessageCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>WhatsApp</span>
+                          </a>
+                        ) : (
+                          <div
+                            role="menuitem"
+                            aria-disabled="true"
+                            data-testid="chat-menu-whatsapp"
+                            className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#94A3B8] flex items-center gap-2.5 cursor-not-allowed"
+                          >
+                            <MessageCircle className="w-4 h-4 shrink-0" />
+                            <span>WhatsApp</span>
+                          </div>
+                        )}
+
+                        {/* 5. Copy IP */}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="chat-menu-copy-ip"
+                          disabled={!hasIp}
+                          onClick={() => {
+                            if (activeConv.visitorIp) {
+                              void handleCopyIp(activeConv.visitorIp);
+                              showToast('ok', `IP copied: ${activeConv.visitorIp}`);
+                            }
+                            setShowActionMenu(false);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#0F172A] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 disabled:text-[#94A3B8] disabled:cursor-not-allowed flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Copy className="w-4 h-4 text-[#475569] shrink-0" />
+                          <span>Copy IP</span>
+                        </button>
+
+                        {/* 6. Divider */}
+                        <div className="my-1 border-t border-[#EEF2F7] dark:border-slate-800" />
+
+                        {/* 7. Block Chat */}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="chat-menu-block"
+                          onClick={handleToggleBlockCustomer}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <ShieldBan className="w-4 h-4 shrink-0" />
+                          <span>{isCustomerBlocked ? 'Unblock Chat' : 'Block Chat'}</span>
+                        </button>
+
+                        {/* 8. Delete Chat (always confirm first) */}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="chat-menu-delete"
+                          onClick={() => {
+                            setShowActionMenu(false);
+                            setConfirmDeleteConv(activeConv);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4 shrink-0" />
+                          <span>Delete Chat</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
 
-              {/* Messages */}
-              <div className="flex-1 p-4 space-y-2.5 max-h-[380px] overflow-y-auto bg-slate-50/60 dark:bg-slate-950">
-                {activeConv.messages.map((m) => (
-                  <div
-                    key={m.id}
-                    className={`flex ${m.sender === 'customer' ? 'justify-start' : 'justify-end'}`}
+              {/* Human Takeover Active Strip */}
+              {activeConv.humanTakeover && (
+                <div className="px-4 sm:px-5 py-2 bg-[#FFF1F4] dark:bg-[#B23A55]/15 border-b border-[#F3D2DA] dark:border-[#B23A55]/30 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7D2238] dark:text-[#F48AA4]">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      মানব সাপোর্ট চালু ({activeConv.takenOverBy || 'স্টাফ'}) — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ আছে
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleReleaseToBot}
+                    className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[#B23A55] text-[11.5px] font-semibold hover:bg-[#FFF8FA] cursor-pointer"
                   >
+                    AI চালু করুন
+                  </button>
+                </div>
+              )}
+
+              {/* Messages Canvas */}
+              <div className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll px-4 sm:px-6 py-5 space-y-4 bg-[#F8FAFC] dark:bg-slate-950/60">
+                {(activeConv.messages || []).map((msg) => {
+                  const isCustomer = msg.sender === 'customer';
+                  const isStaff = msg.sender === 'staff';
+                  return (
                     <div
-                      className={`max-w-[82%] rounded-xl px-3.5 py-2.5 text-xs whitespace-pre-wrap leading-relaxed ${
-                        m.sender === 'customer'
-                          ? 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white'
-                          : m.sender === 'staff'
-                            ? 'bg-sky-600 text-white'
-                            : 'bg-[#0F766E] text-white'
-                      }`}
+                      key={msg.id}
+                      className={`flex flex-col ${isCustomer ? 'items-start' : 'items-end'}`}
                     >
-                      <div className="text-[10px] opacity-80 mb-0.5 font-semibold">
-                        {m.sender === 'customer'
-                          ? activeConv.customerName || 'কাস্টমার'
-                          : m.sender === 'staff'
-                            ? `স্টাফ (${m.staffName || 'Admin'})`
-                            : activeConv.botName}
+                      <div className="flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 mb-1 px-1">
+                        {isCustomer ? (
+                          <User className="w-3 h-3" />
+                        ) : (
+                          <Bot className="w-3 h-3" />
+                        )}
+                        <span>
+                          {isCustomer
+                            ? activeConv.customerName || 'কাস্টমার'
+                            : isStaff
+                              ? `স্টাফ${msg.staffName ? ` · ${msg.staffName}` : ''}`
+                              : 'AI এজেন্ট'}
+                        </span>
                       </div>
-                      <div>{m.text}</div>
-                      <div className="text-[9px] opacity-70 mt-1 text-right">
-                        {formatBnDateTime(m.timestamp)}
+
+                      <div
+                        className={`max-w-[82%] sm:max-w-[62%] rounded-2xl px-4 py-2.5 bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[13.5px] leading-relaxed text-[#1E293B] dark:text-slate-100 whitespace-pre-wrap break-words ${
+                          isCustomer ? 'rounded-tl-md' : 'rounded-tr-md'
+                        }`}
+                      >
+                        {msg.imageUrl && (
+                          <a
+                            href={msg.imageUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block mb-2 overflow-hidden rounded-xl border border-[#E5EAF1]"
+                          >
+                            <img
+                              src={msg.imageUrl}
+                              alt="সংযুক্ত ছবি"
+                              className="max-h-56 w-auto object-cover"
+                            />
+                          </a>
+                        )}
+                        {renderRichMessageText(msg.text)}
+                      </div>
+
+                      <div className="flex items-center gap-1 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
+                        <span>{formatShortTime(msg.timestamp)}</span>
+                        {!isCustomer && (
+                          <CheckCheck className="w-3.5 h-3.5 text-sky-500" />
+                        )}
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
+                <div ref={messagesEndRef} />
               </div>
 
-              {/* Staff Human Reply Box */}
+              {/* Pending Image Preview Strip */}
+              {attachedImage && (
+                <div className="px-4 py-2 border-t border-[#EEF2F7] bg-[#FAFBFD] dark:bg-slate-900 flex items-center gap-2.5">
+                  <div className="relative w-12 h-12 rounded-lg overflow-hidden border border-[#E5EAF1] shrink-0">
+                    <img src={attachedImage} alt="preview" className="w-full h-full object-cover" />
+                  </div>
+                  <div className="text-xs text-[#475569] flex items-center gap-1.5 flex-1 min-w-0">
+                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">ছবি সংযুক্ত করা হয়েছে</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAttachedImage(null)}
+                    className="p-1.5 rounded-lg text-[#64748B] hover:bg-slate-200/70 cursor-pointer"
+                    aria-label="ছবি সরান"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Composer */}
               <form
-                onSubmit={handleStaffSend}
-                className="p-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2"
+                onSubmit={handleSendReply}
+                className="px-3 sm:px-4 py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2 shrink-0"
               >
                 <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={handleImagePick}
+                  className="hidden"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="ছবি যুক্ত করুন"
+                  aria-label="ছবি যুক্ত করুন"
+                  className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#334155] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
+
+                <div className="relative shrink-0" ref={emojiRef}>
+                  <button
+                    type="button"
+                    onClick={() => setShowEmojiPicker((prev) => !prev)}
+                    title="ইমোজি"
+                    aria-label="ইমোজি"
+                    className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#334155] flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <Smile className="w-4 h-4" />
+                  </button>
+
+                  {showEmojiPicker && (
+                    <div className="absolute left-0 bottom-11 z-40 p-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-lg grid grid-cols-6 gap-1 w-52">
+                      {QUICK_EMOJIS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => {
+                            setStaffReplyText((prev) => prev + emoji);
+                            setShowEmojiPicker(false);
+                          }}
+                          className="h-8 rounded-lg hover:bg-[#F4F6FA] dark:hover:bg-slate-800 text-base flex items-center justify-center cursor-pointer"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <input
                   type="text"
+                  data-testid="chat-composer-input"
                   value={staffReplyText}
                   onChange={(e) => setStaffReplyText(e.target.value)}
-                  placeholder="মানব প্রতিনিধি হিসেবে রিপ্লাই লিখুন (পাঠালে বট পজ হবে)..."
-                  className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white"
+                  placeholder="Type a message... (AI will auto-reply if enabled)"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-transparent text-[13.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none"
                 />
+
                 <button
                   type="submit"
-                  disabled={sendingReply || !staffReplyText.trim()}
-                  className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  data-testid="chat-composer-send"
+                  disabled={!canSend}
+                  className={`h-9 px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                    canSend
+                      ? 'bg-[#B23A55] hover:bg-[#992F47] text-white cursor-pointer'
+                      : 'bg-[#E2E8F0] dark:bg-slate-800 text-[#94A3B8] cursor-not-allowed'
+                  }`}
                 >
                   {sendingReply ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Send className="w-3.5 h-3.5" />
+                    <span>পাঠান</span>
                   )}
-                  <span>রিপ্লাই</span>
+                  <Send className="w-3.5 h-3.5" />
                 </button>
               </form>
             </>
           )}
-        </div>
+        </section>
       </div>
 
-      {/* Confirmation Dialog */}
-      {confirmModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+      {/* Delete Confirmation Dialog */}
+      {confirmDeleteConv && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-600" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {confirmModal.title}
+                <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">
+                  এই কথোপকথন মুছবেন?
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setConfirmModal(null)}
-                className="p-1 text-slate-400 cursor-pointer"
+                onClick={() => setConfirmDeleteConv(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4 text-xs text-slate-700 dark:text-slate-300">
-              <p>{confirmModal.body}</p>
+            <div className="p-5 space-y-4 text-[13px] text-[#475569] dark:text-slate-300">
+              <p>
+                এই চ্যাটটি স্থায়ীভাবে মুছে যাবে। এর সাথে যুক্ত কোনো অর্ডার বা কাস্টমার তথ্য মুছবে না।
+              </p>
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setConfirmModal(null)}
-                  className="h-9 px-4 rounded-lg border border-slate-200 font-semibold cursor-pointer"
+                  onClick={() => setConfirmDeleteConv(null)}
+                  className="h-9 px-4 rounded-xl border border-[#E5EAF1] dark:border-slate-700 font-semibold cursor-pointer"
                 >
                   বাতিল
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await confirmModal.onConfirm();
-                    setConfirmModal(null);
-                  }}
-                  className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                  onClick={handleDeleteActive}
+                  className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
                 >
-                  {confirmModal.actionLabel}
+                  মুছে ফেলুন
                 </button>
               </div>
             </div>

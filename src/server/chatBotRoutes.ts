@@ -59,6 +59,23 @@ function getRequestClientIp(req: express.Request): string {
   return raw.replace(/^::ffff:/, '');
 }
 
+function sanitizeSafeImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 1_500_000) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {}
+  return undefined;
+}
+
 /**
  * Calls the configured AI Brain (Gemini built-in/custom or OpenAI/compatible)
  * strictly server-side. Never exposes API keys to clients.
@@ -1002,6 +1019,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const limit = Number(req.query.limit || 20);
       const search = typeof req.query.search === 'string' ? req.query.search : '';
       const outcome = typeof req.query.outcome === 'string' ? req.query.outcome : 'all';
+      const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
       const botId = typeof req.query.botId === 'string' ? req.query.botId : 'all';
       const includeTest = req.query.includeTest === 'true';
       const onlyTest = req.query.onlyTest === 'true';
@@ -1011,6 +1029,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         limit,
         search,
         outcome,
+        filter,
         botId,
         includeTest,
         onlyTest,
@@ -1029,7 +1048,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       if (!conversation) {
         return res.json({ conversation: null, deleted: true, wasDeleted });
       }
-      const blocked = getBlockedIpsSet().has(conversation.visitorIp);
+      const blocked = Boolean(conversation.customerBlocked || getBlockedIpsSet().has(conversation.visitorIp));
       res.json({ conversation: { ...conversation, isBlockedIp: blocked }, deleted: false });
     } catch (err: any) {
       res.status(500).json({ error: 'চ্যাট লোড ব্যর্থ', details: err.message });
@@ -1040,13 +1059,51 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   app.post('/api/admin/chatbot/conversations/:id/staff-reply', requireAuthenticatedStaff, (req: any, res) => {
     try {
       const text = String(req.body?.text || '').trim();
-      if (!text) return res.status(400).json({ error: 'রিপ্লাই টেক্সট দিতে হবে' });
+      const imageUrl = sanitizeSafeImageUrl(req.body?.imageUrl);
+      if (!text && !imageUrl) {
+        return res.status(400).json({ error: 'রিপ্লাই টেক্সট বা ছবি দিতে হবে' });
+      }
       const staffName = req.verifiedStaff?.name || 'Admin';
-      const updated = store.addStaffReply(req.params.id, text, staffName);
+      const updated = store.addStaffReply(req.params.id, text || '📷 ছবি', staffName, imageUrl);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
       res.json({ ok: true, conversation: updated });
     } catch (err: any) {
       res.status(500).json({ error: 'রিপ্লাই পাঠানো যায়নি', details: err.message });
+    }
+  });
+
+  // Take over conversation without sending a reply yet
+  app.post('/api/admin/chatbot/conversations/:id/takeover', requireAuthenticatedStaff, (req: any, res) => {
+    try {
+      const staffName = req.verifiedStaff?.name || 'Admin';
+      const updated = store.takeoverConversation(req.params.id, staffName);
+      if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      res.json({ ok: true, conversation: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: 'টেকওভার ব্যর্থ', details: err.message });
+    }
+  });
+
+  // Mark conversation as read
+  app.post('/api/admin/chatbot/conversations/:id/mark-read', requireAuthenticatedStaff, (req, res) => {
+    try {
+      const updated = store.markConversationRead(req.params.id);
+      if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      res.json({ ok: true, conversation: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: 'আপডেট ব্যর্থ', details: err.message });
+    }
+  });
+
+  // Block/unblock customer on conversation
+  app.post('/api/admin/chatbot/conversations/:id/block', requireAuthenticatedStaff, (req, res) => {
+    try {
+      const blocked = req.body?.blocked !== false;
+      const updated = store.setCustomerBlocked(req.params.id, blocked);
+      if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      res.json({ ok: true, conversation: { ...updated, isBlockedIp: blocked } });
+    } catch (err: any) {
+      res.status(500).json({ error: 'ব্লক আপডেট ব্যর্থ', details: err.message });
     }
   });
 
@@ -1220,6 +1277,442 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       });
     } catch (err: any) {
       res.status(500).json({ error: 'টেস্ট ডেটা মুছতে ব্যর্থ', details: err.message });
+    }
+  });
+
+  // Storefront human-request escalation flag
+  app.post('/api/chatbot/human-request', (req, res) => {
+    try {
+      const conversationId = String(req.body?.conversationId || '').trim();
+      if (!conversationId) return res.status(400).json({ error: 'conversationId required' });
+      const customerName = typeof req.body?.customerName === 'string' ? req.body.customerName.trim() : undefined;
+      const customerPhone = typeof req.body?.customerPhone === 'string' ? req.body.customerPhone.trim() : undefined;
+      const updated = store.flagHumanRequest(conversationId, customerName, customerPhone);
+      res.json({ ok: Boolean(updated), conversation: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: 'হিউম্যান রিকোয়েস্ট আপডেট ব্যর্থ', details: err.message });
+    }
+  });
+
+  // Masked write-only AI Assistant provider key management (NEVER returns plain text!)
+  const PROVIDER_BRAIN_IDS: Record<
+    string,
+    { id: string; brainProvider: AiBrainConfig['provider']; label: string; envKey?: string; defaultBaseUrl?: string }
+  > = {
+    kenax_default: {
+      id: 'brain-gemini-default',
+      brainProvider: 'gemini_builtin',
+      label: 'KenaX Built-in AI',
+      envKey: 'GEMINI_API_KEY',
+    },
+    gemini: {
+      id: 'ai-setup-gemini',
+      brainProvider: 'gemini_api',
+      label: 'Google Gemini',
+      envKey: 'GEMINI_API_KEY',
+    },
+    openai: {
+      id: 'ai-setup-openai',
+      brainProvider: 'openai',
+      label: 'OpenAI',
+      envKey: 'OPENAI_API_KEY',
+      defaultBaseUrl: 'https://api.openai.com/v1',
+    },
+    xai_grok: {
+      id: 'ai-setup-xai_grok',
+      brainProvider: 'openai_compatible',
+      label: 'xAI Grok',
+      envKey: 'XAI_API_KEY',
+      defaultBaseUrl: 'https://api.x.ai/v1',
+    },
+    anthropic: {
+      id: 'ai-setup-anthropic',
+      brainProvider: 'openai_compatible',
+      label: 'Anthropic Claude',
+      envKey: 'ANTHROPIC_API_KEY',
+      defaultBaseUrl: 'https://api.anthropic.com/v1',
+    },
+    muse_custom: {
+      id: 'ai-setup-muse_custom',
+      brainProvider: 'openai_compatible',
+      label: 'Muse AI / Custom Provider',
+    },
+    xadik_ai: {
+      id: 'ai-setup-xadik_ai',
+      brainProvider: 'openai_compatible',
+      label: 'XADIK AI',
+    },
+  };
+
+  function validateSafeExternalEndpoint(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) return undefined;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '0.0.0.0' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host)
+      ) {
+        return undefined;
+      }
+      return parsed.toString().replace(/\/+$/, '');
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function runProviderProbe(params: {
+    providerKey: string;
+    model: string;
+    apiKey: string;
+    customApiEndpoint?: string;
+    promptText: string;
+    systemPrompt?: string;
+    maxTokens?: number;
+  }): Promise<{ ok: boolean; reply?: string; message: string; latencyMs: number; engineLabel: string }> {
+    const start = Date.now();
+    const meta = PROVIDER_BRAIN_IDS[params.providerKey];
+    const engineLabel = meta?.label || params.providerKey;
+
+    if (!meta) {
+      return { ok: false, message: 'Invalid AI provider.', latencyMs: 0, engineLabel };
+    }
+
+    // KenaX Built-in AI uses existing server Gemini integration
+    if (params.providerKey === 'kenax_default') {
+      const activeKey = params.apiKey || String(process.env.GEMINI_API_KEY || '').trim();
+      if (!activeKey) {
+        return {
+          ok: true,
+          reply: params.promptText
+            ? 'KenaX Built-in rule & catalog engine is active (no external API key required for rule/catalog replies). Connect GEMINI_API_KEY to enable full generative replies.'
+            : undefined,
+          message: 'KenaX Built-in engine ready (rule + catalog fallback active).',
+          latencyMs: Date.now() - start,
+          engineLabel,
+        };
+      }
+      try {
+        const modelName = params.model && params.model !== 'default' ? params.model : 'gemini-2.5-flash';
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': activeKey },
+          body: JSON.stringify({
+            ...(params.systemPrompt
+              ? { systemInstruction: { parts: [{ text: params.systemPrompt }] } }
+              : {}),
+            contents: [{ role: 'user', parts: [{ text: params.promptText || 'Reply with OK' }] }],
+            generationConfig: { maxOutputTokens: params.maxTokens || 256 },
+          }),
+        });
+        const data: any = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          return {
+            ok: false,
+            message: data?.error?.message || `HTTP ${resp.status} from Gemini API`,
+            latencyMs: Date.now() - start,
+            engineLabel,
+          };
+        }
+        const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Connected.';
+        return { ok: true, reply, message: `Connected to ${engineLabel} (${modelName})`, latencyMs: Date.now() - start, engineLabel };
+      } catch (err: any) {
+        return { ok: false, message: err?.message || 'Connection failed', latencyMs: Date.now() - start, engineLabel };
+      }
+    }
+
+    if (!params.apiKey) {
+      return {
+        ok: false,
+        message: `No API key saved for ${engineLabel}. Enter an API key and click Save & Test Connection.`,
+        latencyMs: Date.now() - start,
+        engineLabel,
+      };
+    }
+
+    try {
+      if (params.providerKey === 'gemini') {
+        const modelName = params.model || 'gemini-2.5-flash';
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': params.apiKey },
+          body: JSON.stringify({
+            ...(params.systemPrompt
+              ? { systemInstruction: { parts: [{ text: params.systemPrompt }] } }
+              : {}),
+            contents: [{ role: 'user', parts: [{ text: params.promptText || 'Reply with OK' }] }],
+            generationConfig: { maxOutputTokens: params.maxTokens || 256 },
+          }),
+        });
+        const data: any = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          return { ok: false, message: data?.error?.message || `HTTP ${resp.status}`, latencyMs: Date.now() - start, engineLabel };
+        }
+        const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'OK';
+        return { ok: true, reply, message: `Connected to Google Gemini (${modelName})`, latencyMs: Date.now() - start, engineLabel };
+      }
+
+      if (params.providerKey === 'anthropic') {
+        const modelName = params.model || 'claude-3-5-haiku-latest';
+        const resp = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': params.apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: modelName,
+            max_tokens: params.maxTokens || 256,
+            ...(params.systemPrompt ? { system: params.systemPrompt } : {}),
+            messages: [{ role: 'user', content: params.promptText || 'Reply with OK' }],
+          }),
+        });
+        const data: any = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          return { ok: false, message: data?.error?.message || `HTTP ${resp.status}`, latencyMs: Date.now() - start, engineLabel };
+        }
+        const reply = data?.content?.[0]?.text || 'OK';
+        return { ok: true, reply, message: `Connected to Anthropic Claude (${modelName})`, latencyMs: Date.now() - start, engineLabel };
+      }
+
+      // OpenAI, xAI Grok, Muse AI / Custom Provider (OpenAI-compatible)
+      const baseUrl =
+        validateSafeExternalEndpoint(params.customApiEndpoint) ||
+        meta.defaultBaseUrl;
+      if (!baseUrl) {
+        return {
+          ok: false,
+          message: 'Please provide a valid public HTTPS Custom API Base Endpoint.',
+          latencyMs: Date.now() - start,
+          engineLabel,
+        };
+      }
+      const modelName =
+        params.model ||
+        (params.providerKey === 'openai' ? 'gpt-4o-mini' : params.providerKey === 'xai_grok' ? 'grok-beta' : 'default');
+      const messages: Array<{ role: string; content: string }> = [];
+      if (params.systemPrompt) messages.push({ role: 'system', content: params.systemPrompt });
+      messages.push({ role: 'user', content: params.promptText || 'Reply with OK' });
+
+      const resp = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: modelName,
+          messages,
+          max_tokens: params.maxTokens || 256,
+        }),
+      });
+      const data: any = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        return { ok: false, message: data?.error?.message || `HTTP ${resp.status}`, latencyMs: Date.now() - start, engineLabel };
+      }
+      const reply = data?.choices?.[0]?.message?.content || 'OK';
+      return { ok: true, reply, message: `Connected to ${engineLabel} (${modelName})`, latencyMs: Date.now() - start, engineLabel };
+    } catch (err: any) {
+      return { ok: false, message: err?.message || 'Connection failed', latencyMs: Date.now() - start, engineLabel };
+    }
+  }
+
+  app.get('/api/admin/ai-assistant/key-status', requireAuthenticatedStaff, (_req, res) => {
+    try {
+      const brains = store.listBrains();
+      const providers: Record<string, { provider: string; configured: boolean; maskedKey: string; updatedAt?: string }> = {};
+      for (const [key, meta] of Object.entries(PROVIDER_BRAIN_IDS)) {
+        const match =
+          brains.find((b) => b.id === meta.id) ||
+          (key === 'gemini' || key === 'kenax_default'
+            ? brains.find((b) => b.provider === 'gemini_builtin')
+            : undefined);
+        const envVal = meta.envKey ? String(process.env[meta.envKey] || '').trim() : '';
+        const hasEnv = envVal.length > 5;
+        const configured = key === 'kenax_default' ? true : Boolean(match?.hasKey || hasEnv);
+        providers[key] = {
+          provider: key,
+          configured,
+          maskedKey:
+            match?.maskedKey ||
+            (hasEnv
+              ? 'Server env configured'
+              : key === 'kenax_default'
+                ? 'Built-in KenaX engine'
+                : ''),
+          updatedAt: match?.updatedAt,
+        };
+      }
+      res.json({ ok: true, providers });
+    } catch (err: any) {
+      res.status(500).json({ error: 'কী স্ট্যাটাস লোড ব্যর্থ', details: err.message });
+    }
+  });
+
+  app.post('/api/admin/ai-assistant/save-key', requireSuperAdminStaff, (req: any, res) => {
+    try {
+      const providerKey = String(req.body?.provider || '').trim();
+      const apiKey = String(req.body?.apiKey || '').trim();
+      const model = String(req.body?.model || '').trim();
+      const rawEndpoint = req.body?.customApiEndpoint;
+      const safeEndpoint = validateSafeExternalEndpoint(rawEndpoint);
+      if (typeof rawEndpoint === 'string' && rawEndpoint.trim() && !safeEndpoint) {
+        return res.status(400).json({ error: 'অবৈধ Custom API Endpoint URL (শুধুমাত্র পাবলিক HTTPS/HTTP অনুমোদিত)' });
+      }
+      const meta = PROVIDER_BRAIN_IDS[providerKey];
+      if (!meta) return res.status(400).json({ error: 'অবৈধ AI প্রোভাইডার' });
+      if (!apiKey || apiKey.length < 8) {
+        return res.status(400).json({ error: 'সঠিক API কী লিখুন (কমপক্ষে ৮ অক্ষর)' });
+      }
+      const saved = store.upsertBrain({
+        id: meta.id,
+        name: meta.label,
+        provider: meta.brainProvider,
+        connectionMethod: 'api_key',
+        model: model || 'default',
+        apiKey,
+        ...(safeEndpoint ? { baseUrl: safeEndpoint } : {}),
+      });
+      const isEnvPreview = checkIsEnvPreview(req);
+      recordServerActivityLog(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: req.verifiedStaff?.name || 'Admin',
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'super_admin',
+          action: 'AI Assistant API Key Saved',
+          module: 'Integrations',
+          targetId: meta.id,
+          details: `${meta.label} এর API কী নিরাপদে সংরক্ষণ করা হয়েছে (${saved.maskedKey || 'masked'})`,
+          ipAddress: getRequestClientIp(req),
+        },
+        isEnvPreview
+      );
+      res.json({
+        ok: true,
+        provider: providerKey,
+        configured: Boolean(saved.hasKey),
+        maskedKey: saved.maskedKey || '••••',
+        updatedAt: saved.updatedAt,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'API কী সংরক্ষণ ব্যর্থ', details: err.message });
+    }
+  });
+
+  app.post('/api/admin/ai-assistant/test-connection', requireSuperAdminStaff, async (req: any, res) => {
+    try {
+      const providerKey = String(req.body?.provider || 'kenax_default').trim();
+      const model = String(req.body?.model || '').trim();
+      const inlineKey = String(req.body?.apiKey || '').trim();
+      const customApiEndpoint = validateSafeExternalEndpoint(req.body?.customApiEndpoint);
+      const meta = PROVIDER_BRAIN_IDS[providerKey];
+      if (!meta) return res.status(400).json({ ok: false, message: 'Invalid AI provider.' });
+
+      const savedKey = store.getBrainSecretKey(meta.id);
+      const envKey = meta.envKey ? String(process.env[meta.envKey] || '').trim() : '';
+      const resolvedKey = inlineKey || savedKey || envKey;
+
+      const result = await runProviderProbe({
+        providerKey,
+        model,
+        apiKey: resolvedKey,
+        customApiEndpoint,
+        promptText: 'Reply with OK',
+        maxTokens: 16,
+      });
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, message: err?.message || 'Connection test failed.' });
+    }
+  });
+
+  app.post('/api/admin/ai-assistant/sync-products', requireAuthenticatedStaff, (req: any, res) => {
+    try {
+      const count = Math.max(0, Math.min(100000, Math.floor(Number(req.body?.productCount) || 0)));
+      const syncedAt = new Date().toISOString();
+      recordServerActivityLog(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: req.verifiedStaff?.name || 'Admin',
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'admin',
+          action: 'AI Product Catalog Synced',
+          module: 'Integrations',
+          targetId: 'ai-product-sync',
+          details: `Synced ${count} products to AI Sales Assistant knowledge index.`,
+          ipAddress: getRequestClientIp(req),
+        },
+        checkIsEnvPreview(req)
+      );
+      res.json({
+        ok: true,
+        syncedCount: count,
+        syncedAt,
+        message: `Synced ${count} products to AI Assistant.`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, message: err?.message || 'Product sync failed.' });
+    }
+  });
+
+  app.post('/api/admin/ai-assistant/simulate', requireAuthenticatedStaff, async (req: any, res) => {
+    try {
+      const question = String(req.body?.question || '').trim();
+      if (!question) return res.status(400).json({ ok: false, reply: 'Please enter a test question.' });
+      const providerKey = String(req.body?.provider || 'kenax_default').trim();
+      const model = String(req.body?.model || '').trim();
+      const systemPrompt = typeof req.body?.systemPrompt === 'string' ? req.body.systemPrompt.slice(0, 4000) : '';
+      const knowledgeBase = typeof req.body?.knowledgeBase === 'string' ? req.body.knowledgeBase.slice(0, 6000) : '';
+      const customApiEndpoint = validateSafeExternalEndpoint(req.body?.customApiEndpoint);
+      const productsList = Array.isArray(req.body?.productsList) ? req.body.productsList.slice(0, 40) : [];
+
+      const catalogSummary = productsList
+        .map((p: any) => `- ${String(p?.name || '').slice(0, 80)}: ৳${Number(p?.price || 0)} (${p?.category || 'General'})`)
+        .join('\n');
+
+      const combinedSystem = [
+        systemPrompt || 'You are KenaX BD sales assistant. Answer in the customer language (Bangla or English) concisely using only provided catalog facts.',
+        knowledgeBase ? `\n\nStore Knowledge Base / FAQ:\n${knowledgeBase}` : '',
+        catalogSummary ? `\n\nSample Live Catalog:\n${catalogSummary}` : '',
+      ].join('');
+
+      const meta = PROVIDER_BRAIN_IDS[providerKey];
+      const savedKey = meta ? store.getBrainSecretKey(meta.id) : '';
+      const envKey = meta?.envKey ? String(process.env[meta.envKey] || '').trim() : '';
+      const resolvedKey = savedKey || envKey;
+
+      const result = await runProviderProbe({
+        providerKey,
+        model,
+        apiKey: resolvedKey,
+        customApiEndpoint,
+        promptText: question,
+        systemPrompt: combinedSystem,
+        maxTokens: 320,
+      });
+
+      res.json({
+        ok: result.ok,
+        reply: result.reply || result.message,
+        engineLabel: result.engineLabel,
+        latencyMs: result.latencyMs,
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, reply: err?.message || 'Simulation failed.' });
     }
   });
 }

@@ -28,8 +28,14 @@ import { ClickableOrderId } from './common/ClickableOrderId';
 import { KenaXLogo } from './KenaXLogo';
 import { evaluateChatBotRules, searchCatalogHierarchicalMatrix } from '../lib/chatBotRuleMatcher';
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
-import { recordBotOrderLink } from '../lib/chatBotApiClient';
-import { isJsonContentResponse, recordStorefrontChatExchange } from '../lib/chatBotUnifiedSync';
+import { recordBotOrderLink, flagConversationHumanRequest } from '../lib/chatBotApiClient';
+import {
+  CHATBOT_CONVS_STORAGE_KEY,
+  CHATBOT_UNIFIED_UPDATED_EVENT,
+  getUnifiedConversationById,
+  isJsonContentResponse,
+  recordStorefrontChatExchange,
+} from '../lib/chatBotUnifiedSync';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
 import { usePayVerifyPublicNumbers } from '../lib/integrationsApiClient';
@@ -56,6 +62,7 @@ interface CustomerFloatingChatProps {
   orders?: Order[];
   wishlist?: Product[];
   cart?: any[];
+  defaultOpen?: boolean;
 }
 
 interface OrderCartItem {
@@ -160,14 +167,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   orders = [],
   wishlist = [],
   cart = [],
+  defaultOpen = false,
 }) => {
   const { payverifyState } = usePayVerifyPublicNumbers();
-  // Active chat modal: 'none' | 'ai_bot' | 'whatsapp' | 'telegram'
-  const [activeChatModal, setActiveChatModal] = useState<'none' | 'ai_bot'>('none');
+  // Active chat modal: 'none' | 'ai_bot'
+  const [activeChatModal, setActiveChatModal] = useState<'none' | 'ai_bot'>(
+    defaultOpen ? 'ai_bot' : 'none'
+  );
   useHistoryModal(activeChatModal !== 'none', () => setActiveChatModal('none'), 'floating-chat-modal');
   const [isSpeedDialOpen, setIsSpeedDialOpen] = useState(false);
   const [hasUnread, setHasUnread] = useState(false);
-  const [showGreetingTooltip, setShowGreetingTooltip] = useState(true);
+  const [showGreetingTooltip, setShowGreetingTooltip] = useState(!defaultOpen);
   const [isSupportMenuOpen, setIsSupportMenuOpen] = useState(false);
 
   // 2.5-second auto-dismiss greeting tooltip upon initial load or browser reload/refresh
@@ -394,13 +404,46 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const superAdminNumber = siteSettings.whatsappSuperAdminNumber || officialAgentNumber;
   const telegramBotUsername = siteSettings.telegramBotUsername || 'kenaxbd_bot';
   const messengerUrl = siteSettings.messengerLink || 'https://m.me/kenaxbd';
-  const botName = siteSettings.aiBotName || 'KenaX AI Bot';
+  const aiSetup = siteSettings.aiAssistantSettings;
+  const widgetAppearance = siteSettings.chatWidgetAppearance;
+  const widgetIsLeft = widgetAppearance?.position === 'bottom-left';
+  const widgetShowOnMobile = widgetAppearance?.showOnMobile !== false;
+  const widgetBubbleColor = /^#[0-9a-fA-F]{3,8}$/.test(widgetAppearance?.bubbleColor || '')
+    ? String(widgetAppearance?.bubbleColor)
+    : '#B23A55';
+  const widgetHeaderTitle =
+    widgetAppearance?.headerTitle?.trim() || siteSettings.siteName || 'KenaX BD';
+  const widgetHeaderSubtitle =
+    widgetAppearance?.headerSubtitle?.trim() || undefined;
+  const widgetSoundEnabled = widgetAppearance?.soundEnabled !== false;
+  const widgetUnreadEnabled = widgetAppearance?.unreadBadge !== false;
+  const botName = aiSetup?.assistantName?.trim() || siteSettings.aiBotName || 'KenaX AI Bot';
 
   const [serverConversationId, setServerConversationId] = useState<string | undefined>(undefined);
   const [activeServerBot, setActiveServerBot] = useState<{ id: string; name: string }>({
     id: siteSettings.aiBotActiveBrainId || 'brain-gemini-default',
     name: botName,
   });
+  const seenStaffMsgIdsRef = useRef<Set<string>>(new Set());
+
+  const playReplyChime = () => {
+    if (!widgetSoundEnabled || typeof window === 'undefined') return;
+    try {
+      const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      gain.gain.setValueAtTime(0.04, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.2);
+    } catch {}
+  };
 
   useEffect(() => {
     setActiveServerBot((prev) => ({
@@ -408,6 +451,79 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       name: botName,
     }));
   }, [siteSettings.aiBotActiveBrainId, botName]);
+
+  // Live sync staff takeover replies from Admin Inbox (local event + server poll)
+  useEffect(() => {
+    if (!serverConversationId) return;
+
+    const appendNewStaffMessages = (messages: any[]) => {
+      if (!Array.isArray(messages) || messages.length === 0) return;
+      const fresh: ChatMessage[] = [];
+      for (const m of messages) {
+        if (!m || m.sender !== 'staff' || !m.id) continue;
+        if (seenStaffMsgIdsRef.current.has(m.id)) continue;
+        seenStaffMsgIdsRef.current.add(m.id);
+        fresh.push({
+          id: m.id,
+          sender: 'support',
+          text: m.text || '',
+          timestamp: m.timestamp
+            ? new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          status: 'read',
+        });
+      }
+      if (fresh.length > 0) {
+        setAiMessages((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const unique = fresh.filter((f) => !existingIds.has(f.id));
+          return unique.length > 0 ? [...prev, ...unique] : prev;
+        });
+        if (activeChatModal === 'none' && widgetUnreadEnabled) {
+          setHasUnread(true);
+        }
+        playReplyChime();
+      }
+    };
+
+    const syncFromUnified = () => {
+      const conv = getUnifiedConversationById(serverConversationId);
+      if (conv?.messages) appendNewStaffMessages(conv.messages);
+    };
+
+    syncFromUnified();
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === CHATBOT_CONVS_STORAGE_KEY) syncFromUnified();
+    };
+    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncFromUnified);
+    window.addEventListener('storage', onStorage);
+
+    let pollTimer: number | undefined;
+    if (activeChatModal === 'ai_bot') {
+      const pollServer = async () => {
+        try {
+          const res = await fetch(
+            `/api/chatbot/conversation/${encodeURIComponent(serverConversationId)}/poll`,
+            { cache: 'no-store' }
+          );
+          if (!res.ok || !isJsonContentResponse(res)) return;
+          const payload = await res.json();
+          if (payload?.found && Array.isArray(payload.messages)) {
+            appendNewStaffMessages(payload.messages);
+          }
+        } catch {}
+      };
+      void pollServer();
+      pollTimer = window.setInterval(pollServer, 6000);
+    }
+
+    return () => {
+      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncFromUnified);
+      window.removeEventListener('storage', onStorage);
+      if (pollTimer) window.clearInterval(pollTimer);
+    };
+  }, [serverConversationId, activeChatModal, widgetUnreadEnabled, widgetSoundEnabled]);
 
   // Delivery Charges (Fix 4: derived from configured deliveryZones)
   const chatConfiguredZones = Array.isArray(siteSettings.deliveryZones) ? siteSettings.deliveryZones : [];
@@ -531,11 +647,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         }
       }
     } catch {}
+    const customWelcome = siteSettings.aiAssistantSettings?.welcomeMessage?.trim();
     return [
       {
         id: `welcome-${Date.now()}`,
         sender: 'bot',
-        text: `আসসালামু আলাইকুম স্যার! **KenaX BD**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`,
+        text:
+          customWelcome ||
+          `আসসালামু আলাইকুম স্যার! **KenaX BD**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         status: 'read',
         quickReplies: [
@@ -1237,6 +1356,76 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     setAiMessages((prev) => [...prev, userMsg]);
     setAiInput('');
     setIsAiThinking(true);
+
+    // If staff has taken over this conversation, pause AI auto-reply and forward message to Inbox
+    const activeUnifiedConv = serverConversationId
+      ? getUnifiedConversationById(serverConversationId)
+      : null;
+    if (activeUnifiedConv?.humanTakeover) {
+      const savedId = recordStorefrontChatExchange({
+        conversationId: serverConversationId,
+        customerText: textToSend,
+        botReplyText: '',
+        botId: activeServerBot.id,
+        botName: activeServerBot.name || botName,
+        customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
+        customerPhone:
+          currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+        outcome: 'agent_handoff',
+        isTest: isPreviewEnvironment(),
+      });
+      if (!serverConversationId && savedId) setServerConversationId(savedId);
+      setIsAiThinking(false);
+      return;
+    }
+
+    // Detect explicit customer request for a human agent
+    const isExplicitHumanRequest =
+      /(?:human|live\s*agent|real\s*person|customer\s*(?:care|support)|talk\s*to\s*(?:a\s*)?(?:human|agent|staff|support)|representative|manush|মানুষ|এজেন্ট|প্রতিনিধি|কাস্টমার\s*কেয়ার|কাস্টমার\s*কেয়ার|লাইভ\s*সাপোর্ট|স্টাফের\s*সাথে|মানবের\s*সাথে|অ্যাডমিনের\s*সাথে)/i.test(
+        textToSend
+      );
+
+    if (isExplicitHumanRequest && siteSettings.chatHandoffSettings?.enableHumanHandoff !== false) {
+      const handoffReply =
+        currentLang === 'en'
+          ? 'We have notified our live support team. A staff member will reply right here shortly.'
+          : 'আপনার অনুরোধটি আমাদের লাইভ সাপোর্ট টিমকে জানানো হয়েছে। খুব শীঘ্রই একজন প্রতিনিধি এখানেই আপনাকে উত্তর দেবেন।';
+
+      const unifiedConvId = recordStorefrontChatExchange({
+        conversationId: serverConversationId,
+        customerText: textToSend,
+        botReplyText: handoffReply,
+        botId: activeServerBot.id,
+        botName: activeServerBot.name || botName,
+        customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
+        customerPhone:
+          currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+        outcome: 'agent_handoff',
+        humanRequested: true,
+        isTest: isPreviewEnvironment(),
+      });
+      if (!serverConversationId && unifiedConvId) {
+        setServerConversationId(unifiedConvId);
+      }
+      void flagConversationHumanRequest(
+        unifiedConvId || serverConversationId || '',
+        currentCustomer?.name || guestName || undefined,
+        currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined
+      );
+
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-handoff-${Date.now()}`,
+          sender: 'bot',
+          text: handoffReply,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          status: 'read',
+        },
+      ]);
+      setIsAiThinking(false);
+      return;
+    }
 
     try {
       // Check if this is an order or product inquiry so it goes directly to Gemini AI
@@ -2156,9 +2345,11 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         className={
           isCustom && activeChatModal === 'none'
             ? `fixed z-[99999] flex flex-col pointer-events-none select-none font-sans ${
-                isNearLeft ? 'items-start' : 'items-end'
-              }`
-            : `fixed bottom-[calc(84px+var(--kenax-sticky-bar-offset,0px))] sm:bottom-[calc(96px+var(--kenax-sticky-bar-offset,0px))] md:bottom-[calc(24px+var(--kenax-sticky-bar-offset,0px))] right-3.5 sm:right-6 md:right-6 z-[99999] flex flex-col items-end pointer-events-none select-none font-sans transition-[bottom] duration-200`
+                widgetShowOnMobile ? '' : 'hidden sm:flex'
+              } ${isNearLeft ? 'items-start' : 'items-end'}`
+            : `fixed bottom-[calc(84px+var(--kenax-sticky-bar-offset,0px))] sm:bottom-[calc(96px+var(--kenax-sticky-bar-offset,0px))] md:bottom-[calc(24px+var(--kenax-sticky-bar-offset,0px))] ${
+                widgetIsLeft ? 'left-3.5 sm:left-6 md:left-6 items-start' : 'right-3.5 sm:right-6 md:right-6 items-end'
+              } z-[99999] ${widgetShowOnMobile ? 'flex' : 'hidden sm:flex'} flex-col pointer-events-none select-none font-sans transition-[bottom] duration-200`
         }
       >
         {/* 1. GREETING TOOLTIP (When closed - shows for 1 second on visit/reload) */}
@@ -2224,10 +2415,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
                   <div className="min-w-0 flex flex-col justify-center">
                     <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate leading-tight">
-                      {siteSettings.siteName || 'KenaX BD'}
+                      {widgetHeaderTitle}
                     </h3>
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold truncate leading-tight mt-0.5">
-                      {selectedLanguage === 'en' ? 'Online • 24/7 Live Support' : 'অনলাইন • ২৪/৭ লাইভ সাপোর্ট'}
+                    <p
+                      className="text-[11px] font-semibold truncate leading-tight mt-0.5"
+                      style={{ color: widgetBubbleColor }}
+                    >
+                      {widgetHeaderSubtitle ||
+                        (selectedLanguage === 'en'
+                          ? 'Online • 24/7 Live Support'
+                          : 'অনলাইন • ২৪/৭ লাইভ সাপোর্ট')}
                     </p>
                   </div>
                 </div>

@@ -12,6 +12,10 @@ import { adminDataCache } from '../lib/adminCache';
 import { getCollectionTotalCount } from '../lib/firestorePagination';
 import { getEnvCollectionName } from '../utils/envHelper';
 import {
+  CHATBOT_UNIFIED_UPDATED_EVENT,
+  loadUnifiedBotConversations,
+} from '../lib/chatBotUnifiedSync';
+import {
   clearAdminSessionHistoryTrail,
   ensureInitialHistoryId,
   getCurrentNavId,
@@ -374,6 +378,10 @@ interface AdminPortalProps {
   currentRole: UserRole;
   currentStaff?: StaffUser | null;
   onNavigateToStore?: () => void;
+  onPreviewTemplate?: (
+    templateId: 'current' | 'softvally',
+    draftConfig: import('../types').StorefrontTemplateConfig
+  ) => void;
   onLandingPageSaved?: (page: LandingPageRecord) => void;
   onLandingPageDeleted?: (pageId: string) => void;
   onOpenLandingPageInStore?: (page: LandingPageRecord) => void;
@@ -413,6 +421,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   currentRole,
   currentStaff: externalStaff,
   onNavigateToStore,
+  onPreviewTemplate,
   onLandingPageSaved,
   onLandingPageDeleted,
   onOpenLandingPageInStore,
@@ -3855,6 +3864,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const lowStockCount = products.filter((p) => p.stock <= 10).length;
 
+  const [chatUnreadCount, setChatUnreadCount] = useState<number>(() => {
+    try {
+      return loadUnifiedBotConversations().filter((c) => !c.isTest && (c.unreadCount || 0) > 0).length;
+    } catch {
+      return 0;
+    }
+  });
+
+  useEffect(() => {
+    const syncUnread = () => {
+      try {
+        setChatUnreadCount(
+          loadUnifiedBotConversations().filter((c) => !c.isTest && (c.unreadCount || 0) > 0).length
+        );
+      } catch {}
+    };
+    syncUnread();
+    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncUnread);
+    window.addEventListener('storage', syncUnread);
+    return () => {
+      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncUnread);
+      window.removeEventListener('storage', syncUnread);
+    };
+  }, []);
+
   // Direct Logout Handler - Clears Firebase Auth, session tokens, history trail, and in-memory admin cache completely
   const handleDirectLogout = () => {
     const leavingStaff = currentStaff;
@@ -3940,7 +3974,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           : 'table';
 
   return (
-    <div className="admin-portal-root min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans">
+    <div className="admin-portal-root min-h-screen bg-[#F4F6FA] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans">
       {/* Fixed Desktop / Drawer Mobile Sidebar */}
       <AdminSidebar
         currentTab={currentTab}
@@ -3954,6 +3988,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         unseenOrdersCount={unseenOrdersCount}
         confirmedOrdersCount={confirmedOrdersCount}
         incompleteOrdersCount={activeIncompleteLeadsCount}
+        chatUnreadCount={chatUnreadCount}
         lowStockCount={lowStockCount}
         liveCartsCount={liveCartsCount}
         liveWishlistsCount={customers.filter((c) => c.wishlist && c.wishlist.length > 0).length}
@@ -3961,13 +3996,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onCloseMobile={() => setIsMobileMenuOpen(false)}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={handleToggleSidebarCollapse}
+        customLogoUrl={settings.customLogo}
+        siteName={settings.siteName}
       />
 
-      {/* Main Content Area (Offset by 20/64 for sidebar on lg screens with smooth transition) */}
+      {/* Main Content Area (Offset by 72px/250px for sidebar on lg screens with smooth transition) */}
       <div
         className={`${
-          isSidebarCollapsed ? 'lg:pl-20' : 'lg:pl-64'
-        } flex-1 flex flex-col min-w-0 transition-all duration-300 ease-in-out`}
+          isSidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[250px]'
+        } flex-1 flex flex-col min-w-0 transition-[padding] duration-200 ease-out`}
       >
         {/* Top Header */}
         <AdminHeader
@@ -5501,6 +5538,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onNavigateToOrders={() => navigateAdminTab('orders')}
               onNavigateToCustomers={() => navigateAdminTab('customers')}
               onNavigateToIntegration={() => navigateAdminTab('integration-settings')}
+              onCreateOrderFromChat={(cust) => {
+                const nowIso = new Date().toISOString();
+                setPendingCreateOrderPrefill({
+                  id: `chat-${cust.conversationId}-${Date.now()}`,
+                  customerId: `cust-chat-${cust.conversationId}`,
+                  customerName: cust.name || '',
+                  customerEmail: '',
+                  customerMobile: cust.phone || '',
+                  customerPhone: cust.phone || '',
+                  deliveryName: cust.name || '',
+                  deliveryMobile: cust.phone || '',
+                  division: 'Dhaka',
+                  district: 'Dhaka',
+                  upazila: '',
+                  area: '',
+                  fullAddress: '',
+                  deliveryAddress: '',
+                  items: [],
+                  subtotal: 0,
+                  deliveryCharge: 60,
+                  discount: 0,
+                  totalAmount: 60,
+                  paymentMethod: 'Cash on Delivery',
+                  paymentStatus: 'Pending Verification',
+                  orderStatus: 'Pending',
+                  timeline: [],
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                  orderSource: 'manual',
+                  isAiBotOrder: false,
+                  source: 'Chat Inbox',
+                  sourceChannel: 'chat_inbox',
+                });
+                navigateAdminTab('orders');
+              }}
               onBlockIp={async (ip, reason) => {
                 try {
                   await blockIpEntryInDB({
@@ -5626,6 +5698,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   });
                 } catch {}
               }}
+              onPreviewTemplate={onPreviewTemplate}
             />
           )}
 
@@ -5633,6 +5706,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <AdminIntegrationSettings
               settings={settings}
               orders={orders}
+              products={products}
               onUpdateSettings={onUpdateSettings}
               currentUserRole={activeRole}
               currentStaff={currentStaff}

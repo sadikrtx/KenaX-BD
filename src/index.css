@@ -882,24 +882,24 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   background: #334461;
 }
 
-/* Thin, subtle scrollbar strictly for the Admin Sidebar middle scroll area */
+/* Thin, light subtle scrollbar strictly for the Admin Sidebar middle scroll area */
 .admin-sidebar-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
   overflow-anchor: none;
 }
 .admin-sidebar-scroll::-webkit-scrollbar {
-  width: 5px;
+  width: 4px;
 }
 .admin-sidebar-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 .admin-sidebar-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.24);
   border-radius: 9999px;
 }
 .admin-sidebar-scroll:hover::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.42);
+  background: rgba(148, 163, 184, 0.45);
 }
 
 /* Hide horizontal bottom scrollbars completely in Admin Portal & Tables unless opted in via .visible-x-scrollbar */
@@ -2145,3 +2145,97 @@ html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) figcaption {
     font-size: 11pt;
   }
 }
+
+/* ==========================================================================
+   SOFTVALLY STYLE STOREFRONT TEMPLATE (Scoped — zero impact on 'current')
+   Palette: Soft pastel pink + warm cream canvas, white rounded cards,
+   single rose accent (#BE3E6D), dark plum footer (#20151C).
+   ========================================================================== */
+[data-storefront-template="softvally"] {
+  --sv-bg: #FFF7F9;
+  --sv-cream: #FFFBF8;
+  --sv-surface: #FFFFFF;
+  --sv-header-bg: #FFFBFD;
+  --sv-footer-bg: #20151C;
+  --sv-announcement-bg: #BE3E6D;
+  --sv-blush: #FCEBF1;
+  --sv-border: #F1E2E7;
+  --sv-border-strong: #E9CED7;
+  --sv-text: #2E1E26;
+  --sv-text-muted: #6D4858;
+  --sv-accent: #BE3E6D;
+  --sv-accent-hover: #A3315B;
+  --sv-accent-soft: #FFF1F6;
+  --sv-shadow: 0 8px 26px -14px rgba(122, 40, 72, 0.16);
+  background: var(--sv-bg) !important;
+  color: var(--sv-text);
+}
+
+[data-storefront-template="softvally"] .sv-script-accent {
+  font-family: 'Playfair Display', 'Noto Serif Bengali', Georgia, serif;
+  font-style: italic;
+}
+
+[data-storefront-template="softvally"] ::selection {
+  background-color: var(--sv-accent);
+  color: #ffffff;
+}
+
+/* Inner views (shop, product, checkout, dashboard, auth, policies) inherit pastel surfaces */
+[data-storefront-template="softvally"] main .bg-\[\#FAF6F0\],
+[data-storefront-template="softvally"] main .bg-\[\#F8F6F1\] {
+  background-color: var(--sv-bg);
+}
+
+[data-storefront-template="softvally"] main .border-\[\#EDE7DD\],
+[data-storefront-template="softvally"] main .border-\[\#E7E0CF\] {
+  border-color: var(--sv-border);
+}
+
+[data-storefront-template="softvally"] main .bg-\[\#0E6B5C\],
+[data-storefront-template="softvally"] main .bg-\[\#0F766E\] {
+  background-color: var(--sv-accent);
+}
+
+[data-storefront-template="softvally"] main .hover\:bg-\[\#0B564A\]:hover,
+[data-storefront-template="softvally"] main .hover\:bg-\[\#0D655E\]:hover,
+[data-storefront-template="softvally"] main .hover\:bg-\[\#0D625B\]:hover {
+  background-color: var(--sv-accent-hover);
+}
+
+[data-storefront-template="softvally"] main .text-\[\#0E6B5C\],
+[data-storefront-template="softvally"] main .text-\[\#0F766E\] {
+  color: var(--sv-accent);
+}
+
+[data-storefront-template="softvally"] main .bg-\[\#ECF5F3\] {
+  background-color: var(--sv-accent-soft);
+}
+
+[data-storefront-template="softvally"] main .border-\[\#0E6B5C\],
+[data-storefront-template="softvally"] main .border-\[\#0F766E\] {
+  border-color: var(--sv-accent);
+}
+
+[data-storefront-template="softvally"] main .focus\:border-\[\#0E6B5C\]:focus,
+[data-storefront-template="softvally"] main .focus\:border-\[\#0F766E\]:focus {
+  border-color: var(--sv-accent);
+}
+
+/* Softly round inner cards & inputs inside Softvally views */
+[data-storefront-template="softvally"] main article.bg-white,
+[data-storefront-template="softvally"] main .rounded-2xl.bg-white {
+  border-color: var(--sv-border);
+  box-shadow: var(--sv-shadow);
+}
+
+/* Keep floating chat launcher rose-accented and safely above mobile bottom nav */
+[data-storefront-template="softvally"] button[aria-label*="Bot"],
+[data-storefront-template="softvally"] button[aria-label*="Chat"] {
+  background-color: var(--sv-accent);
+}
+[data-storefront-template="softvally"] button[aria-label*="Bot"]:hover,
+[data-storefront-template="softvally"] button[aria-label*="Chat"]:hover {
+  background-color: var(--sv-accent-hover);
+}
+

@@ -8,6 +8,7 @@ import {
   ScrollText,
   LayoutTemplate,
   FileText,
+  Layers,
 } from 'lucide-react';
 import { saveSettingsToDB, saveHeroBannersToDB } from '../../lib/firebase';
 import { AdminSectionSkeleton } from './AdminSectionSkeleton';
@@ -29,6 +30,11 @@ const StoreDesignBuilder = React.lazy(() =>
     default: m.StoreDesignBuilder,
   }))
 );
+const StorefrontTemplatePicker = React.lazy(() =>
+  import('./StorefrontTemplatePicker').then((m) => ({
+    default: m.StorefrontTemplatePicker,
+  }))
+);
 const AdminSEOSettings = React.lazy(() =>
   import('./AdminSEOSettings').then((m) => ({ default: m.AdminSEOSettings }))
 );
@@ -45,6 +51,8 @@ import {
   Product,
   Coupon,
   NavItem,
+  StorefrontTemplateConfig,
+  StorefrontTemplateId,
 } from '../../types';
 
 interface AdminSettingsProps {
@@ -75,6 +83,10 @@ interface AdminSettingsProps {
   ) => void;
   initialSubTab?: SettingsSubTab | 'footer';
   onSubTabChange?: (subTab: SettingsSubTab) => void;
+  onPreviewTemplate?: (
+    templateId: StorefrontTemplateId,
+    draftConfig: StorefrontTemplateConfig
+  ) => void;
 }
 
 export const AdminSettings: React.FC<AdminSettingsProps> = ({
@@ -90,6 +102,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   onRecordAuditLog,
   initialSubTab,
   onSubTabChange,
+  onPreviewTemplate,
 }) => {
   const { t } = useLanguage();
 
@@ -231,19 +244,25 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   };
 
   const handleSavePatch = async (patch: Partial<SiteSettings>) => {
+    const previous = latestSettingsRef.current;
     const merged: SiteSettings = {
-      ...latestSettingsRef.current,
+      ...previous,
       ...patch,
     };
     latestSettingsRef.current = merged;
 
-    if (onUpdateSettings) {
-      await Promise.resolve(onUpdateSettings(patch));
-    } else {
-      await saveSettingsToDB(merged);
+    try {
+      if (onUpdateSettings) {
+        await Promise.resolve(onUpdateSettings(patch));
+      } else {
+        await saveSettingsToDB(merged);
+      }
+      setStoreProfileBaseline((prev) => ({ ...prev, ...patch }));
+      setStoreProfileDraft((prev) => ({ ...prev, ...patch }));
+    } catch (err) {
+      latestSettingsRef.current = previous;
+      throw err;
     }
-    setStoreProfileBaseline((prev) => ({ ...prev, ...patch }));
-    setStoreProfileDraft((prev) => ({ ...prev, ...patch }));
   };
 
   const handleSaveStoreProfile = async (nextSettings: SiteSettings) => {
@@ -394,6 +413,8 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     switch (activeTab) {
       case 'profile':
         return 'দোকানের তথ্য';
+      case 'templates':
+        return 'টেমপ্লেট';
       case 'other_pages':
         return 'অন্যান্য পেজ';
       case 'seo':
@@ -476,6 +497,20 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
               <button
                 type="button"
+                data-testid="settings-subtab-templates"
+                onClick={() => handleSelectSubTab('templates')}
+                className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                  activeTab === 'templates'
+                    ? 'bg-[#0F766E] text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-[#E7E0CF] dark:border-slate-700 hover:border-[#0F766E] hover:text-[#0F766E]'
+                }`}
+              >
+                <Layers className="w-4 h-4 shrink-0" />
+                <span>টেমপ্লেট</span>
+              </button>
+
+              <button
+                type="button"
                 data-testid="settings-subtab-other-pages"
                 onClick={() => handleSelectSubTab('other_pages')}
                 className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
@@ -540,6 +575,46 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               onSaveNavItems={handleSaveNavItemsInstant}
             />
           )}
+
+        {activeTab === 'templates' && areaPerms.canViewCoreSettings && (
+          <StorefrontTemplatePicker
+            settings={settings}
+            onSwitchTemplate={async (patch, nextTemplateId) => {
+              const prevTemplateId = settings.activeStorefrontTemplateId || 'current';
+              await handleSavePatch(patch);
+              onRecordAuditLog?.(
+                'STOREFRONT_TEMPLATE_SWITCHED',
+                'Store Design',
+                'site-settings-main',
+                `স্টোরফ্রন্ট টেমপ্লেট পরিবর্তন: ${prevTemplateId} → ${nextTemplateId}`,
+                {
+                  fromStatus: prevTemplateId,
+                  toStatus: nextTemplateId,
+                  entityType: 'storefront_template',
+                  entityId: nextTemplateId,
+                }
+              );
+            }}
+            onSaveTemplateEdit={async (patch, templateId, action) => {
+              await handleSavePatch(patch);
+              onRecordAuditLog?.(
+                action === 'reset'
+                  ? 'STOREFRONT_TEMPLATE_RESET'
+                  : 'STOREFRONT_TEMPLATE_EDITED',
+                'Store Design',
+                'site-settings-main',
+                action === 'reset'
+                  ? `স্টোরফ্রন্ট টেমপ্লেট ডিফল্টে ফিরিয়ে নেওয়া হয়েছে: ${templateId}`
+                  : `স্টোরফ্রন্ট টেমপ্লেট এডিট সংরক্ষিত হয়েছে: ${templateId}`,
+                {
+                  entityType: 'storefront_template',
+                  entityId: templateId,
+                }
+              );
+            }}
+            onPreviewTemplate={onPreviewTemplate}
+          />
+        )}
 
         {activeTab === 'profile' && areaPerms.canViewCoreSettings && (
           <AdminStoreProfile

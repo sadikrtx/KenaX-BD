@@ -70,6 +70,7 @@ export interface AdminChatBotProps {
   onNavigateToCustomers?: () => void;
   onNavigateToIntegration?: () => void;
   onBlockIp?: (ip: string, reason: string) => Promise<void>;
+  onCreateOrderFromChat?: (customer: { name?: string; phone?: string; conversationId: string }) => void;
 }
 
 type SubTabKey =
@@ -141,16 +142,17 @@ function defaultDateRange(): { from: string; to: string } {
 }
 
 export const AdminChatBot: React.FC<AdminChatBotProps> = ({
+  currentStaff,
   siteSettings,
   onUpdateSettings,
   orders,
   products,
   onAddOrder,
-  onDeleteTestOrders,
   onPrintInvoice,
   onNavigateToCustomers,
   onNavigateToIntegration,
   onBlockIp,
+  onCreateOrderFromChat,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<SubTabKey>('conversations');
   const [pendingTabSwitch, setPendingTabSwitch] = useState<SubTabKey | null>(null);
@@ -531,24 +533,13 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   }
 
   return (
-    <div className="space-y-4 sm:space-y-5 pb-10">
-      {/* Top Status & Evidence Header (§2) */}
-      <ChatBotHeaderCard
-        activeBrain={activeBrain}
-        connectedCount={overview?.connectedCount ?? connectedBrains.length}
-        liveProductsCount={liveProductsCount}
-        testingConnection={testingConnection}
-        onRunConnectionTest={handleRunConnectionTest}
-        refreshingOverview={loadingOverview}
-        onNavigateToIntegration={onNavigateToIntegration}
-      />
-
+    <div className="space-y-3 sm:space-y-4 pb-6">
       {/* Feedback Banner */}
       {banner && (
         <div
           className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
             banner.type === 'ok'
-              ? 'bg-[#0F766E]/10 border-[#0F766E]/25 text-[#0F766E]'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-rose-50 border-rose-200 text-rose-700'
           }`}
         >
@@ -561,9 +552,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         </div>
       )}
 
-      {/* Clean Scrollable Bangla Sub-Navigation (Responsive 360px / 768px / Desktop) */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1.5 overflow-x-auto">
-        <div className="flex items-center gap-1 min-w-max">
+      {/* Clean Compact Sub-Navigation (defaults directly to full-height Inbox) */}
+      <div className="flex items-center justify-between gap-2 overflow-x-auto scrollbar-none">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 min-w-max">
           {subTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeSubTab === tab.key;
@@ -572,22 +563,16 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                 key={tab.key}
                 type="button"
                 onClick={() => requestTabChange(tab.key)}
-                className={`h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap ${
+                className={`h-8 px-3 rounded-lg text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   isActive
-                    ? 'bg-[#0F766E] text-white shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-[#FFF1F4] dark:bg-[#B23A55]/20 text-[#B23A55] dark:text-[#F48AA4] font-semibold'
+                    : 'text-[#475569] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-slate-800'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
+                <span>{tab.key === 'conversations' ? 'ইনবক্স' : tab.label}</span>
                 {typeof tab.badge === 'number' && tab.badge > 0 && (
-                  <span
-                    className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                      isActive
-                        ? 'bg-[#F2A007] text-slate-950'
-                        : 'bg-rose-100 text-rose-700'
-                    }`}
-                  >
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#B23A55] text-white text-[10px] font-semibold leading-none tabular-nums">
                     {tab.badge}
                   </span>
                 )}
@@ -597,21 +582,36 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         </div>
       </div>
 
-      {/* Main Content — Renders immediately without blocking 10s spinner */}
+      {/* Show diagnostic header card only on secondary sub-tabs so the Inbox stays spacious */}
+      {activeSubTab !== 'conversations' && (
+        <ChatBotHeaderCard
+          activeBrain={activeBrain}
+          connectedCount={overview?.connectedCount ?? connectedBrains.length}
+          liveProductsCount={liveProductsCount}
+          testingConnection={testingConnection}
+          onRunConnectionTest={handleRunConnectionTest}
+          refreshingOverview={loadingOverview}
+          onNavigateToIntegration={onNavigateToIntegration}
+        />
+      )}
+
+      {/* Main Content */}
       <>
         {activeSubTab === 'conversations' && (
-            <ChatBotConversationsPanel
-              brains={brains}
-              retention={retention}
-              initialOpenConversationId={openConversationId}
-              onRetentionUpdated={(nextRet) =>
-                setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
-              }
-              onBlockIp={onBlockIp}
-              onNavigateToCustomers={onNavigateToCustomers}
-              onRefreshOverview={loadOverview}
-            />
-          )}
+          <ChatBotConversationsPanel
+            brains={brains}
+            retention={retention}
+            initialOpenConversationId={openConversationId}
+            currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
+            onRetentionUpdated={(nextRet) =>
+              setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
+            }
+            onBlockIp={onBlockIp}
+            onNavigateToCustomers={onNavigateToCustomers}
+            onRefreshOverview={loadOverview}
+            onCreateOrderFromChat={onCreateOrderFromChat}
+          />
+        )}
 
           {activeSubTab === 'settings' && (
             <ChatBotSettingsPanel

@@ -2102,6 +2102,10 @@ export interface SiteSettings {
   aiBotActiveBrainId?: string;
   aiBotProfiles?: Record<string, ChatBotProfileConfig>;
   aiBotPromptLastSavedAt?: string;
+  aiAssistantSettings?: AiAssistantSetupConfig;
+  chatWidgetAppearance?: ChatWidgetAppearanceConfig;
+  chatHandoffSettings?: ChatHandoffConfig;
+  telegramStaffAlerts?: TelegramStaffAlertsConfig;
   officialWhatsAppAgentNumber?: string;
   whatsappSuperAdminNumber?: string;
   chatBotRules?: ChatBotRule[];
@@ -2133,8 +2137,80 @@ export interface SiteSettings {
   hideEmptyCategoriesInStorefront?: boolean;
   categoryAutoMoveEnabled?: boolean;
   categoryAutoMoveDurationSec?: number;
+  activeStorefrontTemplateId?: StorefrontTemplateId;
+  storefrontTemplateSettings?: StorefrontTemplatesMap;
   [key: string]: any;
 }
+
+export type StorefrontTemplateId = 'current' | 'softvally';
+
+export type StorefrontTemplateStatus = 'available' | 'coming_soon';
+
+export type StorefrontTemplateHomeSectionId =
+  | 'categories'
+  | 'trending'
+  | 'promo_strip'
+  | 'arrivals'
+  | 'reviews'
+  | 'newsletter';
+
+export interface StorefrontTemplateHomeSectionConfig {
+  id: StorefrontTemplateHomeSectionId;
+  enabled: boolean;
+}
+
+export interface StorefrontTemplateAnnouncementConfig {
+  enabled: boolean;
+  text: string;
+  bgColor: string;
+}
+
+export interface StorefrontTemplateHeroOptions {
+  autoplay: boolean;
+  showDots: boolean;
+  selectedBannerIds?: string[];
+  bannerOrder?: string[];
+}
+
+export interface StorefrontTemplateProductCardOptions {
+  showDiscountBadge: boolean;
+  showWishlistHeart: boolean;
+  showBuyNowButton: boolean;
+}
+
+export interface StorefrontTemplateWidgetOptions {
+  showMobileBottomNav: boolean;
+  showChatButton: boolean;
+}
+
+export interface StorefrontTemplateColors {
+  primary: string;
+  accent: string;
+  background?: string;
+  headerBg: string;
+  footerBg: string;
+}
+
+export interface StorefrontTemplateBannerSnapshot {
+  heroBanners: HeroBannerItem[];
+  flashSaleBanner?: FlashSaleBannerSettings;
+  promoGridEnabled?: boolean;
+}
+
+export interface StorefrontTemplateConfig {
+  templateId: StorefrontTemplateId;
+  colors: StorefrontTemplateColors;
+  announcement?: StorefrontTemplateAnnouncementConfig;
+  heroOptions?: StorefrontTemplateHeroOptions;
+  homeSections?: StorefrontTemplateHomeSectionConfig[];
+  productCard?: StorefrontTemplateProductCardOptions;
+  widgets?: StorefrontTemplateWidgetOptions;
+  banner: StorefrontTemplateBannerSnapshot;
+  sectionOrder: string[];
+  updatedAt?: string;
+}
+
+export type StorefrontTemplatesMap = Partial<Record<StorefrontTemplateId, StorefrontTemplateConfig>>;
 
 export interface OrderSecuritySettings {
   mobileNumberVerification: boolean;
@@ -2563,6 +2639,74 @@ export interface ChatBotMessage {
   guardrailTriggered?: boolean;
   savedQaId?: string;
   suggestedProductIds?: string[];
+  imageUrl?: string;
+  readStatus?: 'sent' | 'delivered' | 'read';
+}
+
+export type AiAssistantProviderKey =
+  | 'kenax_default'
+  | 'gemini'
+  | 'openai'
+  | 'xai_grok'
+  | 'anthropic'
+  | 'muse_custom'
+  | 'xadik_ai';
+
+export interface AiAssistantSetupConfig {
+  enabled: boolean;
+  assistantName: string;
+  welcomeMessage: string;
+  systemPrompt: string;
+  knowledgeBase?: string;
+  provider: AiAssistantProviderKey;
+  model: string;
+  customApiEndpoint?: string;
+  temperature: number;
+  maxTokens: number;
+  imageUnderstanding: boolean;
+  productRecommendations: boolean;
+  autoEscalateHuman: boolean;
+  typingIndicator: boolean;
+  lastSyncedProductCount?: number;
+  lastSyncedAt?: string;
+  lastTestStatus?: 'ok' | 'error' | 'untested';
+  lastTestMessage?: string;
+  lastTestedAt?: string;
+  updatedAt?: string;
+}
+
+export interface ChatWidgetAppearanceConfig {
+  position: 'bottom-right' | 'bottom-left';
+  bubbleColor: string;
+  bubbleIcon: 'message-circle' | 'bot' | 'sparkles' | 'headphones' | 'message-square';
+  headerTitle: string;
+  headerSubtitle: string;
+  showOnMobile: boolean;
+  unreadBadge: boolean;
+  autoOpenEnabled: boolean;
+  autoOpenDelaySec: number;
+  soundEnabled: boolean;
+  updatedAt?: string;
+}
+
+export interface ChatHandoffConfig {
+  enableHumanHandoff: boolean;
+  notifyStaffOnHumanRequest: boolean;
+  offlineMessage: string;
+  businessHoursStart: string;
+  businessHoursEnd: string;
+  aiRepliesOutsideHours: boolean;
+  updatedAt?: string;
+}
+
+export interface TelegramStaffAlertsConfig {
+  enabled: boolean;
+  chatId: string;
+  alertNewOrder: boolean;
+  alertHumanChatRequest: boolean;
+  alertLowStock: boolean;
+  alertNewReview: boolean;
+  updatedAt?: string;
 }
 
 export interface ChatBotSessionMemory {
@@ -2600,6 +2744,10 @@ export interface ChatBotConversation {
   updatedAt: string;
   isRepeatIp?: boolean;
   isBlockedIp?: boolean;
+  unreadCount?: number;
+  humanRequested?: boolean;
+  humanRequestedAt?: string;
+  customerBlocked?: boolean;
 }
 
 export interface ChatBotCustomerMemory {

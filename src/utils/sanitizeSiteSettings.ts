@@ -41,6 +41,10 @@ import {
   DEFAULT_CATEGORY_AUTO_MOVE_DURATION_SEC,
   normalizeCategoryAutoMoveDuration,
 } from './categoryCarouselSettings.ts';
+import {
+  resolveActiveTemplateId,
+  resolveTemplateSettingsMap,
+} from './storefrontTemplates.ts';
 
 /**
  * Ensures any raw or saved SiteSettings object is completely safe and sound,
@@ -63,6 +67,8 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
     }) as SiteSettings;
     base.homepageSections = resolveHomepageSections(base);
     base.midPromoBanners = resolveMidPromoBannersList(base);
+    base.activeStorefrontTemplateId = resolveActiveTemplateId(base);
+    base.storefrontTemplateSettings = resolveTemplateSettingsMap(base);
     return base;
   }
 
@@ -410,6 +416,8 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
 
   withAuthorizedIdentity.homepageSections = resolveHomepageSections(withAuthorizedIdentity);
   withAuthorizedIdentity.midPromoBanners = resolveMidPromoBannersList(withAuthorizedIdentity);
+  withAuthorizedIdentity.activeStorefrontTemplateId = resolveActiveTemplateId(withAuthorizedIdentity);
+  withAuthorizedIdentity.storefrontTemplateSettings = resolveTemplateSettingsMap(withAuthorizedIdentity);
 
   return withAuthorizedIdentity as SiteSettings;
 }
@@ -457,6 +465,14 @@ export function carryAcrossStoreDesignMigration(
         }
       : undefined;
 
+  const mergedTemplateSettings =
+    prev.storefrontTemplateSettings || next.storefrontTemplateSettings
+      ? {
+          ...(prev.storefrontTemplateSettings || {}),
+          ...(next.storefrontTemplateSettings || {}),
+        }
+      : undefined;
+
   return sanitizeSiteSettings({
     ...prev,
     ...next,
@@ -464,6 +480,7 @@ export function carryAcrossStoreDesignMigration(
     promoGrid: mergedPromoGrid,
     ...(mergedPageBuilder ? { storePageBuilder: mergedPageBuilder } : {}),
     ...(mergedBrandColors ? { brandColors: mergedBrandColors } : {}),
+    ...(mergedTemplateSettings ? { storefrontTemplateSettings: mergedTemplateSettings } : {}),
     footerPaymentLogos: {
       ...(prev.footerPaymentLogos || {}),
       ...(next.footerPaymentLogos || {}),
