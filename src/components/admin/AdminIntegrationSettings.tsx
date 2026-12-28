@@ -182,7 +182,9 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     checked: boolean;
     enabled: boolean;
     widgetId: string;
-  }>({ checked: false, enabled: false, widgetId: '' });
+    xadikConfirmed: boolean;
+    remoteStatus: string;
+  }>({ checked: false, enabled: false, widgetId: '', xadikConfirmed: false, remoteStatus: 'not_connected' });
   const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>({});
   const [workerMetaStatus, setWorkerMetaStatus] = useState<{
     checked: boolean;
@@ -240,14 +242,16 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         getDoc(doc(db, 'settings', 'musePermissions')).catch(() => null),
         getDoc(doc(db, 'settings', 'musePermissionMeta')).catch(() => null),
         fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' }).catch(() => null),
-        fetchStorefrontXadikWidgetConfig().catch(() => ({ ok: false, enabled: false, widgetId: '' })),
+        fetchStorefrontXadikWidgetConfig().catch(() => ({ ok: false, enabled: false, widgetId: '', xadikConfirmed: false, remoteStatus: 'error' })),
         fetchAiAssistantKeyStatus().catch(() => ({})),
       ]);
       setAiKeyStatuses(aiKeys || {});
       setXadikWidgetState({
         checked: true,
-        enabled: Boolean(xadikPub?.enabled && xadikPub?.widgetId),
+        enabled: Boolean(xadikPub?.enabled && xadikPub?.widgetId && xadikPub?.xadikConfirmed),
         widgetId: String(xadikPub?.widgetId || '').trim(),
+        xadikConfirmed: Boolean(xadikPub?.xadikConfirmed && xadikPub?.widgetId),
+        remoteStatus: String(xadikPub?.remoteStatus || (xadikPub?.xadikConfirmed ? 'connected' : 'not_connected')),
       });
       setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);
@@ -504,43 +508,72 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
-    // Reconcile XADIK AI from saved widget config OR existing merchant Store Connect permissions
+    // Reconcile XADIK AI honestly: Connected ONLY when XADIK confirms the two-way handshake
     const xadikCat = CATALOGUE_BY_ID['xadik_ai'];
     const xadikExisting = byId.get('xadik_ai');
     const savedWidgetId = String(
-      xadikWidgetState.widgetId ||
-        xadikExisting?.extraMetrics?.widgetId ||
+      xadikExisting?.extraMetrics?.widgetId ||
         xadikExisting?.publicConfig?.widgetId ||
+        xadikWidgetState.widgetId ||
         ''
     ).trim();
-    const savedWidgetEnabled = Boolean(
-      (xadikWidgetState.enabled ||
-        xadikExisting?.extraMetrics?.widgetEnabled ||
-        xadikExisting?.publicConfig?.widgetEnabled) &&
+    const xadikConfirmed = Boolean(
+      (xadikExisting?.extraMetrics?.xadikConfirmed ??
+        xadikExisting?.publicConfig?.xadikConfirmed ??
+        xadikWidgetState.xadikConfirmed) &&
         savedWidgetId
     );
-    const xadikConnected = savedWidgetEnabled || musePermissionsActive;
-    if (xadikCat && xadikConnected) {
-      const msg = savedWidgetEnabled
-        ? `XADIK AI Widget চালু (${savedWidgetId})`
-        : 'XADIK AI Store Connect সংযুক্ত (পারমিশন সক্রিয়)';
+    const remoteStatus = String(
+      xadikExisting?.extraMetrics?.remoteStatus ||
+        xadikExisting?.publicConfig?.remoteStatus ||
+        xadikWidgetState.remoteStatus ||
+        (xadikConfirmed ? 'connected' : 'not_connected')
+    ).toLowerCase();
+    const savedWidgetEnabled = Boolean(
+      xadikConfirmed &&
+        (xadikExisting?.extraMetrics?.widgetEnabled ??
+          xadikExisting?.publicConfig?.widgetEnabled ??
+          xadikWidgetState.enabled)
+    );
+    const lastError = String(xadikExisting?.extraMetrics?.lastError || '').trim();
+    if (xadikCat) {
+      const honestStatus: IntegrationPublicState['status'] = xadikConfirmed
+        ? 'connected'
+        : remoteStatus === 'error'
+          ? 'error'
+          : remoteStatus === 'pending'
+            ? 'partial'
+            : 'not_connected';
+      const msg = xadikConfirmed
+        ? `XADIK AI দুই পাশে সংযুক্ত (${savedWidgetId})`
+        : remoteStatus === 'pending'
+          ? 'XADIK AI নিশ্চিতকরণের অপেক্ষায় আছে'
+          : remoteStatus === 'error'
+            ? lastError || 'XADIK AI সংযোগ নিশ্চিত করা যায়নি'
+            : remoteStatus === 'disconnected'
+              ? 'XADIK AI সংযোগ বিচ্ছিন্ন'
+              : 'XADIK AI সংযুক্ত নয়';
       const mergedPublicConfig = {
         ...(xadikExisting?.publicConfig || {}),
         ...(savedWidgetId ? { widgetId: savedWidgetId } : {}),
         widgetEnabled: savedWidgetEnabled,
+        xadikConfirmed,
+        remoteStatus,
       };
       const mergedExtraMetrics = {
         ...(xadikExisting?.extraMetrics || {}),
         ...(savedWidgetId ? { widgetId: savedWidgetId } : {}),
         widgetEnabled: savedWidgetEnabled,
+        xadikConfirmed,
+        remoteStatus,
       };
       if (xadikExisting) {
         byId.set('xadik_ai', {
           ...xadikExisting,
-          status: 'connected',
-          disconnected: false,
-          lastTestOk: true,
-          lastTestMessageBn: xadikExisting.lastTestMessageBn || msg,
+          status: honestStatus,
+          disconnected: !xadikConfirmed,
+          lastTestOk: xadikConfirmed ? true : remoteStatus === 'error' ? false : null,
+          lastTestMessageBn: xadikConfirmed ? msg : lastError || msg,
           publicConfig: mergedPublicConfig,
           extraMetrics: mergedExtraMetrics,
         });
@@ -550,10 +583,10 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           name: xadikCat.name,
           kind: xadikCat.kind,
           kindLabelBn: xadikCat.kindLabelBn,
-          status: 'connected',
-          disconnected: false,
+          status: honestStatus,
+          disconnected: !xadikConfirmed,
           lastTestedAt: null,
-          lastTestOk: true,
+          lastTestOk: xadikConfirmed ? true : remoteStatus === 'error' ? false : null,
           lastTestMessageBn: msg,
           lastActivityAt: null,
           lastActivitySummary: null,

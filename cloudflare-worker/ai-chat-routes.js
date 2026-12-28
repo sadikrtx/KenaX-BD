@@ -20,6 +20,15 @@ import {
   readTestFirestoreDoc,
   writeTestFirestoreDoc,
 } from './firestore-store.js';
+import {
+  disconnectXadikTwoWay,
+  performXadikConnectHandshake,
+  pollXadikRemoteStatus,
+  readXadikHandshakeState,
+  resetXadikHandshakeCacheForTest,
+  writeXadikHandshakeState,
+  XADIK_WIDGET_ID_RE,
+} from './xadik-handshake.js';
 
 const AI_PROVIDER_LABELS = {
   kenax: 'KenaX Built-in AI',
@@ -73,6 +82,7 @@ export function resetAiChatCachesForTest() {
   inMemoryConversations.test = null;
   inMemoryConversations.production = null;
   kvLimitBackoffUntil = 0;
+  resetXadikHandshakeCacheForTest();
 }
 
 function isKvLimitError(err) {
@@ -653,49 +663,7 @@ async function writeAiProviderConfig(
  * always agree (KV + TEST Firestore strongly consistent fallback).
  */
 export async function readXadikWidgetConfig(env, targetEnv, fetchImpl = fetch) {
-  const bucket = resolveEnvBucket(targetEnv);
-  const kvKey = getXadikWidgetKvKey(bucket);
-  let kvCfg = null;
-  let fsCfg = null;
-
-  const kvRes = await kvGetTextSafe(env, kvKey);
-  if (kvRes.ok && kvRes.value) {
-    try { kvCfg = JSON.parse(kvRes.value); } catch { kvCfg = null; }
-  }
-  if (!kvCfg && bucket === 'test') {
-    const legacyRes = await kvGetTextSafe(env, 'xadik_ai_widget');
-    if (legacyRes.ok && legacyRes.value) {
-      try { kvCfg = JSON.parse(legacyRes.value); } catch { kvCfg = null; }
-    }
-  }
-
-  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
-    const fsRes = await readTestFirestoreDoc(env, 'worker_test_xadik_ai_widget', fetchImpl);
-    if (fsRes.ok && fsRes.payload) {
-      try { fsCfg = JSON.parse(fsRes.payload); } catch { fsCfg = null; }
-    }
-  }
-
-  let cfg = kvCfg;
-  if (fsCfg && (!cfg || String(fsCfg.updatedAt || '') >= String(cfg.updatedAt || ''))) {
-    cfg = fsCfg;
-  }
-  if (!cfg && inMemoryXadikWidget[bucket]) {
-    cfg = inMemoryXadikWidget[bucket];
-  }
-
-  const widgetId = String((cfg && (cfg.widgetId || cfg.storeId)) || '').trim();
-  const rawEnabled = Boolean(cfg && (cfg.widgetEnabled ?? cfg.enabled));
-  const enabled = Boolean(rawEnabled && widgetId);
-
-  return {
-    env: bucket,
-    widgetId,
-    widgetEnabled: enabled,
-    enabled,
-    status: enabled ? 'connected' : widgetId ? 'partial' : 'not_connected',
-    updatedAt: (cfg && cfg.updatedAt) || null,
-  };
+  return readXadikHandshakeState(env, targetEnv, fetchImpl);
 }
 
 async function writeXadikWidgetConfig(env, targetEnv, widgetId, widgetEnabled, fetchImpl = fetch) {
@@ -1294,6 +1262,8 @@ export async function handleAiAndChatRoutes({
         widgetId: cfg.widgetId,
         widgetEnabled: cfg.widgetEnabled,
         enabled: cfg.enabled,
+        xadikConfirmed: cfg.xadikConfirmed,
+        remoteStatus: cfg.remoteStatus,
         scriptUrl: 'https://xadik-ai.web.app/widget.js',
         updatedAt: cfg.updatedAt,
       },
@@ -1303,9 +1273,12 @@ export async function handleAiAndChatRoutes({
     );
   }
 
-  // ── 2. Admin XADIK Widget Config ─────────────────────────────────────────
+  // ── 2. Admin XADIK Two-Way Handshake Connect / Status / Disconnect / Widget
   if (
-    pathname === '/api/admin/integrations/xadik_ai/widget' &&
+    (pathname === '/api/admin/integrations/xadik_ai/widget' ||
+      pathname === '/api/admin/integrations/xadik_ai/connect' ||
+      pathname === '/api/admin/integrations/xadik_ai/status' ||
+      pathname === '/api/admin/integrations/xadik_ai/disconnect') &&
     (request.method === 'GET' || request.method === 'PUT' || request.method === 'POST')
   ) {
     const auth = await authorizeAdminRequest(request, env, fetchImpl);
@@ -1318,14 +1291,145 @@ export async function handleAiAndChatRoutes({
       );
     }
 
-    if (request.method === 'GET') {
-      const cfg = await readXadikWidgetConfig(env, bucket, fetchImpl);
+    const formatXadikResponse = (cfg) => ({
+      ...cfg,
+      publicConfig: {
+        widgetId: cfg.widgetId,
+        widgetEnabled: cfg.widgetEnabled,
+        storeBaseUrl: cfg.storeBaseUrl,
+        workerBaseUrl: cfg.workerBaseUrl,
+        xadikConfirmed: cfg.xadikConfirmed,
+        remoteStatus: cfg.remoteStatus,
+      },
+      extraMetrics: {
+        widgetId: cfg.widgetId,
+        widgetEnabled: cfg.widgetEnabled,
+        storeBaseUrl: cfg.storeBaseUrl,
+        workerBaseUrl: cfg.workerBaseUrl,
+        xadikConfirmed: cfg.xadikConfirmed,
+        remoteStatus: cfg.remoteStatus,
+        apiKeyConfigured: cfg.apiKeyConfigured,
+        apiKeyLast4: cfg.apiKeyLast4,
+        healthChecked: cfg.healthChecked,
+        permissionsChecked: cfg.permissionsChecked,
+        lastCheckedAt: cfg.lastCheckedAt,
+        lastSyncedAt: cfg.lastSyncedAt,
+        lastConnectedAt: cfg.lastConnectedAt,
+        lastDisconnectedAt: cfg.lastDisconnectedAt,
+        lastError: cfg.lastError,
+        lastErrorCode: cfg.lastErrorCode,
+      },
+    });
+
+    if (pathname === '/api/admin/integrations/xadik_ai/status' && request.method === 'GET') {
+      const urlObj = new URL(request.url);
+      const shouldRefresh = urlObj.searchParams.get('refresh') !== '0';
+      if (!shouldRefresh || bucket !== 'test') {
+        const cfg = await readXadikHandshakeState(env, bucket, fetchImpl);
+        return jsonResponse({ ok: true, ...formatXadikResponse(cfg) }, 200, request, env);
+      }
+      const polled = await pollXadikRemoteStatus({ env, targetEnv: bucket, decryptSecret, fetchImpl });
+      return jsonResponse(
+        {
+          ok: polled.ok,
+          confirmed: Boolean(polled.confirmed),
+          pending: Boolean(polled.pending),
+          remoteDisconnected: Boolean(polled.remoteDisconnected),
+          error: polled.error || undefined,
+          message: polled.message || undefined,
+          ...formatXadikResponse(polled.state),
+        },
+        polled.status || (polled.ok ? 200 : 502),
+        request,
+        env
+      );
+    }
+
+    if (pathname === '/api/admin/integrations/xadik_ai/disconnect' && request.method === 'POST') {
+      const disc = await disconnectXadikTwoWay({ env, targetEnv: bucket, decryptSecret, fetchImpl });
+      if (!disc.state) {
+        return jsonResponse({ ok: false, error: disc.error, message: disc.message }, disc.status || 500, request, env);
+      }
+      return jsonResponse(
+        {
+          ok: disc.ok,
+          remoteDisconnected: Boolean(disc.remoteDisconnected),
+          remoteError: disc.remoteError || undefined,
+          message: disc.message,
+          ...formatXadikResponse(disc.state),
+        },
+        disc.status || 200,
+        request,
+        env
+      );
+    }
+
+    if (pathname === '/api/admin/integrations/xadik_ai/widget' && request.method === 'GET') {
+      const cfg = await readXadikHandshakeState(env, bucket, fetchImpl);
+      return jsonResponse({ ok: true, ...formatXadikResponse(cfg) }, 200, request, env);
+    }
+
+    const parsed = await safeReadJson(request);
+    const body = (parsed && parsed.data) || {};
+    const widgetId = String(body.widgetId || body.storeId || '').trim();
+    const isConnectRoute = pathname === '/api/admin/integrations/xadik_ai/connect';
+    const wantEnable = isConnectRoute ? true : Boolean(body.widgetEnabled ?? body.enabled);
+
+    if (wantEnable) {
+      const hs = await performXadikConnectHandshake({
+        env,
+        targetEnv: bucket,
+        widgetId,
+        encryptSecret,
+        fetchImpl,
+      });
+      if (!hs.state) {
+        return jsonResponse(
+          { ok: false, error: hs.error, message: hs.message },
+          hs.status || 500,
+          request,
+          env
+        );
+      }
+      return jsonResponse(
+        {
+          ok: hs.ok,
+          confirmed: Boolean(hs.confirmed),
+          pending: Boolean(hs.pending),
+          error: hs.error || undefined,
+          message: hs.message,
+          ...formatXadikResponse(hs.state),
+        },
+        hs.status || (hs.ok ? 200 : 502),
+        request,
+        env
+      );
+    }
+
+    // Disabling or clearing Widget ID triggers mutual disconnect when previously configured
+    if (!widgetId) {
+      const disc = await disconnectXadikTwoWay({ env, targetEnv: bucket, decryptSecret, fetchImpl });
+      const cleared = await writeXadikHandshakeState(
+        env,
+        bucket,
+        {
+          ...(disc.state || {}),
+          widgetId: '',
+          widgetEnabled: false,
+          xadikConfirmed: false,
+          remoteStatus: 'disconnected',
+          apiKeyConfigured: false,
+          apiKeyLast4: '',
+        },
+        fetchImpl
+      );
       return jsonResponse(
         {
           ok: true,
-          ...cfg,
-          publicConfig: { widgetId: cfg.widgetId, widgetEnabled: cfg.widgetEnabled },
-          extraMetrics: { widgetId: cfg.widgetId, widgetEnabled: cfg.widgetEnabled },
+          remoteDisconnected: Boolean(disc.remoteDisconnected),
+          remoteError: disc.remoteError || undefined,
+          message: 'XADIK Widget ID cleared and disconnected.',
+          ...formatXadikResponse(cleared.state),
         },
         200,
         request,
@@ -1333,25 +1437,35 @@ export async function handleAiAndChatRoutes({
       );
     }
 
-    const parsed = await safeReadJson(request);
-    const body = (parsed && parsed.data) || {};
-    const widgetId = String(body.widgetId || body.storeId || '').trim();
-    const widgetEnabled = Boolean(body.widgetEnabled ?? body.enabled);
-    const res = await writeXadikWidgetConfig(env, bucket, widgetId, widgetEnabled, fetchImpl);
-    if (!res.ok) {
+    if (!XADIK_WIDGET_ID_RE.test(widgetId)) {
       return jsonResponse(
-        { ok: false, error: res.error, message: res.message },
-        res.status,
+        { ok: false, error: 'invalid_widget_id', message: 'Enter a valid XADIK Widget / Store ID.' },
+        400,
         request,
         env
       );
     }
+
+    const disc = await disconnectXadikTwoWay({ env, targetEnv: bucket, decryptSecret, fetchImpl });
+    const saved = await writeXadikHandshakeState(
+      env,
+      bucket,
+      {
+        ...(disc.state || {}),
+        widgetId,
+        widgetEnabled: false,
+        xadikConfirmed: false,
+        remoteStatus: 'disconnected',
+      },
+      fetchImpl
+    );
     return jsonResponse(
       {
         ok: true,
-        ...res,
-        publicConfig: { widgetId: res.widgetId, widgetEnabled: res.widgetEnabled },
-        extraMetrics: { widgetId: res.widgetId, widgetEnabled: res.widgetEnabled },
+        remoteDisconnected: Boolean(disc.remoteDisconnected),
+        remoteError: disc.remoteError || undefined,
+        message: 'XADIK Widget ID saved (disconnected).',
+        ...formatXadikResponse(saved.state),
       },
       200,
       request,

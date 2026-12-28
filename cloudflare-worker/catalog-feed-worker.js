@@ -454,7 +454,7 @@ export default {
           return new Response(null, { status: 204, headers: buildCorsHeaders(request, env) });
         }
       }
-      const integrationRes = await handleIntegrationApiRequest(request, env);
+      const integrationRes = await handleIntegrationApiRequest(request, env, fetch);
       if (integrationRes) return integrationRes;
       const apiRes = await handleAdminApiRequest(request, env);
       if (apiRes) return apiRes;

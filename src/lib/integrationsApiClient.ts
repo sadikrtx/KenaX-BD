@@ -924,38 +924,134 @@ export async function issueXadikIntegrationKey(): Promise<{
   return res;
 }
 
+export interface XadikHandshakeResponse extends ConnectorActionResponse {
+  confirmed?: boolean;
+  pending?: boolean;
+  remoteDisconnected?: boolean;
+  remoteError?: string;
+  message?: string;
+  widgetId?: string;
+  storeId?: string;
+  widgetEnabled?: boolean;
+  enabled?: boolean;
+  xadikConfirmed?: boolean;
+  remoteStatus?: string;
+  status?: string;
+  storeBaseUrl?: string;
+  workerBaseUrl?: string;
+  apiKeyConfigured?: boolean;
+  apiKeyLast4?: string;
+  healthChecked?: boolean;
+  permissionsChecked?: boolean;
+  lastCheckedAt?: string | null;
+  lastSyncedAt?: string | null;
+  lastConnectedAt?: string | null;
+  lastDisconnectedAt?: string | null;
+  lastError?: string;
+  lastErrorCode?: string;
+}
+
+export async function connectXadikTwoWay(widgetId: string): Promise<XadikHandshakeResponse> {
+  const headers = await buildWorkerSafeHeaders();
+  const targetUrl = buildBackendApiUrl('/api/admin/integrations/xadik_ai/connect', resolveCurrentAppEnv());
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers,
+    cache: 'no-store',
+    body: JSON.stringify({ widgetId, storeId: widgetId, widgetEnabled: true }),
+  });
+  const data = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as XadikHandshakeResponse;
+  dispatchIntegrationsUpdated();
+  return {
+    ...data,
+    ok: Boolean(res.ok && data.ok),
+    error: data.error || (!res.ok ? data.message || `HTTP ${res.status}` : undefined),
+  };
+}
+
+export async function fetchXadikHandshakeStatus(refresh = true): Promise<XadikHandshakeResponse> {
+  const headers = await buildWorkerSafeHeaders();
+  const targetUrl = buildBackendApiUrl(
+    `/api/admin/integrations/xadik_ai/status?refresh=${refresh ? '1' : '0'}`,
+    resolveCurrentAppEnv()
+  );
+  const res = await fetch(targetUrl, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as XadikHandshakeResponse;
+  if (refresh) dispatchIntegrationsUpdated();
+  return {
+    ...data,
+    ok: Boolean(res.ok && data.ok),
+    error: data.error || (!res.ok ? data.message || `HTTP ${res.status}` : undefined),
+  };
+}
+
+export async function disconnectXadikStore(): Promise<XadikHandshakeResponse> {
+  const headers = await buildWorkerSafeHeaders();
+  const targetUrl = buildBackendApiUrl('/api/admin/integrations/xadik_ai/disconnect', resolveCurrentAppEnv());
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers,
+    cache: 'no-store',
+    body: JSON.stringify({}),
+  });
+  const data = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as XadikHandshakeResponse;
+  dispatchIntegrationsUpdated();
+  return {
+    ...data,
+    ok: Boolean(res.ok && data.ok),
+    error: data.error || (!res.ok ? data.message || `HTTP ${res.status}` : undefined),
+  };
+}
+
 export async function updateXadikWidgetConfig(payload: {
   widgetId: string;
   widgetEnabled: boolean;
-}): Promise<ConnectorActionResponse> {
-  const res = await apiRequest<ConnectorActionResponse>(
-    '/api/admin/integrations/xadik_ai/widget',
-    {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }
-  );
-  if (res.ok) dispatchIntegrationsUpdated();
-  return res;
+}): Promise<XadikHandshakeResponse> {
+  if (payload.widgetEnabled) {
+    return connectXadikTwoWay(payload.widgetId);
+  }
+  const headers = await buildWorkerSafeHeaders();
+  const targetUrl = buildBackendApiUrl('/api/admin/integrations/xadik_ai/widget', resolveCurrentAppEnv());
+  const res = await fetch(targetUrl, {
+    method: 'PUT',
+    headers,
+    cache: 'no-store',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as XadikHandshakeResponse;
+  dispatchIntegrationsUpdated();
+  return {
+    ...data,
+    ok: Boolean(res.ok && data.ok),
+    error: data.error || (!res.ok ? data.message || `HTTP ${res.status}` : undefined),
+  };
 }
 
 export async function fetchStorefrontXadikWidgetConfig(): Promise<{
   ok: boolean;
   enabled: boolean;
   widgetId: string;
+  xadikConfirmed?: boolean;
+  remoteStatus?: string;
 }> {
   const res = await fetch(buildBackendApiUrl('/api/storefront/xadik-widget'), {
     method: 'GET',
     cache: 'no-store',
   });
   if (!res.ok) {
-    return { ok: false, enabled: false, widgetId: '' };
+    return { ok: false, enabled: false, widgetId: '', xadikConfirmed: false, remoteStatus: 'error' };
   }
   const data = await res.json().catch(() => null);
   return {
     ok: Boolean(data?.ok),
     enabled: Boolean(data?.enabled),
     widgetId: typeof data?.widgetId === 'string' ? data.widgetId : '',
+    xadikConfirmed: Boolean(data?.xadikConfirmed),
+    remoteStatus: typeof data?.remoteStatus === 'string' ? data.remoteStatus : undefined,
   };
 }
 

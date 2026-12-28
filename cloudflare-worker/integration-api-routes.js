@@ -15,6 +15,13 @@
 // (service-account JSON for the TEST project only). Without it, routes
 // return an honest 503 instead of 404.
 
+import {
+  readXadikHandshakeState,
+  revokeXadikStoredKey,
+  verifyIncomingXadikApiKey,
+  writeXadikHandshakeState,
+} from './xadik-handshake.js';
+
 const TEST_PROJECT_ID = 'gen-lang-client-0077501500';
 let cachedToken = null;
 
@@ -128,7 +135,7 @@ function sortByDateDesc(items) {
   return items.sort((a, b) => ts(b) - ts(a));
 }
 
-export async function handleIntegrationApiRequest(request, env = {}) {
+export async function handleIntegrationApiRequest(request, env = {}, fetchImpl = fetch) {
   const url = new URL(request.url);
   const pathname = url.pathname;
   let route = null;
@@ -138,31 +145,148 @@ export async function handleIntegrationApiRequest(request, env = {}) {
     return jsonResponse(request, 503, { ok: false, error: 'integration_api_production_not_configured', message: 'Production integration API is not configured on this Worker yet.' });
   } else return null;
 
-  if (request.method !== 'GET') return jsonResponse(request, 405, { ok: false, error: 'method_not_allowed' });
+  const isXadikPostRoute = route === '/xadik/confirm' || route === '/xadik/disconnect';
+  if (isXadikPostRoute) {
+    if (request.method !== 'POST') return jsonResponse(request, 405, { ok: false, error: 'method_not_allowed' });
+  } else if (request.method !== 'GET') {
+    return jsonResponse(request, 405, { ok: false, error: 'method_not_allowed' });
+  }
+
+  const provided = request.headers.get('x-api-key') || request.headers.get('x-store-api-key') || '';
+  const xadikKeyValid = provided ? await verifyIncomingXadikApiKey(env, 'test', provided, fetchImpl) : false;
 
   const rawSecret = env.FIREBASE_SERVICE_ACCOUNT_JSON_TEST;
-  if (!rawSecret) {
-    return jsonResponse(request, 503, { ok: false, error: 'integration_secret_not_configured', message: 'Worker secret FIREBASE_SERVICE_ACCOUNT_JSON_TEST is not set yet.' });
+  let sa = null;
+  if (rawSecret) {
+    try { sa = JSON.parse(rawSecret); } catch { sa = null; }
   }
-  let sa;
-  try { sa = JSON.parse(rawSecret); } catch { return jsonResponse(request, 503, { ok: false, error: 'integration_secret_invalid' }); }
-  if (!sa || sa.project_id !== TEST_PROJECT_ID || !sa.client_email || !sa.private_key) {
+  const hasValidTestSa = Boolean(sa && sa.project_id === TEST_PROJECT_ID && sa.client_email && sa.private_key);
+
+  if (!xadikKeyValid && !hasValidTestSa) {
+    if (!rawSecret) {
+      return jsonResponse(request, 503, { ok: false, error: 'integration_secret_not_configured', message: 'Worker secret FIREBASE_SERVICE_ACCOUNT_JSON_TEST is not set yet.' });
+    }
+    if (!sa) {
+      return jsonResponse(request, 503, { ok: false, error: 'integration_secret_invalid' });
+    }
     return jsonResponse(request, 503, { ok: false, error: 'integration_secret_project_mismatch', message: 'Secret must be a service-account JSON for the TEST project.' });
   }
 
   try {
-    const token = await getAccessToken(sa);
-    const secretDoc = await firestoreGet(token, 'integration_secrets/muse_connector');
-    let expectedHash = secretDoc.status === 200 ? String(decodeFields(secretDoc.data.fields || {}).apiKeyHash || '').toLowerCase() : '';
-    if (!expectedHash && env.INTEGRATION_API_KEY_TEST) expectedHash = await sha256Hex(env.INTEGRATION_API_KEY_TEST);
-    if (!expectedHash) return jsonResponse(request, 503, { ok: false, error: 'integration_connector_not_configured' });
-    const provided = request.headers.get('x-api-key') || '';
-    if (!provided || !timingSafeEqual(expectedHash, await sha256Hex(provided))) {
-      return jsonResponse(request, 401, { ok: false, error: 'unauthorized' });
+    let token = null;
+    if (hasValidTestSa) {
+      token = await getAccessToken(sa);
+    }
+
+    if (!xadikKeyValid) {
+      const secretDoc = await firestoreGet(token, 'integration_secrets/muse_connector');
+      let expectedHash = secretDoc.status === 200 ? String(decodeFields(secretDoc.data.fields || {}).apiKeyHash || '').toLowerCase() : '';
+      if (!expectedHash && env.INTEGRATION_API_KEY_TEST) expectedHash = await sha256Hex(env.INTEGRATION_API_KEY_TEST);
+      if (!expectedHash) return jsonResponse(request, 503, { ok: false, error: 'integration_connector_not_configured' });
+      if (!provided || !timingSafeEqual(expectedHash, await sha256Hex(provided))) {
+        return jsonResponse(request, 401, { ok: false, error: 'unauthorized' });
+      }
     }
 
     if (route === '/health') {
       return jsonResponse(request, 200, { ok: true, status: 'ok', service: 'kenax-integration', environment: 'test', project: TEST_PROJECT_ID, timestamp: new Date().toISOString() });
+    }
+
+    if (route === '/permissions') {
+      let permissions = {};
+      if (token) {
+        const permDoc = await firestoreGet(token, 'settings/musePermissions');
+        if (permDoc.status === 200) {
+          const decoded = decodeFields(permDoc.data.fields || {});
+          for (const [k, v] of Object.entries(decoded)) {
+            if (typeof v === 'boolean') permissions[k] = v;
+          }
+        }
+      }
+      const xadikState = await readXadikHandshakeState(env, 'test', fetchImpl);
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        project: TEST_PROJECT_ID,
+        permissions,
+        storeConnectEnabled: true,
+        xadikConfirmed: xadikState.xadikConfirmed,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (route === '/xadik/confirm') {
+      const body = await request.json().catch(() => ({}));
+      const current = await readXadikHandshakeState(env, 'test', fetchImpl);
+      const bodyWidgetId = String(body.widgetId || body.storeId || current.widgetId || '').trim();
+      if (!bodyWidgetId || (current.widgetId && bodyWidgetId !== current.widgetId)) {
+        return jsonResponse(request, 400, { ok: false, error: 'widget_id_mismatch' });
+      }
+      const nowIso = new Date().toISOString();
+      const saved = await writeXadikHandshakeState(
+        env,
+        'test',
+        {
+          ...current,
+          widgetId: bodyWidgetId,
+          widgetEnabled: true,
+          xadikConfirmed: true,
+          remoteStatus: 'connected',
+          healthChecked: Boolean(body.healthChecked ?? true),
+          permissionsChecked: Boolean(body.permissionsChecked ?? true),
+          lastCheckedAt: nowIso,
+          lastSyncedAt: nowIso,
+          lastConnectedAt: nowIso,
+          lastError: '',
+          lastErrorCode: '',
+        },
+        fetchImpl
+      );
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        connected: saved.state.xadikConfirmed,
+        status: saved.state.status,
+        widgetId: saved.state.widgetId,
+        confirmedAt: nowIso,
+      });
+    }
+
+    if (route === '/xadik/disconnect') {
+      const current = await readXadikHandshakeState(env, 'test', fetchImpl);
+      await revokeXadikStoredKey(env, 'test', fetchImpl);
+      const nowIso = new Date().toISOString();
+      await writeXadikHandshakeState(
+        env,
+        'test',
+        {
+          ...current,
+          widgetEnabled: false,
+          xadikConfirmed: false,
+          remoteStatus: 'disconnected',
+          apiKeyConfigured: false,
+          apiKeyLast4: '',
+          healthChecked: false,
+          permissionsChecked: false,
+          lastCheckedAt: nowIso,
+          lastSyncedAt: nowIso,
+          lastDisconnectedAt: nowIso,
+          lastError: 'Disconnected from XADIK AI dashboard.',
+          lastErrorCode: 'remote_disconnected',
+        },
+        fetchImpl
+      );
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        connected: false,
+        status: 'disconnected',
+        disconnectedAt: nowIso,
+      });
+    }
+
+    if (!token) {
+      return jsonResponse(request, 503, { ok: false, error: 'integration_secret_not_configured', message: 'Worker secret FIREBASE_SERVICE_ACCOUNT_JSON_TEST is not set yet.' });
     }
     if (route === '/orders') {
       const orders = sortByDateDesc(await listCollection(token, 'orders', parseLimit(url, 50, 200)));
