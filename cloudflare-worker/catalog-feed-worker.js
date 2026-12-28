@@ -23,6 +23,7 @@
  */
 
 import { buildCorsHeaders, handleAdminApiRequest } from './admin-api-routes.js';
+import { handleIntegrationApiRequest } from './integration-api-routes.js';
 
 const DEFAULT_PROJECT_ID = 'gen-lang-client-0077501500';
 const DEFAULT_DATABASE_ID = '(default)';
@@ -453,6 +454,8 @@ export default {
           return new Response(null, { status: 204, headers: buildCorsHeaders(request, env) });
         }
       }
+      const integrationRes = await handleIntegrationApiRequest(request, env);
+      if (integrationRes) return integrationRes;
       const apiRes = await handleAdminApiRequest(request, env);
       if (apiRes) return apiRes;
       const res = await handleCatalogFeedRequest(request, env);
