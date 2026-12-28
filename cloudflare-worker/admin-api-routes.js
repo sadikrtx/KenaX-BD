@@ -1179,14 +1179,14 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
       }
       if (!cityId || !zoneId) {
         try {
-          const cRes = await fetchImpl(cbBase + '/api/v2/cities', { headers: cbHeaders });
+          const cRes = await fetchImpl(cbBase + '/api/v2/cities', { headers: cbHeaders, signal: AbortSignal.timeout(8000) });
           const cJson = await cRes.json().catch(() => null);
           const cities = (cJson && cJson.data && cJson.data.cities) || [];
           const addrLc = recipientAddress.toLowerCase();
           const city = cities.find((c) => c && c.name && addrLc.includes(String(c.name).toLowerCase())) || cities.find((c) => c && String(c.name).toLowerCase() === 'dhaka') || cities[0];
           if (city) {
             cityId = cityId || city.id;
-            const zRes = await fetchImpl(cbBase + '/api/v2/cities/' + cityId + '/zones', { headers: cbHeaders });
+            const zRes = await fetchImpl(cbBase + '/api/v2/cities/' + cityId + '/zones', { headers: cbHeaders, signal: AbortSignal.timeout(8000) });
             const zJson = await zRes.json().catch(() => null);
             const zones = (zJson && zJson.data && zJson.data.zones) || [];
             const zone = zones.find((z) => z && z.name && addrLc.includes(String(z.name).toLowerCase())) || zones[0];
@@ -1197,7 +1197,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
       if (!cityId || !zoneId) return jsonResponse({ ok: false, error: 'CarryBee city/zone could not be resolved for this address.' }, 422);
       const orderPayload = { store_id: Number(cbSecret.storeId || cbMeta.storeId || cbBody.carrybeeStoreId || 10053), merchant_order_id: String(cbBody.merchant_order_id || cbBody.invoice || cbBody.orderId || ''), delivery_type: 1, product_type: 1, recipient_name: String(cbBody.recipient_name || cbBody.recipientName || 'Customer'), recipient_phone: String(cbBody.recipient_phone || cbBody.recipientPhone || ''), recipient_address: recipientAddress, city_id: Number(cityId), zone_id: Number(zoneId), item_weight: Number(cbBody.item_weight || cbBody.itemWeight || 0.5), item_quantity: Number(cbBody.item_quantity || cbBody.itemQuantity || 1), collectable_amount: Number(cbBody.amount_to_collect || cbBody.collectable_amount || cbBody.codAmount || 0), product_description: String(cbBody.item_description || cbBody.note || cbBody.invoice || 'Parcel'), special_instruction: String(cbBody.special_instruction || cbBody.note || '') };
       if (areaId) orderPayload.area_id = Number(areaId);
-      const oRes = await fetchImpl(cbBase + '/api/v2/orders', { method: 'POST', headers: cbHeaders, body: JSON.stringify(orderPayload) });
+      let oRes; try { oRes = await fetchImpl(cbBase + '/api/v2/orders', { method: 'POST', headers: cbHeaders, body: JSON.stringify(orderPayload), signal: AbortSignal.timeout(20000) }); } catch (e) { return jsonResponse({ ok: false, error: 'CarryBee booking request failed: ' + (e && e.message ? e.message : 'network') }, 502); }
       const oJson = await oRes.json().catch(() => null);
       const order = (oJson && oJson.data && (oJson.data.order || oJson.data)) || null;
       const consignmentId = order && (order.consignment_id || order.consignmentId || order.id);
@@ -1219,7 +1219,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
     const testedAt = new Date().toISOString();
     let ok = false; let message = '';
     try {
-      const r = await fetchImpl(cbBase + '/api/v2/cities', { headers: cbHeaders });
+      const r = await fetchImpl(cbBase + '/api/v2/cities', { headers: cbHeaders, signal: AbortSignal.timeout(8000) });
       const j = await r.json().catch(() => null);
       ok = r.ok && !!j && j.error !== true;
       message = ok ? 'CarryBee connection verified' : ((j && j.message) || ('CarryBee test failed (HTTP ' + r.status + ')'));
