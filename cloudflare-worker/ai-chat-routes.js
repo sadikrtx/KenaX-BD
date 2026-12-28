@@ -15,6 +15,12 @@
  *   per-environment KV conversation store (`<env>:chatbot_conversations`).
  */
 
+import {
+  isTestFirestoreAvailable,
+  readTestFirestoreDoc,
+  writeTestFirestoreDoc,
+} from './firestore-store.js';
+
 const AI_PROVIDER_LABELS = {
   kenax: 'KenaX Built-in AI',
   gemini: 'Google Gemini',
@@ -49,12 +55,132 @@ const AI_ALLOWED_MODELS_HINT = 'gemini-4-hydrogen or gemini-4-helium';
 const MAX_STORED_CONVERSATIONS = 100;
 const MAX_MESSAGES_PER_CONVERSATION = 80;
 const MAX_CHAT_TEXT_LENGTH = 2000;
+const KV_CACHE_TTL_MIN_SECONDS = 60;
+const KV_VERIFY_RETRY_DELAYS_MS = [0, 120, 300, 600];
+const KV_LIMIT_BACKOFF_MS = 60_000;
 
 // In-isolate caches eliminate KV eventual-consistency lag right after save/put
 // without ever leaking across `test` and `production` buckets.
 const inMemoryAiConfigs = new Map();
 const inMemoryXadikWidget = { test: null, production: null };
 const inMemoryConversations = { test: null, production: null };
+let kvLimitBackoffUntil = 0;
+
+export function resetAiChatCachesForTest() {
+  inMemoryAiConfigs.clear();
+  inMemoryXadikWidget.test = null;
+  inMemoryXadikWidget.production = null;
+  inMemoryConversations.test = null;
+  inMemoryConversations.production = null;
+  kvLimitBackoffUntil = 0;
+}
+
+function isKvLimitError(err) {
+  const msg = String((err && (err.message || err.toString())) || '').toLowerCase();
+  return (
+    msg.includes('limit exceeded') ||
+    msg.includes('quota') ||
+    msg.includes('too many requests') ||
+    msg.includes('429') ||
+    msg.includes('rate limit')
+  );
+}
+
+function sleepMs(ms) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function markKvLimitIfApplicable(err) {
+  if (isKvLimitError(err)) {
+    kvLimitBackoffUntil = Date.now() + KV_LIMIT_BACKOFF_MS;
+    return true;
+  }
+  return false;
+}
+
+function isKvCircuitOpen() {
+  return kvLimitBackoffUntil > Date.now();
+}
+
+async function kvGetTextSafe(env, key) {
+  if (!env || !env.INTEGRATIONS_KV) {
+    return { ok: false, value: null, error: 'kv_not_configured', limitHit: false };
+  }
+  if (isKvCircuitOpen()) {
+    return { ok: false, value: null, error: 'kv_limit_backoff', limitHit: true };
+  }
+  try {
+    const value = await env.INTEGRATIONS_KV.get(key, {
+      type: 'text',
+      cacheTtl: KV_CACHE_TTL_MIN_SECONDS,
+    });
+    return { ok: true, value: value ?? null, error: null, limitHit: false };
+  } catch (err) {
+    const limitHit = markKvLimitIfApplicable(err);
+    return {
+      ok: false,
+      value: null,
+      error: String((err && err.message) || 'kv_get_failed').slice(0, 160),
+      limitHit,
+    };
+  }
+}
+
+async function kvPutSafe(env, key, value) {
+  if (!env || !env.INTEGRATIONS_KV) {
+    return { ok: false, error: 'kv_not_configured', limitHit: false };
+  }
+  if (isKvCircuitOpen()) {
+    return { ok: false, error: 'kv_limit_backoff', limitHit: true };
+  }
+  try {
+    await env.INTEGRATIONS_KV.put(key, String(value));
+    return { ok: true, error: null, limitHit: false };
+  } catch (err) {
+    const limitHit = markKvLimitIfApplicable(err);
+    return {
+      ok: false,
+      error: String((err && err.message) || 'kv_put_failed').slice(0, 160),
+      limitHit,
+    };
+  }
+}
+
+async function kvGetWithVerifyRetries(env, key, validatorFn) {
+  let lastError = null;
+  let limitHit = false;
+  for (let i = 0; i < KV_VERIFY_RETRY_DELAYS_MS.length; i++) {
+    const delay = KV_VERIFY_RETRY_DELAYS_MS[i];
+    if (delay > 0) await sleepMs(delay);
+    const readRes = await kvGetTextSafe(env, key);
+    if (!readRes.ok) {
+      lastError = readRes.error;
+      if (readRes.limitHit) {
+        limitHit = true;
+        break;
+      }
+      continue;
+    }
+    if (readRes.value) {
+      const checked = await validatorFn(readRes.value);
+      if (checked && checked.ok) {
+        return { ok: true, value: readRes.value, parsed: checked.parsed, attempts: i + 1, error: null, limitHit: false };
+      }
+      if (checked && checked.decryptError) {
+        return { ok: false, value: readRes.value, parsed: null, attempts: i + 1, error: 'decrypt_verify_failed', decryptError: true, limitHit: false };
+      }
+      lastError = (checked && checked.reason) || 'kv_verify_empty';
+    } else {
+      lastError = 'kv_readback_null';
+    }
+  }
+  return { ok: false, value: null, parsed: null, attempts: KV_VERIFY_RETRY_DELAYS_MS.length, error: lastError, limitHit };
+}
+
+function getFirestoreDocIdForAi(provider) {
+  return `worker_test_ai_provider_${normalizeAiProvider(provider)}`;
+}
 
 export function resolveEnvBucket(targetEnv) {
   return targetEnv === 'production' ? 'production' : 'test';
@@ -158,11 +284,14 @@ async function decodeStoredAiRecord(raw, env, decryptSecret) {
   if (!obj || typeof obj !== 'object') return null;
 
   let apiKey = '';
+  let decryptError = false;
   if (typeof obj.enc === 'string' && obj.enc && typeof decryptSecret === 'function') {
     try {
       apiKey = String(await decryptSecret(obj.enc, env?.INTEGRATIONS_ENCRYPTION_KEY) || '').trim();
+      if (!apiKey) decryptError = true;
     } catch {
       apiKey = '';
+      decryptError = true;
     }
   } else if (typeof obj.apiKey === 'string') {
     apiKey = obj.apiKey.trim();
@@ -175,7 +304,60 @@ async function decodeStoredAiRecord(raw, env, decryptSecret) {
     baseUrl: typeof obj.baseUrl === 'string' ? obj.baseUrl.trim() : '',
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : null,
     encrypted: Boolean(obj.enc),
+    decryptError,
   };
+}
+
+async function readSingleProviderRecord(env, bucket, provider, decryptSecret, fetchImpl) {
+  const kvKey = getAiProviderKvKey(bucket, provider);
+  let kvDecoded = null;
+  let fsDecoded = null;
+  let storageBackend = 'none';
+
+  // 1. Try KV first (unless circuit-breaker detected a daily limit error)
+  const kvRes = await kvGetTextSafe(env, kvKey);
+  if (kvRes.ok && kvRes.value) {
+    kvDecoded = await decodeStoredAiRecord(kvRes.value, env, decryptSecret);
+    if (kvDecoded && kvDecoded.apiKey) {
+      storageBackend = 'kv';
+    }
+  }
+
+  // 2. TEST-only strongly consistent Firestore fallback if KV missed, errored, or returned empty
+  if ((!kvDecoded || !kvDecoded.apiKey) && bucket === 'test' && isTestFirestoreAvailable(env)) {
+    const fsRes = await readTestFirestoreDoc(env, getFirestoreDocIdForAi(provider), fetchImpl);
+    if (fsRes.ok && fsRes.payload) {
+      fsDecoded = await decodeStoredAiRecord(fsRes.payload, env, decryptSecret);
+      if (fsDecoded && fsDecoded.apiKey) {
+        storageBackend = 'firestore';
+      }
+    }
+  }
+
+  // Prefer the newest valid record between KV and Firestore when both have data
+  let chosen = kvDecoded && kvDecoded.apiKey ? kvDecoded : null;
+  if (fsDecoded && fsDecoded.apiKey) {
+    if (!chosen || String(fsDecoded.updatedAt || '') >= String(chosen.updatedAt || '')) {
+      chosen = fsDecoded;
+      storageBackend = 'firestore';
+    }
+  }
+
+  // 3. In-isolate cache last (only covers same-isolate propagation lag)
+  if ((!chosen || !chosen.apiKey) && inMemoryAiConfigs.has(kvKey)) {
+    const cached = inMemoryAiConfigs.get(kvKey);
+    if (cached && cached.apiKey) {
+      chosen = cached;
+      storageBackend = 'memory_cache';
+    }
+  }
+
+  if (!chosen && kvDecoded) {
+    chosen = kvDecoded;
+    storageBackend = 'kv';
+  }
+
+  return { decoded: chosen, storageBackend };
 }
 
 /**
@@ -183,49 +365,36 @@ async function decodeStoredAiRecord(raw, env, decryptSecret) {
  * `simulate`, `/api/chatbot/respond`, and `/api/ai-brains/*`.
  * Strictly stays inside the caller's environment bucket.
  */
-async function readAiProviderConfig(env, targetEnv, rawProvider, decryptSecret) {
+async function readAiProviderConfig(env, targetEnv, rawProvider, decryptSecret, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const provider = normalizeAiProvider(rawProvider);
   const kvKey = getAiProviderKvKey(bucket, provider);
 
-  let decoded = null;
-  if (env && env.INTEGRATIONS_KV) {
-    try {
-      const rawText = await env.INTEGRATIONS_KV.get(kvKey, { type: 'text' });
-      if (rawText) {
-        decoded = await decodeStoredAiRecord(rawText, env, decryptSecret);
-      }
-    } catch {
-      decoded = null;
-    }
-  }
-
-  if (!decoded && inMemoryAiConfigs.has(kvKey)) {
-    decoded = inMemoryAiConfigs.get(kvKey);
-  }
+  let { decoded, storageBackend } = await readSingleProviderRecord(
+    env,
+    bucket,
+    provider,
+    decryptSecret,
+    fetchImpl
+  );
 
   // If `kenax` (Built-in) has no dedicated override key, fall back to `gemini`
   // strictly inside the SAME environment bucket.
   let inheritedFrom = null;
   if ((!decoded || !decoded.apiKey) && provider === 'kenax') {
-    const geminiKey = getAiProviderKvKey(bucket, 'gemini');
-    let geminiDecoded = null;
-    if (env && env.INTEGRATIONS_KV) {
-      try {
-        const gRaw = await env.INTEGRATIONS_KV.get(geminiKey, { type: 'text' });
-        if (gRaw) geminiDecoded = await decodeStoredAiRecord(gRaw, env, decryptSecret);
-      } catch {
-        geminiDecoded = null;
-      }
-    }
-    if (!geminiDecoded && inMemoryAiConfigs.has(geminiKey)) {
-      geminiDecoded = inMemoryAiConfigs.get(geminiKey);
-    }
-    if (geminiDecoded && geminiDecoded.apiKey) {
+    const geminiResult = await readSingleProviderRecord(
+      env,
+      bucket,
+      'gemini',
+      decryptSecret,
+      fetchImpl
+    );
+    if (geminiResult.decoded && geminiResult.decoded.apiKey) {
       decoded = {
-        ...geminiDecoded,
-        model: (decoded && decoded.model) || geminiDecoded.model || AI_PROVIDER_DEFAULTS.kenax,
+        ...geminiResult.decoded,
+        model: (decoded && decoded.model) || geminiResult.decoded.model || AI_PROVIDER_DEFAULTS.kenax,
       };
+      storageBackend = geminiResult.storageBackend;
       inheritedFrom = 'gemini';
     }
   }
@@ -254,6 +423,7 @@ async function readAiProviderConfig(env, targetEnv, rawProvider, decryptSecret) 
     model,
     baseUrl,
     source,
+    storageBackend: savedApiKey ? storageBackend : envKey ? 'env' : 'none',
     updatedAt: (decoded && decoded.updatedAt) || null,
   };
 }
@@ -261,6 +431,14 @@ async function readAiProviderConfig(env, targetEnv, rawProvider, decryptSecret) 
 /**
  * Single shared write + read-back verification path for `save-key` and
  * `test-connection` (when a new API key is passed).
+ *
+ * Strategy:
+ * 1. Pre-verify encryption round-trip before writing anything.
+ * 2. Put to INTEGRATIONS_KV and verify read-after-write with retries + cacheTtl.
+ * 3. In TEST, mirror/verify in strongly consistent Firestore `integration_secrets`
+ *    when `FIREBASE_SERVICE_ACCOUNT_JSON_TEST` is configured.
+ * 4. Succeed when KV verify OR Firestore strongly consistent verify passes;
+ *    otherwise return the exact diagnostic reason (never swallowing KV limit errors).
  */
 async function writeAiProviderConfig(
   env,
@@ -268,22 +446,26 @@ async function writeAiProviderConfig(
   rawProvider,
   fields,
   encryptSecret,
-  decryptSecret
+  decryptSecret,
+  fetchImpl = fetch
 ) {
   const bucket = resolveEnvBucket(targetEnv);
   const provider = normalizeAiProvider(rawProvider);
   const kvKey = getAiProviderKvKey(bucket, provider);
 
-  if (!env || !env.INTEGRATIONS_KV) {
+  const hasKv = Boolean(env && env.INTEGRATIONS_KV);
+  const hasTestFirestore = bucket === 'test' && isTestFirestoreAvailable(env);
+
+  if (!hasKv && !hasTestFirestore) {
     return {
       ok: false,
       status: 503,
       error: 'kv_not_configured',
-      message: 'INTEGRATIONS_KV is not configured for this Worker.',
+      message: 'Neither INTEGRATIONS_KV nor TEST Firestore persistence is configured for this Worker.',
     };
   }
 
-  const prev = await readAiProviderConfig(env, bucket, provider, decryptSecret);
+  const prev = await readAiProviderConfig(env, bucket, provider, decryptSecret, fetchImpl);
   const nextApiKey = String(
     fields.apiKey !== undefined && String(fields.apiKey).trim()
       ? String(fields.apiKey).trim()
@@ -341,28 +523,110 @@ async function writeAiProviderConfig(
   let record;
   const canEncrypt = Boolean(env.INTEGRATIONS_ENCRYPTION_KEY && typeof encryptSecret === 'function');
   if (nextApiKey && canEncrypt) {
-    const enc = await encryptSecret(nextApiKey, env.INTEGRATIONS_ENCRYPTION_KEY);
+    let enc;
+    try {
+      enc = await encryptSecret(nextApiKey, env.INTEGRATIONS_ENCRYPTION_KEY);
+      // Verify encrypt/decrypt round-trip before attributing any failure to KV
+      const roundTrip = typeof decryptSecret === 'function'
+        ? String(await decryptSecret(enc, env.INTEGRATIONS_ENCRYPTION_KEY) || '').trim()
+        : nextApiKey;
+      if (roundTrip !== nextApiKey) {
+        return {
+          ok: false,
+          status: 500,
+          error: 'encryption_roundtrip_failed',
+          message: 'Worker encryption verification failed. Check INTEGRATIONS_ENCRYPTION_KEY format.',
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        status: 500,
+        error: 'encryption_roundtrip_failed',
+        message: 'Worker encryption verification failed. Check INTEGRATIONS_ENCRYPTION_KEY format.',
+      };
+    }
     record = { v: 1, enc, maskedKey, model: nextModel, baseUrl: nextBaseUrl, updatedAt };
   } else {
     record = { v: 1, apiKey: nextApiKey, maskedKey, model: nextModel, baseUrl: nextBaseUrl, updatedAt };
   }
 
-  await env.INTEGRATIONS_KV.put(kvKey, JSON.stringify(record));
+  const serialized = JSON.stringify(record);
 
-  // Verify persistence by immediately reading back from INTEGRATIONS_KV
-  const verifyRaw = await env.INTEGRATIONS_KV.get(kvKey, { type: 'text' }).catch(() => null);
-  const verified = await decodeStoredAiRecord(verifyRaw, env, decryptSecret);
-  if (!verified || (nextApiKey && !verified.apiKey)) {
+  // 1. Write & verify in INTEGRATIONS_KV with retries + cacheTtl
+  let kvVerified = false;
+  let kvError = null;
+  let kvLimitHit = false;
+  let kvVerifiedParsed = null;
+
+  if (hasKv) {
+    const putRes = await kvPutSafe(env, kvKey, serialized);
+    if (!putRes.ok) {
+      kvError = putRes.error;
+      kvLimitHit = putRes.limitHit;
+    } else {
+      const verifyRes = await kvGetWithVerifyRetries(env, kvKey, async (rawVal) => {
+        const parsed = await decodeStoredAiRecord(rawVal, env, decryptSecret);
+        if (!parsed) return { ok: false, reason: 'kv_parse_failed' };
+        if (parsed.decryptError) return { ok: false, decryptError: true, reason: 'decrypt_verify_failed' };
+        if (nextApiKey && !parsed.apiKey) return { ok: false, reason: 'kv_empty_api_key' };
+        return { ok: true, parsed };
+      });
+      if (verifyRes.ok) {
+        kvVerified = true;
+        kvVerifiedParsed = verifyRes.parsed;
+      } else {
+        kvError = verifyRes.error;
+        kvLimitHit = verifyRes.limitHit;
+      }
+    }
+  }
+
+  // 2. TEST-only strongly consistent Firestore mirror & fallback
+  let fsVerified = false;
+  let fsError = null;
+  if (hasTestFirestore) {
+    const fsWrite = await writeTestFirestoreDoc(env, getFirestoreDocIdForAi(provider), serialized, fetchImpl);
+    if (fsWrite.ok) {
+      fsVerified = true;
+    } else {
+      fsError = fsWrite.error;
+    }
+  }
+
+  if (!kvVerified && !fsVerified) {
+    const isLimit = kvLimitHit;
+    const errorCode = kvError === 'decrypt_verify_failed'
+      ? 'decrypt_verify_failed'
+      : isLimit
+        ? 'kv_limit_exceeded'
+        : 'kv_verify_failed';
+    const parts = [];
+    if (kvError) parts.push(`KV: ${kvError}`);
+    if (fsError) parts.push(`Firestore: ${fsError}`);
     return {
       ok: false,
-      status: 500,
-      error: 'kv_verify_failed',
-      message: `Failed to verify ${AI_PROVIDER_LABELS[provider]} key persistence in INTEGRATIONS_KV (${kvKey}).`,
+      status: isLimit ? 429 : 500,
+      error: errorCode,
+      message: `Failed to verify ${AI_PROVIDER_LABELS[provider]} key persistence in INTEGRATIONS_KV (${kvKey})${parts.length ? ` [${parts.join('; ')}]` : ''}.`,
     };
   }
 
-  // Keep isolate cache aligned right after verified write
-  inMemoryAiConfigs.set(kvKey, verified);
+  const verifiedEntry = kvVerifiedParsed || {
+    apiKey: nextApiKey,
+    maskedKey,
+    model: nextModel,
+    baseUrl: nextBaseUrl,
+    updatedAt,
+    encrypted: Boolean(record.enc),
+  };
+  inMemoryAiConfigs.set(kvKey, verifiedEntry);
+
+  const storageBackend = kvVerified && fsVerified
+    ? 'kv+firestore'
+    : fsVerified
+      ? 'firestore'
+      : 'kv';
 
   return {
     ok: true,
@@ -370,35 +634,52 @@ async function writeAiProviderConfig(
     env: bucket,
     kvKey,
     provider,
-    model: verified.model || nextModel,
-    baseUrl: verified.baseUrl || nextBaseUrl,
-    hasKey: Boolean(verified.apiKey),
-    configured: Boolean(verified.apiKey),
-    maskedKey: verified.maskedKey || maskedKey,
-    source: verified.apiKey ? 'saved' : 'none',
+    model: verifiedEntry.model || nextModel,
+    baseUrl: verifiedEntry.baseUrl || nextBaseUrl,
+    hasKey: Boolean(verifiedEntry.apiKey),
+    configured: Boolean(verifiedEntry.apiKey),
+    maskedKey: verifiedEntry.maskedKey || maskedKey,
+    source: verifiedEntry.apiKey ? 'saved' : 'none',
+    storageBackend,
+    kvWarning: !kvVerified && kvError ? kvError : undefined,
     verifiedPersisted: true,
-    updatedAt: verified.updatedAt || updatedAt,
+    updatedAt: verifiedEntry.updatedAt || updatedAt,
   };
 }
 
 /**
  * Shared XADIK widget read helper so `GET /api/storefront/xadik-widget`,
  * `GET /api/admin/integrations/xadik_ai/widget`, and `/api/admin/integrations/summary`
- * always agree.
+ * always agree (KV + TEST Firestore strongly consistent fallback).
  */
-export async function readXadikWidgetConfig(env, targetEnv) {
+export async function readXadikWidgetConfig(env, targetEnv, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const kvKey = getXadikWidgetKvKey(bucket);
-  let cfg = null;
+  let kvCfg = null;
+  let fsCfg = null;
 
-  if (env && env.INTEGRATIONS_KV) {
-    cfg = await env.INTEGRATIONS_KV.get(kvKey, { type: 'json' }).catch(() => null);
-    if (!cfg && bucket === 'test') {
-      // Read legacy unprefixed key only in TEST for backwards compatibility
-      cfg = await env.INTEGRATIONS_KV.get('xadik_ai_widget', { type: 'json' }).catch(() => null);
+  const kvRes = await kvGetTextSafe(env, kvKey);
+  if (kvRes.ok && kvRes.value) {
+    try { kvCfg = JSON.parse(kvRes.value); } catch { kvCfg = null; }
+  }
+  if (!kvCfg && bucket === 'test') {
+    const legacyRes = await kvGetTextSafe(env, 'xadik_ai_widget');
+    if (legacyRes.ok && legacyRes.value) {
+      try { kvCfg = JSON.parse(legacyRes.value); } catch { kvCfg = null; }
     }
   }
 
+  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
+    const fsRes = await readTestFirestoreDoc(env, 'worker_test_xadik_ai_widget', fetchImpl);
+    if (fsRes.ok && fsRes.payload) {
+      try { fsCfg = JSON.parse(fsRes.payload); } catch { fsCfg = null; }
+    }
+  }
+
+  let cfg = kvCfg;
+  if (fsCfg && (!cfg || String(fsCfg.updatedAt || '') >= String(cfg.updatedAt || ''))) {
+    cfg = fsCfg;
+  }
   if (!cfg && inMemoryXadikWidget[bucket]) {
     cfg = inMemoryXadikWidget[bucket];
   }
@@ -417,7 +698,7 @@ export async function readXadikWidgetConfig(env, targetEnv) {
   };
 }
 
-async function writeXadikWidgetConfig(env, targetEnv, widgetId, widgetEnabled) {
+async function writeXadikWidgetConfig(env, targetEnv, widgetId, widgetEnabled, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const kvKey = getXadikWidgetKvKey(bucket);
   const cleanId = String(widgetId || '').trim();
@@ -439,7 +720,10 @@ async function writeXadikWidgetConfig(env, targetEnv, widgetId, widgetEnabled) {
       message: 'Enter a valid XADIK Widget / Store ID before enabling the widget.',
     };
   }
-  if (!env || !env.INTEGRATIONS_KV) {
+
+  const hasKv = Boolean(env && env.INTEGRATIONS_KV);
+  const hasTestFirestore = bucket === 'test' && isTestFirestoreAvailable(env);
+  if (!hasKv && !hasTestFirestore) {
     return {
       ok: false,
       status: 503,
@@ -456,20 +740,50 @@ async function writeXadikWidgetConfig(env, targetEnv, widgetId, widgetEnabled) {
     status: nextEnabled ? 'connected' : cleanId ? 'partial' : 'not_connected',
     updatedAt: new Date().toISOString(),
   };
+  const serialized = JSON.stringify(cfg);
 
-  await env.INTEGRATIONS_KV.put(kvKey, JSON.stringify(cfg));
-  const verified = await env.INTEGRATIONS_KV.get(kvKey, { type: 'json' }).catch(() => null);
-  if (!verified) {
+  let kvVerified = false;
+  let kvError = null;
+  let kvLimitHit = false;
+  if (hasKv) {
+    const putRes = await kvPutSafe(env, kvKey, serialized);
+    if (!putRes.ok) {
+      kvError = putRes.error;
+      kvLimitHit = putRes.limitHit;
+    } else {
+      const verifyRes = await kvGetWithVerifyRetries(env, kvKey, (rawVal) => {
+        try {
+          const parsed = JSON.parse(rawVal);
+          return parsed && typeof parsed === 'object' ? { ok: true, parsed } : { ok: false, reason: 'kv_invalid_json' };
+        } catch {
+          return { ok: false, reason: 'kv_parse_failed' };
+        }
+      });
+      kvVerified = verifyRes.ok;
+      if (!verifyRes.ok) {
+        kvError = verifyRes.error;
+        kvLimitHit = verifyRes.limitHit;
+      }
+    }
+  }
+
+  let fsVerified = false;
+  if (hasTestFirestore) {
+    const fsWrite = await writeTestFirestoreDoc(env, 'worker_test_xadik_ai_widget', serialized, fetchImpl);
+    fsVerified = fsWrite.ok;
+  }
+
+  if (!kvVerified && !fsVerified) {
     return {
       ok: false,
-      status: 500,
-      error: 'kv_verify_failed',
-      message: 'Failed to verify XADIK widget config persistence in INTEGRATIONS_KV.',
+      status: kvLimitHit ? 429 : 500,
+      error: kvLimitHit ? 'kv_limit_exceeded' : 'kv_verify_failed',
+      message: `Failed to verify XADIK widget config persistence in INTEGRATIONS_KV${kvError ? ` (${kvError})` : ''}.`,
     };
   }
 
-  inMemoryXadikWidget[bucket] = verified;
-  return { ok: true, status: 200, ...verified };
+  inMemoryXadikWidget[bucket] = cfg;
+  return { ok: true, status: 200, ...cfg };
 }
 
 // ============================================================================
@@ -658,13 +972,31 @@ async function callAiProvider(fetchImpl, provider, model, apiKey, baseUrl, syste
 // SHARED CHATBOT CONVERSATION STORE (`<env>:chatbot_conversations`)
 // ============================================================================
 
-async function loadConversationsStore(env, targetEnv) {
+async function loadConversationsStore(env, targetEnv, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const kvKey = getChatConversationsKvKey(bucket);
-  let data = null;
+  let kvData = null;
+  let fsData = null;
 
-  if (env && env.INTEGRATIONS_KV) {
-    data = await env.INTEGRATIONS_KV.get(kvKey, { type: 'json' }).catch(() => null);
+  const kvRes = await kvGetTextSafe(env, kvKey);
+  if (kvRes.ok && kvRes.value) {
+    try { kvData = JSON.parse(kvRes.value); } catch { kvData = null; }
+  }
+  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
+    const fsRes = await readTestFirestoreDoc(env, 'worker_test_chatbot_conversations', fetchImpl);
+    if (fsRes.ok && fsRes.payload) {
+      try { fsData = JSON.parse(fsRes.payload); } catch { fsData = null; }
+    }
+  }
+
+  let data = kvData;
+  if (fsData && Array.isArray(fsData.items)) {
+    const kvCount = Array.isArray(data?.items) ? data.items.length : 0;
+    const kvLatest = String(data?.items?.[0]?.lastMessageAt || data?.updatedAt || '');
+    const fsLatest = String(fsData.items?.[0]?.lastMessageAt || fsData.updatedAt || '');
+    if (!data || fsLatest > kvLatest || (fsLatest === kvLatest && fsData.items.length > kvCount)) {
+      data = fsData;
+    }
   }
   if (!data && inMemoryConversations[bucket]) {
     data = inMemoryConversations[bucket];
@@ -675,11 +1007,12 @@ async function loadConversationsStore(env, targetEnv) {
   return data;
 }
 
-async function saveConversationsStore(env, targetEnv, store) {
+async function saveConversationsStore(env, targetEnv, store, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const kvKey = getChatConversationsKvKey(bucket);
   const trimmed = {
     storageStartedAt: store.storageStartedAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
     items: (Array.isArray(store.items) ? store.items : [])
       .slice(0, MAX_STORED_CONVERSATIONS)
       .map((conv) => ({
@@ -687,9 +1020,11 @@ async function saveConversationsStore(env, targetEnv, store) {
         messages: (Array.isArray(conv.messages) ? conv.messages : []).slice(-MAX_MESSAGES_PER_CONVERSATION),
       })),
   };
+  const serialized = JSON.stringify(trimmed);
   inMemoryConversations[bucket] = trimmed;
-  if (env && env.INTEGRATIONS_KV) {
-    await env.INTEGRATIONS_KV.put(kvKey, JSON.stringify(trimmed));
+  await kvPutSafe(env, kvKey, serialized);
+  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
+    await writeTestFirestoreDoc(env, 'worker_test_chatbot_conversations', serialized, fetchImpl);
   }
   return trimmed;
 }
@@ -718,8 +1053,10 @@ function computeFilterCounts(items) {
   };
 }
 
-function filterAndPaginateConversations(allItems, url) {
-  const includeTest = url.searchParams.get('includeTest') === 'true';
+function filterAndPaginateConversations(allItems, url, bucket = 'production') {
+  const includeTestParam = url.searchParams.get('includeTest');
+  const includeTest =
+    includeTestParam === 'true' ? true : includeTestParam === 'false' ? false : bucket === 'test';
   const onlyTest = url.searchParams.get('onlyTest') === 'true';
   const filterParam = String(url.searchParams.get('filter') || 'all').trim().toLowerCase();
   const outcomeParam = String(url.searchParams.get('outcome') || 'all').trim().toLowerCase();
@@ -790,9 +1127,9 @@ function getVisitorIp(request) {
   );
 }
 
-async function appendChatExchange(env, targetEnv, payload, request) {
+async function appendChatExchange(env, targetEnv, payload, request, fetchImpl = fetch) {
   const now = new Date().toISOString();
-  const store = await loadConversationsStore(env, targetEnv);
+  const store = await loadConversationsStore(env, targetEnv, fetchImpl);
   const convId = String(payload.conversationId || '').trim() || makeConversationId();
   const customerText = String(payload.customerText || '').trim().slice(0, MAX_CHAT_TEXT_LENGTH);
   const botReplyText = String(payload.botReplyText || '').trim().slice(0, MAX_CHAT_TEXT_LENGTH);
@@ -870,7 +1207,7 @@ async function appendChatExchange(env, targetEnv, payload, request) {
 
   // Move conversation to front
   store.items = [conv, ...store.items.filter((c) => c.id !== convId)];
-  await saveConversationsStore(env, targetEnv, store);
+  await saveConversationsStore(env, targetEnv, store, fetchImpl);
   return conv;
 }
 
@@ -894,7 +1231,7 @@ export async function handleAiAndChatRoutes({
 
   // ── 1. Public Storefront XADIK Widget Config ─────────────────────────────
   if (pathname === '/api/storefront/xadik-widget' && request.method === 'GET') {
-    const cfg = await readXadikWidgetConfig(env, bucket);
+    const cfg = await readXadikWidgetConfig(env, bucket, fetchImpl);
     return jsonResponse(
       {
         ok: true,
@@ -927,7 +1264,7 @@ export async function handleAiAndChatRoutes({
     }
 
     if (request.method === 'GET') {
-      const cfg = await readXadikWidgetConfig(env, bucket);
+      const cfg = await readXadikWidgetConfig(env, bucket, fetchImpl);
       return jsonResponse(
         {
           ok: true,
@@ -945,7 +1282,7 @@ export async function handleAiAndChatRoutes({
     const body = (parsed && parsed.data) || {};
     const widgetId = String(body.widgetId || body.storeId || '').trim();
     const widgetEnabled = Boolean(body.widgetEnabled ?? body.enabled);
-    const res = await writeXadikWidgetConfig(env, bucket, widgetId, widgetEnabled);
+    const res = await writeXadikWidgetConfig(env, bucket, widgetId, widgetEnabled, fetchImpl);
     if (!res.ok) {
       return jsonResponse(
         { ok: false, error: res.error, message: res.message },
@@ -980,11 +1317,11 @@ export async function handleAiAndChatRoutes({
     }
 
     const url = new URL(request.url);
-    const store = await loadConversationsStore(env, bucket);
+    const store = await loadConversationsStore(env, bucket, fetchImpl);
 
     if (pathname === '/api/admin/chatbot/overview' && request.method === 'GET') {
       const all = store.items || [];
-      const live = all.filter((c) => !c.isTest);
+      const live = bucket === 'test' ? all : all.filter((c) => !c.isTest);
       const test = all.filter((c) => Boolean(c.isTest));
       const orders = live.filter((c) => c.outcome === 'ordered').length;
       const handoffs = live.filter((c) => c.humanRequested || c.outcome === 'agent_handoff').length;
@@ -1026,7 +1363,7 @@ export async function handleAiAndChatRoutes({
     }
 
     if (pathname === '/api/admin/chatbot/conversations' && request.method === 'GET') {
-      const paged = filterAndPaginateConversations(store.items || [], url);
+      const paged = filterAndPaginateConversations(store.items || [], url, bucket);
       return jsonResponse(
         {
           ok: true,
@@ -1043,7 +1380,7 @@ export async function handleAiAndChatRoutes({
     if (pathname === '/api/admin/chatbot/conversations' && request.method === 'DELETE') {
       const removedCount = (store.items || []).length;
       store.items = [];
-      await saveConversationsStore(env, bucket, store);
+      await saveConversationsStore(env, bucket, store, fetchImpl);
       return jsonResponse({ ok: true, removedCount }, 200, request, env);
     }
 
@@ -1053,7 +1390,7 @@ export async function handleAiAndChatRoutes({
         .filter((c) => c.isTest && c.orderId)
         .map((c) => c.orderId);
       store.items = store.items.filter((c) => !c.isTest);
-      await saveConversationsStore(env, bucket, store);
+      await saveConversationsStore(env, bucket, store, fetchImpl);
       return jsonResponse(
         {
           ok: true,
@@ -1076,7 +1413,7 @@ export async function handleAiAndChatRoutes({
       store.items = store.items.filter(
         (c) => String(c.customerPhone || '').replace(/\D/g, '') !== phone
       );
-      await saveConversationsStore(env, bucket, store);
+      await saveConversationsStore(env, bucket, store, fetchImpl);
       return jsonResponse({ ok: true, removedCount: before - store.items.length }, 200, request, env);
     }
 
@@ -1094,7 +1431,7 @@ export async function handleAiAndChatRoutes({
       }
       if (!action && request.method === 'DELETE') {
         store.items = store.items.filter((c) => c.id !== convId);
-        await saveConversationsStore(env, bucket, store);
+        await saveConversationsStore(env, bucket, store, fetchImpl);
         return jsonResponse({ ok: true, deleted: true }, 200, request, env);
       }
       if (!conv) {
@@ -1124,7 +1461,7 @@ export async function handleAiAndChatRoutes({
         conv.updatedAt = now;
         conv.humanTakeover = true;
         conv.unreadCount = 0;
-        await saveConversationsStore(env, bucket, store);
+        await saveConversationsStore(env, bucket, store, fetchImpl);
         return jsonResponse({ ok: true, conversation: conv }, 200, request, env);
       }
 
@@ -1133,7 +1470,7 @@ export async function handleAiAndChatRoutes({
         conv.humanRequested = true;
         conv.aiEnabled = false;
         conv.updatedAt = now;
-        await saveConversationsStore(env, bucket, store);
+        await saveConversationsStore(env, bucket, store, fetchImpl);
         return jsonResponse({ ok: true, conversation: conv }, 200, request, env);
       }
 
@@ -1142,14 +1479,14 @@ export async function handleAiAndChatRoutes({
         conv.humanRequested = false;
         conv.aiEnabled = true;
         conv.updatedAt = now;
-        await saveConversationsStore(env, bucket, store);
+        await saveConversationsStore(env, bucket, store, fetchImpl);
         return jsonResponse({ ok: true, conversation: conv }, 200, request, env);
       }
 
       if (action === 'mark-read' && request.method === 'POST') {
         conv.unreadCount = 0;
         conv.updatedAt = now;
-        await saveConversationsStore(env, bucket, store);
+        await saveConversationsStore(env, bucket, store, fetchImpl);
         return jsonResponse({ ok: true, conversation: conv }, 200, request, env);
       }
 
@@ -1158,7 +1495,7 @@ export async function handleAiAndChatRoutes({
         const body = (parsed && parsed.data) || {};
         conv.customerBlocked = body.blocked !== false;
         conv.updatedAt = now;
-        await saveConversationsStore(env, bucket, store);
+        await saveConversationsStore(env, bucket, store, fetchImpl);
         return jsonResponse({ ok: true, conversation: conv }, 200, request, env);
       }
     }
@@ -1175,7 +1512,7 @@ export async function handleAiAndChatRoutes({
   const pollMatch = pathname.match(/^\/api\/chatbot\/conversation\/([^/]+)\/poll$/);
   if (pollMatch && request.method === 'GET') {
     const convId = decodeURIComponent(pollMatch[1]);
-    const store = await loadConversationsStore(env, bucket);
+    const store = await loadConversationsStore(env, bucket, fetchImpl);
     const conv = (store.items || []).find((c) => c.id === convId);
     if (!conv) {
       return jsonResponse({ ok: true, found: false, messages: [] }, 200, request, env);
@@ -1208,7 +1545,8 @@ export async function handleAiAndChatRoutes({
         humanRequested: true,
         isTest: bucket === 'test',
       },
-      request
+      request,
+      fetchImpl
     );
     return jsonResponse({ ok: true, conversationId: conv.id }, 200, request, env);
   }
@@ -1228,7 +1566,8 @@ export async function handleAiAndChatRoutes({
           outcome: 'ordered',
           isTest: body.isTest,
         },
-        request
+        request,
+        fetchImpl
       );
     }
     return jsonResponse({ ok: true }, 200, request, env);
@@ -1242,7 +1581,7 @@ export async function handleAiAndChatRoutes({
     if (!customerText && !botReplyText) {
       return jsonResponse({ ok: false, error: 'empty_exchange' }, 400, request, env);
     }
-    const conv = await appendChatExchange(env, bucket, body, request);
+    const conv = await appendChatExchange(env, bucket, body, request, fetchImpl);
     return jsonResponse({ ok: true, conversationId: conv.id }, 200, request, env);
   }
 
@@ -1269,14 +1608,14 @@ export async function handleAiAndChatRoutes({
 
   const runAi = async (rawProvider, body, question) => {
     const provider = normalizeAiProvider(rawProvider);
-    const cfg = await readAiProviderConfig(env, bucket, provider, decryptSecret);
+    const cfg = await readAiProviderConfig(env, bucket, provider, decryptSecret, fetchImpl);
     const model = String(body.model || cfg.model || AI_PROVIDER_DEFAULTS[provider]).trim();
     const inlineKey = String(body.apiKey || '').trim();
     const apiKey = inlineKey && !inlineKey.includes('•') ? inlineKey : cfg.apiKey;
     const baseUrl = String(body.baseUrl || body.customApiEndpoint || cfg.baseUrl || '').trim();
 
     if (provider === 'xadik_ai') {
-      const w = await readXadikWidgetConfig(env, bucket);
+      const w = await readXadikWidgetConfig(env, bucket, fetchImpl);
       if (!w.enabled || !w.widgetId) {
         const msg =
           'XADIK AI widget is not enabled yet. Connect XADIK AI in Integrations and enable the storefront widget first.';
@@ -1393,7 +1732,7 @@ export async function handleAiAndChatRoutes({
   if (pathname === '/api/admin/ai-assistant/key-status' && request.method === 'GET') {
     const providers = {};
     for (const p of Object.keys(AI_PROVIDER_LABELS)) {
-      const c = await readAiProviderConfig(env, bucket, p, decryptSecret);
+      const c = await readAiProviderConfig(env, bucket, p, decryptSecret, fetchImpl);
       providers[p] = {
         provider: p,
         label: AI_PROVIDER_LABELS[p],
@@ -1401,6 +1740,7 @@ export async function handleAiAndChatRoutes({
         configured: c.configured,
         maskedKey: c.maskedKey,
         source: c.source,
+        storageBackend: c.storageBackend,
         model: c.model,
         baseUrl: c.baseUrl,
         updatedAt: c.updatedAt,
@@ -1424,6 +1764,7 @@ export async function handleAiAndChatRoutes({
         configured: selected.configured,
         maskedKey: selected.maskedKey,
         source: selected.source,
+        storageBackend: selected.storageBackend,
         model: selected.model,
         providers,
       },
@@ -1445,7 +1786,8 @@ export async function handleAiAndChatRoutes({
         customApiEndpoint: body.customApiEndpoint,
       },
       encryptSecret,
-      decryptSecret
+      decryptSecret,
+      fetchImpl
     );
     if (!saved.ok) {
       return jsonResponse(
@@ -1465,6 +1807,8 @@ export async function handleAiAndChatRoutes({
         configured: saved.configured,
         maskedKey: saved.maskedKey,
         source: saved.source,
+        storageBackend: saved.storageBackend,
+        kvWarning: saved.kvWarning,
         verifiedPersisted: saved.verifiedPersisted,
         updatedAt: saved.updatedAt,
         message: `${AI_PROVIDER_LABELS[saved.provider]} settings saved.`,
@@ -1489,7 +1833,8 @@ export async function handleAiAndChatRoutes({
           customApiEndpoint: body.customApiEndpoint,
         },
         encryptSecret,
-        decryptSecret
+        decryptSecret,
+        fetchImpl
       );
       if (!saved.ok) {
         return jsonResponse(
@@ -1502,10 +1847,11 @@ export async function handleAiAndChatRoutes({
     }
     const r = await runAi(provider, body, 'Reply with only: OK');
     if (r.payload.ok) {
-      const cfg = await readAiProviderConfig(env, bucket, provider, decryptSecret);
+      const cfg = await readAiProviderConfig(env, bucket, provider, decryptSecret, fetchImpl);
       r.payload.message = `${AI_PROVIDER_LABELS[provider]} connection OK: ${r.payload.reply}`;
       r.payload.configured = cfg.configured;
       r.payload.maskedKey = cfg.maskedKey;
+      r.payload.storageBackend = cfg.storageBackend;
     }
     return jsonResponse(r.payload, r.status, request, env);
   }
@@ -1552,7 +1898,7 @@ export async function handleAiAndChatRoutes({
     const r = await runAi(provider, merged, question);
     const replyText = r.payload.ok ? r.payload.reply : '';
 
-    // Persist storefront turn into shared KV store so Admin Chat Inbox reflects it immediately
+    // Persist storefront turn into shared KV + TEST Firestore store so Admin Chat Inbox reflects it immediately
     let savedConv = null;
     if (question) {
       savedConv = await appendChatExchange(
@@ -1568,7 +1914,8 @@ export async function handleAiAndChatRoutes({
           customerPhone: body.customerPhone || body.orderContext?.customerMobile || undefined,
           isTest: body.isTest !== undefined ? Boolean(body.isTest) : bucket === 'test',
         },
-        request
+        request,
+        fetchImpl
       );
     }
 
@@ -1586,7 +1933,7 @@ export async function handleAiAndChatRoutes({
   if (isAiBrains) {
     const providers = {};
     for (const p of Object.keys(AI_PROVIDER_LABELS)) {
-      const c = await readAiProviderConfig(env, bucket, p, decryptSecret);
+      const c = await readAiProviderConfig(env, bucket, p, decryptSecret, fetchImpl);
       providers[p] = {
         provider: p,
         label: AI_PROVIDER_LABELS[p],
