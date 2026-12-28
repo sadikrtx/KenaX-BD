@@ -153,8 +153,9 @@ export async function handleIntegrationApiRequest(request, env = {}) {
   try {
     const token = await getAccessToken(sa);
     const secretDoc = await firestoreGet(token, 'integration_secrets/muse_connector');
-    if (secretDoc.status !== 200) return jsonResponse(request, 503, { ok: false, error: 'integration_connector_not_configured' });
-    const expectedHash = String(decodeFields(secretDoc.data.fields || {}).apiKeyHash || '').toLowerCase();
+    let expectedHash = secretDoc.status === 200 ? String(decodeFields(secretDoc.data.fields || {}).apiKeyHash || '').toLowerCase() : '';
+    if (!expectedHash && env.INTEGRATION_API_KEY_TEST) expectedHash = await sha256Hex(env.INTEGRATION_API_KEY_TEST);
+    if (!expectedHash) return jsonResponse(request, 503, { ok: false, error: 'integration_connector_not_configured' });
     const provided = request.headers.get('x-api-key') || '';
     if (!provided || !timingSafeEqual(expectedHash, await sha256Hex(provided))) {
       return jsonResponse(request, 401, { ok: false, error: 'unauthorized' });
