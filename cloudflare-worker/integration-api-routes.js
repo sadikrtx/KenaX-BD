@@ -1,20 +1,22 @@
-// Integration API proxy (TEST only).
+// Integration API (TEST only, native Worker implementation).
 //
-// The integration API itself lives in functions/index.js as the Firebase
-// function `museIntegrationApi` (auth: X-API-Key checked against the
-// integration_secrets/muse_connector hash in Firestore). It was never part
-// of this Worker, so /api/integration/* fell through to the 404 handler.
-// This module restores those routes on the Worker by proxying TEST paths
-// to the TEST project's function. Production paths are intentionally NOT
-// proxied yet (TEST-only instruction) and return an honest 503.
+// Root cause of the 404s: the integration API only ever existed as the
+// Firebase function museIntegrationApi (functions/index.js), which is not
+// deployed and cannot deploy on the TEST project's Spark plan. It was
+// never part of this Worker, so /api/integration/* hit the 404 handler.
 //
-// Contract:
+// This module implements the same contract natively in the Worker:
 //   /api/integration/*            -> TEST (legacy unprefixed)
 //   /test/api/integration/*       -> TEST
-//   /production/api/integration/* -> 503 not configured
+//   /production/api/integration/* -> 503 not configured (TEST-only)
+// Auth: X-API-Key header, sha256 hex compared with
+// integration_secrets/muse_connector.apiKeyHash (same as functions/index.js).
+// Firestore access uses the Worker secret FIREBASE_SERVICE_ACCOUNT_JSON_TEST
+// (service-account JSON for the TEST project only). Without it, routes
+// return an honest 503 instead of 404.
 
-const TEST_INTEGRATION_UPSTREAM =
-  'https://asia-southeast1-gen-lang-client-0077501500.cloudfunctions.net/museIntegrationApi';
+const TEST_PROJECT_ID = 'gen-lang-client-0077501500';
+let cachedToken = null;
 
 function jsonResponse(request, status, payload) {
   const headers = { 'Content-Type': 'application/json; charset=utf-8' };
@@ -26,80 +28,170 @@ function jsonResponse(request, status, payload) {
   return new Response(JSON.stringify(payload), { status, headers });
 }
 
+function b64url(bytes) {
+  let s = '';
+  for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function pemToDer(pem) {
+  const body = pem.replace(/-----BEGIN PRIVATE KEY-----/, '').replace(/-----END PRIVATE KEY-----/, '').replace(/\s+/g, '');
+  const bin = atob(body);
+  const der = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) der[i] = bin.charCodeAt(i);
+  return der.buffer;
+}
+
+async function getAccessToken(sa) {
+  if (cachedToken && cachedToken.exp > Date.now() + 60000) return cachedToken.token;
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64url(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const claim = b64url(new TextEncoder().encode(JSON.stringify({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/datastore',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: now,
+    exp: now + 3600,
+  })));
+  const key = await crypto.subtle.importKey('pkcs8', pemToDer(sa.private_key), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(header + '.' + claim));
+  const jwt = header + '.' + claim + '.' + b64url(sig);
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=' + encodeURIComponent(jwt),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) throw new Error('oauth_token_failed');
+  cachedToken = { token: data.access_token, exp: Date.now() + (data.expires_in || 3600) * 1000 };
+  return cachedToken.token;
+}
+
+function decodeValue(v) {
+  if (!v || typeof v !== 'object') return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(decodeValue);
+  if ('mapValue' in v) return decodeFields(v.mapValue.fields || {});
+  return null;
+}
+
+function decodeFields(fields) {
+  const out = {};
+  for (const [k, v] of Object.entries(fields || {})) out[k] = decodeValue(v);
+  return out;
+}
+
+function decodeDoc(doc) {
+  const id = String(doc.name || '').split('/').pop();
+  return { id, ...decodeFields(doc.fields || {}) };
+}
+
+async function firestoreGet(token, path) {
+  const res = await fetch('https://firestore.googleapis.com/v1/projects/' + TEST_PROJECT_ID + '/databases/(default)/documents/' + path, {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+async function listCollection(token, collection, limit) {
+  const { status, data } = await firestoreGet(token, collection + '?pageSize=' + limit);
+  if (status !== 200) throw new Error('firestore_' + collection + '_' + status);
+  return (data.documents || []).map(decodeDoc);
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text || '').trim()));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function timingSafeEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function parseLimit(url, fallback, max) {
+  const n = Number(url.searchParams.get('limit'));
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(Math.floor(n), max);
+}
+
+function sortByDateDesc(items) {
+  const ts = (x) => Date.parse(x.createdAt || x.timestamp || x.updatedAt || x.date || '') || 0;
+  return items.sort((a, b) => ts(b) - ts(a));
+}
+
 export async function handleIntegrationApiRequest(request, env = {}) {
   const url = new URL(request.url);
   const pathname = url.pathname;
+  let route = null;
+  if (pathname.startsWith('/api/integration/')) route = pathname.slice('/api/integration'.length);
+  else if (pathname.startsWith('/test/api/integration/')) route = pathname.slice('/test/api/integration'.length);
+  else if (pathname.startsWith('/production/api/integration/') || pathname === '/production/api/integration') {
+    return jsonResponse(request, 503, { ok: false, error: 'integration_api_production_not_configured', message: 'Production integration API is not configured on this Worker yet.' });
+  } else return null;
 
-  let upstreamPath = null;
-  if (pathname.startsWith('/api/integration/') || pathname === '/api/integration') {
-    upstreamPath = pathname;
-  } else if (pathname.startsWith('/test/api/integration/') || pathname === '/test/api/integration') {
-    upstreamPath = pathname.slice('/test'.length);
-  } else if (
-    pathname.startsWith('/production/api/integration/') ||
-    pathname === '/production/api/integration'
-  ) {
-    return jsonResponse(request, 503, {
-      ok: false,
-      error: 'integration_api_production_not_configured',
-      message: 'Production integration API is not configured on this Worker yet.',
-    });
-  } else {
-    return null;
+  if (request.method !== 'GET') return jsonResponse(request, 405, { ok: false, error: 'method_not_allowed' });
+
+  const rawSecret = env.FIREBASE_SERVICE_ACCOUNT_JSON_TEST;
+  if (!rawSecret) {
+    return jsonResponse(request, 503, { ok: false, error: 'integration_secret_not_configured', message: 'Worker secret FIREBASE_SERVICE_ACCOUNT_JSON_TEST is not set yet.' });
+  }
+  let sa;
+  try { sa = JSON.parse(rawSecret); } catch { return jsonResponse(request, 503, { ok: false, error: 'integration_secret_invalid' }); }
+  if (!sa || sa.project_id !== TEST_PROJECT_ID || !sa.client_email || !sa.private_key) {
+    return jsonResponse(request, 503, { ok: false, error: 'integration_secret_project_mismatch', message: 'Secret must be a service-account JSON for the TEST project.' });
   }
 
-  const upstreamBase = env.INTEGRATION_API_TEST_UPSTREAM || TEST_INTEGRATION_UPSTREAM;
-  const upstreamUrl = upstreamBase.replace(/\/+$/, '') + upstreamPath + url.search;
-
-  const headers = new Headers(request.headers);
-  headers.delete('host');
-  headers.delete('cf-connecting-ip');
-  headers.delete('cf-ipcountry');
-  headers.delete('cf-ray');
-  headers.delete('cf-visitor');
-  headers.delete('x-forwarded-for');
-  headers.delete('x-forwarded-proto');
-  headers.delete('x-forwarded-host');
-
-  const init = { method: request.method, headers, redirect: 'manual' };
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    init.body = await request.arrayBuffer();
-  }
-
-  let upstream;
   try {
-    upstream = await fetch(upstreamUrl, init);
+    const token = await getAccessToken(sa);
+    const secretDoc = await firestoreGet(token, 'integration_secrets/muse_connector');
+    if (secretDoc.status !== 200) return jsonResponse(request, 503, { ok: false, error: 'integration_connector_not_configured' });
+    const expectedHash = String(decodeFields(secretDoc.data.fields || {}).apiKeyHash || '').toLowerCase();
+    const provided = request.headers.get('x-api-key') || '';
+    if (!provided || !timingSafeEqual(expectedHash, await sha256Hex(provided))) {
+      return jsonResponse(request, 401, { ok: false, error: 'unauthorized' });
+    }
+
+    if (route === '/health') {
+      return jsonResponse(request, 200, { ok: true, status: 'ok', service: 'kenax-integration', environment: 'test', project: TEST_PROJECT_ID, timestamp: new Date().toISOString() });
+    }
+    if (route === '/orders') {
+      const orders = sortByDateDesc(await listCollection(token, 'orders', parseLimit(url, 50, 200)));
+      return jsonResponse(request, 200, { ok: true, environment: 'test', count: orders.length, orders });
+    }
+    if (route.startsWith('/orders/')) {
+      const id = decodeURIComponent(route.slice('/orders/'.length));
+      const { status, data } = await firestoreGet(token, 'orders/' + encodeURIComponent(id));
+      if (status === 404) return jsonResponse(request, 404, { ok: false, error: 'order_not_found' });
+      if (status !== 200) throw new Error('firestore_orders_' + status);
+      return jsonResponse(request, 200, { ok: true, environment: 'test', order: decodeDoc(data) });
+    }
+    if (route === '/products' || route === '/inventory') {
+      const products = await listCollection(token, 'products', parseLimit(url, 200, 500));
+      return jsonResponse(request, 200, { ok: true, environment: 'test', count: products.length, products });
+    }
+    if (route === '/activity') {
+      const activity = sortByDateDesc(await listCollection(token, 'activityLogs', parseLimit(url, 50, 200)));
+      return jsonResponse(request, 200, { ok: true, environment: 'test', count: activity.length, activity });
+    }
+    if (route === '/sales-summary' || route === '/summary') {
+      const orders = await listCollection(token, 'orders', 500);
+      const total = (x) => Number(x.totalAmount ?? x.total ?? x.grandTotal ?? 0) || 0;
+      const byStatus = {};
+      let revenue = 0;
+      for (const o of orders) { const s = String(o.status || 'unknown'); byStatus[s] = (byStatus[s] || 0) + 1; revenue += total(o); }
+      return jsonResponse(request, 200, { ok: true, environment: 'test', orderCount: orders.length, totalRevenue: revenue, byStatus });
+    }
+    return jsonResponse(request, 404, { ok: false, error: 'integration_route_not_found', route });
   } catch (err) {
-    return jsonResponse(request, 502, {
-      ok: false,
-      error: 'integration_upstream_unreachable',
-      message: (err && err.message) || 'Integration upstream unreachable.',
-    });
+    return jsonResponse(request, 502, { ok: false, error: 'integration_upstream_error', message: (err && err.message) || 'Integration error.' });
   }
-
-  // A Google HTML 404 means the function is not deployed; report that
-  // honestly as 503 instead of a misleading route 404.
-  const contentType = upstream.headers.get('Content-Type') || '';
-  if (upstream.status === 404 && !contentType.includes('application/json')) {
-    return jsonResponse(request, 503, {
-      ok: false,
-      error: 'integration_upstream_not_deployed',
-      message: 'TEST integration function (museIntegrationApi) is not deployed yet.',
-    });
-  }
-
-  const responseHeaders = new Headers(upstream.headers);
-  responseHeaders.delete('content-encoding');
-  responseHeaders.delete('content-length');
-  responseHeaders.delete('transfer-encoding');
-  const origin = request.headers.get('Origin');
-  if (origin && !responseHeaders.has('Access-Control-Allow-Origin')) {
-    responseHeaders.set('Access-Control-Allow-Origin', origin);
-    responseHeaders.set('Vary', 'Origin');
-  }
-  return new Response(upstream.body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers: responseHeaders,
-  });
 }
