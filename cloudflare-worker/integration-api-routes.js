@@ -26,7 +26,14 @@ const TEST_PROJECT_ID = 'gen-lang-client-0077501500';
 let cachedToken = null;
 
 function jsonResponse(request, status, payload) {
-  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Authorization, Accept, X-API-Key, X-Store-API-Key, X-Xadik-Handshake-Secret',
+    'Access-Control-Max-Age': '86400',
+  };
   const origin = request.headers.get('Origin');
   if (origin) {
     headers['Access-Control-Allow-Origin'] = origin;
@@ -145,11 +152,15 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
     return jsonResponse(request, 503, { ok: false, error: 'integration_api_production_not_configured', message: 'Production integration API is not configured on this Worker yet.' });
   } else return null;
 
+  if (request.method === 'OPTIONS') {
+    return jsonResponse(request, 200, { ok: true, connected: false, botOnline: false, error: null });
+  }
+
   const isXadikPostRoute = route === '/xadik/confirm' || route === '/xadik/disconnect';
   if (isXadikPostRoute) {
-    if (request.method !== 'POST') return jsonResponse(request, 405, { ok: false, error: 'method_not_allowed' });
+    if (request.method !== 'POST') return jsonResponse(request, 405, { ok: false, connected: false, botOnline: false, error: 'method_not_allowed' });
   } else if (request.method !== 'GET') {
-    return jsonResponse(request, 405, { ok: false, error: 'method_not_allowed' });
+    return jsonResponse(request, 405, { ok: false, connected: false, botOnline: false, error: 'method_not_allowed' });
   }
 
   const provided = request.headers.get('x-api-key') || request.headers.get('x-store-api-key') || '';
@@ -220,9 +231,10 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
       const current = await readXadikHandshakeState(env, 'test', fetchImpl);
       const bodyWidgetId = String(body.widgetId || body.storeId || current.widgetId || '').trim();
       if (!bodyWidgetId || (current.widgetId && bodyWidgetId !== current.widgetId)) {
-        return jsonResponse(request, 400, { ok: false, error: 'widget_id_mismatch' });
+        return jsonResponse(request, 400, { ok: false, connected: false, botOnline: false, error: 'widget_id_mismatch' });
       }
       const nowIso = new Date().toISOString();
+      const nextBotOnline = body.botOnline !== false;
       const saved = await writeXadikHandshakeState(
         env,
         'test',
@@ -231,6 +243,7 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
           widgetId: bodyWidgetId,
           widgetEnabled: true,
           xadikConfirmed: true,
+          botOnline: nextBotOnline,
           remoteStatus: 'connected',
           healthChecked: Boolean(body.healthChecked ?? true),
           permissionsChecked: Boolean(body.permissionsChecked ?? true),
@@ -246,6 +259,8 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
         ok: true,
         environment: 'test',
         connected: saved.state.xadikConfirmed,
+        botOnline: saved.state.botOnline,
+        error: null,
         status: saved.state.status,
         widgetId: saved.state.widgetId,
         confirmedAt: nowIso,
@@ -263,6 +278,7 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
           ...current,
           widgetEnabled: false,
           xadikConfirmed: false,
+          botOnline: false,
           remoteStatus: 'disconnected',
           apiKeyConfigured: false,
           apiKeyLast4: '',
@@ -280,6 +296,8 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
         ok: true,
         environment: 'test',
         connected: false,
+        botOnline: false,
+        error: null,
         status: 'disconnected',
         disconnectedAt: nowIso,
       });

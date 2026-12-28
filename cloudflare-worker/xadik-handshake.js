@@ -194,11 +194,14 @@ function buildPublicState(raw, bucket) {
           : 'not_connected')
   ).toLowerCase();
   const enabled = Boolean(widgetId && xadikConfirmed && cfg.widgetEnabled !== false && remoteStatus === 'connected');
+  const botOnline = Boolean(enabled && cfg.botOnline !== false);
   let status = 'not_connected';
   if (enabled) status = 'connected';
   else if (remoteStatus === 'pending') status = 'pending';
   else if (remoteStatus === 'error') status = 'error';
   else status = 'not_connected';
+  const lastErrorCode = String(cfg.lastErrorCode || '');
+  const lastError = String(cfg.lastError || '');
 
   return {
     env: b,
@@ -206,6 +209,9 @@ function buildPublicState(raw, bucket) {
     storeId: widgetId,
     widgetEnabled: enabled,
     enabled,
+    connected: enabled,
+    botOnline,
+    error: enabled ? null : (lastErrorCode || lastError || null),
     xadikConfirmed,
     remoteStatus,
     status,
@@ -219,8 +225,8 @@ function buildPublicState(raw, bucket) {
     lastSyncedAt: cfg.lastSyncedAt || null,
     lastConnectedAt: cfg.lastConnectedAt || null,
     lastDisconnectedAt: cfg.lastDisconnectedAt || null,
-    lastError: String(cfg.lastError || ''),
-    lastErrorCode: String(cfg.lastErrorCode || ''),
+    lastError,
+    lastErrorCode,
     updatedAt: cfg.updatedAt || null,
   };
 }
@@ -431,26 +437,47 @@ async function fetchJsonStrict(fetchImpl, url, init, secretToRedact = '') {
         httpStatus: resp.status,
         code: isHtml ? 'xadik_endpoint_not_json' : 'xadik_invalid_content_type',
         message: isHtml
-          ? 'XADIK merchant store-connection API returned an HTML page instead of JSON — the XADIK backend handshake route is not deployed at this URL yet.'
+          ? 'XADIK handshake endpoint returned HTML instead of JSON (xadik_endpoint_not_json). Deploy a JSON API route (no SPA fallback) returning {connected, botOnline, error} or set XADIK_API_BASE_URL_TEST to that API origin.'
           : `XADIK endpoint returned non-JSON response (HTTP ${resp.status}).`,
         data: null,
       };
     }
-    const data = await resp.json().catch(() => null);
+    const rawText = await resp.text().catch(() => '');
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      return {
+        ok: false,
+        httpStatus: resp.status,
+        code: 'xadik_invalid_json',
+        message: `XADIK endpoint returned malformed JSON (HTTP ${resp.status}).`,
+        data: null,
+      };
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return {
+        ok: false,
+        httpStatus: resp.status,
+        code: 'xadik_invalid_json',
+        message: `XADIK endpoint returned an empty or non-object JSON payload (HTTP ${resp.status}).`,
+        data: null,
+      };
+    }
     if (!resp.ok) {
       const errText = redactSecret(
-        (data && (data.message || data.error)) || `XADIK endpoint returned HTTP ${resp.status}.`,
+        data.message || data.error || `XADIK endpoint returned HTTP ${resp.status}.`,
         secretToRedact
       );
       return {
         ok: false,
         httpStatus: resp.status,
-        code: (data && typeof data.error === 'string' && data.error) || `xadik_http_${resp.status}`,
+        code: (typeof data.error === 'string' && data.error) || `xadik_http_${resp.status}`,
         message: errText,
         data,
       };
     }
-    return { ok: true, httpStatus: resp.status, code: '', message: '', data: data || {} };
+    return { ok: true, httpStatus: resp.status, code: '', message: '', data };
   } catch (err) {
     const isAbort = err && err.name === 'AbortError';
     return {
@@ -468,17 +495,31 @@ async function fetchJsonStrict(fetchImpl, url, init, secretToRedact = '') {
 }
 
 function interpretXadikStatusPayload(data) {
-  const rawStatus = String((data && data.status) || '').trim().toLowerCase();
+  const safe = data && typeof data === 'object' ? data : {};
+  const rawStatus = String(safe.status || '').trim().toLowerCase();
+  const hasError = Boolean(typeof safe.error === 'string' ? safe.error.trim() : safe.error);
+  const okNotFalse = safe.ok !== false;
+
+  // Primary contract: { connected: true, botOnline, error: null } (ok optional)
   const isConfirmedOnline =
-    Boolean(data && data.ok === true) &&
-    (data.connected === true || rawStatus === 'connected' || rawStatus === 'online');
+    okNotFalse &&
+    !hasError &&
+    (safe.connected === true ||
+      (safe.ok === true && (rawStatus === 'connected' || rawStatus === 'online')));
+
   const isExplicitOffline =
-    Boolean(data && data.ok === true) &&
-    (data.connected === false || rawStatus === 'disconnected' || rawStatus === 'offline');
+    safe.connected === false ||
+    (okNotFalse && (rawStatus === 'disconnected' || rawStatus === 'offline'));
+
   const isPending =
-    Boolean(data && data.ok === true) &&
+    okNotFalse &&
+    !hasError &&
+    safe.connected !== true &&
+    safe.connected !== false &&
     (rawStatus === 'pending' || rawStatus === 'verifying' || rawStatus === 'checking');
-  return { isConfirmedOnline, isExplicitOffline, isPending, rawStatus };
+
+  const botOnline = Boolean(isConfirmedOnline && (safe.botOnline !== false));
+  return { isConfirmedOnline, isExplicitOffline, isPending, botOnline, rawStatus };
 }
 
 function buildXadikHeaders(env, apiKey, hasBody = false) {
@@ -604,7 +645,7 @@ export async function performXadikConnectHandshake({
     };
   }
 
-  const { isConfirmedOnline, isPending, isExplicitOffline, rawStatus } = interpretXadikStatusPayload(remote.data);
+  const { isConfirmedOnline, isPending, isExplicitOffline, botOnline, rawStatus } = interpretXadikStatusPayload(remote.data);
 
   if (isConfirmedOnline) {
     const saved = await writeXadikHandshakeState(
@@ -614,6 +655,7 @@ export async function performXadikConnectHandshake({
         widgetId: cleanId,
         widgetEnabled: true,
         xadikConfirmed: true,
+        botOnline,
         remoteStatus: 'connected',
         storeBaseUrl: endpoints.storeBaseUrl,
         workerBaseUrl: endpoints.workerBaseUrl,
@@ -634,6 +676,9 @@ export async function performXadikConnectHandshake({
       status: 200,
       confirmed: true,
       pending: false,
+      connected: true,
+      botOnline,
+      error: null,
       message: 'XADIK AI confirmed the store connection on both sides.',
       state: saved.state,
     };
@@ -801,7 +846,7 @@ export async function pollXadikRemoteStatus({
     };
   }
 
-  const { isConfirmedOnline, isExplicitOffline, isPending, rawStatus } = interpretXadikStatusPayload(remote.data);
+  const { isConfirmedOnline, isExplicitOffline, isPending, botOnline, rawStatus } = interpretXadikStatusPayload(remote.data);
 
   if (isConfirmedOnline) {
     const saved = await writeXadikHandshakeState(
@@ -811,6 +856,7 @@ export async function pollXadikRemoteStatus({
         ...current,
         widgetEnabled: true,
         xadikConfirmed: true,
+        botOnline,
         remoteStatus: 'connected',
         healthChecked: Boolean(remote.data.healthChecked ?? true),
         permissionsChecked: Boolean(remote.data.permissionsChecked ?? true),
@@ -822,7 +868,7 @@ export async function pollXadikRemoteStatus({
       },
       fetchImpl
     );
-    return { ok: true, status: 200, confirmed: true, state: saved.state };
+    return { ok: true, status: 200, confirmed: true, connected: true, botOnline, error: null, state: saved.state };
   }
 
   if (isExplicitOffline) {
@@ -923,7 +969,11 @@ export async function disconnectXadikTwoWay({
       },
       secret.apiKey
     );
-    if (remote.ok && remote.data && remote.data.ok === true) {
+    if (
+      remote.ok &&
+      remote.data &&
+      (remote.data.ok === true || remote.data.connected === false)
+    ) {
       remoteDisconnected = true;
     } else {
       remoteError = remote.message || 'XADIK disconnect endpoint did not confirm disconnect.';

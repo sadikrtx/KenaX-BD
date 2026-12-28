@@ -56,7 +56,12 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
 
   const savedWidgetId = String(extra.widgetId ?? item.publicConfig?.widgetId ?? '').trim();
   const xadikConfirmed = Boolean(
-    (extra.xadikConfirmed ?? item.publicConfig?.xadikConfirmed) && savedWidgetId
+    (extra.xadikConfirmed ?? item.publicConfig?.xadikConfirmed) &&
+      (extra.connected ?? item.publicConfig?.connected ?? true) &&
+      savedWidgetId
+  );
+  const botOnline = Boolean(
+    xadikConfirmed && (extra.botOnline ?? item.publicConfig?.botOnline ?? false)
   );
   const remoteStatus = String(
     extra.remoteStatus ?? item.publicConfig?.remoteStatus ?? (xadikConfirmed ? 'connected' : 'not_connected')
@@ -102,7 +107,7 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
       try {
         const res = await fetchXadikHandshakeStatus(true);
         await onRefreshHub();
-        if (res.confirmed || res.xadikConfirmed) {
+        if (res.confirmed || (res.connected === true && res.xadikConfirmed === true)) {
           const msg = t(
             'XADIK AI দুই পাশে সংযুক্ত নিশ্চিত করেছে।',
             'XADIK AI confirmed the store connection on both sides.'
@@ -179,7 +184,7 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
     try {
       const res = await connectXadikTwoWay(cleanId);
       await onRefreshHub();
-      if (res.ok && (res.confirmed || res.xadikConfirmed)) {
+      if (res.ok && (res.confirmed || (res.connected === true && res.xadikConfirmed === true))) {
         const msg = t(
           'XADIK AI সংযোগ দুই পাশে নিশ্চিত ও চালু হয়েছে।',
           'XADIK AI connected and confirmed on both sides.'
@@ -329,7 +334,13 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200/80 dark:border-slate-700 px-3 py-2">
+                <div className="text-slate-500 dark:text-slate-400">{t('XADIK বট', 'XADIK Bot')}</div>
+                <div className={`font-semibold mt-0.5 ${botOnline ? 'text-emerald-700' : 'text-slate-600 dark:text-slate-300'}`}>
+                  {botOnline ? t('অনলাইন', 'Online') : t('অফলাইন', 'Offline')}
+                </div>
+              </div>
               <div className="rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200/80 dark:border-slate-700 px-3 py-2">
                 <div className="text-slate-500 dark:text-slate-400">{t('KenaX হেলথ চেক', 'KenaX Health')}</div>
                 <div className={`font-semibold mt-0.5 ${healthChecked ? 'text-emerald-700' : 'text-slate-600 dark:text-slate-300'}`}>

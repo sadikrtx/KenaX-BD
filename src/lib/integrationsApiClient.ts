@@ -927,6 +927,9 @@ export async function issueXadikIntegrationKey(): Promise<{
 export interface XadikHandshakeResponse extends ConnectorActionResponse {
   confirmed?: boolean;
   pending?: boolean;
+  connected?: boolean;
+  botOnline?: boolean;
+  error?: string;
   remoteDisconnected?: boolean;
   remoteError?: string;
   message?: string;
@@ -1034,6 +1037,9 @@ export async function updateXadikWidgetConfig(payload: {
 export async function fetchStorefrontXadikWidgetConfig(): Promise<{
   ok: boolean;
   enabled: boolean;
+  connected?: boolean;
+  botOnline?: boolean;
+  error?: string | null;
   widgetId: string;
   xadikConfirmed?: boolean;
   remoteStatus?: string;
@@ -1043,12 +1049,24 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
     cache: 'no-store',
   });
   if (!res.ok) {
-    return { ok: false, enabled: false, widgetId: '', xadikConfirmed: false, remoteStatus: 'error' };
+    return {
+      ok: false,
+      enabled: false,
+      connected: false,
+      botOnline: false,
+      error: `HTTP ${res.status}`,
+      widgetId: '',
+      xadikConfirmed: false,
+      remoteStatus: 'error',
+    };
   }
   const data = await res.json().catch(() => null);
   return {
     ok: Boolean(data?.ok),
     enabled: Boolean(data?.enabled),
+    connected: Boolean(data?.connected ?? data?.xadikConfirmed),
+    botOnline: Boolean(data?.botOnline ?? (data?.enabled && data?.xadikConfirmed)),
+    error: typeof data?.error === 'string' ? data.error : null,
     widgetId: typeof data?.widgetId === 'string' ? data.widgetId : '',
     xadikConfirmed: Boolean(data?.xadikConfirmed),
     remoteStatus: typeof data?.remoteStatus === 'string' ? data.remoteStatus : undefined,
