@@ -1153,7 +1153,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
     if (cbBody && String(cbBody.courier || '').toLowerCase() === 'carrybee') {
       const authResult = await authorizeAdminRequest(request, env, fetchImpl);
       if (!authResult.ok) return jsonResponse({ ok: false, error: authResult.error || 'Unauthorized' }, 401);
-      const cbMeta = await readMeta(env, targetEnv, 'carrybee');
+      const cbMetaRaw = await env.INTEGRATIONS_KV.get(targetEnv + ':carrybee_meta').catch(() => null); const cbMeta = cbMetaRaw ? JSON.parse(cbMetaRaw) : null;
       if (!cbMeta || cbMeta.status !== 'connected' || cbMeta.verified !== true) return jsonResponse({ ok: false, error: 'CarryBee connection is not verified yet. Run Test Connection in Integrations first.' }, 409);
       const enc = (await env.INTEGRATIONS_KV.get(targetEnv + ':carrybee_secret')) || (await env.INTEGRATIONS_KV.get('carrybee_secret'));
       if (!enc) return jsonResponse({ ok: false, error: 'CarryBee credentials are missing on the server.' }, 409);
@@ -1209,7 +1209,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
   if (pathname === '/api/admin/integrations/carrybee/test' && request.method === 'POST') {
     const authResult = await authorizeAdminRequest(request, env, fetchImpl);
     if (!authResult.ok) return jsonResponse({ ok: false, error: authResult.error || 'Unauthorized' }, 401);
-    const cbMeta = (await readMeta(env, targetEnv, 'carrybee')) || {};
+    const cbMetaRaw = await env.INTEGRATIONS_KV.get(targetEnv + ':carrybee_meta').catch(() => null); const cbMeta = cbMetaRaw ? JSON.parse(cbMetaRaw) : {};
     const enc = (await env.INTEGRATIONS_KV.get(targetEnv + ':carrybee_secret')) || (await env.INTEGRATIONS_KV.get('carrybee_secret'));
     if (!enc) return jsonResponse({ ok: false, error: 'CarryBee credentials are missing on the server.' }, 409);
     let cbSecret = {};
