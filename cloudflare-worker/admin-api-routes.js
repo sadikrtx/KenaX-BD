@@ -1201,7 +1201,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
       const oJson = await oRes.json().catch(() => null);
       const order = (oJson && oJson.data && (oJson.data.order || oJson.data)) || null;
       const consignmentId = order && (order.consignment_id || order.consignmentId || order.id);
-      if (!oRes.ok || !oJson || oJson.error === true || !consignmentId) { const cbErr = (oJson && typeof oJson.message === 'string' && oJson.message) || (oJson && oJson.error_message) || ('CarryBee booking failed (HTTP ' + oRes.status + ')'); return jsonResponse({ ok: false, error: cbErr, message: cbErr, details: oJson }, 200, request); }
+      if (!oRes.ok || !oJson || oJson.error === true || !consignmentId) { const cbErr = ((oJson && typeof oJson.message === 'string' && oJson.message) || 'CarryBee booking failed') + ' ' + JSON.stringify((oJson && (oJson.errors || oJson.data)) || {}).slice(0, 300) + ' city=' + cityId + ' zone=' + zoneId + ' area=' + areaId + ' store=' + orderPayload.store_id + ' collect=' + orderPayload.collectable_amount + ' phone=' + orderPayload.recipient_phone || (oJson && oJson.error_message) || ('CarryBee booking failed (HTTP ' + oRes.status + ')'); return jsonResponse({ ok: false, error: cbErr, message: cbErr, details: oJson }, 200, request); }
       return jsonResponse({ ok: true, courier: 'carrybee', consignmentId: String(consignmentId), trackingCode: String(order.tracking_id || order.tracking_code || consignmentId), order }, 200, request);
     }
   }
