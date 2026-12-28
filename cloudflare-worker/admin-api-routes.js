@@ -1149,7 +1149,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
 
   // --- CarryBee booking: POST /api/courier/create-consignment (courier=carrybee) ---
   if (pathname === '/api/courier/create-consignment' && request.method === 'POST') {
-    const cbBody = await safeReadJson(request.clone());
+    const cbParsed = await safeReadJson(request.clone()); const cbBody = cbParsed && cbParsed.ok ? cbParsed.data || {} : cbParsed || {};
     if (cbBody && String(cbBody.courier || '').toLowerCase() === 'carrybee') {
       const authResult = await authorizeAdminRequest(request, env, fetchImpl);
       if (!authResult.ok) return jsonResponse({ ok: false, error: authResult.error || 'Unauthorized' }, 401);
@@ -1162,14 +1162,14 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
       const cbBase = String(cbSecret.baseUrl || cbMeta.baseUrl || cbBody.carrybeeBaseUrl || 'https://sandbox.carrybee.com').replace(/\/+$/, '');
       const cbHeaders = { 'Content-Type': 'application/json', 'Client-ID': String(cbSecret.clientId || ''), 'Client-Secret': String(cbSecret.clientSecret || ''), 'Client-Context': String(cbSecret.clientContext || '') };
       if (!cbHeaders['Client-ID'] || !cbHeaders['Client-Secret'] || !cbHeaders['Client-Context']) return jsonResponse({ ok: false, error: 'CarryBee credentials are incomplete on the server.' }, 409);
-      const recipientAddress = String(cbBody.recipientAddress || 'Dhaka');
+      const recipientAddress = String(cbBody.recipientAddress || cbBody.recipient_address || 'Dhaka');
       const pickId = (obj, keys) => { if (!obj || typeof obj !== 'object') return null; for (const k of keys) { if (obj[k] != null && obj[k] !== '') return obj[k]; } for (const v of Object.values(obj)) { const r = pickId(v, keys); if (r != null) return r; } return null; };
       let cityId = cbBody.cityId || cbBody.city_id || null;
       let zoneId = cbBody.zoneId || cbBody.zone_id || null;
       let areaId = cbBody.areaId || cbBody.area_id || null;
       if (!cityId || !zoneId) {
         try {
-          const adRes = await fetch(cbBase + '/api/v2/address-details', { method: 'POST', headers: cbHeaders, body: JSON.stringify({ query: recipientAddress }) });
+          const adRes = await fetchImpl(cbBase + '/api/v2/address-details', { method: 'POST', headers: cbHeaders, body: JSON.stringify({ query: recipientAddress }) });
           const ad = await adRes.json().catch(() => null);
           const d = (ad && ad.data) || ad;
           cityId = cityId || pickId(d, ['city_id', 'cityId']);
@@ -1179,14 +1179,14 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
       }
       if (!cityId || !zoneId) {
         try {
-          const cRes = await fetch(cbBase + '/api/v2/cities', { headers: cbHeaders });
+          const cRes = await fetchImpl(cbBase + '/api/v2/cities', { headers: cbHeaders });
           const cJson = await cRes.json().catch(() => null);
           const cities = (cJson && cJson.data && cJson.data.cities) || [];
           const addrLc = recipientAddress.toLowerCase();
           const city = cities.find((c) => c && c.name && addrLc.includes(String(c.name).toLowerCase())) || cities.find((c) => c && String(c.name).toLowerCase() === 'dhaka') || cities[0];
           if (city) {
             cityId = cityId || city.id;
-            const zRes = await fetch(cbBase + '/api/v2/cities/' + cityId + '/zones', { headers: cbHeaders });
+            const zRes = await fetchImpl(cbBase + '/api/v2/cities/' + cityId + '/zones', { headers: cbHeaders });
             const zJson = await zRes.json().catch(() => null);
             const zones = (zJson && zJson.data && zJson.data.zones) || [];
             const zone = zones.find((z) => z && z.name && addrLc.includes(String(z.name).toLowerCase())) || zones[0];
@@ -1195,9 +1195,9 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
         } catch (e) {}
       }
       if (!cityId || !zoneId) return jsonResponse({ ok: false, error: 'CarryBee city/zone could not be resolved for this address.' }, 422);
-      const orderPayload = { store_id: Number(cbSecret.storeId || cbMeta.storeId || cbBody.carrybeeStoreId || 10053), merchant_order_id: String(cbBody.invoice || cbBody.orderId || ''), delivery_type: 1, product_type: 1, recipient_name: String(cbBody.recipientName || 'Customer'), recipient_phone: String(cbBody.recipientPhone || ''), recipient_address: recipientAddress, city_id: Number(cityId), zone_id: Number(zoneId), item_weight: Number(cbBody.itemWeight || 0.5), item_quantity: Number(cbBody.itemQuantity || 1), collectable_amount: Number(cbBody.codAmount || 0), product_description: String(cbBody.note || cbBody.invoice || 'Parcel'), special_instruction: String(cbBody.note || '') };
+      const orderPayload = { store_id: Number(cbSecret.storeId || cbMeta.storeId || cbBody.carrybeeStoreId || 10053), merchant_order_id: String(cbBody.merchant_order_id || cbBody.invoice || cbBody.orderId || ''), delivery_type: 1, product_type: 1, recipient_name: String(cbBody.recipient_name || cbBody.recipientName || 'Customer'), recipient_phone: String(cbBody.recipient_phone || cbBody.recipientPhone || ''), recipient_address: recipientAddress, city_id: Number(cityId), zone_id: Number(zoneId), item_weight: Number(cbBody.item_weight || cbBody.itemWeight || 0.5), item_quantity: Number(cbBody.item_quantity || cbBody.itemQuantity || 1), collectable_amount: Number(cbBody.amount_to_collect || cbBody.collectable_amount || cbBody.codAmount || 0), product_description: String(cbBody.item_description || cbBody.note || cbBody.invoice || 'Parcel'), special_instruction: String(cbBody.special_instruction || cbBody.note || '') };
       if (areaId) orderPayload.area_id = Number(areaId);
-      const oRes = await fetch(cbBase + '/api/v2/orders', { method: 'POST', headers: cbHeaders, body: JSON.stringify(orderPayload) });
+      const oRes = await fetchImpl(cbBase + '/api/v2/orders', { method: 'POST', headers: cbHeaders, body: JSON.stringify(orderPayload) });
       const oJson = await oRes.json().catch(() => null);
       const order = (oJson && oJson.data && (oJson.data.order || oJson.data)) || null;
       const consignmentId = order && (order.consignment_id || order.consignmentId || order.id);
@@ -1219,7 +1219,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
     const testedAt = new Date().toISOString();
     let ok = false; let message = '';
     try {
-      const r = await fetch(cbBase + '/api/v2/cities', { headers: cbHeaders });
+      const r = await fetchImpl(cbBase + '/api/v2/cities', { headers: cbHeaders });
       const j = await r.json().catch(() => null);
       ok = r.ok && !!j && j.error !== true;
       message = ok ? 'CarryBee connection verified' : ((j && j.message) || ('CarryBee test failed (HTTP ' + r.status + ')'));
