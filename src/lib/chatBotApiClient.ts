@@ -1,5 +1,5 @@
 import { buildStaffAuthHeaders } from './firebase';
-import { getEnvApiHeaders } from '../utils/envHelper';
+import { getEnvApiHeaders, buildBackendApiUrl } from '../utils/envHelper';
 import { runClientIntegrationTest } from './integrationHealthTester';
 import {
   addUnifiedStaffReply,
@@ -65,7 +65,7 @@ export interface AiBrainsPublicStatus {
 }
 
 export async function fetchAiBrainsStatus(): Promise<AiBrainsPublicStatus> {
-  const res = await fetch('/api/ai-brains/status', {
+  const res = await fetch(buildBackendApiUrl('/api/ai-brains/status'), {
     headers: { Accept: 'application/json', ...getEnvApiHeaders() },
   });
   return parseJsonResponseSafe<AiBrainsPublicStatus>(res, 'AI ব্রেইন স্ট্যাটাস লোড ব্যর্থ');
@@ -73,7 +73,7 @@ export async function fetchAiBrainsStatus(): Promise<AiBrainsPublicStatus> {
 
 export async function fetchAdminAiBrains(): Promise<AiBrainConfig[]> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/admin/ai-brains', { headers });
+  const res = await fetch(buildBackendApiUrl('/api/admin/ai-brains'), { headers });
   const data = await parseJsonResponseSafe<{ brains?: AiBrainConfig[] }>(res, 'AI ব্রেইন তালিকা লোড ব্যর্থ');
   return Array.isArray(data.brains) ? data.brains : [];
 }
@@ -88,7 +88,7 @@ export async function saveAdminAiBrain(payload: {
   apiKey?: string;
 }): Promise<AiBrainConfig> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/admin/ai-brains', {
+  const res = await fetch(buildBackendApiUrl('/api/admin/ai-brains'), {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
@@ -201,7 +201,7 @@ export async function sendRealChatBotMessage(payload: {
   sessionMemory?: ChatBotSessionMemory;
   isTest?: boolean;
 }) {
-  const res = await fetch('/api/chatbot/respond', {
+  const res = await fetch(buildBackendApiUrl('/api/chatbot/respond'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
     body: JSON.stringify(payload),
@@ -221,7 +221,7 @@ export async function recordBotOrderLink(payload: {
   customerAddress?: string;
   isTest?: boolean;
 }) {
-  await fetch('/api/chatbot/record-order', {
+  await fetch(buildBackendApiUrl('/api/chatbot/record-order'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
     body: JSON.stringify(payload),
@@ -382,7 +382,7 @@ export async function flagConversationHumanRequest(
 ): Promise<void> {
   flagUnifiedHumanRequest(conversationId);
   try {
-    await fetch('/api/chatbot/human-request', {
+    await fetch(buildBackendApiUrl('/api/chatbot/human-request'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
       body: JSON.stringify({ conversationId, customerName, customerPhone }),
@@ -436,7 +436,7 @@ export type AiAssistantProviderParam =
 export async function fetchAiAssistantKeyStatus(): Promise<Record<string, AiProviderKeyStatus>> {
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch('/api/admin/ai-assistant/key-status', { headers });
+    const res = await fetch(buildBackendApiUrl('/api/admin/ai-assistant/key-status'), { headers });
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json();
       return data.providers || {};
@@ -452,7 +452,7 @@ export async function saveAiAssistantProviderKey(payload: {
   customApiEndpoint?: string;
 }): Promise<{ ok: boolean; configured: boolean; maskedKey: string; updatedAt?: string; error?: string }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/admin/ai-assistant/save-key', {
+  const res = await fetch(buildBackendApiUrl('/api/admin/ai-assistant/save-key'), {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
@@ -479,7 +479,7 @@ export async function testAiAssistantConnection(payload: {
 }): Promise<{ ok: boolean; message: string; latencyMs?: number; engineLabel?: string }> {
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch('/api/admin/ai-assistant/test-connection', {
+    const res = await fetch(buildBackendApiUrl('/api/admin/ai-assistant/test-connection'), {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -514,7 +514,7 @@ export async function syncProductsToAi(productCount: number): Promise<{
   const nowIso = new Date().toISOString();
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch('/api/admin/ai-assistant/sync-products', {
+    const res = await fetch(buildBackendApiUrl('/api/admin/ai-assistant/sync-products'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ productCount }),
@@ -548,7 +548,7 @@ export async function simulateAiAssistantChat(payload: {
 }): Promise<{ ok: boolean; reply: string; engineLabel?: string; latencyMs?: number }> {
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch('/api/admin/ai-assistant/simulate', {
+    const res = await fetch(buildBackendApiUrl('/api/admin/ai-assistant/simulate'), {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -603,7 +603,7 @@ export async function clearAllChatBotConversations(): Promise<number> {
   clearUnifiedBotConversations();
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch('/api/admin/chatbot/conversations', { method: 'DELETE', headers });
+    const res = await fetch(buildBackendApiUrl('/api/admin/chatbot/conversations'), { method: 'DELETE', headers });
     if (!isJsonContentResponse(res)) return 0;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'সব চ্যাট মুছতে ব্যর্থ');
@@ -617,7 +617,7 @@ export async function updateChatBotRetention(
   patch: Partial<ChatBotRetentionConfig>
 ): Promise<{ retention: ChatBotRetentionConfig; removedCount: number }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/admin/chatbot/retention', {
+  const res = await fetch(buildBackendApiUrl('/api/admin/chatbot/retention'), {
     method: 'PUT',
     headers,
     body: JSON.stringify(patch),
@@ -693,7 +693,7 @@ export async function saveChatBotQAPair(payload: {
   reply: string;
 }): Promise<ChatBotSavedQA> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/admin/chatbot/qa', {
+  const res = await fetch(buildBackendApiUrl('/api/admin/chatbot/qa'), {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
@@ -721,7 +721,7 @@ export async function purgeAllChatBotTestDataApi(): Promise<{
   const localRemoved = purgeUnifiedBotTestConversations();
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch('/api/admin/chatbot/test-data/purge', {
+    const res = await fetch(buildBackendApiUrl('/api/admin/chatbot/test-data/purge'), {
       method: 'POST',
       headers,
     });
@@ -746,7 +746,7 @@ export async function purgeAllChatBotTestDataApi(): Promise<{
 
 export async function blockVisitorIpViaIpTab(ip: string, reason: string): Promise<boolean> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch('/api/ip-management/block', {
+  const res = await fetch(buildBackendApiUrl('/api/ip-management/block'), {
     method: 'POST',
     headers,
     body: JSON.stringify({ ip, reason }),
