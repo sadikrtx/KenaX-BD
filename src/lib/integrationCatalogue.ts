@@ -1251,10 +1251,11 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
     ownerTabLabelBn: 'Delivery & Couriers ট্যাব',
     testMethodBn: 'CarryBee এরিয়া/অ্যাকাউন্ট API যাচাই (কোনো পার্সেল বুক হয় না)',
     fields: [
-      { key: 'baseUrl', labelBn: 'API Base URL', type: 'url', placeholder: 'https://api.carrybee.com/v1' },
+      { key: 'baseUrl', labelBn: 'API Base URL', type: 'url', placeholder: 'https://sandbox.carrybee.com' },
       { key: 'clientId', labelBn: 'Client ID', type: 'text', required: true, placeholder: 'CarryBee Client ID' },
       { key: 'apiKey', labelBn: 'API Key / Client Secret', type: 'password', secret: true, required: true, placeholder: 'CarryBee API Key বা Secret' },
-      { key: 'storeId', labelBn: 'Store ID (ঐচ্ছিক)', type: 'text', placeholder: 'CarryBee Store ID' },
+      { key: 'clientContext', labelBn: 'Client Context', type: 'password', secret: true, required: true, placeholder: 'CarryBee Client Context' },
+        { key: 'storeId', labelBn: 'Store ID (ঐচ্ছিক)', type: 'text', placeholder: 'CarryBee Store ID' },
     ],
   },
 

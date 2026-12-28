@@ -59,7 +59,7 @@ export const SINGLE_COURIER_REGISTRY: Array<
     matchKeys: ['carrybee', 'carry-bee', 'ক্যারিবী'],
     trackingUrlPattern: 'https://carrybee.com/track/{id}',
     portalUrl: 'https://carrybee.com/',
-    defaultApiBaseUrl: 'https://api.carrybee.com/v1',
+    defaultApiBaseUrl: 'https://sandbox.carrybee.com',
   },
 ];
 
@@ -494,10 +494,11 @@ export function extractMigratedCourierCredentialsSummary(settings?: SiteSettings
       storeId: String(creds.redxStoreId || ''),
     },
     carrybee: {
-      baseUrl: String(creds.carrybeeBaseUrl || creds.carrybeeUrl || 'https://api.carrybee.com/v1'),
+      baseUrl: String(creds.carrybeeBaseUrl || creds.carrybeeUrl || 'https://sandbox.carrybee.com'),
       apiKeyMasked: maskCredentialSecret(creds.carrybeeApiKey),
       clientIdMasked: maskCredentialSecret(creds.carrybeeClientId),
       clientSecretMasked: maskCredentialSecret(creds.carrybeeClientSecret),
+      clientContextMasked: maskCredentialSecret(creds.carrybeeClientContext),
       storeId: String(creds.carrybeeStoreId || ''),
     },
   };
@@ -2550,7 +2551,7 @@ export async function executeCourierBookingForOrder(params: {
   } else if (courierId === 'carrybee') {
     payload = {
       ...payload,
-      baseUrl: creds.carrybeeBaseUrl || creds.carrybeeUrl || 'https://api.carrybee.com/v1',
+      baseUrl: creds.carrybeeBaseUrl || creds.carrybeeUrl || 'https://sandbox.carrybee.com',
       storeId: creds.carrybeeStoreId || '',
     };
   } else if (entry?.isCustom && entry.customConfig) {
