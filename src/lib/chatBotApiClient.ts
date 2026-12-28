@@ -272,7 +272,7 @@ export async function fetchSingleChatBotConversation(
   conversationId: string
 ): Promise<{ conversation: ChatBotConversation | null; deleted: boolean }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
+  const res = await backendFetch(
     `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}`,
     { headers }
   );
@@ -293,7 +293,7 @@ export async function sendStaffHumanReply(
   );
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch(
+    const res = await backendFetch(
       `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/staff-reply`,
       {
         method: 'POST',
@@ -322,7 +322,7 @@ export async function takeoverConversation(
   const localUpdated = setUnifiedHumanTakeover(conversationId, true, staffName);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch(
+    const res = await backendFetch(
       `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/takeover`,
       { method: 'POST', headers }
     );
@@ -340,7 +340,7 @@ export async function markConversationRead(
   const localUpdated = markUnifiedConversationRead(conversationId);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch(
+    const res = await backendFetch(
       `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/mark-read`,
       { method: 'POST', headers }
     );
@@ -359,7 +359,7 @@ export async function blockConversationCustomer(
   const localUpdated = setUnifiedCustomerBlocked(conversationId, blocked);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch(
+    const res = await backendFetch(
       `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/block`,
       {
         method: 'POST',
@@ -396,7 +396,7 @@ export async function releaseConversationToBot(
   const localUpdated = setUnifiedHumanTakeover(conversationId, false);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch(
+    const res = await backendFetch(
       `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/release`,
       {
         method: 'POST',
@@ -459,7 +459,12 @@ export async function saveAiAssistantProviderKey(payload: {
   });
   if (!res.ok || !isJsonContentResponse(res)) {
     const data = await res.json().catch(() => ({}));
-    return { ok: false, configured: false, maskedKey: '', error: data?.error || 'API কী সংরক্ষণ ব্যর্থ হয়েছে' };
+    return {
+      ok: false,
+      configured: false,
+      maskedKey: '',
+      error: data?.message || data?.error || 'API কী সংরক্ষণ ব্যর্থ হয়েছে',
+    };
   }
   const data = await res.json();
   notifyAiBrainsUpdated();
@@ -557,7 +562,7 @@ export async function simulateAiAssistantChat(payload: {
       const data = await res.json();
       return {
         ok: Boolean(data?.ok),
-        reply: String(data?.reply || data?.error || 'No response received.'),
+        reply: String(data?.reply || data?.message || data?.error || 'No response received.'),
         engineLabel: typeof data?.engineLabel === 'string' ? data.engineLabel : undefined,
         latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
       };
@@ -569,11 +574,37 @@ export async function simulateAiAssistantChat(payload: {
   };
 }
 
+export async function logStorefrontChatExchangeToBackend(payload: {
+  conversationId?: string;
+  customerText?: string;
+  botReplyText?: string;
+  botId?: string;
+  botName?: string;
+  customerName?: string;
+  customerPhone?: string;
+  outcome?: string;
+  orderId?: string;
+  isTest?: boolean;
+}): Promise<string | null> {
+  try {
+    const res = await fetch(buildBackendApiUrl('/api/chatbot/log-exchange'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => null);
+      return typeof data?.conversationId === 'string' ? data.conversationId : null;
+    }
+  } catch {}
+  return null;
+}
+
 export async function deleteSingleConversation(conversationId: string): Promise<boolean> {
   deleteUnifiedBotConversation(conversationId);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch(
+    const res = await backendFetch(
       `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}`,
       { method: 'DELETE', headers }
     );
@@ -587,7 +618,7 @@ export async function deleteCustomerConversations(phone: string): Promise<number
   deleteUnifiedBotConversationsByPhone(phone);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await fetch(
+    const res = await backendFetch(
       `/api/admin/chatbot/conversations/by-customer/${encodeURIComponent(phone)}`,
       { method: 'DELETE', headers }
     );

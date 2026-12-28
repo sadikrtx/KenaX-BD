@@ -1403,7 +1403,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         };
       }
       try {
-        const modelName = params.model && params.model !== 'default' ? params.model : 'gemini-2.5-flash';
+        const modelName = params.model && params.model !== 'default' ? params.model : 'gemini-4-hydrogen';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
         const resp = await fetch(url, {
           method: 'POST',
@@ -1418,9 +1418,15 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         });
         const data: any = await resp.json().catch(() => ({}));
         if (!resp.ok) {
+          const msg =
+            resp.status === 429
+              ? 'Gemini rate limit reached (HTTP 429). Wait a moment or try gemini-4-helium.'
+              : resp.status === 404
+                ? `Gemini model "${modelName}" is unavailable (HTTP 404). Choose gemini-4-hydrogen or gemini-4-helium.`
+                : data?.error?.message || `HTTP ${resp.status} from Gemini API`;
           return {
             ok: false,
-            message: data?.error?.message || `HTTP ${resp.status} from Gemini API`,
+            message: msg,
             latencyMs: Date.now() - start,
             engineLabel,
           };
@@ -1443,7 +1449,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
 
     try {
       if (params.providerKey === 'gemini') {
-        const modelName = params.model || 'gemini-2.5-flash';
+        const modelName = params.model || 'gemini-4-hydrogen';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
         const resp = await fetch(url, {
           method: 'POST',
@@ -1458,14 +1464,20 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         });
         const data: any = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          return { ok: false, message: data?.error?.message || `HTTP ${resp.status}`, latencyMs: Date.now() - start, engineLabel };
+          const msg =
+            resp.status === 429
+              ? 'Gemini rate limit reached (HTTP 429). Wait a moment or try gemini-4-helium.'
+              : resp.status === 404
+                ? `Gemini model "${modelName}" is unavailable (HTTP 404). Choose gemini-4-hydrogen or gemini-4-helium.`
+                : data?.error?.message || `HTTP ${resp.status}`;
+          return { ok: false, message: msg, latencyMs: Date.now() - start, engineLabel };
         }
         const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'OK';
         return { ok: true, reply, message: `Connected to Google Gemini (${modelName})`, latencyMs: Date.now() - start, engineLabel };
       }
 
       if (params.providerKey === 'anthropic') {
-        const modelName = params.model || 'claude-3-5-haiku-latest';
+        const modelName = params.model || 'claude-sonnet-5-6';
         const resp = await fetch('https://api.anthropic.com/v1/messages', {
           method: 'POST',
           headers: {
@@ -1502,7 +1514,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       }
       const modelName =
         params.model ||
-        (params.providerKey === 'openai' ? 'gpt-4o-mini' : params.providerKey === 'xai_grok' ? 'grok-beta' : 'default');
+        (params.providerKey === 'openai' ? 'gpt-5-mini' : params.providerKey === 'xai_grok' ? 'grok-4.7' : 'default');
       const messages: Array<{ role: string; content: string }> = [];
       if (params.systemPrompt) messages.push({ role: 'system', content: params.systemPrompt });
       messages.push({ role: 'user', content: params.promptText || 'Reply with OK' });

@@ -67,7 +67,7 @@ export const AI_PROVIDER_OPTIONS: ProviderOptionMeta[] = [
     label: 'KenaX Built-in AI (Default - Existing Engine)',
     shortLabel: 'KenaX Built-in AI',
     defaultModel: 'gemini-4-hydrogen',
-    chips: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    chips: ['gemini-4-hydrogen', 'gemini-4-helium'],
     keyHelper: 'Uses KenaX BD existing AI & rule/catalog engine. Optional key overrides the built-in server key.',
   },
   {
@@ -81,28 +81,28 @@ export const AI_PROVIDER_OPTIONS: ProviderOptionMeta[] = [
   },
   {
     key: 'openai',
-    label: 'OpenAI (ChatGPT / GPT-4o / GPT-4o-mini)',
+    label: 'OpenAI (GPT-5 Mini / GPT-5)',
     shortLabel: 'OpenAI',
-    defaultModel: 'gpt-4o-mini',
-    chips: ['gpt-4o-mini', 'gpt-4o', 'gpt-3.5-turbo'],
+    defaultModel: 'gpt-5-mini',
+    chips: ['gpt-5-mini', 'gpt-5'],
     keyHelper: 'Get your API key from OpenAI Platform (platform.openai.com/api-keys).',
     keyUrl: 'https://platform.openai.com/api-keys',
   },
   {
     key: 'xai_grok',
-    label: 'xAI Grok (Grok-Beta / Grok-2)',
+    label: 'xAI Grok (Grok 4.7 / Grok 4.20 Reasoning)',
     shortLabel: 'xAI Grok',
-    defaultModel: 'grok-beta',
-    chips: ['grok-beta', 'grok-2-latest'],
+    defaultModel: 'grok-4.7',
+    chips: ['grok-4.7', 'grok-420-reasoning'],
     keyHelper: 'Get your API key from xAI Console (console.x.ai).',
     keyUrl: 'https://console.x.ai',
   },
   {
     key: 'anthropic',
-    label: 'Anthropic Claude (Claude 3.5 Sonnet / Haiku)',
+    label: 'Anthropic Claude (Sonnet 5.6 / Opus 5.6)',
     shortLabel: 'Anthropic Claude',
-    defaultModel: 'claude-3-5-sonnet-latest',
-    chips: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
+    defaultModel: 'claude-sonnet-5-6',
+    chips: ['claude-sonnet-5-6', 'claude-opus-5-6'],
     keyHelper: 'Get your API key from Anthropic Console (console.anthropic.com).',
     keyUrl: 'https://console.anthropic.com',
   },
@@ -617,7 +617,7 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
                 data-testid="ai-model-input"
                 value={assistant.model}
                 onChange={(e) => setAssistant((p) => ({ ...p, model: e.target.value }))}
-                placeholder="e.g. gemini-2.5-flash, gpt-4o-mini, grok-beta"
+                placeholder="e.g. gemini-4-hydrogen, gpt-5-mini, grok-4.7"
                 className={inputCls}
               />
             </div>

@@ -28,7 +28,12 @@ import { ClickableOrderId } from './common/ClickableOrderId';
 import { KenaXLogo } from './KenaXLogo';
 import { evaluateChatBotRules, searchCatalogHierarchicalMatrix } from '../lib/chatBotRuleMatcher';
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
-import { recordBotOrderLink, flagConversationHumanRequest } from '../lib/chatBotApiClient';
+import { buildBackendApiUrl } from '../lib/appEnv';
+import {
+  recordBotOrderLink,
+  flagConversationHumanRequest,
+  logStorefrontChatExchangeToBackend,
+} from '../lib/chatBotApiClient';
 import {
   CHATBOT_CONVS_STORAGE_KEY,
   CHATBOT_UNIFIED_UPDATED_EVENT,
@@ -504,7 +509,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const pollServer = async () => {
         try {
           const res = await fetch(
-            `/api/chatbot/conversation/${encodeURIComponent(serverConversationId)}/poll`,
+            buildBackendApiUrl(`/api/chatbot/conversation/${encodeURIComponent(serverConversationId)}/poll`),
             { cache: 'no-store' }
           );
           if (!res.ok || !isJsonContentResponse(res)) return;
@@ -1522,6 +1527,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       let productSectionTitle: string | undefined = hierarchicalMatch ? hierarchicalMatch.title : undefined;
       let data: any = {};
 
+      let persistedByWorker = false;
       try {
         const res = await fetch('/api/gemini/chat', {
           method: 'POST',
@@ -1582,7 +1588,51 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           }
         }
       } catch {
-        botReply = hierarchicalMatch ? hierarchicalMatch.replyMessage : 'KenaX BD-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।';
+        // Static hosting fallback (e.g. Firebase TEST): call Cloudflare Worker /api/chatbot/respond
+        try {
+          const workerRes = await fetch(buildBackendApiUrl('/api/chatbot/respond'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+            body: JSON.stringify({
+              message: textToSend,
+              conversationId: serverConversationId,
+              customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
+              customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+              isTest: isPreviewEnvironment(),
+              botSettings: {
+                provider: siteSettings.aiAssistantSettings?.provider || 'kenax_default',
+                model: siteSettings.aiAssistantSettings?.model,
+                systemPrompt: siteSettings.aiAssistantSettings?.systemPrompt || siteSettings.aiBotPrompt,
+                knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase,
+                temperature: siteSettings.aiAssistantSettings?.temperature,
+                maxTokens: siteSettings.aiAssistantSettings?.maxTokens,
+                aiBotName: botName,
+                aiBotActiveBrainId: siteSettings.aiBotActiveBrainId,
+              },
+              productsList: enrichedProducts.slice(0, 25).map((p: any) => ({
+                id: p.id,
+                name: p.name,
+                price: p.price,
+              })),
+            }),
+          });
+          if (isJsonContentResponse(workerRes)) {
+            const wData = await workerRes.json().catch(() => ({}));
+            if (wData.conversationId) {
+              data.conversationId = wData.conversationId;
+              setServerConversationId(wData.conversationId);
+              persistedByWorker = true;
+            }
+            if (wData.ok && wData.reply) {
+              botReply = String(wData.reply);
+            }
+          }
+        } catch {}
+        if (!botReply) {
+          botReply = hierarchicalMatch
+            ? hierarchicalMatch.replyMessage
+            : 'KenaX BD-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।';
+        }
       }
 
       // Check if user query is asking for other/more diverse products
@@ -1979,6 +2029,33 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       });
       if (!serverConversationId && savedConvId) {
         setServerConversationId(savedConvId);
+      }
+      if (!persistedByWorker) {
+        void logStorefrontChatExchangeToBackend({
+          conversationId: data?.conversationId || savedConvId || serverConversationId,
+          customerText: textToSend,
+          botReplyText: botReply,
+          botId: data?.botId || activeServerBot.id,
+          botName: data?.botName || activeServerBot.name || botName,
+          customerName:
+            finalOrderData?.customerName ||
+            currentCustomer?.name ||
+            guestName ||
+            'স্টোরফ্রন্ট ক্রেতা',
+          customerPhone:
+            finalOrderData?.customerMobile ||
+            currentCustomer?.mobile ||
+            currentCustomer?.phone ||
+            orderCustomerMobile ||
+            undefined,
+          outcome: finalOrderData?.orderId
+            ? 'ordered'
+            : actionLinks.length > 0
+              ? 'agent_handoff'
+              : 'inquiry',
+          orderId: finalOrderData?.orderId,
+          isTest: isPreviewEnvironment(),
+        });
       }
 
       setAiMessages((prev) => [...prev, botMsg]);
