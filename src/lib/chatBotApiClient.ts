@@ -1,5 +1,5 @@
 import { buildStaffAuthHeaders } from './firebase';
-import { getEnvApiHeaders, buildBackendApiUrl } from '../utils/envHelper';
+import { getEnvApiHeaders } from '../utils/envHelper'; import { buildBackendApiUrl } from './appEnv.ts';
 import { runClientIntegrationTest } from './integrationHealthTester';
 import {
   addUnifiedStaffReply,
