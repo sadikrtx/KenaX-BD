@@ -11,11 +11,13 @@ import {
   isJsonContentResponse,
   markUnifiedConversationRead,
   mergeConversationsWithUnified,
+  mergeDuplicateCustomerMemories,
   purgeUnifiedBotTestConversations,
   setUnifiedCustomerBlocked,
   setUnifiedHumanTakeover,
   type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
+import { canonicalizeBdPhone } from '../utils/phoneUtils';
 import type {
   AiBrainConfig,
   AiBrainConnectionMethod,
@@ -678,6 +680,8 @@ export async function simulateAiAssistantChat(payload: {
 
 export async function logStorefrontChatExchangeToBackend(payload: {
   conversationId?: string;
+  threadId?: string;
+  customerKey?: string;
   customerText?: string;
   botReplyText?: string;
   botId?: string;
@@ -693,10 +697,24 @@ export async function logStorefrontChatExchangeToBackend(payload: {
   isTest?: boolean;
 }): Promise<string | null> {
   try {
+    const canonPhone = canonicalizeBdPhone(payload.customerPhone || '');
+    const normalizedPayload = canonPhone
+      ? {
+          ...payload,
+          customerPhone: canonPhone,
+          customerKey: `phone:${canonPhone}`,
+          threadId:
+            payload.threadId ||
+            (payload.conversationId && !payload.conversationId.startsWith('sf-conv-')
+              ? payload.conversationId
+              : `cust-${canonPhone}`),
+          conversationId: payload.conversationId || `cust-${canonPhone}`,
+        }
+      : payload;
     const res = await fetch(buildBackendApiUrl('/api/chatbot/log-exchange'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(normalizedPayload),
     });
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => null);
@@ -784,7 +802,23 @@ export async function fetchChatBotMemories(
     `/api/admin/chatbot/memory${includeTest ? '?includeTest=true' : ''}`,
     { headers }
   );
-  return parseJsonResponseSafe(res, 'কাস্টমার মেমোরি লোড করা যায়নি');
+  const data = await parseJsonResponseSafe<{
+    memories?: ChatBotCustomerMemory[];
+    retention?: ChatBotRetentionConfig;
+    backfilledAt?: string | null;
+    lastBackfillCount?: number;
+    activeProvider?: string;
+    xadikActive?: boolean;
+    xadikConnected?: boolean;
+    sourceScope?: string;
+    sourceLabel?: string;
+    isStale?: boolean;
+    lastSyncedAt?: string | null;
+  }>(res, 'কাস্টমার মেমোরি লোড করা যায়নি');
+  return {
+    ...data,
+    memories: mergeDuplicateCustomerMemories(Array.isArray(data?.memories) ? data.memories : []),
+  };
 }
 
 export async function updateCustomerMemoryNoteApi(

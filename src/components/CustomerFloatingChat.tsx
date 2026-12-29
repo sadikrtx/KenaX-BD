@@ -40,9 +40,11 @@ import {
   CHATBOT_CONVS_STORAGE_KEY,
   CHATBOT_UNIFIED_UPDATED_EVENT,
   getUnifiedConversationById,
+  getUnifiedConversationByPhone,
   isJsonContentResponse,
   recordStorefrontChatExchange,
 } from '../lib/chatBotUnifiedSync';
+import { canonicalizeBdPhone } from '../utils/phoneUtils';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
 import {
@@ -1624,8 +1626,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
         };
 
+        const rawRulePhone = currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || '';
+        const normRulePhone = canonicalizeBdPhone(rawRulePhone) || rawRulePhone || undefined;
+        const existingRuleConvId = normRulePhone ? getUnifiedConversationByPhone(normRulePhone)?.id : undefined;
+        const targetRuleConvId = existingRuleConvId || serverConversationId;
         const unifiedConvId = recordStorefrontChatExchange({
-          conversationId: serverConversationId,
+          conversationId: targetRuleConvId,
           customerText: textToSend,
           botReplyText: ruleMatch.replyText,
           botId: activeEngineMeta.brainId,
@@ -1633,7 +1639,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           sourceBot: effectiveProviderKey,
           sourceBotLabel: effectiveSourceLabel,
           customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
-          customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+          customerPhone: normRulePhone,
           outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
           matchedRuleId: ruleMatch.matchedRule?.id,
           isTest: isPreviewEnvironment(),
@@ -1641,7 +1647,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         if (!serverConversationId) setServerConversationId(unifiedConvId);
 
         logStorefrontChatExchangeToBackend({
-          conversationId: unifiedConvId || serverConversationId,
+          conversationId: unifiedConvId || targetRuleConvId,
           customerText: textToSend,
           botReplyText: ruleMatch.replyText,
           botId: activeEngineMeta.brainId,
@@ -1651,7 +1657,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           matchedRuleId: ruleMatch.matchedRule?.id,
           matchedRuleName: ruleMatch.matchedRule?.nameBn || ruleMatch.matchedRule?.name,
           customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
-          customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+          customerPhone: normRulePhone,
           outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
           isTest: isPreviewEnvironment(),
         })
@@ -2295,8 +2301,21 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         orderData: finalOrderData,
       };
 
+      const rawExchangePhone =
+        finalOrderData?.customerMobile ||
+        currentCustomer?.mobile ||
+        currentCustomer?.phone ||
+        orderCustomerMobile ||
+        '';
+      const canonExchangePhone = canonicalizeBdPhone(rawExchangePhone);
+      const normExchangePhone = canonExchangePhone || rawExchangePhone || undefined;
+      const existingPhoneConvId = canonExchangePhone
+        ? getUnifiedConversationByPhone(canonExchangePhone)?.id
+        : undefined;
+      const resolvedExchangeConvId =
+        existingPhoneConvId || data?.conversationId || serverConversationId;
       const savedConvId = recordStorefrontChatExchange({
-        conversationId: data?.conversationId || serverConversationId,
+        conversationId: resolvedExchangeConvId,
         customerText: textToSend,
         botReplyText: botReply,
         botId: data?.botId || activeEngineMeta.brainId,
@@ -2308,12 +2327,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           currentCustomer?.name ||
           guestName ||
           'স্টোরফ্রন্ট ক্রেতা',
-        customerPhone:
-          finalOrderData?.customerMobile ||
-          currentCustomer?.mobile ||
-          currentCustomer?.phone ||
-          orderCustomerMobile ||
-          undefined,
+        customerPhone: normExchangePhone,
         outcome: finalOrderData?.orderId
           ? 'ordered'
           : actionLinks.length > 0
@@ -2333,14 +2347,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           xadikConfirmed: true,
           widgetId: xadikWidgetState.widgetId,
         };
-        const outboxEventId = makeStableEventId('message', `${savedConvId || data?.conversationId || 'conv'}-${userMsgId}`);
+        const stableThreadId =
+          savedConvId ||
+          (canonExchangePhone ? `cust-${canonExchangePhone}` : data?.conversationId || serverConversationId);
+        const outboxEventId = makeStableEventId('message', `${stableThreadId || 'conv'}-${userMsgId}`);
         enqueueXadikSyncEvent(outboxCtx, {
           eventId: outboxEventId,
-          threadId: savedConvId || data?.conversationId || serverConversationId,
+          threadId: stableThreadId,
           kind: 'message',
           payload: {
             eventId: outboxEventId,
-            threadId: savedConvId || data?.conversationId || serverConversationId,
+            threadId: stableThreadId,
             conversationId: data?.conversationId || savedConvId || serverConversationId,
             customerText: textToSend,
             botReplyText: botReply,
@@ -2349,12 +2366,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               currentCustomer?.name ||
               guestName ||
               'স্টোরফ্রন্ট ক্রেতা',
-            customerPhone:
-              finalOrderData?.customerMobile ||
-              currentCustomer?.mobile ||
-              currentCustomer?.phone ||
-              orderCustomerMobile ||
-              undefined,
+            customerPhone: normExchangePhone,
+            ...(canonExchangePhone ? { customerKey: `phone:${canonExchangePhone}` } : {}),
             botName: data?.botName || botName,
             sourceBot: 'xadik_ai',
           },

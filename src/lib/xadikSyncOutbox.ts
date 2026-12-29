@@ -1,5 +1,6 @@
 import { APP_ENV, buildBackendApiUrl } from './appEnv.ts';
 import { getEnvApiHeaders } from '../utils/envHelper.ts';
+import { canonicalizeBdPhone } from '../utils/phoneUtils.ts';
 import type { ChatBotConversation, ChatBotCustomerMemory } from '../types/index.ts';
 import type { ChatBotKnowledgeItem } from './chatBotApiClient.ts';
 
@@ -227,13 +228,24 @@ export function enqueueXadikSyncEvent(
 
   const nowIso = new Date().toISOString();
   const status: XadikSyncEventStatus = input.initialStatus || 'pending';
+  const canonPhone = canonicalizeBdPhone(String(input.payload?.customerPhone || ''));
+  const normalizedPayload = canonPhone
+    ? {
+        ...input.payload,
+        customerPhone: canonPhone,
+        customerKey: `phone:${canonPhone}`,
+      }
+    : input.payload;
+  const resolvedThreadId = canonPhone
+    ? input.threadId || `cust-${canonPhone}`
+    : input.threadId;
   const event: XadikSyncOutboxEvent = {
     eventId: input.eventId,
-    threadId: input.threadId,
+    threadId: resolvedThreadId,
     kind: input.kind,
     sourceBot: 'xadik_ai',
     widgetId,
-    payload: input.payload,
+    payload: normalizedPayload,
     status,
     attempts: status === 'synced' ? 1 : 0,
     nextRetryAt: status === 'synced' ? 0 : Date.now(),
@@ -537,10 +549,21 @@ export async function flushXadikSyncOutbox(
             },
             body: JSON.stringify({
               ...ev.payload,
+              ...(canonicalizeBdPhone(String(ev.payload?.customerPhone || ''))
+                ? {
+                    customerPhone: canonicalizeBdPhone(String(ev.payload?.customerPhone || '')),
+                    customerKey: `phone:${canonicalizeBdPhone(String(ev.payload?.customerPhone || ''))}`,
+                  }
+                : {}),
               eventId: ev.eventId,
               customerExternalMessageId: `${ev.eventId}-u`,
               botExternalMessageId: `${ev.eventId}-b`,
-              threadId: ev.threadId || ev.payload.conversationId,
+              threadId:
+                ev.threadId ||
+                ev.payload.conversationId ||
+                (canonicalizeBdPhone(String(ev.payload?.customerPhone || ''))
+                  ? `cust-${canonicalizeBdPhone(String(ev.payload?.customerPhone || ''))}`
+                  : undefined),
               sourceBot: 'xadik_ai',
             }),
           });

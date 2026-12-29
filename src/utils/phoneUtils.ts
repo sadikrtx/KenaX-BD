@@ -188,6 +188,45 @@ export function normalizeBDPhoneNumber(phone: string | null | undefined): string
   return cleanBDPhoneNumber(phone);
 }
 
+const BN_TO_EN_DIGIT: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+/**
+ * Returns the single canonical 11-digit BD mobile number (01[3-9]XXXXXXXX)
+ * from any representation: "018...", "+88018...", "88018...", "01887-713212",
+ * Bengali digits "০১৮...", or 10-digit "18...".
+ * Returns '' for empty strings, placeholders (e.g. "ভিজিটর", "unknown"), or invalid phones.
+ */
+export function canonicalizeBdPhone(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const ascii = String(raw).replace(/[০-৯]/g, (c) => BN_TO_EN_DIGIT[c] || c);
+  const digits = ascii.replace(/\D/g, '');
+  if (!digits) return '';
+  let candidate = digits;
+  if (digits.startsWith('008801') && digits.length >= 15) {
+    candidate = digits.slice(4, 15);
+  } else if (digits.startsWith('8801') && digits.length >= 13) {
+    candidate = digits.slice(2, 13);
+  } else if (digits.startsWith('880') && digits.length === 12) {
+    candidate = '0' + digits.slice(3);
+  } else if (digits.startsWith('1') && digits.length === 10) {
+    candidate = '0' + digits;
+  } else if (digits.length > 11 && digits.slice(-11).startsWith('01')) {
+    candidate = digits.slice(-11);
+  }
+  return BD_PHONE_REGEX.test(candidate) ? candidate : '';
+}
+
 /**
  * Validates if two phone numbers match (ignoring spaces, +88, formatting).
  */

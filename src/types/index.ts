@@ -2795,6 +2795,10 @@ export interface ChatBotConversation {
   sourceBot?: string;
   sourceBotLabel?: string;
   syncStatus?: string;
+  sessionId?: string;
+  customerKey?: string;
+  mergedIds?: string[];
+  mergedSources?: string[];
 }
 
 export interface ChatBotCustomerMemory {

@@ -50,6 +50,7 @@ import {
   dedupeConversationMessages,
   filterAndSearchConversations,
   mergeConversationsWithUnified,
+  mergeDuplicateCustomerThreads,
   readCachedInboxSnapshot,
 } from '../../../lib/chatBotUnifiedSync';
 import { toBanglaDigits } from '../../../utils/formatters';
@@ -304,7 +305,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         includeTest: isPreviewEnvironment(),
       });
       if (seq !== requestSeqRef.current) return;
-      const list = res.items || [];
+      const list = mergeDuplicateCustomerThreads(res.items || []);
       const fresh = new Map<string, ChatBotConversation>();
       for (const c of list) {
         fresh.set(c.id, { ...c, messages: dedupeConversationMessages(c.messages || []) });
@@ -579,7 +580,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     setShowActionMenu(false);
     setShowEmojiPicker(false);
     if ((conv.unreadCount || 0) > 0) {
-      await markConversationRead(conv.id);
+      const targetIds = conv.mergedIds && conv.mergedIds.length > 0 ? conv.mergedIds : [conv.id];
+      await Promise.allSettled(targetIds.map((id) => markConversationRead(id)));
       setAllConvsById((prev) => {
         const cur = prev.get(conv.id);
         if (!cur) return prev;
@@ -698,13 +700,18 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   const handleDeleteActive = async () => {
     if (!confirmDeleteConv) return;
-    await deleteSingleConversation(confirmDeleteConv.id);
+    const targetIds =
+      confirmDeleteConv.mergedIds && confirmDeleteConv.mergedIds.length > 0
+        ? confirmDeleteConv.mergedIds
+        : [confirmDeleteConv.id];
+    await Promise.allSettled(targetIds.map((id) => deleteSingleConversation(id)));
     setAllConvsById((prev) => {
       const next = new Map(prev);
+      for (const id of targetIds) next.delete(id);
       next.delete(confirmDeleteConv.id);
       return next;
     });
-    if (activeConvId === confirmDeleteConv.id) {
+    if (activeConvId === confirmDeleteConv.id || (activeConvId && targetIds.includes(activeConvId))) {
       setActiveConvId(null);
       setMobileShowThread(false);
     }
@@ -1015,7 +1022,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             মানব সক্রিয়
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-[#F1F5F9] dark:bg-slate-800 text-[#334155] dark:text-slate-300 border border-[#E5EAF1] dark:border-slate-700">
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-[#F1F5F9] dark:bg-slate-800 text-[#334155] dark:text-slate-300 border border-[#E5EAF1] dark:border-slate-700"
+                            title={
+                              conv.mergedSources && conv.mergedSources.length > 1
+                                ? conv.mergedSources.join(', ')
+                                : undefined
+                            }
+                          >
                             <IntegrationLogo
                               id={getEngineMeta(conv.sourceBot || conv.botId || 'kenax').logoId}
                               name={conv.botName || 'AI'}
@@ -1024,6 +1038,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             <span>
                               {getSourceBotBadgeLabel(conv.sourceBot || conv.botId, conv.sourceBotLabel)}
                             </span>
+                            {conv.mergedSources && conv.mergedSources.length > 1 && (
+                              <span className="text-[10px] font-semibold text-[#64748B] dark:text-slate-400">
+                                +{conv.mergedSources.length - 1}
+                              </span>
+                            )}
                           </span>
                         )}
 

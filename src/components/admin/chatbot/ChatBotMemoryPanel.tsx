@@ -33,6 +33,8 @@ import {
   updateCustomerMemoryNoteApi,
 } from '../../../lib/chatBotApiClient';
 import { getUnifiedDeliverySettings } from '../../../utils/deliveryZoneHelper';
+import { canonicalizeBdPhone } from '../../../utils/phoneUtils';
+import { mergeDuplicateCustomerMemories } from '../../../lib/chatBotUnifiedSync';
 
 interface ChatBotMemoryPanelProps {
   retention: ChatBotRetentionConfig;
@@ -61,6 +63,8 @@ function toAsciiDigits(raw: string): string {
 }
 
 function normalizePhone11(raw: string): string {
+  const canon = canonicalizeBdPhone(raw);
+  if (canon) return canon;
   const digits = toAsciiDigits(raw).replace(/\D/g, '');
   if (!digits) return '';
   let n = digits;
@@ -176,10 +180,11 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         }
       }
 
-      setMemories(loaded);
+      const mergedLoaded = mergeDuplicateCustomerMemories(loaded);
+      setMemories(mergedLoaded);
       setSelectedPhone((prev) => {
-        if (prev && loaded.some((m) => m.phone === prev)) return prev;
-        return loaded[0]?.phone || null;
+        if (prev && mergedLoaded.some((m) => m.phone === prev)) return prev;
+        return mergedLoaded[0]?.phone || null;
       });
     } catch (err: any) {
       setLoadError(err?.message || 'কাস্টমার মেমরি লোড করা যায়নি। আবার চেষ্টা করুন।');
@@ -208,12 +213,15 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
   const filteredMemories = useMemo(() => {
     const q = toAsciiDigits(search).trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
+    const qCanon = canonicalizeBdPhone(search);
     if (!q) return memories;
     return memories.filter((m) => {
-      const phoneAscii = normalizePhone11(m.phone);
+      const phoneCanon = canonicalizeBdPhone(m.phone);
+      const phoneAscii = phoneCanon || normalizePhone11(m.phone);
       const hay = [
         m.name,
         m.phone,
+        phoneCanon,
         m.address,
         m.area,
         m.district,
@@ -224,7 +232,11 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
-      return hay.includes(q) || (qDigits.length >= 2 && phoneAscii.includes(qDigits));
+      return (
+        hay.includes(q) ||
+        (Boolean(qCanon) && phoneCanon === qCanon) ||
+        (qDigits.length >= 2 && phoneAscii.includes(qDigits))
+      );
     });
   }, [memories, search]);
 
@@ -235,11 +247,14 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
     setSyncing(true);
     try {
       const res = await syncChatBotMemoryFromOrdersApi(orders, { force: true });
+      const mergedSynced = Array.isArray(res.memories)
+        ? mergeDuplicateCustomerMemories(res.memories)
+        : [];
       if (Array.isArray(res.memories)) {
-        setMemories(res.memories);
+        setMemories(mergedSynced);
         setSelectedPhone((prev) => {
-          if (prev && res.memories.some((m) => m.phone === prev)) return prev;
-          return res.memories[0]?.phone || null;
+          if (prev && mergedSynced.some((m) => m.phone === prev)) return prev;
+          return mergedSynced[0]?.phone || null;
         });
       }
       if (typeof res.xadikActive === 'boolean') {
@@ -250,8 +265,8 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
       showToast(
         'ok',
         created > 0
-          ? `নতুন ${created} জন ক্রেতার মেমরি যুক্ত হয়েছে (মোট ${res.memories.length} জন)।`
-          : `মেমরি হালনাগাদ হয়েছে — মোট ${res.memories.length} জন ক্রেতা সংরক্ষিত।`
+          ? `নতুন ${created} জন ক্রেতার মেমরি যুক্ত হয়েছে (মোট ${mergedSynced.length} জন)।`
+          : `মেমরি হালনাগাদ হয়েছে — মোট ${mergedSynced.length} জন ক্রেতা সংরক্ষিত।`
       );
     } catch (err: any) {
       showToast('err', err?.message || 'মেমরি সিঙ্ক করা যায়নি');
